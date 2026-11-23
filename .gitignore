@@ -9,3 +9,8 @@ target
 
 # Web
 .sass-cache
+
+# Python
+__pycache__
+*.so
+.venv

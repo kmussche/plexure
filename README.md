@@ -1,27 +1,21 @@
-# Rust Nix Template
+# plexure
 
-A Nix Flake template for Rust. Uses [Blueprint](https://github.com/numtide/blueprint) and [Crane](https://github.com/ipetkov/crane).
+A Python library written in Rust ([PyO3](https://pyo3.rs) + [maturin](https://www.maturin.rs)), built with Nix ([Blueprint](https://github.com/numtide/blueprint) and [Crane](https://github.com/ipetkov/crane)).
 
 ## Usage
-- `nix develop`: Enter the development shell.
-- `nix build`: Build the project.
-- `nix run`: Run the project.
+- `nix develop`: Enter the development shell (Rust 1.100, Python, maturin, uv).
+- `nix build`: Build the Python module (`result/lib/python*/site-packages/plexure.abi3.so`).
 - `nix fmt`: Automatically format all files.
 - `jj fix`: Automatically format modified files (when using Jujutsu).
-- `nix flake check`: Run all checks (clippy, tests, VM tests).
-- `cargo build`: Build using cargo (inside `nix develop`).
-- `cargo release`: Prepare a release (inside `nix develop`).
+- `nix flake check`: Run all checks (clippy, cargo test, pytest, VM tests).
+- `cargo test`: Run Rust tests (inside `nix develop`).
+- `maturin develop`: Build and install into a virtualenv (inside `nix develop`).
 
 ## Project Structure
+- `src/lib.rs`: Rust source / Python module definition.
+- `pyproject.toml`: Python packaging (maturin).
+- `tests/`: Python tests.
 - `nix/package.nix`: Package definition.
 - `nix/devshell.nix`: Development shell config.
 - `nix/modules/`: NixOS modules.
-- `nix/checks/`: Integration tests.
-- `src/`: Rust source code.
-
-## VM Testing
-Run the NixOS VM test:
-`nix build .#checks.x86_64-linux.vm`
-
-Run interactively:
-`interactive-check vm`
+- `nix/checks/`: clippy, cargo test, pytest and VM integration tests.

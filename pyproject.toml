@@ -1,0 +1,16 @@
+[build-system]
+requires = [ "maturin>=1.9,<2.0" ]
+build-backend = "maturin"
+
+[project]
+name = "plexure"
+requires-python = ">=3.11"
+dynamic = [ "version" ]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[tool.maturin]
+features = [ "extension-module" ]
+module-name = "plexure"

@@ -1,7 +1,7 @@
 { inputs, pkgs }:
 (inputs.crane.mkLib pkgs).overrideToolchain (
   p:
-  p.rust-bin.stable."1.92.0".default.override {
+  p.rust-bin.stable."1.100.0".default.override {
     extensions = [ "rust-src" ];
   }
 )

@@ -29,15 +29,18 @@ craneLib.devShell {
       cargo-release
       interactive-check
       rust-analyzer
+      maturin
+      python3
+      uv
       mcp-nixos
-      nixfmt-rfc-style
+      nixfmt
       taplo
-      nodePackages.prettier
+      prettier
     ]
     ++ extraPackages;
 
   # Add environment variables
-  env = { };
+  env.PYO3_PYTHON = "${pkgs.python3}/bin/python3";
 
   # Load custom bash code
   shellHook = ''

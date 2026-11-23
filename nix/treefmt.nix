@@ -13,7 +13,7 @@
         projectRootFile = "flake.nix";
         programs = {
           rustfmt.enable = true;
-          nixfmt-rfc-style.enable = true;
+          nixfmt.enable = true;
           taplo.enable = true;
           prettier = {
             enable = true;
