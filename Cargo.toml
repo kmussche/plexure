@@ -1,0 +1,15 @@
+[package]
+name = "hello-world"
+version = "0.1.0"
+edition = "2024"
+description = "some rust project"
+license = "MIT"
+homepage = "https://example.com/rust-template"
+publish = false
+
+[workspace.metadata.release]
+allow-branch = [ "HEAD" ]
+push = false
+
+
+[dependencies]

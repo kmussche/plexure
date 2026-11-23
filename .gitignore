@@ -1,0 +1,11 @@
+# Nix
+.direnv
+result
+.nixos-test-history
+test_output.log
+
+# Rust
+target
+
+# Web
+.sass-cache
