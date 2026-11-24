@@ -58,3 +58,8 @@ A complete example is in `examples/basic.py`.
 
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
 must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the structure.
+
+`plexure ui|web` also take a Python script instead of a JSON file, e.g.
+`plexure web examples/basic.py`. It is run with `$PLEXURE_PYTHON` (default `python3`),
+which must be able to `import plexure` (for instance the dev shell's virtualenv after
+`maturin develop`).

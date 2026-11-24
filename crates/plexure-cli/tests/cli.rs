@@ -101,3 +101,14 @@ fn invalid_graph_file_fails() {
         .failure();
     assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("invalid graph JSON"));
 }
+
+#[test]
+fn script_needs_a_working_python() {
+    let out = Command::cargo_bin("plexure")
+        .unwrap()
+        .env("PLEXURE_PYTHON", "/does/not/exist")
+        .args(["web", "script.py"])
+        .assert()
+        .failure();
+    assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("cannot run"));
+}
