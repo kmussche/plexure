@@ -1,4 +1,5 @@
-# Distributable Python artifacts for PyPI: a manylinux abi3 wheel (no compiler
+# Distributable Python artifacts for PyPI: a manylinux abi3 wheel (bundling the
+# `plexure` CLI/UI executable; no compiler
 # needed on install) and an sdist. zig is used as the linker so the wheel only
 # requires an old glibc, instead of the very recent one in nixpkgs.
 { inputs, pkgs, ... }:
@@ -17,6 +18,7 @@ let
     ];
   };
   vendorDir = craneLib.vendorCargoDeps { inherit src; };
+  webDist = import ./plexure-web.nix { inherit inputs pkgs; };
 in
 pkgs.stdenv.mkDerivation {
   pname = "plexure-wheel";
@@ -41,11 +43,20 @@ pkgs.stdenv.mkDerivation {
     export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-global ZIG_LOCAL_CACHE_DIR=$TMPDIR/zig-local
     mkdir -p .cargo
     cat ${vendorDir}/config.toml >> .cargo/config.toml
+    # sdist first: it must not contain the prebuilt executable.
+    maturin sdist --out dist
+
+    # The CLI (with the web bundle embedded), bundled into the wheel.
+    export PLEXURE_WEB_DIST=${webDist}
+    cargo zigbuild --release --locked --offline \
+      --package plexure-cli --target x86_64-unknown-linux-gnu.2.28
+    mkdir -p python/plexure/bin
+    cp target/x86_64-unknown-linux-gnu/release/plexure python/plexure/bin/
+
     maturin build --release --locked --offline --zig \
       --target x86_64-unknown-linux-gnu \
       --compatibility manylinux_2_28 \
       --interpreter python3 --out dist
-    maturin sdist --out dist
     runHook postBuild
   '';
 

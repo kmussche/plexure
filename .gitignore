@@ -14,3 +14,6 @@ target
 __pycache__
 *.so
 .venv
+
+# Bundled native executable, staged by the nix wheel build
+python/plexure/bin

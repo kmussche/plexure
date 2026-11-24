@@ -16,6 +16,9 @@ classifiers = [
   "Typing :: Typed",
 ]
 
+[project.scripts]
+plexure = "plexure._cli:main"
+
 [tool.maturin]
 manifest-path = "crates/plexure-py/Cargo.toml"
 python-source = "python"

@@ -23,6 +23,8 @@ A Python library written in Rust ([PyO3](https://pyo3.rs) + [maturin](https://ww
 ## Python package (PyPI)
 `nix build .#plexure-wheel` builds a manylinux `abi3` wheel (`cp311-abi3`, works on
 every Python >= 3.11, no compiler needed on install) and an sdist into `result/`.
+The wheel also bundles the `plexure` executable (CLI, `plexure ui`, `plexure web`) and
+installs a `plexure` console script that launches it; the sdist contains only the library.
 `nix flake check` installs that wheel offline and runs the Python tests against it.
 Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads both to
 PyPI (needs the `PYPI_TOKEN` secret). Only x86_64 Linux wheels are built for now.

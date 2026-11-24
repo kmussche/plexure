@@ -14,6 +14,7 @@ pkgs.runCommand "wheel-check"
     nativeBuildInputs = [
       python
       pkgs.auditwheel
+      pkgs.patchelf
     ];
   }
   ''
@@ -28,6 +29,14 @@ pkgs.runCommand "wheel-check"
     pip install --no-index --no-deps --no-build-isolation --target $TMPDIR/site "$wheel"
     test -f $TMPDIR/site/plexure/py.typed
     cp -r ${../../tests/lib} tests
-    PYTHONPATH=$TMPDIR/site pytest tests -p no:cacheprovider
+    export PYTHONPATH=$TMPDIR/site
+    # A real manylinux system has /lib64/ld-linux-x86-64.so.2; the nix sandbox
+    # does not, so point the installed copy at the nix loader (test only).
+    patchelf --set-interpreter ${pkgs.stdenv.cc.libc}/lib/ld-linux-x86-64.so.2 \
+      $TMPDIR/site/plexure/bin/plexure
+    # The bundled executable runs through the installed console script.
+    $TMPDIR/site/bin/plexure --version
+    $TMPDIR/site/bin/plexure web --help > /dev/null
+    pytest tests -p no:cacheprovider
     touch $out
   ''

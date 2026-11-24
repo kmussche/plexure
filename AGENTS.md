@@ -23,7 +23,7 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 - `plexure-web`: wasm entry point + `index.html`; only compiles real code on `wasm32`.
 - `plexure-cli`: the `plexure` binary (`ui`, `web` subcommands, more to come). `plexure web` serves the wasm bundle embedded at compile time (`build.rs` picks `$PLEXURE_WEB_DIST`, else `target/web-dist`, else a placeholder page).
 - `tests/lib/`: pytest tests of the Python library. `tests/e2e/`: Playwright browser tests against `plexure web`.
-- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py` (module for nix users), `plexure-wheel` (manylinux wheel + sdist for PyPI, built with maturin + zig). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
+- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py` (module for nix users), `plexure-wheel` (manylinux wheel + sdist for PyPI, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
