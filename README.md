@@ -54,5 +54,7 @@ import plexure
 plexure.show()          # native UI (plexure.show(web=True) serves the web UI)
 plexure.save_graph("graph.json")   # then: plexure ui graph.json / plexure web graph.json
 ```
+A complete example is in `examples/basic.py`.
+
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
 must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the structure.
