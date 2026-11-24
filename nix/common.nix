@@ -10,6 +10,9 @@ rec {
 
   root = ./..;
 
+  # The root Cargo.toml is a virtual workspace, so crane can't infer these.
+  version = (fromTOML (builtins.readFile (root + "/Cargo.toml"))).workspace.package.version;
+
   # Rust sources plus the non-rust files the build needs.
   src = lib.fileset.toSource {
     inherit root;
@@ -21,7 +24,8 @@ rec {
 
   # Arguments for building the workspace natively (CLI, python module, tests).
   commonArgs = {
-    inherit src;
+    inherit src version;
+    pname = "plexure-workspace";
     strictDeps = true;
     nativeBuildInputs = [ python ];
     env.PYO3_PYTHON = "${python}/bin/python3";
@@ -29,7 +33,8 @@ rec {
 
   # Arguments for building the wasm bundle.
   wasmArgs = {
-    inherit src;
+    inherit src version;
+    pname = "plexure-web";
     strictDeps = true;
     CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
     cargoExtraArgs = "--locked --package plexure-web";
