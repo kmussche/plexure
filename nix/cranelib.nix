@@ -3,5 +3,6 @@
   p:
   p.rust-bin.stable."1.100.0".default.override {
     extensions = [ "rust-src" ];
+    targets = [ "wasm32-unknown-unknown" ];
   }
 )

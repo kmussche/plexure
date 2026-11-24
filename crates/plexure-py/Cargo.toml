@@ -1,0 +1,21 @@
+[package]
+name = "plexure-py"
+description = "Python bindings for plexure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "plexure"
+crate-type = [ "cdylib", "rlib" ]
+
+[dependencies]
+plexure-core.workspace = true
+pyo3 = { version = "0.28", features = [ "abi3-py311" ] }
+
+[features]
+# Enabled by maturin / nix builds; disabled for `cargo test` so the test
+# binary can link against libpython.
+extension-module = [ "pyo3/extension-module" ]

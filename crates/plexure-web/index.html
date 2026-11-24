@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>plexure</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="plexure_canvas"></canvas>
+    <script type="module">
+      import init, { start } from "./plexure_web.js";
+      const canvas = document.getElementById("plexure_canvas");
+      try {
+        await init();
+        await start("plexure_canvas");
+        canvas.dataset.state = "running";
+      } catch (e) {
+        canvas.dataset.state = "failed";
+        console.error("plexure failed to start:", e);
+      }
+    </script>
+  </body>
+</html>

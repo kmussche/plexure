@@ -12,5 +12,6 @@ classifiers = [
 ]
 
 [tool.maturin]
+manifest-path = "crates/plexure-py/Cargo.toml"
 features = [ "extension-module" ]
 module-name = "plexure"

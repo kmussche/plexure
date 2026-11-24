@@ -1,25 +1,18 @@
-[package]
-name = "plexure"
+[workspace]
+resolver = "3"
+members = [ "crates/*" ]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Python library written in Rust"
 license = "MIT"
-homepage = "https://example.com/rust-template"
 publish = false
-
-[lib]
-name = "plexure"
-crate-type = [ "cdylib", "rlib" ]
 
 [workspace.metadata.release]
 allow-branch = [ "HEAD" ]
 push = false
 
-[dependencies]
-pyo3 = { version = "0.28", features = [ "abi3-py311" ] }
-
-[features]
-# Enabled by maturin / nix builds; disabled for `cargo test` so the test
-# binary can link against libpython.
-extension-module = [ "pyo3/extension-module" ]
+[workspace.dependencies]
+plexure-core = { path = "crates/plexure-core" }
+plexure-ui = { path = "crates/plexure-ui" }

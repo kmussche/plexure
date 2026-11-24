@@ -1,12 +1,19 @@
-{ inputs, pkgs, ... }:
+# Rust unit tests, including the egui_kittest UI tests and CLI tests.
+{
+  inputs,
+  pkgs,
+  ...
+}:
 let
-  craneLib = import ../cranelib.nix { inherit inputs pkgs; };
-  python = pkgs.python3;
-  commonArgs = {
-    src = craneLib.cleanCargoSource ../..;
-    strictDeps = true;
-    nativeBuildInputs = [ python ];
-    env.PYO3_PYTHON = "${python}/bin/python3";
-  };
+  common = import ../common.nix { inherit inputs pkgs; };
 in
-craneLib.cargoTest (commonArgs // { cargoArtifacts = craneLib.buildDepsOnly commonArgs; })
+common.craneLib.cargoTest (
+  common.commonArgs
+  // {
+    cargoArtifacts = common.nativeDeps;
+    cargoTestExtraArgs = "--workspace";
+    env = common.commonArgs.env // {
+      PLEXURE_WEB_DIST = import ../packages/plexure-web.nix { inherit inputs pkgs; };
+    };
+  }
+)

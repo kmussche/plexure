@@ -5,48 +5,65 @@
   system,
 }:
 let
-  craneLib = import ./cranelib.nix {
-    inherit inputs pkgs;
-  };
-  package = flake.packages.${system}.default;
-  extraPackages =
-    (package.buildInputs or [ ])
-    ++ (package.nativeBuildInputs or [ ])
-    ++ (package.propagatedBuildInputs or [ ]);
+  common = import ./common.nix { inherit inputs pkgs; };
+  inherit (common) craneLib;
+  python = pkgs.python3.withPackages (ps: [
+    ps.pytest
+    ps.pytest-playwright
+  ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''
       nix run .#checks.x86_64-linux.\$1.driverInteractive
     ''
   );
+  # Builds the wasm bundle into target/web-dist (embedded by `plexure web`).
+  build-web = pkgs.writeShellScriptBin "build-web" ''
+    set -euo pipefail
+    cargo build --release --package plexure-web --target wasm32-unknown-unknown
+    rm -rf target/web-dist
+    wasm-bindgen --target web --no-typescript --out-dir target/web-dist --out-name plexure_web \
+      target/wasm32-unknown-unknown/release/plexure_web.wasm
+    cp crates/plexure-web/index.html target/web-dist/
+  '';
+  # Builds everything and runs the browser tests against the dev build.
+  e2e = pkgs.writeShellScriptBin "e2e" ''
+    set -euo pipefail
+    build-web
+    cargo build --package plexure-cli
+    PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
+  '';
 in
 craneLib.devShell {
-  # Add build dependencies
-  packages =
-    with pkgs;
-    [
-      nixd
-      cargo-edit
-      cargo-release
-      interactive-check
-      rust-analyzer
-      maturin
-      python3
-      uv
-      mcp-nixos
-      nixfmt
-      taplo
-      prettier
-    ]
-    ++ extraPackages;
+  packages = with pkgs; [
+    nixd
+    cargo-edit
+    cargo-release
+    interactive-check
+    build-web
+    e2e
+    rust-analyzer
+    maturin
+    python
+    uv
+    wasm-bindgen-cli
+    mcp-nixos
+    nixfmt
+    taplo
+    prettier
+  ];
 
-  # Add environment variables
-  env.PYO3_PYTHON = "${pkgs.python3}/bin/python3";
+  env = {
+    PYO3_PYTHON = "${python}/bin/python3";
+    PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+    PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    # Lets `cargo run -- ui` find GL / wayland / x11 libraries.
+    LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath common.runtimeLibs;
+  };
 
-  # Load custom bash code
   shellHook = ''
     if command -v jj > /dev/null; then
       jj config set --repo fix.tools.treefmt.command '["nix", "fmt", "--", "--stdin", "$path"]'
-      jj config set --repo fix.tools.treefmt.patterns '["glob:**/*.rs", "glob:**/*.nix", "glob:**/*.toml", "glob:**/*.json", "glob:**/*.jsonc", "glob:**/*.yaml", "glob:**/*.yml"]'
+      jj config set --repo fix.tools.treefmt.patterns '["glob:**/*.rs", "glob:**/*.nix", "glob:**/*.toml", "glob:**/*.json", "glob:**/*.jsonc", "glob:**/*.yaml", "glob:**/*.yml", "glob:**/*.html"]'
     fi
   '';
 }

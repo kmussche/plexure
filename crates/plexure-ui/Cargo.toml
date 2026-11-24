@@ -1,0 +1,16 @@
+[package]
+name = "plexure-ui"
+description = "The egui user interface of plexure, shared by the native and web apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false }
+egui = { version = "0.37.0", default-features = false }
+plexure-core.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }

@@ -1,0 +1,52 @@
+# Shared build definitions for the packages and checks.
+{ inputs, pkgs }:
+let
+  craneLib = import ./cranelib.nix { inherit inputs pkgs; };
+  inherit (pkgs) lib;
+  python = pkgs.python3;
+in
+rec {
+  inherit craneLib python;
+
+  root = ./..;
+
+  # Rust sources plus the non-rust files the build needs.
+  src = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (craneLib.fileset.commonCargoSources root)
+      (root + "/crates/plexure-web/index.html")
+    ];
+  };
+
+  # Arguments for building the workspace natively (CLI, python module, tests).
+  commonArgs = {
+    inherit src;
+    strictDeps = true;
+    nativeBuildInputs = [ python ];
+    env.PYO3_PYTHON = "${python}/bin/python3";
+  };
+
+  # Arguments for building the wasm bundle.
+  wasmArgs = {
+    inherit src;
+    strictDeps = true;
+    CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
+    cargoExtraArgs = "--locked --package plexure-web";
+    doCheck = false;
+  };
+
+  # Libraries eframe loads at runtime (dlopen) on Linux.
+  runtimeLibs = with pkgs; [
+    libGL
+    libxkbcommon
+    wayland
+    libx11
+    libxcursor
+    libxi
+    libxrandr
+  ];
+
+  # Dependencies built once and shared by build, clippy and test.
+  nativeDeps = craneLib.buildDepsOnly commonArgs;
+}

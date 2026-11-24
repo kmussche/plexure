@@ -1,15 +1,17 @@
+//! Python bindings. Thin wrappers around `plexure-core`.
+
 use pyo3::prelude::*;
 
-/// Returns the crate version.
+/// Returns the plexure version.
 #[pyfunction]
 fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    plexure_core::version()
 }
 
 /// Adds two integers (placeholder to prove the bindings work).
 #[pyfunction]
 fn add(a: i64, b: i64) -> i64 {
-    a + b
+    plexure_core::add(a, b)
 }
 
 #[pymodule]
@@ -21,15 +23,9 @@ fn plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn adds() {
-        assert_eq!(add(2, 3), 5);
-    }
-
-    #[test]
-    fn has_version() {
-        assert!(!version().is_empty());
+    fn delegates_to_core() {
+        assert_eq!(super::add(2, 3), 5);
+        assert_eq!(super::version(), plexure_core::version());
     }
 }
