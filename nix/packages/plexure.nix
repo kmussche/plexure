@@ -6,6 +6,8 @@
 }:
 let
   common = import ../common.nix { inherit inputs pkgs; };
+  # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
+  python = common.python.withPackages (_: [ (import ./plexure-py.nix { inherit inputs pkgs; }) ]);
 in
 common.craneLib.buildPackage (
   common.commonArgs
@@ -21,6 +23,7 @@ common.craneLib.buildPackage (
     };
     postInstall = ''
       wrapProgram $out/bin/plexure \
+        --set-default PLEXURE_PYTHON ${python}/bin/python3 \
         --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath common.runtimeLibs}
     '';
     meta.mainProgram = "plexure";

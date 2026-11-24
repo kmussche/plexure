@@ -61,5 +61,5 @@ must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the stru
 
 `plexure ui|web` also take a Python script instead of a JSON file, e.g.
 `plexure web examples/basic.py`. It is run with `$PLEXURE_PYTHON` (default `python3`),
-which must be able to `import plexure` (for instance the dev shell's virtualenv after
+which must be able to `import plexure`. The nix package sets it to an interpreter that can (so `nix run . -- web examples/basic.py` just works); otherwise use (for instance the dev shell's virtualenv after
 `maturin develop`).
