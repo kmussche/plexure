@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import re
@@ -27,11 +28,11 @@ def graph_file(tmp_path_factory):
     return path
 
 
-@pytest.fixture(scope="session")
-def base_url(graph_file):
-    """Starts `plexure web` on a free port and yields its URL."""
+@contextlib.contextmanager
+def serve(*args):
+    """Runs `plexure web --port 0 *args` and yields its URL."""
     proc = subprocess.Popen(
-        [PLEXURE_BIN, "web", "--port", "0", str(graph_file)],
+        [PLEXURE_BIN, "web", "--port", "0", *map(str, args)],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -43,6 +44,27 @@ def base_url(graph_file):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+@pytest.fixture(scope="session")
+def base_url(graph_file):
+    with serve(graph_file) as url:
+        yield url
+
+
+@pytest.fixture
+def serve_script(tmp_path):
+    """Serves a nodebook.py with the given source: `serve_script(source, *flags)`
+    returns the script path and the URL; the script can be rewritten afterwards."""
+    stack = contextlib.ExitStack()
+
+    def start(source, *flags):
+        script = tmp_path / "nodebook.py"
+        script.write_text(source)
+        return script, stack.enter_context(serve(*flags, script))
+
+    with stack:
+        yield start
 
 
 @pytest.fixture(scope="session")

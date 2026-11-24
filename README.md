@@ -63,3 +63,9 @@ must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the stru
 `plexure web examples/basic.py`. It is run with `$PLEXURE_PYTHON` (default `python3`),
 which must be able to `import plexure`. The nix package sets it to an interpreter that can (so `nix run . -- web examples/basic.py` just works); otherwise use (for instance the dev shell's virtualenv after
 `maturin develop`).
+
+The graph is loaded once at startup. Use the **Reload** button to load it again, or tick
+**Watch for changes** (or pass `--watch`, e.g. `plexure web --watch nodebook.py`) to reload
+automatically whenever the file changes; the Reload button is disabled while watching. If
+the script cannot be imported, plexure keeps running and shows the complete Python error
+in the UI, on top of the last graph that loaded.

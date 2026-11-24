@@ -6,25 +6,66 @@
 //!
 //! The app is told about the compute graph through [`PlexureApp::new`] or
 //! [`PlexureApp::set_graph`]; frontends obtain it as JSON (see
-//! [`plexure_core::Graph::from_json`]).
+//! [`plexure_core::Graph::from_json`]). To support reloading (the "Reload" button
+//! and "Watch for changes"), a frontend installs a [`Loader`].
 
 pub mod layout;
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Ui};
+use egui::{Align2, Color32, Context, FontId, Pos2, Rect, Stroke, StrokeKind, Ui};
 use layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
-use plexure_core::{Binding, Graph};
+use plexure_core::{Binding, Graph, LoadState};
 
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
 
+/// Seconds between checks for changes while watching.
+pub const WATCH_INTERVAL: f64 = 0.25;
+
+/// How a frontend (re)loads the graph, which happens asynchronously: the app starts
+/// a load and picks up its outcome with [`Loader::poll`] on a later frame. An
+/// implementation should call `ctx.request_repaint()` when an outcome is ready.
+pub trait Loader {
+    /// Starts loading the graph, unconditionally.
+    fn reload(&mut self, ctx: &Context);
+    /// Starts loading the graph if its source changed since the last load. Called
+    /// repeatedly (every [`WATCH_INTERVAL`]) while watching, so it must be cheap
+    /// when nothing changed.
+    fn reload_if_changed(&mut self, ctx: &Context);
+    /// The outcome of a finished load, if any. On `Err` (with a message such as the
+    /// complete Python traceback) the app keeps showing the previous graph.
+    fn poll(&mut self) -> Option<Result<Graph, String>>;
+}
+
+/// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
+/// web), relative to the top left of the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarRects {
+    pub reload: Rect,
+    pub watch: Rect,
+}
+
+impl Default for ToolbarRects {
+    fn default() -> Self {
+        Self {
+            reload: Rect::ZERO,
+            watch: Rect::ZERO,
+        }
+    }
+}
+
 /// Application state of the plexure UI.
-#[derive(Debug)]
 pub struct PlexureApp {
     graph: Graph,
     layout: Layout,
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
+    /// Why the latest (re)load failed.
     error: Option<String>,
+    loader: Option<Box<dyn Loader>>,
+    watch: bool,
+    /// Egui time of the last check for changes while watching.
+    last_check: f64,
+    toolbar: ToolbarRects,
 }
 
 impl Default for PlexureApp {
@@ -34,7 +75,21 @@ impl Default for PlexureApp {
             layout: Layout::default(),
             scene_rect: Rect::ZERO,
             error: None,
+            loader: None,
+            watch: false,
+            last_check: f64::NEG_INFINITY,
+            toolbar: ToolbarRects::default(),
         }
+    }
+}
+
+impl std::fmt::Debug for PlexureApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexureApp")
+            .field("graph", &self.graph)
+            .field("error", &self.error)
+            .field("watch", &self.watch)
+            .finish_non_exhaustive()
     }
 }
 
@@ -57,7 +112,29 @@ impl PlexureApp {
         }
     }
 
-    /// Replaces the displayed graph.
+    /// Starts from a [`LoadState`]: its graph (if any), the error of its load, and
+    /// whether to start out watching.
+    pub fn from_state(state: LoadState) -> Self {
+        let mut app = Self::new(state.graph);
+        app.error = state.error;
+        app.watch = state.watch;
+        app
+    }
+
+    /// Installs the way to reload the graph (enables the "Reload" button and the
+    /// "Watch for changes" checkbox).
+    pub fn with_loader(mut self, loader: impl Loader + 'static) -> Self {
+        self.loader = Some(Box::new(loader));
+        self
+    }
+
+    /// Starts out watching (or not) for changes.
+    pub fn with_watch(mut self, watch: bool) -> Self {
+        self.watch = watch;
+        self
+    }
+
+    /// Replaces the displayed graph and resets the view.
     pub fn set_graph(&mut self, graph: Graph) {
         self.layout = Layout::new(&graph);
         self.graph = graph;
@@ -65,12 +142,61 @@ impl PlexureApp {
         self.error = None;
     }
 
+    /// Applies the outcome of a (re)load: shows the new graph (keeping the view the
+    /// user panned to), or on failure the error on top of the previous graph.
+    pub fn apply_load(&mut self, result: Result<Graph, String>) {
+        match result {
+            Ok(graph) => {
+                let view = self.scene_rect;
+                self.set_graph(graph);
+                self.scene_rect = view;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     pub fn graph(&self) -> &Graph {
         &self.graph
     }
 
+    /// Why the latest load failed, if it did.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether the source is being watched for changes.
+    pub fn watching(&self) -> bool {
+        self.watch
+    }
+
+    /// Where the toolbar widgets were drawn last frame.
+    pub fn toolbar_rects(&self) -> ToolbarRects {
+        self.toolbar
+    }
+
+    /// Hands finished loads to the app and, while watching, asks for new ones.
+    fn drive_loader(&mut self, ctx: &Context) {
+        let Some(loader) = &mut self.loader else {
+            return;
+        };
+        let polled = loader.poll();
+        if self.watch {
+            let now = ctx.input(|i| i.time);
+            if now - self.last_check >= WATCH_INTERVAL {
+                self.last_check = now;
+                loader.reload_if_changed(ctx);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
+        }
+        if let Some(result) = polled {
+            self.apply_load(result);
+        }
+    }
+
     /// Draws the whole UI into `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.drive_loader(&ui.ctx().clone());
+
         ui.horizontal(|ui| {
             ui.heading(APP_TITLE);
             ui.weak(format!("v{}", plexure_core::version()));
@@ -80,19 +206,51 @@ impl PlexureApp {
             if ui.button("Reset view").clicked() {
                 self.scene_rect = Rect::ZERO;
             }
+            ui.separator();
+            let can_reload = self.loader.is_some() && !self.watch;
+            let reload = ui.add_enabled(can_reload, egui::Button::new("Reload"));
+            if reload.clicked()
+                && let Some(loader) = &mut self.loader
+            {
+                loader.reload(ui.ctx());
+            }
+            let watch = ui.add_enabled(
+                self.loader.is_some(),
+                egui::Checkbox::new(&mut self.watch, "Watch for changes"),
+            );
+            self.toolbar = ToolbarRects {
+                reload: reload.rect,
+                watch: watch.rect,
+            };
         });
         ui.separator();
 
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        } else if self.graph.is_empty() {
+            let color = ui.visuals().error_fg_color;
+            ui.colored_label(
+                color,
+                egui::RichText::new("Failed to load the graph").strong(),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("load-error")
+                .max_height(ui.available_height() * 0.5)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(error).monospace().color(color))
+                            .selectable(true),
+                    );
+                });
+            ui.separator();
+        }
+        if !self.graph.is_empty() {
+            self.show_graph(ui);
+        } else if self.error.is_none() {
             ui.centered_and_justified(|ui| {
                 ui.weak(
                     "No compute graph: define nodes with @plexure.node() and pass the graph on.",
                 );
             });
-        } else {
-            self.show_graph(ui);
         }
     }
 
@@ -294,7 +452,7 @@ impl eframe::App for PlexureApp {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use plexure_core::Input;
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
@@ -376,5 +534,150 @@ mod tests {
         harness.state_mut().set_graph(sample());
         harness.run();
         harness.get_by_label("answer");
+    }
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A loader that counts calls and hands out the results the test queues up.
+    #[derive(Clone, Default)]
+    struct MockLoader {
+        calls: Rc<RefCell<Vec<&'static str>>>,
+        results: Rc<RefCell<Vec<Result<Graph, String>>>>,
+    }
+
+    impl Loader for MockLoader {
+        fn reload(&mut self, _: &Context) {
+            self.calls.borrow_mut().push("reload");
+        }
+        fn reload_if_changed(&mut self, _: &Context) {
+            self.calls.borrow_mut().push("check");
+        }
+        fn poll(&mut self) -> Option<Result<Graph, String>> {
+            self.results.borrow_mut().pop()
+        }
+    }
+
+    #[test]
+    fn reload_button_reloads_and_shows_the_new_graph() {
+        let loader = MockLoader::default();
+        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
+        harness.get_by_label("Reload").click();
+        harness.run();
+        assert_eq!(*loader.calls.borrow(), ["reload"]);
+
+        loader.results.borrow_mut().push(Ok(sample()));
+        harness.run();
+        harness.get_by_label("answer");
+        assert!(harness.state().error().is_none());
+    }
+
+    #[test]
+    fn nothing_is_reloaded_by_default() {
+        let loader = MockLoader::default();
+        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
+        harness.run_steps(20);
+        assert!(loader.calls.borrow().is_empty());
+        assert!(!harness.state().watching());
+    }
+
+    #[test]
+    fn watching_disables_reload_and_checks_for_changes() {
+        let loader = MockLoader::default();
+        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
+        assert!(
+            !harness
+                .get_by_label("Reload")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        harness.get_by_label("Watch for changes").click();
+        harness.run_steps(20);
+        assert!(harness.state().watching());
+        assert!(
+            harness
+                .get_by_label("Reload")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let calls = loader.calls.borrow().clone();
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|c| *c == "check"), "{calls:?}");
+
+        // Unchecking brings the button back.
+        harness.get_by_label("Watch for changes").click();
+        harness.run();
+        assert!(
+            !harness
+                .get_by_label("Reload")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn can_start_out_watching() {
+        let loader = MockLoader::default();
+        let mut harness = harness(
+            PlexureApp::default()
+                .with_loader(loader.clone())
+                .with_watch(true),
+        );
+        harness.run_steps(2);
+        assert!(
+            harness
+                .get_by_label("Reload")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(!loader.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn without_a_loader_reloading_is_unavailable() {
+        let harness = harness(PlexureApp::default());
+        assert!(
+            harness
+                .get_by_label("Reload")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            harness
+                .get_by_label("Watch for changes")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn failed_load_shows_the_complete_error_and_keeps_the_graph() {
+        let loader = MockLoader::default();
+        let mut harness = harness(PlexureApp::new(sample()).with_loader(loader.clone()));
+        let traceback = "Traceback (most recent call last):\n  File \"nodebook.py\", line 3\nRuntimeError: boom";
+        loader.results.borrow_mut().push(Err(traceback.into()));
+        harness.run();
+        harness.get_by_label("Failed to load the graph");
+        harness.get_by_label_contains("RuntimeError: boom");
+        harness.get_by_label_contains("nodebook.py");
+        harness.get_by_label("answer"); // still the previous graph
+
+        // A later successful load clears the error.
+        loader.results.borrow_mut().push(Ok(sample()));
+        harness.run();
+        assert!(harness.query_by_label("Failed to load the graph").is_none());
+    }
+
+    #[test]
+    fn starts_from_a_state_with_an_error() {
+        let app = PlexureApp::from_state(LoadState {
+            error: Some("SyntaxError: nope".into()),
+            watch: true,
+            ..LoadState::default()
+        });
+        assert!(app.watching());
+        let harness = harness(app);
+        harness.get_by_label_contains("SyntaxError: nope");
     }
 }

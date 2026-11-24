@@ -11,8 +11,9 @@ publish.workspace = true
 crate-type = [ "cdylib", "rlib" ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+plexure-core.workspace = true
 plexure-ui.workspace = true
 eframe = { version = "0.37.0", default-features = false, features = [ "default_fonts", "glow" ] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3.107", features = [ "Window", "Document", "HtmlCanvasElement" ] }
+web-sys = { version = "0.3.107", features = [ "Window", "Document", "HtmlCanvasElement", "RequestInit", "Response" ] }

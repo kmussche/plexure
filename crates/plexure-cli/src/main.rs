@@ -1,21 +1,34 @@
 use clap::Parser;
-use plexure_cli::{Cli, Command, load_graph, run_ui, web};
+use plexure_cli::source::Source;
+use plexure_cli::web::Session;
+use plexure_cli::{Cli, Command, ui, web};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Ui { graph } => match load_graph(graph.as_deref()) {
-            Ok(graph) => run_ui(graph).map_err(|e| e.to_string()),
-            Err(e) => Err(e),
-        },
-        Command::Web { host, port, graph } => match load_graph(graph.as_deref()) {
-            Ok(graph) => web::serve(SocketAddr::new(host, port), graph)
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e),
-        },
+        Command::Ui { graph, watch } => {
+            let source = Source::new(graph);
+            match source.check_exists() {
+                Ok(()) => ui::run(source, watch).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            }
+        }
+        Command::Web {
+            host,
+            port,
+            graph,
+            watch,
+        } => {
+            let source = Source::new(graph);
+            match source.check_exists() {
+                Ok(()) => web::serve(SocketAddr::new(host, port), Session::new(source, watch))
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            }
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

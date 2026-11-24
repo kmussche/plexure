@@ -2617,6 +2617,7 @@ name = "plexure-web"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "plexure-core",
  "plexure-ui",
  "wasm-bindgen",
  "wasm-bindgen-futures",

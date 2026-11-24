@@ -25,10 +25,10 @@
       const canvas = document.getElementById("plexure_canvas");
       try {
         await init();
-        // Without a graph (e.g. a static host) the app starts empty.
-        const response = await fetch("./graph.json").catch(() => null);
-        const graph = response?.ok ? await response.text() : undefined;
-        await start("plexure_canvas", graph);
+        // Without a plexure server (e.g. a static host) the app starts empty.
+        const response = await fetch("./state.json").catch(() => null);
+        const state = response?.ok ? await response.text() : undefined;
+        await start("plexure_canvas", state);
         canvas.dataset.state = "running";
       } catch (e) {
         canvas.dataset.state = "failed";
