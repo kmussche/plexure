@@ -1,0 +1,215 @@
+import json
+
+import pytest
+
+import plexure
+from plexure import Parameter, bind, node
+
+
+@pytest.fixture(autouse=True)
+def fresh_graph():
+    plexure.clear_graph()
+    yield
+    plexure.clear_graph()
+
+
+def by_name(graph, name):
+    return next(n for n in graph["nodes"] if n["name"] == name)
+
+
+def test_example_graph():
+    @node()
+    def compute() -> int:
+        "Some very complex computation"
+        return 42
+
+    @node()
+    @bind(value=compute)
+    def answer(value: int) -> str:
+        "Formulate the answer to the ultimate question"
+        return f"The answer is {value}"
+
+    g = plexure.graph()
+    assert [n["name"] for n in g["nodes"]] == ["compute", "answer"]
+    assert g["nodes"][0]["doc"] == "Some very complex computation"
+    assert g["nodes"][0]["returns"] == "int"
+    (value,) = g["nodes"][1]["inputs"]
+    assert value == {
+        "name": "value",
+        "ty": "int",
+        "binding": {"kind": "node", "node": 0},
+    }
+    # nodes stay callable
+    assert compute() == 42
+    assert answer(1) == "The answer is 1"
+
+
+def test_parameters():
+    @node()
+    def foo(x: float) -> float:
+        return 2 * x
+
+    param = Parameter(float)
+
+    @node()
+    @bind(x=param)
+    def bar(x: float) -> float:
+        return 2 * x
+
+    @node()
+    @bind(y=param, z=bar)
+    def baz(y: float, z: float) -> float:
+        return 3 * y + z
+
+    g = plexure.graph()
+    assert g["parameters"] == [{"id": 0, "ty": "float", "name": None}]
+    assert by_name(g, "foo")["inputs"][0]["binding"] == {"kind": "implicit"}
+    assert by_name(g, "bar")["inputs"][0]["binding"] == {
+        "kind": "parameter",
+        "parameter": 0,
+    }
+    assert [i["binding"]["kind"] for i in by_name(g, "baz")["inputs"]] == [
+        "parameter",
+        "node",
+    ]
+
+
+def test_stacked_binds_combine():
+    @node()
+    def a() -> int:
+        return 1
+
+    p = Parameter(int, name="p")
+
+    @node()
+    @bind(x=a)
+    @bind(y=p)
+    def b(x: int, y: int) -> int:
+        return x + y
+
+    kinds = [i["binding"]["kind"] for i in by_name(plexure.graph(), "b")["inputs"]]
+    assert kinds == ["node", "parameter"]
+    assert plexure.graph()["parameters"][0]["name"] == "p"
+
+
+def test_annotation_text():
+    @node()
+    def f(a: list[int], b: "str | None") -> dict[str, float]:
+        return {}
+
+    n = by_name(plexure.graph(), "f")
+    assert [i["ty"] for i in n["inputs"]] == ["list[int]", "str | None"]
+    assert n["returns"] == "dict[str, float]"
+
+
+def test_none_return_is_an_annotation():
+    @node()
+    def f() -> None:
+        pass
+
+    assert by_name(plexure.graph(), "f")["returns"] == "None"
+
+
+def test_missing_annotations_are_rejected():
+    with pytest.raises(TypeError, match="`x` needs a type annotation"):
+
+        @node()
+        def f(x) -> int:
+            return 1
+
+    with pytest.raises(TypeError, match="return type annotation"):
+
+        @node()
+        def g(x: int):
+            return 1
+
+    assert plexure.graph()["nodes"] == []
+
+
+def test_variadics_are_rejected():
+    with pytest.raises(TypeError, match="variadic"):
+
+        @node()
+        def f(*args: int) -> int:
+            return 1
+
+
+def test_bind_must_come_after_node():
+    @node()
+    def a() -> int:
+        return 1
+
+    with pytest.raises(TypeError, match="below `@node"):
+
+        @bind(x=a)
+        @node()
+        def b(x: int) -> int:
+            return x
+
+
+def test_bind_errors():
+    @node()
+    def a() -> int:
+        return 1
+
+    with pytest.raises(TypeError, match="no parameter `nope`"):
+
+        @node()
+        @bind(nope=a)
+        def b(x: int) -> int:
+            return x
+
+    with pytest.raises(TypeError, match="only be bound to a node or a Parameter"):
+        bind(x=3)
+
+    with pytest.raises(TypeError):
+        bind()
+
+    with pytest.raises(ValueError, match="more than once"):
+
+        @node()
+        @bind(x=a)
+        @bind(x=Parameter(int))
+        def c(x: int) -> int:
+            return x
+
+
+def test_cannot_decorate_twice():
+    @node()
+    def a() -> int:
+        return 1
+
+    with pytest.raises(TypeError, match="already a node"):
+        node()(a)
+
+
+def test_stale_objects_are_rejected_after_clear():
+    @node()
+    def a() -> int:
+        return 1
+
+    plexure.clear_graph()
+    with pytest.raises(ValueError, match="clear_graph"):
+
+        @node()
+        @bind(x=a)
+        def b(x: int) -> int:
+            return x
+
+
+def test_json_matches_graph():
+    @node()
+    def a() -> int:
+        return 1
+
+    assert json.loads(plexure.graph_json()) == plexure.graph()
+
+
+def test_save_graph(tmp_path):
+    @node()
+    def a() -> int:
+        return 1
+
+    path = tmp_path / "g.json"
+    plexure.save_graph(path)
+    assert json.loads(path.read_text()) == plexure.graph()

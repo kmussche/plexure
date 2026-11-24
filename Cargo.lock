@@ -2579,6 +2579,7 @@ dependencies = [
  "clap",
  "eframe",
  "http-body-util",
+ "plexure-core",
  "plexure-ui",
  "rust-embed",
  "tokio",
@@ -2588,6 +2589,10 @@ dependencies = [
 [[package]]
 name = "plexure-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "plexure-py"

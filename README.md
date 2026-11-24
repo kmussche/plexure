@@ -28,3 +28,31 @@ installs a `plexure` console script that launches it; the sdist contains only th
 `nix flake check` installs that wheel offline and runs the Python tests against it.
 Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads both to
 PyPI (needs the `PYPI_TOKEN` secret). Only x86_64 Linux wheels are built for now.
+
+## Compute graphs
+```python
+from plexure import node, bind, Parameter
+
+@node()
+def compute() -> int:
+    "Some very complex computation"
+    return 42
+
+@node()
+@bind(value=compute)
+def answer(value: int) -> str:
+    return f"The answer is {value}"
+
+scale = Parameter(float, name="scale")  # explicit parameter, shareable between nodes
+
+@node()
+@bind(x=scale)
+def double(x: float) -> float:  # inputs without a bind are implicit parameters
+    return 2 * x
+
+import plexure
+plexure.show()          # native UI (plexure.show(web=True) serves the web UI)
+plexure.save_graph("graph.json")   # then: plexure ui graph.json / plexure web graph.json
+```
+Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
+must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the structure.

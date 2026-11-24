@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -7,11 +8,30 @@ import pytest
 PLEXURE_BIN = os.environ.get("PLEXURE_BIN", "plexure")
 
 
+GRAPH = {
+    "nodes": [
+        {"id": 0, "name": "compute", "doc": "Some very complex computation",
+         "inputs": [], "returns": "int"},
+        {"id": 1, "name": "answer", "doc": None, "returns": "str",
+         "inputs": [{"name": "value", "ty": "int",
+                     "binding": {"kind": "node", "node": 0}}]},
+    ],
+    "parameters": [],
+}
+
+
 @pytest.fixture(scope="session")
-def base_url():
+def graph_file(tmp_path_factory):
+    path = tmp_path_factory.mktemp("graph") / "graph.json"
+    path.write_text(json.dumps(GRAPH))
+    return path
+
+
+@pytest.fixture(scope="session")
+def base_url(graph_file):
     """Starts `plexure web` on a free port and yields its URL."""
     proc = subprocess.Popen(
-        [PLEXURE_BIN, "web", "--port", "0"],
+        [PLEXURE_BIN, "web", "--port", "0", str(graph_file)],
         stdout=subprocess.PIPE,
         text=True,
     )

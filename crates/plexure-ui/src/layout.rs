@@ -1,0 +1,106 @@
+//! Layered layout of a compute graph: one column per layer, explicit parameters in
+//! the first column, in front of the nodes.
+
+use egui::{Pos2, Rect, Vec2};
+use plexure_core::Graph;
+
+pub const NODE_WIDTH: f32 = 230.0;
+pub const PARAM_WIDTH: f32 = 170.0;
+pub const HEADER_HEIGHT: f32 = 26.0;
+pub const DOC_HEIGHT: f32 = 18.0;
+pub const ROW_HEIGHT: f32 = 20.0;
+pub const PARAM_HEIGHT: f32 = 46.0;
+const PADDING: f32 = 6.0;
+const COLUMN_GAP: f32 = 90.0;
+const ROW_GAP: f32 = 24.0;
+
+/// Where everything goes, in scene coordinates. Indexed like the graph.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub nodes: Vec<Rect>,
+    pub parameters: Vec<Rect>,
+}
+
+/// Height of a node box: header, optional doc line, one row per input.
+pub fn node_height(has_doc: bool, inputs: usize) -> f32 {
+    HEADER_HEIGHT + if has_doc { DOC_HEIGHT } else { 0.0 } + inputs as f32 * ROW_HEIGHT + PADDING
+}
+
+impl Layout {
+    pub fn new(graph: &Graph) -> Self {
+        let layers = graph
+            .layers()
+            .unwrap_or_else(|_| vec![0; graph.nodes.len()]);
+        let layer_count = layers.iter().max().map_or(0, |l| l + 1);
+        let column_width = NODE_WIDTH.max(PARAM_WIDTH);
+        let mut cursors = vec![0.0_f32; layer_count.max(1)];
+        let x = |layer: usize| layer as f32 * (column_width + COLUMN_GAP);
+
+        let parameters = graph
+            .parameters
+            .iter()
+            .map(|_| {
+                let rect = Rect::from_min_size(
+                    Pos2::new(x(0), cursors[0]),
+                    Vec2::new(PARAM_WIDTH, PARAM_HEIGHT),
+                );
+                cursors[0] += PARAM_HEIGHT + ROW_GAP;
+                rect
+            })
+            .collect();
+
+        let nodes = graph
+            .nodes
+            .iter()
+            .zip(&layers)
+            .map(|(node, &layer)| {
+                let height = node_height(node.doc_summary().is_some(), node.inputs.len());
+                let rect = Rect::from_min_size(
+                    Pos2::new(x(layer), cursors[layer]),
+                    Vec2::new(NODE_WIDTH, height),
+                );
+                cursors[layer] += height + ROW_GAP;
+                rect
+            })
+            .collect();
+
+        Self { nodes, parameters }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plexure_core::{Binding, Input};
+
+    #[test]
+    fn columns_follow_layers_and_nothing_overlaps() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", None, vec![], "int").unwrap();
+        let b = g.add_node("b", None, vec![], "int").unwrap();
+        let input = |name: &str, binding| Input {
+            name: name.into(),
+            ty: "int".into(),
+            binding,
+        };
+        g.add_node(
+            "c",
+            None,
+            vec![
+                input("x", Binding::Node { node: a }),
+                input("y", Binding::Node { node: b }),
+            ],
+            "int",
+        )
+        .unwrap();
+        g.add_parameter("int", None);
+
+        let layout = Layout::new(&g);
+        assert!(layout.nodes[2].min.x > layout.nodes[0].max.x);
+        assert_eq!(layout.nodes[0].min.x, layout.nodes[1].min.x);
+        assert!(layout.nodes[1].min.y >= layout.nodes[0].max.y);
+        // the parameter shares the first column with the other root nodes
+        assert!(layout.parameters[0].max.y <= layout.nodes[0].min.y);
+        assert!(!layout.parameters[0].intersects(layout.nodes[0]));
+    }
+}

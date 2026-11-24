@@ -1,6 +1,10 @@
 //! Core logic of plexure. Everything that does not depend on a frontend
 //! (Python, CLI, native or web UI) lives here.
 
+pub mod graph;
+
+pub use graph::{Binding, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, Parameter};
+
 /// Returns the plexure version.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

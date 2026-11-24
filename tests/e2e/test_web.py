@@ -24,18 +24,25 @@ def test_unknown_asset_is_404(page: Page, base_url: str):
     assert response.status == 404
 
 
-def test_button_click_redraws_canvas(page: Page, base_url: str):
-    open_app(page, base_url)
+def test_serves_graph(page: Page, base_url: str):
+    graph = page.request.get(f"{base_url}/graph.json").json()
+    assert [n["name"] for n in graph["nodes"]] == ["compute", "answer"]
+
+
+def test_graph_is_drawn_and_pannable(page: Page, base_url: str):
+    errors = open_app(page, base_url)
     canvas = page.locator("canvas#plexure_canvas")
     page.wait_for_timeout(500)  # let the first frames settle
     before = canvas.screenshot()
     assert len(before) > 1000  # not a blank/empty image
 
-    # The button sits below the heading, horizontally centered.
+    # Dragging the scene pans the graph, which changes what is drawn.
     box = canvas.bounding_box()
-    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + BUTTON_Y)
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 80, y + 40, steps=5)
+    page.mouse.up()
     page.wait_for_timeout(500)
     assert canvas.screenshot() != before
-
-
-BUTTON_Y = 100
+    assert errors == []

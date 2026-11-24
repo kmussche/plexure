@@ -1,6 +1,38 @@
 //! Python bindings (module `plexure._plexure`). Thin wrappers around `plexure-core`.
+//!
+//! `node`, `bind` and `Parameter` build up the *global* compute graph, which lives
+//! in this module and is exposed to Python as a JSON document (`graph_json`).
 
+use plexure_core::{Binding, Graph, GraphError, Input, NodeId, ParamId};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple, PyType};
+use std::sync::{Mutex, MutexGuard};
+
+/// The global compute graph. `epoch` changes on `clear_graph`, so that objects
+/// created before are recognised as stale instead of aliasing new ones.
+struct Global {
+    graph: Graph,
+    epoch: u64,
+}
+
+static GLOBAL: Mutex<Global> = Mutex::new(Global {
+    graph: Graph {
+        nodes: Vec::new(),
+        parameters: Vec::new(),
+    },
+    epoch: 0,
+});
+
+fn global() -> MutexGuard<'static, Global> {
+    GLOBAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn graph_error(e: GraphError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
 
 /// Returns the plexure version.
 #[pyfunction]
@@ -14,10 +46,371 @@ fn add(a: i64, b: i64) -> i64 {
     plexure_core::add(a, b)
 }
 
+/// Renders a type annotation as text.
+fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
+    if obj.is_none() {
+        return Ok("None".into());
+    }
+    if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
+        return obj.getattr("__qualname__")?.extract();
+    }
+    obj.str()?.extract()
+}
+
+/// An explicitly defined parameter, which can be bound to inputs of several nodes.
+/// All of them then see the same value.
+#[pyclass(module = "plexure", frozen)]
+struct Parameter {
+    id: ParamId,
+    epoch: u64,
+    #[pyo3(get)]
+    name: Option<String>,
+    ty: String,
+}
+
+#[pymethods]
+impl Parameter {
+    #[new]
+    #[pyo3(signature = (ty, name=None))]
+    fn new(ty: &Bound<'_, PyAny>, name: Option<String>) -> PyResult<Self> {
+        let ty = annotation_text(ty)?;
+        let mut g = global();
+        let id = g.graph.add_parameter(ty.clone(), name.clone());
+        Ok(Self {
+            id,
+            epoch: g.epoch,
+            name,
+            ty,
+        })
+    }
+
+    /// The parameter's type, as text.
+    #[getter]
+    #[pyo3(name = "type")]
+    fn type_text(&self) -> &str {
+        &self.ty
+    }
+
+    fn __repr__(&self) -> String {
+        match &self.name {
+            Some(name) => format!("Parameter({}, name={name:?})", self.ty),
+            None => format!("Parameter({})", self.ty),
+        }
+    }
+}
+
+/// A node of the compute graph, created by the `node` decorator. Calling it calls
+/// the decorated function.
+#[pyclass(module = "plexure", frozen)]
+struct Node {
+    id: NodeId,
+    epoch: u64,
+    func: Py<PyAny>,
+    #[pyo3(get)]
+    name: String,
+}
+
+#[pymethods]
+impl Node {
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        Ok(self.func.bind(py).call(args, kwargs)?.unbind())
+    }
+
+    /// The decorated function.
+    #[getter]
+    fn func(&self, py: Python<'_>) -> Py<PyAny> {
+        self.func.clone_ref(py)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<plexure.Node {}>", self.name)
+    }
+}
+
+/// What a bind decoration binds an input to.
+enum Source {
+    Node(Py<Node>),
+    Parameter(Py<Parameter>),
+}
+
+impl Source {
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        match self {
+            Self::Node(n) => Self::Node(n.clone_ref(py)),
+            Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
+        }
+    }
+}
+
+/// A function with `bind` decorations applied, waiting for `node`.
+#[pyclass(module = "plexure", frozen)]
+struct BoundFunction {
+    func: Py<PyAny>,
+    bindings: Vec<(String, Source)>,
+}
+
+#[pymethods]
+impl BoundFunction {
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        Ok(self.func.bind(py).call(args, kwargs)?.unbind())
+    }
+}
+
+/// The decorator returned by `bind(...)`.
+#[pyclass(module = "plexure", frozen)]
+struct Bind {
+    bindings: Vec<(String, Source)>,
+}
+
+#[pymethods]
+impl Bind {
+    fn __call__(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
+        if target.is_instance_of::<Node>() {
+            return Err(PyTypeError::new_err(
+                "`bind` must be applied before `node`: put `@bind(...)` below `@node()`",
+            ));
+        }
+        let (func, mut bindings) = match target.cast::<BoundFunction>() {
+            Ok(bound) => {
+                let bound = bound.get();
+                (
+                    bound.func.clone_ref(py),
+                    bound
+                        .bindings
+                        .iter()
+                        .map(|(n, s)| (n.clone(), s.clone_ref(py)))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Err(_) => {
+                if !target.is_callable() {
+                    return Err(PyTypeError::new_err("`bind` can only decorate a function"));
+                }
+                (target.clone().unbind(), Vec::new())
+            }
+        };
+        for (name, source) in &self.bindings {
+            if bindings.iter().any(|(n, _)| n == name) {
+                return Err(PyValueError::new_err(format!(
+                    "input `{name}` is bound more than once"
+                )));
+            }
+            bindings.push((name.clone(), source.clone_ref(py)));
+        }
+        Ok(BoundFunction { func, bindings })
+    }
+}
+
+/// Binds inputs of the decorated function to other nodes or to explicit parameters:
+/// `@bind(value=some_node, x=some_parameter)`. Apply it below `@node()`.
+#[pyfunction]
+#[pyo3(signature = (**bindings))]
+fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> {
+    let mut out = Vec::new();
+    for (name, value) in bindings.into_iter().flat_map(|d| d.iter()) {
+        let name: String = name.extract()?;
+        let source = if let Ok(node) = value.cast::<Node>() {
+            Source::Node(node.clone().unbind())
+        } else if let Ok(param) = value.cast::<Parameter>() {
+            Source::Parameter(param.clone().unbind())
+        } else {
+            return Err(PyTypeError::new_err(format!(
+                "input `{name}` can only be bound to a node or a Parameter, not {}",
+                value.get_type().qualname()?
+            )));
+        };
+        out.push((name, source));
+    }
+    if out.is_empty() {
+        return Err(PyTypeError::new_err(
+            "`bind` needs at least one input to bind",
+        ));
+    }
+    let _ = py;
+    Ok(Bind { bindings: out })
+}
+
+/// The decorator returned by `node()`.
+#[pyclass(module = "plexure", frozen)]
+struct NodeDecorator;
+
+#[pymethods]
+impl NodeDecorator {
+    fn __call__(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<Node> {
+        if target.is_instance_of::<Node>() {
+            return Err(PyTypeError::new_err("this function is already a node"));
+        }
+        let (func, bindings) = match target.cast::<BoundFunction>() {
+            Ok(bound) => {
+                let bound = bound.get();
+                (
+                    bound.func.bind(py).clone(),
+                    bound
+                        .bindings
+                        .iter()
+                        .map(|(n, s)| (n.as_str(), s))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Err(_) => (target.clone(), Vec::new()),
+        };
+        if !func.is_callable() {
+            return Err(PyTypeError::new_err("`node` can only decorate a function"));
+        }
+        register(py, &func, &bindings)
+    }
+}
+
+/// Inspects `func` and adds it to the global graph.
+fn register(
+    py: Python<'_>,
+    func: &Bound<'_, PyAny>,
+    bindings: &[(&str, &Source)],
+) -> PyResult<Node> {
+    let name: String = func
+        .getattr("__name__")
+        .and_then(|n| n.extract())
+        .unwrap_or_else(|_| "<callable>".into());
+    let doc: Option<String> = func.getattr("__doc__").ok().and_then(|d| d.extract().ok());
+
+    let inspect = py.import("inspect")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("eval_str", true)?;
+    let signature = inspect.call_method("signature", (func,), Some(&kwargs))?;
+    let empty = inspect.getattr("Parameter")?.getattr("empty")?;
+    let kind_var_positional = inspect.getattr("Parameter")?.getattr("VAR_POSITIONAL")?;
+    let kind_var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
+
+    let mut inputs = Vec::new();
+    for (pname, param) in signature
+        .getattr("parameters")?
+        .call_method0("items")?
+        .try_iter()?
+        .map(|i| {
+            i.and_then(|i| {
+                let (n, p): (String, Bound<'_, PyAny>) = i.extract()?;
+                Ok((n, p))
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?
+    {
+        let kind = param.getattr("kind")?;
+        if kind.eq(&kind_var_positional)? || kind.eq(&kind_var_keyword)? {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}`: variadic parameter `{pname}` is not supported"
+            )));
+        }
+        let annotation = param.getattr("annotation")?;
+        if annotation.is(&empty) {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}`: parameter `{pname}` needs a type annotation"
+            )));
+        }
+        inputs.push((pname, annotation_text(&annotation)?));
+    }
+    let returns = signature.getattr("return_annotation")?;
+    if returns.is(&inspect.getattr("Signature")?.getattr("empty")?) {
+        return Err(PyTypeError::new_err(format!(
+            "node `{name}` needs a return type annotation"
+        )));
+    }
+    let returns = annotation_text(&returns)?;
+
+    for (bound_name, _) in bindings {
+        if !inputs.iter().any(|(n, _)| n == bound_name) {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}` has no parameter `{bound_name}` to bind"
+            )));
+        }
+    }
+
+    let mut g = global();
+    let epoch = g.epoch;
+    let mut graph_inputs = Vec::new();
+    for (iname, ty) in inputs {
+        let binding = match bindings.iter().find(|(n, _)| *n == iname) {
+            None => Binding::Implicit,
+            Some((_, Source::Node(n))) => {
+                let n = n.get();
+                if n.epoch != epoch {
+                    return Err(stale(&iname));
+                }
+                Binding::Node { node: n.id }
+            }
+            Some((_, Source::Parameter(p))) => {
+                let p = p.get();
+                if p.epoch != epoch {
+                    return Err(stale(&iname));
+                }
+                Binding::Parameter { parameter: p.id }
+            }
+        };
+        graph_inputs.push(Input {
+            name: iname,
+            ty,
+            binding,
+        });
+    }
+    let id = g
+        .graph
+        .add_node(name.clone(), doc, graph_inputs, returns)
+        .map_err(graph_error)?;
+    Ok(Node {
+        id,
+        epoch,
+        func: func.clone().unbind(),
+        name,
+    })
+}
+
+fn stale(input: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "input `{input}` is bound to an object from before `clear_graph()` was called"
+    ))
+}
+
+/// Decorator that turns a function into a node of the global compute graph.
+#[pyfunction]
+fn node() -> NodeDecorator {
+    NodeDecorator
+}
+
+/// The global compute graph as a JSON document.
+#[pyfunction]
+fn graph_json() -> String {
+    global().graph.to_json()
+}
+
+/// Removes all nodes and parameters from the global compute graph.
+#[pyfunction]
+fn clear_graph() {
+    let mut g = global();
+    g.graph = Graph::new();
+    g.epoch += 1;
+}
+
 #[pymodule]
 fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
+    m.add_function(wrap_pyfunction!(node, m)?)?;
+    m.add_function(wrap_pyfunction!(bind, m)?)?;
+    m.add_function(wrap_pyfunction!(graph_json, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
+    m.add_class::<Node>()?;
+    m.add_class::<Parameter>()?;
     Ok(())
 }
 

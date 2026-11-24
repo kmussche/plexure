@@ -7,6 +7,13 @@ Functional specification is still to come. What is fixed so far:
 - A **Python library** `plexure` and a **tool** `plexure` (CLI, native egui app, web egui app).
 - Meant to be used with Python, but as much as possible is written in Rust.
 
+## Concepts
+Plexure structures Python code as a **parameterized compute graph** (see `crates/plexure-core/src/graph.rs`):
+- `@plexure.node()` turns an annotated function into a node of the *global* graph; `@plexure.bind(input=node_or_parameter)` (below `@node()`) binds inputs to other nodes or to a `plexure.Parameter(type)`. Unbound inputs are implicit parameters.
+- The graph is acyclic by construction (bind only to existing nodes) and re-validated when loaded from JSON.
+- The Python binding keeps the global graph (`plexure.graph()`, `plexure.graph_json()`, `plexure.clear_graph()`); the UI is informed through the graph JSON: `plexure.save_graph(path)` / `plexure.show(web=...)` → `plexure ui|web [GRAPH.json]` (the web server serves it at `/graph.json`).
+- Running nodes is not implemented yet.
+
 ## Tech Stack
 - **Language**: Rust (toolchain pinned in `nix/cranelib.nix`), plus Python for tests.
 - **Python bindings**: PyO3 + maturin (abi3, Python >= 3.11).
