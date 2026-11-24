@@ -46,6 +46,10 @@ This project uses the Jujutsu VCS.
   ```bash
   jj describe -m "type: your commit message"
   ```
+- **Commit and push after every change**: once a change is done, move the `main` bookmark to the working-copy revision, push, and start a fresh revision for the next change:
+  ```bash
+  jj bookmark set main -r @ && jj git push -b main
+  ```
+  `jj git push` makes the pushed revision immutable and already creates a new empty working-copy revision; only run `jj new` if `jj log` shows none, so no stray empty revisions are left behind.
 - **Constraints**:
-  - Do **not** create new revisions (e.g., `jj new`) unless explicitly requested.
-  - Do **not** perform any other jujutsu operations that modify the repository state or history, except for updating the description of the working copy, unless explicitly requested.
+  - Do **not** perform other jujutsu operations that rewrite history (rebase, squash, abandon of others' work, force pushes) unless explicitly requested.
