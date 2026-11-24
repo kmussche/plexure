@@ -4,14 +4,21 @@ build-backend = "maturin"
 
 [project]
 name = "plexure"
+description = "Python library written in Rust"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dynamic = [ "version" ]
 classifiers = [
   "Programming Language :: Rust",
   "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
 ]
 
 [tool.maturin]
 manifest-path = "crates/plexure-py/Cargo.toml"
+python-source = "python"
+module-name = "plexure._plexure"
 features = [ "extension-module" ]
-module-name = "plexure"
+strip = true

@@ -1,0 +1,16 @@
+name: release to pypi
+on:
+  push:
+    tags: [ "v*" ]
+jobs:
+  pypi:
+    runs-on: native
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - run: nix flake check
+      - run: nix build .#plexure-wheel -o dist
+      - name: upload
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+        run: nix shell nixpkgs#twine -c twine upload dist/*

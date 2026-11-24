@@ -20,6 +20,8 @@ python.pkgs.toPythonModule (
   pkgs.runCommand "plexure-py-${cdylib.version}" { } ''
     site=$out/${python.sitePackages}
     mkdir -p $site
-    cp ${cdylib}/lib/libplexure.so $site/plexure.abi3.so
+    cp -r ${../../python/plexure} $site/plexure
+    chmod -R u+w $site
+    cp ${cdylib}/lib/lib_plexure.so $site/plexure/_plexure.abi3.so
   ''
 )

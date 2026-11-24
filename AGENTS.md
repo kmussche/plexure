@@ -18,12 +18,12 @@ Functional specification is still to come. What is fixed so far:
 ## Project Structure
 Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thin.
 - `plexure-core`: frontend-independent logic, shared by everything below.
-- `plexure-py`: PyO3 bindings (module `plexure`). Packaged via `pyproject.toml` (maturin).
+- `plexure-py`: PyO3 bindings (native module `plexure._plexure`); the Python package lives in `python/plexure/` (re-exports + type stubs). Packaged via `pyproject.toml` (maturin).
 - `plexure-ui`: the egui UI (`PlexureApp`), shared by native and web. Tested with `egui_kittest`.
 - `plexure-web`: wasm entry point + `index.html`; only compiles real code on `wasm32`.
 - `plexure-cli`: the `plexure` binary (`ui`, `web` subcommands, more to come). `plexure web` serves the wasm bundle embedded at compile time (`build.rs` picks `$PLEXURE_WEB_DIST`, else `target/web-dist`, else a placeholder page).
 - `tests/lib/`: pytest tests of the Python library. `tests/e2e/`: Playwright browser tests against `plexure web`.
-- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py`. `nix/checks/`: clippy, clippy-web, cargo-test, pytest, e2e, vm. `nix/common.nix`: shared crane args.
+- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py` (module for nix users), `plexure-wheel` (manylinux wheel + sdist for PyPI, built with maturin + zig). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
@@ -34,7 +34,7 @@ Use `nix develop` (or direnv). Agents are encouraged to use the following comman
 - `nix fmt`: To ensure code style consistency.
 
 Notes:
-- New files must be `git add`ed (or tracked by jj) before nix can see them; nix only sees tracked files.
+- This repo uses jj only; never run `git` commands that modify state. Run any `jj` command (e.g. `jj st`) after creating files so nix flakes can see them (the repo is colocated with git, which nix reads).
 - When adding dependencies, use `cargo add` in the dev shell; keep `Cargo.lock` committed. Nix builds are offline.
 - Native-only crates must not leak into `plexure-web` (wasm); `plexure-ui` depends on eframe without default features for that reason.
 - Test new UI behaviour with `egui_kittest` in `plexure-ui`; use Playwright only for browser integration.

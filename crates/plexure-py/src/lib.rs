@@ -1,4 +1,4 @@
-//! Python bindings. Thin wrappers around `plexure-core`.
+//! Python bindings (module `plexure._plexure`). Thin wrappers around `plexure-core`.
 
 use pyo3::prelude::*;
 
@@ -15,7 +15,7 @@ fn add(a: i64, b: i64) -> i64 {
 }
 
 #[pymodule]
-fn plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     Ok(())
