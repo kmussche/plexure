@@ -9,7 +9,7 @@
 //! does not know how to run anything.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 /// Identifies a node; equal to its index in [`Graph::nodes`].
@@ -41,6 +41,26 @@ pub struct Input {
     /// The type annotation, as text.
     pub ty: String,
     pub binding: Binding,
+    /// The Python default value of the input, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<DefaultValue>,
+}
+
+/// A Python default value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultValue {
+    /// The value as it would be typed into an input field; `None` if it cannot be
+    /// (an unsupported type, or e.g. a default of `None`).
+    pub text: Option<String>,
+}
+
+/// Identifies something the user can give a value: an explicit parameter, or the
+/// implicit parameter of one node input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ParamKey {
+    Explicit { parameter: ParamId },
+    Implicit { node: NodeId, input: usize },
 }
 
 /// An operation in the graph.
@@ -251,6 +271,89 @@ impl Graph {
         })
     }
 
+    /// All parameters: the explicit ones, then the implicit ones.
+    pub fn parameter_keys(&self) -> Vec<ParamKey> {
+        self.parameters
+            .iter()
+            .map(|p| ParamKey::Explicit { parameter: p.id })
+            .chain(
+                self.implicit_parameters()
+                    .map(|(node, input)| ParamKey::Implicit { node, input }),
+            )
+            .collect()
+    }
+
+    /// The parameter feeding input `input` of `node`, if it is fed by one.
+    pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
+        match self.node(node)?.inputs.get(input)?.binding {
+            Binding::Node { .. } => None,
+            Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
+            Binding::Implicit => Some(ParamKey::Implicit { node, input }),
+        }
+    }
+
+    /// Name shown to humans: the parameter's name, or `node.input` if implicit.
+    pub fn parameter_label(&self, key: ParamKey) -> String {
+        match key {
+            ParamKey::Explicit { parameter } => self
+                .parameter(parameter)
+                .map(Parameter::display_name)
+                .unwrap_or_default(),
+            ParamKey::Implicit { node, input } => self
+                .node(node)
+                .and_then(|n| Some(format!("{}.{}", n.name, n.inputs.get(input)?.name)))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The type annotation of a parameter, as text.
+    pub fn parameter_type(&self, key: ParamKey) -> &str {
+        let ty = match key {
+            ParamKey::Explicit { parameter } => self.parameter(parameter).map(|p| &p.ty),
+            ParamKey::Implicit { node, input } => self
+                .node(node)
+                .and_then(|n| n.inputs.get(input))
+                .map(|i| &i.ty),
+        };
+        ty.map_or("", String::as_str)
+    }
+
+    /// The inputs fed by a parameter.
+    pub fn parameter_inputs(&self, key: ParamKey) -> impl Iterator<Item = (NodeId, usize)> + '_ {
+        self.nodes.iter().flat_map(move |n| {
+            (0..n.inputs.len())
+                .filter(move |&i| self.input_parameter(n.id, i) == Some(key))
+                .map(move |i| (n.id, i))
+        })
+    }
+
+    /// The parameters that affect the result of `node`.
+    pub fn parameter_set(&self, node: NodeId) -> BTreeSet<ParamKey> {
+        let mut params = BTreeSet::new();
+        let mut seen = HashSet::new();
+        let mut todo = vec![node];
+        while let Some(id) = todo.pop() {
+            let Some(n) = self.node(id) else { continue };
+            for (i, input) in n.inputs.iter().enumerate() {
+                match input.binding {
+                    Binding::Node { node } if seen.insert(node) => todo.push(node),
+                    Binding::Node { .. } => {}
+                    _ => params.extend(self.input_parameter(id, i)),
+                }
+            }
+        }
+        params
+    }
+
+    /// The nodes affected by a parameter.
+    pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .map(|n| n.id)
+            .filter(|&n| self.parameter_set(n).contains(&key))
+            .collect()
+    }
+
     /// Nodes ordered so that every node comes after the nodes it depends on.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
         let mut pending: Vec<usize> = vec![0; self.nodes.len()];
@@ -325,6 +428,7 @@ mod tests {
             name: name.into(),
             ty: "float".into(),
             binding,
+            default: None,
         }
     }
 
@@ -377,6 +481,24 @@ mod tests {
     #[test]
     fn layers_follow_dependencies() {
         assert_eq!(sample().layers().unwrap(), vec![0, 1, 1, 2, 0]);
+    }
+
+    #[test]
+    fn parameter_and_downstream_sets() {
+        let g = sample();
+        let p = ParamKey::Explicit {
+            parameter: ParamId(0),
+        };
+        let x = ParamKey::Implicit {
+            node: NodeId(4),
+            input: 0,
+        };
+        assert_eq!(g.parameter_keys(), vec![p, x]);
+        assert_eq!(g.parameter_label(x), "foo.x");
+        assert_eq!(g.parameter_set(NodeId(3)), BTreeSet::from([p]));
+        assert!(g.parameter_set(NodeId(1)).is_empty());
+        assert_eq!(g.downstream_set(p), BTreeSet::from([NodeId(2), NodeId(3)]));
+        assert_eq!(g.downstream_set(x), BTreeSet::from([NodeId(4)]));
     }
 
     #[test]

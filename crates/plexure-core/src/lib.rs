@@ -1,11 +1,19 @@
 //! Core logic of plexure. Everything that does not depend on a frontend
 //! (Python, CLI, native or web UI) lives here.
 
+pub mod engine;
 pub mod graph;
+pub mod protocol;
 pub mod state;
+pub mod value;
 
-pub use graph::{Binding, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, Parameter};
-pub use state::LoadState;
+pub use engine::{Active, Engine, NodeState, Param, ParamState};
+pub use graph::{
+    Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
+    Parameter,
+};
+pub use state::{Run, SetParameter, Snapshot};
+pub use value::ValueType;
 
 /// Returns the plexure version.
 pub fn version() -> &'static str {

@@ -2,19 +2,32 @@
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use plexure_core::{Graph, LoadState};
-    use plexure_ui::{Loader, PlexureApp};
-    use std::cell::{Cell, RefCell};
+    use eframe::egui::Context;
+    use plexure_core::{ParamKey, SetParameter, Snapshot};
+    use plexure_ui::{Backend, PlexureApp};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
-    use web_sys::{HtmlCanvasElement, RequestInit, Response};
+    use web_sys::{Headers, HtmlCanvasElement, RequestInit, Response};
 
-    /// POSTs to the plexure server and parses the [`LoadState`] it answers with.
-    async fn post_state(path: &str) -> Result<LoadState, String> {
+    /// Seconds between polls of the server's state.
+    const POLL_INTERVAL: f64 = 0.2;
+
+    /// Requests `path` and parses the [`Snapshot`] the server answers with.
+    async fn fetch(path: &str, body: Option<String>, post: bool) -> Result<Snapshot, String> {
         let describe = |e: JsValue| format!("cannot reach the plexure server: {e:?}");
         let init = RequestInit::new();
-        init.set_method("POST");
+        init.set_method(if post { "POST" } else { "GET" });
+        if let Some(body) = body {
+            let headers = Headers::new().map_err(describe)?;
+            headers
+                .set("content-type", "application/json")
+                .map_err(describe)?;
+            init.set_headers(&headers);
+            init.set_body(&JsValue::from_str(&body));
+        }
         let window = web_sys::window().ok_or("no window")?;
         let response = JsFuture::from(window.fetch_with_str_and_init(path, &init))
             .await
@@ -31,66 +44,105 @@ mod web {
         let text = JsFuture::from(response.text().map_err(describe)?)
             .await
             .map_err(describe)?;
-        LoadState::from_json(&text.as_string().unwrap_or_default()).map_err(|e| e.to_string())
+        Snapshot::from_json(&text.as_string().unwrap_or_default()).map_err(|e| e.to_string())
     }
 
-    /// Reloads through the plexure server, which loads (and watches) the graph file.
     #[derive(Default)]
-    struct ServerLoader {
-        busy: Rc<Cell<bool>>,
-        /// Version of the latest state that was handed to the app.
-        version: Rc<Cell<u64>>,
-        done: Rc<RefCell<Option<Result<Graph, String>>>>,
+    struct Inbox {
+        /// Number of the latest request whose answer was used, so that answers
+        /// arriving out of order are dropped.
+        answered: u64,
+        /// The latest snapshot received.
+        latest: Snapshot,
+        new: bool,
+        polling: bool,
     }
 
-    impl ServerLoader {
-        fn request(&self, path: &'static str, ctx: &eframe::egui::Context) {
-            if self.busy.replace(true) {
-                return;
-            }
-            let (busy, version, done, ctx) = (
-                self.busy.clone(),
-                self.version.clone(),
-                self.done.clone(),
-                ctx.clone(),
-            );
+    /// Talks to the plexure server, which holds the session.
+    #[derive(Default)]
+    struct ServerBackend {
+        inbox: Rc<RefCell<Inbox>>,
+        sent: u64,
+        last_poll: f64,
+    }
+
+    impl ServerBackend {
+        fn request(
+            &mut self,
+            path: &'static str,
+            body: Option<String>,
+            post: bool,
+            ctx: &Context,
+        ) {
+            self.sent += 1;
+            let (number, inbox, ctx) = (self.sent, self.inbox.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let outcome = post_state(path).await;
-                busy.set(false);
-                match outcome {
-                    // Nothing new, e.g. a check that found no changes.
-                    Ok(state) if state.version == version.get() => {}
-                    Ok(state) => {
-                        version.set(state.version);
-                        *done.borrow_mut() = Some(match state.error {
-                            Some(error) => Err(error),
-                            None => Ok(state.graph),
-                        });
-                    }
-                    Err(error) => *done.borrow_mut() = Some(Err(error)),
+                let outcome = fetch(path, body, post).await;
+                let mut inbox = inbox.borrow_mut();
+                if path == "/state.json" || path == "/check" {
+                    inbox.polling = false;
                 }
-                ctx.request_repaint();
+                if number < inbox.answered {
+                    return;
+                }
+                inbox.answered = number;
+                let snapshot = match outcome {
+                    Ok(snapshot) => snapshot,
+                    // Keep showing what there was, with the problem on top.
+                    Err(error) => Snapshot {
+                        revision: 0,
+                        error: Some(error),
+                        ..inbox.latest.clone()
+                    },
+                };
+                if snapshot.revision != inbox.latest.revision
+                    || snapshot.error != inbox.latest.error
+                {
+                    inbox.latest = snapshot;
+                    inbox.new = true;
+                    ctx.request_repaint();
+                }
             });
         }
     }
 
-    impl Loader for ServerLoader {
-        fn reload(&mut self, ctx: &eframe::egui::Context) {
-            self.request("/reload", ctx);
+    impl Backend for ServerBackend {
+        fn reload(&mut self, ctx: &Context) {
+            self.request("/reload", None, true, ctx);
         }
-        fn reload_if_changed(&mut self, ctx: &eframe::egui::Context) {
-            self.request("/check", ctx);
+
+        fn reload_if_changed(&mut self, ctx: &Context) {
+            if !std::mem::replace(&mut self.inbox.borrow_mut().polling, true) {
+                self.request("/check", None, true, ctx);
+            }
         }
-        fn poll(&mut self) -> Option<Result<Graph, String>> {
-            self.done.borrow_mut().take()
+
+        fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
+            let body = serde_json::to_string(&SetParameter { key, text }).expect("serializable");
+            self.request("/parameter", Some(body), true, ctx);
+        }
+
+        fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
+            let now = ctx.input(|i| i.time);
+            if now - self.last_poll >= POLL_INTERVAL
+                && !std::mem::replace(&mut self.inbox.borrow_mut().polling, true)
+            {
+                self.last_poll = now;
+                self.request("/state.json", None, false, ctx);
+            }
+            // Other tabs and computations change the state at any time.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL));
+            let mut inbox = self.inbox.borrow_mut();
+            std::mem::take(&mut inbox.new).then(|| inbox.latest.clone())
         }
     }
 
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise (used by the browser tests):
-    /// `data-nodes`, `data-error`, `data-watch`, and the center of the toolbar
-    /// widgets as `data-reload-pos` / `data-watch-pos` (CSS pixels, `x,y`) with
-    /// `data-reload-enabled`.
+    /// `data-nodes`, `data-error`, `data-watch`, `data-reload-enabled`, the output
+    /// table as `data-outputs` (JSON, node name to text), and the center of widgets
+    /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` (`x,y`)
+    /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`).
     struct WebApp {
         app: PlexureApp,
         canvas: HtmlCanvasElement,
@@ -107,9 +159,17 @@ mod web {
                 };
             };
             let pos = |r: eframe::egui::Rect| format!("{},{}", r.center().x, r.center().y);
-            set("data-nodes", Some(app.graph().nodes.len().to_string()));
+            let outputs: BTreeMap<_, _> = app.output_texts().into_iter().collect();
+            let inputs: BTreeMap<_, _> = app
+                .input_rects()
+                .iter()
+                .map(|(label, r)| (label, [r.center().x, r.center().y]))
+                .collect();
+            set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
             set("data-error", app.error().map(str::to_owned));
             set("data-watch", Some(app.watching().to_string()));
+            set("data-outputs", serde_json::to_string(&outputs).ok());
+            set("data-inputs", serde_json::to_string(&inputs).ok());
             set("data-reload-pos", Some(pos(bar.reload)));
             set("data-watch-pos", Some(pos(bar.watch)));
             set("data-reload-enabled", Some((!app.watching()).to_string()));
@@ -123,9 +183,9 @@ mod web {
         }
     }
 
-    /// Starts the app on the canvas element with the given id, showing the graph
-    /// state (JSON of a `LoadState`, as served at `/state.json`; no state shows an
-    /// empty graph).
+    /// Starts the app on the canvas element with the given id, showing the state of
+    /// the server's session (JSON of a `Snapshot`, as served at `/state.json`; no
+    /// state shows an empty graph).
     #[wasm_bindgen]
     pub async fn start(canvas_id: String, state_json: Option<String>) -> Result<(), JsValue> {
         let canvas = web_sys::window()
@@ -135,14 +195,15 @@ mod web {
             .dyn_into::<HtmlCanvasElement>()?;
 
         let app = match state_json {
-            Some(json) => match LoadState::from_json(&json) {
-                Ok(state) => {
-                    let loader = ServerLoader::default();
-                    loader.version.set(state.version);
-                    PlexureApp::from_state(state).with_loader(loader)
-                }
-                Err(e) => PlexureApp::from_json(&format!("invalid state: {e}")),
-            },
+            Some(json) => {
+                let backend = ServerBackend::default();
+                let snapshot = Snapshot::from_json(&json).unwrap_or_else(|e| Snapshot {
+                    error: Some(format!("invalid state: {e}")),
+                    ..Snapshot::default()
+                });
+                backend.inbox.borrow_mut().latest = snapshot.clone();
+                PlexureApp::from_snapshot(snapshot).with_backend(backend)
+            }
             None => PlexureApp::default(),
         };
 

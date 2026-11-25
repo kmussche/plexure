@@ -19,8 +19,9 @@ pkgs.runCommand "examples"
       url=$(grep -o 'http://[^ ]*' out.txt)
       python3 - "$url" <<'PY'
     import json, sys, urllib.request
-    graph = json.load(urllib.request.urlopen(sys.argv[1] + "/graph.json"))
-    assert graph["nodes"], "example defines no nodes"
+    state = json.load(urllib.request.urlopen(sys.argv[1] + "/state.json"))
+    assert state["error"] is None, state["error"]
+    assert state["graph"]["nodes"], "example defines no nodes"
     PY
       kill $pid
       rm out.txt

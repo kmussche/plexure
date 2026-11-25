@@ -51,21 +51,30 @@ def double(x: float) -> float:  # inputs without a bind are implicit parameters
     return 2 * x
 
 import plexure
-plexure.show()          # native UI (plexure.show(web=True) serves the web UI)
-plexure.save_graph("graph.json")   # then: plexure ui graph.json / plexure web graph.json
+if __name__ == "__main__":
+    plexure.show()      # native UI; plexure.show(web=True) serves the web UI
 ```
-A complete example is in `examples/basic.py`.
+A complete example is in `examples/basic.py`; the full behaviour is described in
+`docs/specification.md`.
 
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
-must stay acyclic. Nodes cannot be executed yet; the UI only visualizes the structure.
+must stay acyclic.
 
-`plexure ui|web` also take a Python script instead of a JSON file, e.g.
-`plexure web examples/basic.py`. It is run with `$PLEXURE_PYTHON` (default `python3`),
-which must be able to `import plexure`. The nix package sets it to an interpreter that can (so `nix run . -- web examples/basic.py` just works); otherwise use (for instance the dev shell's virtualenv after
-`maturin develop`).
+`plexure ui` and `plexure web` take a Python file, e.g. `plexure web examples/basic.py`.
+It is imported by a worker process running `$PLEXURE_PYTHON` (default `python3`), which
+must be able to `import plexure`; the nix package sets it to an interpreter that can (so
+`nix run . -- web examples/basic.py` just works). `plexure.show()` does the same with the
+running script, so it does not work from a REPL or notebook.
 
-The graph is loaded once at startup. Use the **Reload** button to load it again, or tick
-**Watch for changes** (or pass `--watch`, e.g. `plexure web --watch nodebook.py`) to reload
-automatically whenever the file changes; the Reload button is disabled while watching. If
-the script cannot be imported, plexure keeps running and shows the complete Python error
-in the UI, on top of the last graph that loaded.
+The UI computes live: fill in parameters in the input table (Enter or leaving the field)
+and every node whose parameters have values runs. Only `float`, `int`, `bool` and `str`
+can be entered and shown. Click a parameter or node name to highlight what it affects or
+depends on; drag boxes to rearrange the graph.
+
+The file is loaded once at startup. Use the **Reload** button to load it again, or tick
+**Watch for changes** (or pass `--watch`) to reload automatically whenever it changes. If
+it cannot be imported, plexure shows the complete Python error and keeps the previous
+graph working.
+
+The web UI runs your code on request. It only listens on localhost unless `--host` says
+otherwise.

@@ -2582,6 +2582,8 @@ dependencies = [
  "plexure-core",
  "plexure-ui",
  "rust-embed",
+ "serde",
+ "serde_json",
  "tokio",
  "tower",
 ]
@@ -2619,6 +2621,7 @@ dependencies = [
  "eframe",
  "plexure-core",
  "plexure-ui",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

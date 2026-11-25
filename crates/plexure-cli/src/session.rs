@@ -1,0 +1,298 @@
+//! A session: the Python worker for a script, and the [`Engine`] deciding what it
+//! computes. Shared by the native app and the web server.
+
+use crate::source::{Fingerprint, Source};
+use plexure_core::protocol::{Event, Failure, Request};
+use plexure_core::{Engine, Graph, ParamKey, Run, Snapshot};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::Instant;
+
+/// A running `plexure._worker`. Dropping it kills the process.
+struct Worker {
+    id: u64,
+    child: Child,
+    /// Written to the worker by a separate thread, so we never block on it.
+    requests: Sender<Request>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+struct State {
+    engine: Engine,
+    /// The worker of the graph shown.
+    worker: Option<Worker>,
+    /// A worker that is still importing the script.
+    loading: Option<Worker>,
+    /// Fingerprint of the script as of the latest load that was started.
+    loaded: Fingerprint,
+    error: Option<String>,
+    revision: u64,
+    graph_version: u64,
+    next_worker: u64,
+    started: HashMap<u64, Instant>,
+    notify: Option<Box<dyn Fn() + Send>>,
+}
+
+struct Inner {
+    source: Source,
+    watch: bool,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+/// Handle to a session; clones share it.
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<Inner>,
+}
+
+impl Session {
+    /// Starts loading `source`. `watch` is what the UI starts out with.
+    pub fn new(source: Source, watch: bool) -> Self {
+        let session = Self {
+            inner: Arc::new(Inner {
+                source,
+                watch,
+                state: Mutex::default(),
+                changed: Condvar::new(),
+            }),
+        };
+        session.reload();
+        session
+    }
+
+    /// Calls `notify` after every change.
+    pub fn on_change(&self, notify: impl Fn() + Send + 'static) {
+        self.lock().notify = Some(Box::new(notify));
+    }
+
+    /// Imports the script in a new worker, which replaces the current one if that
+    /// succeeds. Does nothing while already loading.
+    pub fn reload(&self) {
+        let mut state = self.lock();
+        self.start_loading(&mut state);
+    }
+
+    /// Reloads if the script changed since the last load.
+    pub fn reload_if_changed(&self) {
+        let mut state = self.lock();
+        if self.inner.source.fingerprint() != state.loaded {
+            self.start_loading(&mut state);
+        }
+    }
+
+    /// Gives a parameter a value, `None` to unset it.
+    pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
+        let mut state = self.lock();
+        state.engine.set_parameter(key, text);
+        self.inner.publish(&mut state);
+    }
+
+    /// Blocks until no load is in progress.
+    pub fn wait_loaded(&self) {
+        let state = self.lock();
+        let _state = self
+            .inner
+            .changed
+            .wait_while(state, |s| s.loading.is_some())
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    /// Changes with every change of the session.
+    pub fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.lock();
+        Snapshot {
+            revision: state.revision,
+            graph_version: state.graph_version,
+            graph: state.engine.graph().clone(),
+            error: state.error.clone(),
+            loading: state.loading.is_some(),
+            watch: self.inner.watch,
+            params: state.engine.params(),
+            nodes: state.engine.node_states().to_vec(),
+            running: state
+                .engine
+                .active()
+                .map(|a| Run {
+                    id: a.run,
+                    node: a.node,
+                    elapsed_secs: state
+                        .started
+                        .get(&a.run)
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64()),
+                    stale: a.stale,
+                })
+                .collect(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.inner.lock()
+    }
+
+    fn start_loading(&self, state: &mut State) {
+        if state.loading.is_some() {
+            return;
+        }
+        // Taken before loading, so changes made while loading trigger another load.
+        state.loaded = self.inner.source.fingerprint();
+        state.next_worker += 1;
+        // Without a file there is nothing to import: the graph stays empty.
+        if let Some(command) = self.inner.source.command() {
+            match spawn(&self.inner, command, state.next_worker) {
+                Ok(worker) => state.loading = Some(worker),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    state.error = Some(error);
+                }
+            }
+        }
+        self.inner.publish(state);
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends what the engine wants and tells everyone about the change.
+    fn publish(&self, state: &mut State) {
+        let requests = state.engine.take_requests();
+        for request in requests {
+            if let Request::Run { run, .. } = request {
+                state.started.insert(run, Instant::now());
+            }
+            if let Some(worker) = &state.worker {
+                let _ = worker.requests.send(request);
+            }
+        }
+        state.revision += 1;
+        if let Some(notify) = &state.notify {
+            notify();
+        }
+        self.changed.notify_all();
+    }
+
+    fn loaded(&self, state: &mut State, graph: Graph) {
+        state.worker = state.loading.take();
+        state.error = None;
+        state.graph_version += 1;
+        state.started.clear();
+        state.engine.set_graph(graph);
+    }
+
+    fn load_failed(&self, state: &mut State, error: String) {
+        eprintln!("error: {error}");
+        state.loading = None;
+        state.error = Some(error);
+    }
+
+    /// Handles what worker `id` said; `None` when it closed its output.
+    fn event(&self, id: u64, event: Option<Result<Event, String>>) {
+        let mut state = self.lock();
+        let loading = state.loading.as_ref().is_some_and(|w| w.id == id);
+        let current = state.worker.as_ref().is_some_and(|w| w.id == id);
+        match event {
+            Some(Ok(Event::Loaded { graph })) if loading => match graph.validate() {
+                Ok(()) => self.loaded(&mut state, graph),
+                Err(e) => self.load_failed(&mut state, e.to_string()),
+            },
+            Some(Ok(Event::LoadError { error })) if loading => {
+                self.load_failed(&mut state, error);
+            }
+            Some(Ok(Event::Done { run, output })) if current => {
+                state.started.remove(&run);
+                state.engine.done(run, output);
+            }
+            Some(Ok(Event::Failed { run, failure })) if current => {
+                state.started.remove(&run);
+                state.engine.failed(run, failure);
+            }
+            Some(Err(error)) if loading => self.load_failed(&mut state, error),
+            None if loading => {
+                let status = state
+                    .loading
+                    .as_mut()
+                    .and_then(|w| w.child.wait().ok())
+                    .map_or_else(String::new, |s| format!(" ({s})"));
+                let error = format!(
+                    "the Python worker exited while importing{status}; see the terminal"
+                );
+                self.load_failed(&mut state, error);
+            }
+            None if current => {
+                state.worker = None;
+                let message = "the Python worker exited; reload to restart it".to_owned();
+                eprintln!("error: {message}");
+                state.error = Some(message.clone());
+                state.engine.worker_lost(Failure {
+                    details: message.clone(),
+                    message,
+                });
+            }
+            // From a worker that has been replaced.
+            _ => return,
+        }
+        self.publish(&mut state);
+    }
+}
+
+/// Starts a worker and the threads talking to it.
+fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> Result<Worker, String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", inner.source.python()))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+
+    let (requests, queue) = channel::<Request>();
+    std::thread::spawn(move || {
+        for request in queue {
+            let mut line = serde_json::to_string(&request).expect("serializable");
+            line.push('\n');
+            if stdin.write_all(line.as_bytes()).is_err() {
+                break;
+            }
+        }
+    });
+
+    // Weak, so that dropping the last handle ends the session and its workers.
+    let session: Weak<Inner> = Arc::downgrade(inner);
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let event = serde_json::from_str(&line)
+                .map_err(|e| format!("unexpected output of the Python worker: {e}"));
+            let Some(inner) = session.upgrade() else {
+                return;
+            };
+            inner.event(id, Some(event));
+        }
+        if let Some(inner) = session.upgrade() {
+            inner.event(id, None);
+        }
+    });
+
+    Ok(Worker {
+        id,
+        child,
+        requests,
+    })
+}

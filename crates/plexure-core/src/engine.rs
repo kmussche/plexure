@@ -1,0 +1,569 @@
+//! Decides what to compute. The [`Engine`] holds the graph, the values given to its
+//! parameters and the state of every node. It runs nothing itself: it emits
+//! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
+//! or clock.
+
+use crate::graph::{Binding, Graph, NodeId, ParamKey};
+use crate::protocol::{Arg, Failure, Output, Request, RunId};
+use crate::value::ValueType;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// The value of a parameter as the user sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamState {
+    /// What was entered; `None` is unset.
+    pub text: Option<String>,
+    /// Why `text` is not usable (it then counts as unset).
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Param {
+    pub key: ParamKey,
+    #[serde(flatten)]
+    pub state: ParamState,
+}
+
+/// Where the computation of a node stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum NodeState {
+    /// Not everything in its parameter set has a value.
+    #[default]
+    Waiting,
+    /// Underway: waiting for nodes it depends on.
+    Pending,
+    /// Underway: its function is running.
+    Running {
+        run: RunId,
+    },
+    Done {
+        run: RunId,
+        output: Output,
+    },
+    Failed {
+        failure: Failure,
+    },
+    /// Not run because `node` (directly or indirectly upstream) failed.
+    UpstreamFailed {
+        node: NodeId,
+    },
+}
+
+/// A run that has not finished yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Active {
+    pub run: RunId,
+    pub node: NodeId,
+    /// Its result will be discarded.
+    pub stale: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Engine {
+    graph: Graph,
+    params: BTreeMap<ParamKey, ParamState>,
+    nodes: Vec<NodeState>,
+    /// Unfinished runs, by id.
+    active: BTreeMap<RunId, Active>,
+    next_run: RunId,
+    requests: Vec<Request>,
+    /// Set when there is no worker to run anything: the reason.
+    broken: Option<Failure>,
+}
+
+impl Engine {
+    pub fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    pub fn node_states(&self) -> &[NodeState] {
+        &self.nodes
+    }
+
+    pub fn params(&self) -> Vec<Param> {
+        self.graph
+            .parameter_keys()
+            .into_iter()
+            .map(|key| Param {
+                key,
+                state: self.params.get(&key).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Unfinished runs, oldest first.
+    pub fn active(&self) -> impl Iterator<Item = &Active> {
+        self.active.values()
+    }
+
+    /// The requests to send to the worker, in order.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Switches to a (re)loaded graph with a fresh worker: values are kept for
+    /// parameters with the same label and type, and everything is recomputed.
+    pub fn set_graph(&mut self, graph: Graph) {
+        let mut old: HashMap<(String, String), ParamState> = self
+            .params
+            .iter()
+            .map(|(&key, state)| (identity(&self.graph, key), state.clone()))
+            .collect();
+        self.params = graph
+            .parameter_keys()
+            .into_iter()
+            .map(|key| {
+                let state = old
+                    .remove(&identity(&graph, key))
+                    .unwrap_or_else(|| prefill(&graph, key));
+                (key, state)
+            })
+            .collect();
+        self.nodes = vec![NodeState::Waiting; graph.nodes.len()];
+        self.graph = graph;
+        self.active.clear();
+        self.requests.clear();
+        self.broken = None;
+        self.schedule();
+    }
+
+    /// Gives a parameter a value (`None` unsets it) and recomputes what it affects.
+    pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>) {
+        let Some(ty) = ValueType::from_annotation(self.graph.parameter_type(key)) else {
+            return;
+        };
+        let Some(old) = self.params.get(&key) else {
+            return;
+        };
+        let new = checked(ty, text);
+        if *old == new {
+            return;
+        }
+        let changed = usable(old) != usable(&new);
+        self.params.insert(key, new);
+        if !changed {
+            return;
+        }
+        let mut forget = Vec::new();
+        for node in self.graph.downstream_set(key) {
+            match std::mem::take(&mut self.nodes[node.0]) {
+                NodeState::Running { run } => {
+                    if let Some(active) = self.active.get_mut(&run) {
+                        active.stale = true;
+                    }
+                }
+                NodeState::Done { run, .. } => forget.push(run),
+                _ => {}
+            }
+        }
+        if !forget.is_empty() {
+            self.requests.push(Request::Forget { runs: forget });
+        }
+        self.schedule();
+    }
+
+    /// A run succeeded.
+    pub fn done(&mut self, run: RunId, output: Output) {
+        match self.finish(run) {
+            Some(node) => self.nodes[node.0] = NodeState::Done { run, output },
+            None => self.requests.push(Request::Forget { runs: vec![run] }),
+        }
+        self.schedule();
+    }
+
+    /// A run raised an exception.
+    pub fn failed(&mut self, run: RunId, failure: Failure) {
+        if let Some(node) = self.finish(run) {
+            self.nodes[node.0] = NodeState::Failed { failure };
+        }
+        self.schedule();
+    }
+
+    /// The worker is gone: running nodes fail, as will any run from now on.
+    pub fn worker_lost(&mut self, failure: Failure) {
+        self.active.clear();
+        self.requests.clear();
+        for state in &mut self.nodes {
+            if matches!(state, NodeState::Running { .. }) {
+                *state = NodeState::Failed {
+                    failure: failure.clone(),
+                };
+            }
+        }
+        self.broken = Some(failure);
+        self.schedule();
+    }
+
+    /// Removes a finished run and returns the node still waiting for its result.
+    fn finish(&mut self, run: RunId) -> Option<NodeId> {
+        let active = self.active.remove(&run)?;
+        (!active.stale).then_some(active.node)
+    }
+
+    /// Brings every node that is not running or finished up to date, starting runs
+    /// for those that are ready.
+    fn schedule(&mut self) {
+        let Ok(order) = self.graph.topological_order() else {
+            return;
+        };
+        for id in order {
+            if matches!(
+                self.nodes[id.0],
+                NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
+            ) {
+                continue;
+            }
+            self.nodes[id.0] = self.next_state(id);
+        }
+    }
+
+    fn next_state(&mut self, id: NodeId) -> NodeState {
+        let node = &self.graph.nodes[id.0];
+        let mut args = Vec::new();
+        let mut waiting = false;
+        let mut pending = false;
+        let mut failed = None;
+        for (i, input) in node.inputs.iter().enumerate() {
+            if let Binding::Node { node: from } = input.binding {
+                match &self.nodes[from.0] {
+                    NodeState::Done { run, .. } => args.push(Arg::Result {
+                        name: input.name.clone(),
+                        run: *run,
+                    }),
+                    NodeState::Waiting => waiting = true,
+                    NodeState::Pending | NodeState::Running { .. } => pending = true,
+                    NodeState::Failed { .. } => failed = Some(from),
+                    NodeState::UpstreamFailed { node } => failed = Some(*node),
+                }
+                continue;
+            }
+            let Some(key) = self.graph.input_parameter(id, i) else {
+                continue;
+            };
+            let ty = self.graph.parameter_type(key);
+            if ValueType::from_annotation(ty).is_none() {
+                // It cannot be filled; Python's defaults may still do.
+                let all_default = self
+                    .graph
+                    .parameter_inputs(key)
+                    .all(|(n, i)| self.graph.nodes[n.0].inputs[i].default.is_some());
+                waiting |= !all_default;
+                continue;
+            }
+            match self.params.get(&key).and_then(usable) {
+                Some(text) => args.push(Arg::Value {
+                    name: input.name.clone(),
+                    ty: ty.to_owned(),
+                    text,
+                }),
+                None => waiting = true,
+            }
+        }
+        // A missing value comes first: filling it in is up to the user.
+        if waiting {
+            NodeState::Waiting
+        } else if let Some(node) = failed {
+            NodeState::UpstreamFailed { node }
+        } else if pending {
+            NodeState::Pending
+        } else if let Some(failure) = &self.broken {
+            NodeState::Failed {
+                failure: failure.clone(),
+            }
+        } else {
+            let run = self.next_run;
+            self.next_run += 1;
+            self.active.insert(
+                run,
+                Active {
+                    run,
+                    node: id,
+                    stale: false,
+                },
+            );
+            self.requests.push(Request::Run {
+                run,
+                node: id.0,
+                args,
+            });
+            NodeState::Running { run }
+        }
+    }
+}
+
+/// What makes a parameter "the same" across reloads.
+fn identity(graph: &Graph, key: ParamKey) -> (String, String) {
+    (
+        graph.parameter_label(key),
+        graph.parameter_type(key).to_owned(),
+    )
+}
+
+/// The state for entered text.
+fn checked(ty: ValueType, text: Option<String>) -> ParamState {
+    // An empty field is unset, except for strings where it is a value.
+    let text = text.filter(|t| ty == ValueType::Str || !t.trim().is_empty());
+    let error = text.as_deref().and_then(|t| ty.parse(t).err());
+    ParamState { text, error }
+}
+
+/// The value to compute with, if any.
+fn usable(state: &ParamState) -> Option<String> {
+    state.text.clone().filter(|_| state.error.is_none())
+}
+
+/// The initial state: the Python default, if all inputs with one agree.
+fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
+    let Some(ty) = ValueType::from_annotation(graph.parameter_type(key)) else {
+        return ParamState::default();
+    };
+    let mut defaults = graph
+        .parameter_inputs(key)
+        .filter_map(|(n, i)| graph.nodes[n.0].inputs[i].default.as_ref())
+        .map(|d| d.text.as_deref());
+    let Some(Some(first)) = defaults.next() else {
+        return ParamState::default();
+    };
+    if defaults.all(|d| d == Some(first)) && ty.parse(first).is_ok() {
+        checked(ty, Some(first.to_owned()))
+    } else {
+        ParamState::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{DefaultValue, Input, ParamId};
+
+    fn input(name: &str, ty: &str, binding: Binding) -> Input {
+        Input {
+            name: name.into(),
+            ty: ty.into(),
+            binding,
+            default: None,
+        }
+    }
+
+    const P: ParamKey = ParamKey::Explicit {
+        parameter: ParamId(0),
+    };
+
+    /// compute; bar(p); baz(p, bar); after(baz)
+    fn sample() -> Graph {
+        let mut g = Graph::new();
+        g.add_node("compute", None, vec![], "int").unwrap();
+        let p = g.add_parameter("float", None);
+        let bound = Binding::Parameter { parameter: p };
+        let bar = g
+            .add_node("bar", None, vec![input("x", "float", bound)], "float")
+            .unwrap();
+        let baz = g
+            .add_node(
+                "baz",
+                None,
+                vec![
+                    input("y", "float", bound),
+                    input("z", "float", Binding::Node { node: bar }),
+                ],
+                "float",
+            )
+            .unwrap();
+        g.add_node(
+            "after",
+            None,
+            vec![input("v", "float", Binding::Node { node: baz })],
+            "float",
+        )
+        .unwrap();
+        g
+    }
+
+    fn engine(graph: Graph) -> Engine {
+        let mut e = Engine::default();
+        e.set_graph(graph);
+        e
+    }
+
+    fn output(text: &str) -> Output {
+        Output {
+            text: text.into(),
+            ty: "float".into(),
+            mismatch: false,
+        }
+    }
+
+    fn failure() -> Failure {
+        Failure {
+            message: "boom".into(),
+            details: "trace".into(),
+        }
+    }
+
+    /// `(run, node)` of the run requests.
+    fn runs(e: &mut Engine) -> Vec<(RunId, usize)> {
+        e.take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Run { run, node, .. } => Some((run, node)),
+                Request::Forget { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn runs_nodes_in_dependency_order_once_values_are_there() {
+        let mut e = engine(sample());
+        assert_eq!(runs(&mut e), [(0, 0)]); // no parameters: runs on load
+        assert_eq!(e.node_states()[1], NodeState::Waiting);
+        assert_eq!(e.node_states()[3], NodeState::Waiting);
+
+        e.set_parameter(P, Some("2".into()));
+        assert_eq!(runs(&mut e), [(1, 1)]);
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        assert_eq!(e.node_states()[3], NodeState::Pending);
+
+        e.done(1, output("4.0"));
+        assert_eq!(
+            e.take_requests(),
+            [Request::Run {
+                run: 2,
+                node: 2,
+                args: vec![
+                    Arg::Value {
+                        name: "y".into(),
+                        ty: "float".into(),
+                        text: "2".into()
+                    },
+                    Arg::Result {
+                        name: "z".into(),
+                        run: 1
+                    },
+                ],
+            }]
+        );
+        // Entering the same value again changes nothing.
+        e.set_parameter(P, Some("2".into()));
+        assert!(e.take_requests().is_empty());
+    }
+
+    #[test]
+    fn changed_input_makes_runs_stale_and_discards_their_results() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("1".into()));
+        runs(&mut e);
+        e.set_parameter(P, Some("2".into()));
+        assert_eq!(runs(&mut e), [(2, 1)]);
+        let stale: Vec<_> = e.active().filter(|a| a.stale).map(|a| a.run).collect();
+        assert_eq!(stale, [1]);
+
+        e.done(1, output("old"));
+        assert_eq!(e.take_requests(), [Request::Forget { runs: vec![1] }]);
+        assert_eq!(e.node_states()[1], NodeState::Running { run: 2 });
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+    }
+
+    #[test]
+    fn failures_stop_downstream_nodes() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("1".into()));
+        runs(&mut e);
+        e.failed(1, failure());
+        assert!(runs(&mut e).is_empty());
+        let upstream = NodeState::UpstreamFailed { node: NodeId(1) };
+        assert_eq!(e.node_states()[2], upstream);
+        assert_eq!(e.node_states()[3], upstream);
+        // A new value tries again.
+        e.set_parameter(P, Some("3".into()));
+        assert_eq!(runs(&mut e), [(2, 1)]);
+        assert_eq!(e.node_states()[3], NodeState::Pending);
+    }
+
+    #[test]
+    fn invalid_and_unset_values_clear_the_outputs() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("1".into()));
+        runs(&mut e);
+        e.done(1, output("2.0"));
+        e.set_parameter(P, Some("abc".into()));
+        assert!(e.params()[0].state.error.is_some());
+        assert_eq!(e.node_states()[1], NodeState::Waiting);
+        assert_eq!(e.node_states()[3], NodeState::Waiting);
+        e.set_parameter(P, Some("".into()));
+        assert_eq!(e.params()[0].state, ParamState::default());
+    }
+
+    #[test]
+    fn lost_worker_fails_running_and_later_nodes() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("1".into()));
+        e.worker_lost(failure());
+        assert!(matches!(e.node_states()[0], NodeState::Failed { .. }));
+        assert_eq!(e.active().count(), 0);
+        e.set_parameter(P, Some("2".into()));
+        assert!(matches!(e.node_states()[1], NodeState::Failed { .. }));
+        assert!(e.take_requests().is_empty());
+    }
+
+    fn with_default(ty: &str, texts: &[Option<&str>]) -> Graph {
+        let mut g = Graph::new();
+        let p = g.add_parameter(ty, Some("p".into()));
+        for (i, text) in texts.iter().enumerate() {
+            let mut x = input("x", ty, Binding::Parameter { parameter: p });
+            x.default = Some(DefaultValue {
+                text: text.map(str::to_owned),
+            });
+            g.add_node(format!("n{i}"), None, vec![x], ty).unwrap();
+        }
+        g
+    }
+
+    #[test]
+    fn defaults_prefill_when_they_agree() {
+        let e = engine(with_default("int", &[Some("3"), Some("3")]));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("3"));
+        let e = engine(with_default("int", &[Some("3"), Some("4")]));
+        assert_eq!(e.params()[0].state.text, None);
+        let e = engine(with_default("str", &[Some("")]));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some(""));
+        assert!(matches!(e.node_states()[0], NodeState::Running { .. }));
+    }
+
+    #[test]
+    fn unsupported_parameters_rely_on_python_defaults() {
+        let mut e = engine(with_default("list", &[None]));
+        assert_eq!(
+            e.take_requests(),
+            [Request::Run {
+                run: 0,
+                node: 0,
+                args: vec![]
+            }]
+        );
+        let mut g = Graph::new();
+        g.add_node(
+            "n",
+            None,
+            vec![input("x", "list", Binding::Implicit)],
+            "int",
+        )
+        .unwrap();
+        assert_eq!(engine(g).node_states(), [NodeState::Waiting]);
+    }
+
+    #[test]
+    fn reload_keeps_values_of_matching_parameters() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("5".into()));
+        e.set_graph(sample());
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
+        assert!(matches!(e.node_states()[1], NodeState::Running { .. }));
+
+        let mut other_type = Graph::new();
+        other_type.add_parameter("int", None);
+        e.set_graph(other_type);
+        assert_eq!(e.params()[0].state.text, None);
+    }
+}

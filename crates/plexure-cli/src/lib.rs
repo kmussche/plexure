@@ -1,5 +1,6 @@
 //! Implementation of the `plexure` command line tool.
 
+pub mod session;
 pub mod source;
 pub mod ui;
 pub mod web;
@@ -20,10 +21,10 @@ pub struct Cli {
 pub enum Command {
     /// Open the native desktop UI.
     Ui {
-        /// Graph to show: a JSON file (see `plexure.save_graph`) or a Python script
-        /// defining nodes (run with `$PLEXURE_PYTHON`, default `python3`).
-        graph: Option<PathBuf>,
-        /// Start out watching the graph file for changes, reloading it on each change.
+        /// Python file defining the nodes, imported and run with `$PLEXURE_PYTHON`
+        /// (default `python3`).
+        script: Option<PathBuf>,
+        /// Start out watching the file for changes, reloading it on each change.
         #[arg(long)]
         watch: bool,
     },
@@ -35,10 +36,10 @@ pub enum Command {
         /// Port to listen on (0 picks a free port).
         #[arg(long, short, default_value_t = 8080)]
         port: u16,
-        /// Graph to show: a JSON file (see `plexure.save_graph`) or a Python script
-        /// defining nodes (run with `$PLEXURE_PYTHON`, default `python3`).
-        graph: Option<PathBuf>,
-        /// Start out watching the graph file for changes, reloading it on each change.
+        /// Python file defining the nodes, imported and run with `$PLEXURE_PYTHON`
+        /// (default `python3`).
+        script: Option<PathBuf>,
+        /// Start out watching the file for changes, reloading it on each change.
         #[arg(long)]
         watch: bool,
     },

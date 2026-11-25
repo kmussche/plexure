@@ -15,6 +15,9 @@ pkgs.runCommand "e2e"
     ];
     PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
     PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    # Without any system font Chromium cannot insert text into an input element,
+    # which is how egui receives what is typed.
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
   }
   ''
     export HOME=$TMPDIR

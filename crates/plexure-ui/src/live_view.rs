@@ -1,0 +1,293 @@
+//! The live output view (parameter and output tables) and the running computations.
+
+use crate::{Highlight, PlexureApp, Selection};
+use egui::{Id, Key, Rect, Response, RichText, Sense, Stroke, Ui};
+use plexure_core::{NodeId, NodeState, ParamKey, ParamState, ValueType};
+
+/// Text typed into a parameter field that has focus.
+#[derive(Clone, Debug)]
+pub(crate) struct Draft {
+    text: String,
+    edited: bool,
+}
+
+/// What the output table says about a node.
+pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
+    let graph = &app.snapshot.graph;
+    let Some(node) = graph.node(id) else {
+        return String::new();
+    };
+    let supported = ValueType::from_annotation(&node.returns).is_some();
+    let unsupported = || format!("unsupported data type: {}", node.returns);
+    match app.snapshot.nodes.get(id.0) {
+        Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
+        Some(NodeState::Failed { failure }) => failure.message.clone(),
+        Some(NodeState::UpstreamFailed { node }) => format!(
+            "upstream failed: {}",
+            graph.node(*node).map_or("?", |n| &n.name)
+        ),
+        _ if !supported => unsupported(),
+        Some(NodeState::Done { output, .. }) if output.text.is_empty() => "(empty string)".into(),
+        Some(NodeState::Done { output, .. }) => output.text.clone(),
+        _ => "waiting for input".into(),
+    }
+}
+
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+    ui.strong("Inputs");
+    inputs(app, ui, highlight);
+    ui.separator();
+    ui.strong("Outputs");
+    outputs(app, ui, highlight);
+    ui.separator();
+    ui.strong("Running computations");
+    running(app, ui);
+}
+
+/// A clickable name which toggles the highlighting of what belongs to it.
+fn name(app: &mut PlexureApp, ui: &mut Ui, text: &str, on: bool, weak: bool, what: Selection) {
+    let mut text = RichText::new(text);
+    if weak {
+        text = text.weak();
+    }
+    if ui.selectable_label(on, text).clicked() {
+        app.selection = (app.selection != Some(what)).then_some(what);
+    }
+}
+
+fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+    app.input_rects.clear();
+    if app.snapshot.params.is_empty() {
+        ui.weak("no parameters");
+        return;
+    }
+    egui::Grid::new("inputs")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            for param in app.snapshot.params.clone() {
+                let key = param.key;
+                let label = app.snapshot.graph.parameter_label(key);
+                let ty = app.snapshot.graph.parameter_type(key).to_owned();
+                let supported = ValueType::from_annotation(&ty);
+                let on = highlight.params.contains(&key);
+                name(
+                    app,
+                    ui,
+                    &label,
+                    on,
+                    supported.is_none(),
+                    Selection::Parameter(key),
+                );
+                ui.weak(&ty);
+                match supported {
+                    None => {
+                        ui.weak(format!("unsupported data type: {ty}"));
+                    }
+                    Some(ValueType::Bool) => {
+                        let rect = bool_input(app, ui, key, &param.state);
+                        app.input_rects.push((label, rect));
+                    }
+                    Some(ty) => {
+                        let rect = text_input(app, ui, key, &label, ty, &param.state);
+                        app.input_rects.push((label, rect));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Three choices; returns where "true" is.
+fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamState) -> Rect {
+    let current = state.text.as_deref();
+    let mut rect = Rect::ZERO;
+    ui.horizontal(|ui| {
+        for (value, text) in [(None, "unset"), (Some("true"), "true"), (Some("false"), "false")] {
+            let response = ui.selectable_label(current == value, text);
+            if value == Some("true") {
+                rect = response.rect;
+            }
+            if response.clicked() && current != value {
+                app.set_parameter(ui.ctx(), key, value.map(str::to_owned));
+            }
+        }
+    });
+    rect
+}
+
+/// A text field, committed on Enter or when it loses focus, and a button to unset.
+fn text_input(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    key: ParamKey,
+    label: &str,
+    ty: ValueType,
+    state: &ParamState,
+) -> Rect {
+    let mut rect = Rect::ZERO;
+    ui.horizontal(|ui| {
+        let draft = app.drafts.get(&key);
+        let mut text = draft.map_or_else(
+            || state.text.clone().unwrap_or_default(),
+            |d| d.text.clone(),
+        );
+        let mut edited = draft.is_some_and(|d| d.edited);
+        let hint = match state.text {
+            None => "unset",
+            Some(_) => "empty string",
+        };
+        let error_color = ui.visuals().error_fg_color;
+        let mut edit = egui::TextEdit::singleline(&mut text)
+            .id(Id::unique(("parameter-input", key)))
+            .hint_text(hint)
+            .desired_width(120.0);
+        if state.error.is_some() {
+            edit = edit.text_color(error_color);
+        }
+        let response = ui.add(edit);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("value of {label}"))
+        });
+        rect = response.rect;
+        edited |= response.changed();
+
+        if response.lost_focus() {
+            app.drafts.remove(&key);
+            let (enter, escape) =
+                ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+            // Enter in an untouched, unset string field enters the empty string.
+            let empty_string = ty == ValueType::Str && enter && state.text.is_none();
+            if !escape && (edited || empty_string) {
+                let value = (ty == ValueType::Str || !text.trim().is_empty()).then_some(text);
+                app.set_parameter(ui.ctx(), key, value);
+            }
+        } else if response.has_focus() {
+            app.drafts.insert(key, Draft { text, edited });
+        } else {
+            app.drafts.remove(&key);
+        }
+
+        let unset = ui.add_enabled(state.text.is_some(), egui::Button::new("×").small());
+        unset.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("unset {label}"))
+        });
+        if unset.on_hover_text("Unset").clicked() {
+            app.drafts.remove(&key);
+            app.set_parameter(ui.ctx(), key, None);
+        }
+        if let Some(error) = &state.error {
+            ui.colored_label(error_color, "invalid").on_hover_text(error);
+        }
+    });
+    rect
+}
+
+fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+    egui::Grid::new("outputs")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            for i in 0..app.snapshot.graph.nodes.len() {
+                let node = &app.snapshot.graph.nodes[i];
+                let (id, label, returns) = (node.id, node.name.clone(), node.returns.clone());
+                let supported = ValueType::from_annotation(&returns).is_some();
+                let on = highlight.nodes.contains(&id);
+                name(app, ui, &label, on, !supported, Selection::Node(id));
+                ui.weak(&returns);
+                ui.horizontal(|ui| output(app, ui, id));
+                ui.end_row();
+            }
+        });
+}
+
+/// The first line of `text`, marked if there is more.
+fn first_line(text: &str) -> String {
+    let mut lines = text.lines();
+    let first: String = lines.next().unwrap_or_default().chars().take(200).collect();
+    if first.len() < text.len() {
+        format!("{first}…")
+    } else {
+        first
+    }
+}
+
+fn output(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+    let text = output_text(app, id);
+    let short = first_line(&text);
+    let error_color = ui.visuals().error_fg_color;
+    let supported = app
+        .snapshot
+        .graph
+        .node(id)
+        .is_some_and(|n| ValueType::from_annotation(&n.returns).is_some());
+    match app.snapshot.nodes.get(id.0) {
+        Some(NodeState::Pending | NodeState::Running { .. }) => {
+            ui.spinner();
+            ui.weak(short);
+        }
+        Some(NodeState::Failed { failure }) => {
+            ui.add(egui::Label::new(RichText::new(short).color(error_color)).truncate())
+                .on_hover_text(RichText::new(&failure.details).monospace());
+        }
+        Some(NodeState::UpstreamFailed { .. }) => {
+            ui.colored_label(error_color, short);
+        }
+        Some(NodeState::Done { output, .. }) if supported => {
+            if output.mismatch {
+                let expected = &app.snapshot.graph.nodes[id.0].returns;
+                let warning = format!(
+                    "The type is not as expected: the node is annotated to return \
+                     {expected}, but returned {}.",
+                    output.ty
+                );
+                warning_symbol(ui).on_hover_text(warning);
+            }
+            ui.add(egui::Label::new(short).truncate())
+                .on_hover_text(text);
+        }
+        _ => {
+            ui.weak(short);
+        }
+    }
+}
+
+/// A warning triangle (drawn, as egui's fonts have no such glyph).
+fn warning_symbol(ui: &mut Ui) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "warning"));
+    let color = ui.visuals().warn_fg_color;
+    let stroke = Stroke::new(1.5, color);
+    let r = rect.shrink(1.0);
+    ui.painter().add(egui::Shape::closed_line(
+        vec![r.center_top(), r.right_bottom(), r.left_bottom()],
+        stroke,
+    ));
+    let x = r.center().x;
+    ui.painter()
+        .vline(x, r.top() + 4.0..=r.bottom() - 4.5, stroke);
+    ui.painter()
+        .circle_filled(egui::pos2(x, r.bottom() - 2.5), 1.0, color);
+    response
+}
+
+fn running(app: &PlexureApp, ui: &mut Ui) {
+    if app.snapshot.running.is_empty() {
+        ui.weak("none");
+        return;
+    }
+    // Time passed since the snapshot was taken.
+    let since = (ui.input(|i| i.time) - app.received).max(0.0);
+    for run in &app.snapshot.running {
+        let name = app
+            .snapshot
+            .graph
+            .node(run.node)
+            .map_or("?", |n| n.name.as_str());
+        let stale = if run.stale { " (stale)" } else { "" };
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("{name}{stale} · {:.1} s", run.elapsed_secs + since));
+        });
+    }
+}

@@ -1,5 +1,4 @@
 import contextlib
-import json
 import os
 import re
 import subprocess
@@ -9,22 +8,25 @@ import pytest
 PLEXURE_BIN = os.environ.get("PLEXURE_BIN", "plexure")
 
 
-GRAPH = {
-    "nodes": [
-        {"id": 0, "name": "compute", "doc": "Some very complex computation",
-         "inputs": [], "returns": "int"},
-        {"id": 1, "name": "answer", "doc": None, "returns": "str",
-         "inputs": [{"name": "value", "ty": "int",
-                     "binding": {"kind": "node", "node": 0}}]},
-    ],
-    "parameters": [],
-}
+NODEBOOK = """
+from plexure import bind, node
+
+@node()
+def compute() -> int:
+    "Some very complex computation"
+    return 42
+
+@node()
+@bind(value=compute)
+def answer(value: int) -> str:
+    return f"The answer is {value}"
+"""
 
 
 @pytest.fixture(scope="session")
-def graph_file(tmp_path_factory):
-    path = tmp_path_factory.mktemp("graph") / "graph.json"
-    path.write_text(json.dumps(GRAPH))
+def script_file(tmp_path_factory):
+    path = tmp_path_factory.mktemp("script") / "nodebook.py"
+    path.write_text(NODEBOOK)
     return path
 
 
@@ -47,8 +49,8 @@ def serve(*args):
 
 
 @pytest.fixture(scope="session")
-def base_url(graph_file):
-    with serve(graph_file) as url:
+def base_url(script_file):
+    with serve(script_file) as url:
         yield url
 
 

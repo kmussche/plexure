@@ -25,10 +25,17 @@ let
       target/wasm32-unknown-unknown/release/plexure_web.wasm
     cp crates/plexure-web/index.html target/web-dist/
   '';
+  # Builds the Python module into python/plexure, for the plexure worker and tests.
+  build-py = pkgs.writeShellScriptBin "build-py" ''
+    set -euo pipefail
+    cargo build --package plexure-py --features extension-module
+    cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
+  '';
   # Builds everything and runs the browser tests against the dev build.
   e2e = pkgs.writeShellScriptBin "e2e" ''
     set -euo pipefail
     build-web
+    build-py
     cargo build --package plexure-cli
     PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
   '';
@@ -40,6 +47,7 @@ craneLib.devShell {
     cargo-release
     interactive-check
     build-web
+    build-py
     e2e
     rust-analyzer
     maturin
@@ -61,6 +69,7 @@ craneLib.devShell {
   };
 
   shellHook = ''
+    export PYTHONPATH="$PWD/python''${PYTHONPATH:+:$PYTHONPATH}"
     if command -v jj > /dev/null; then
       jj config set --repo fix.tools.treefmt.command '["nix", "fmt", "--", "--stdin", "$path"]'
       jj config set --repo fix.tools.treefmt.patterns '["glob:**/*.rs", "glob:**/*.nix", "glob:**/*.toml", "glob:**/*.json", "glob:**/*.jsonc", "glob:**/*.yaml", "glob:**/*.yml", "glob:**/*.html"]'

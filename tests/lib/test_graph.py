@@ -205,11 +205,33 @@ def test_json_matches_graph():
     assert json.loads(plexure.graph_json()) == plexure.graph()
 
 
-def test_save_graph(tmp_path):
+def test_python_defaults_are_recorded():
     @node()
-    def a() -> int:
-        return 1
+    def f(
+        a: float = 2,
+        b: int = -3,
+        c: bool = True,
+        d: str = "",
+        e: int = None,
+        f: list[int] = [],
+        g: int = 1.5,
+        h: int = 0,
+        *,
+        i: float = 0.5,
+        j: int,
+    ) -> int:
+        return 0
 
-    path = tmp_path / "g.json"
-    plexure.save_graph(path)
-    assert json.loads(path.read_text()) == plexure.graph()
+    inputs = by_name(plexure.graph(), "f")["inputs"]
+    assert [i.get("default") for i in inputs] == [
+        {"text": "2"},
+        {"text": "-3"},
+        {"text": "true"},
+        {"text": ""},
+        {"text": None},
+        {"text": None},
+        {"text": None},
+        {"text": "0"},
+        {"text": "0.5"},
+        None,
+    ]

@@ -4,8 +4,9 @@
 Plexure allows you to structure Python code as a parameterized compute graph, run the
 computations and visualize the results.
 
-Plexure works on Python files: the graph is determined by importing them. There is no
-other graph input format.
+Plexure works on Python files: the graph is determined by importing them
+(`plexure ui|web FILE.py`, or `plexure.show()` in the script itself, which does not work
+from a REPL or notebook). There is no other graph input format.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges

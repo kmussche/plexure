@@ -1,52 +1,97 @@
-//! The state of loading a graph, as shared between the plexure server and the web UI.
+//! What a UI shows, as sent from the plexure server to the web UI.
 
-use crate::graph::{Graph, GraphError};
+use crate::engine::{NodeState, Param};
+use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use serde::{Deserialize, Serialize};
 
-/// The outcome of the latest (re)load of the graph source.
+/// A computation that is underway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: u64,
+    pub node: NodeId,
+    /// How long it had been running when the snapshot was taken.
+    pub elapsed_secs: f64,
+    /// Its inputs changed, so its result will be discarded.
+    pub stale: bool,
+}
+
+/// Gives a parameter a value (`None` unsets it): the body of `POST /parameter`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetParameter {
+    pub key: ParamKey,
+    pub text: Option<String>,
+}
+
+/// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
 /// never was one) and `error` says what went wrong.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadState {
-    /// Increases with every (re)load, so clients can tell whether anything changed.
-    pub version: u64,
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// Increases with every change.
+    pub revision: u64,
+    /// Increases whenever another graph was loaded.
+    pub graph_version: u64,
     pub graph: Graph,
     /// Why the latest load failed, e.g. a complete Python traceback.
     pub error: Option<String>,
-    /// Whether the UI should start out watching the source for changes.
+    /// Whether the file is being loaded right now.
+    pub loading: bool,
+    /// Whether the UI should start out watching the file for changes.
     pub watch: bool,
+    /// All parameters of the graph.
+    pub params: Vec<Param>,
+    /// The state of every node, indexed like the graph.
+    pub nodes: Vec<NodeState>,
+    pub running: Vec<Run>,
 }
 
-impl LoadState {
+impl Snapshot {
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self).expect("a load state is always serializable")
+        serde_json::to_string(self).expect("a snapshot is always serializable")
     }
 
-    /// Parses a state, validating the graph in it.
+    /// Parses a snapshot, validating the graph in it.
     pub fn from_json(json: &str) -> Result<Self, GraphError> {
-        let state: Self =
+        let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
-        state.graph.validate()?;
-        Ok(state)
+        snapshot.graph.validate()?;
+        if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes.len() {
+            return Err(GraphError::Json("node states do not match the graph".into()));
+        }
+        Ok(snapshot)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Engine;
 
     #[test]
     fn roundtrips_and_validates() {
         let mut graph = Graph::new();
         graph.add_node("a", None, vec![], "int").unwrap();
-        let state = LoadState {
-            version: 3,
+        graph.add_parameter("int", None);
+        let mut engine = Engine::default();
+        engine.set_graph(graph.clone());
+        let snapshot = Snapshot {
+            revision: 3,
+            graph_version: 1,
             graph,
             error: Some("boom".into()),
             watch: true,
+            params: engine.params(),
+            nodes: engine.node_states().to_vec(),
+            running: vec![Run {
+                id: 0,
+                node: NodeId(0),
+                elapsed_secs: 1.5,
+                stale: false,
+            }],
+            ..Snapshot::default()
         };
-        assert_eq!(LoadState::from_json(&state.to_json()).unwrap(), state);
-        assert!(LoadState::from_json("{").is_err());
+        assert_eq!(Snapshot::from_json(&snapshot.to_json()).unwrap(), snapshot);
+        assert!(Snapshot::from_json("{").is_err());
     }
 }

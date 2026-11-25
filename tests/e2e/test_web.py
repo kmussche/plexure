@@ -1,3 +1,4 @@
+import json
 import re
 
 from playwright.sync_api import Page, expect
@@ -26,9 +27,9 @@ def test_unknown_asset_is_404(page: Page, base_url: str):
     assert response.status == 404
 
 
-def test_serves_graph(page: Page, base_url: str):
-    graph = page.request.get(f"{base_url}/graph.json").json()
-    assert [n["name"] for n in graph["nodes"]] == ["compute", "answer"]
+def test_serves_state(page: Page, base_url: str):
+    state = page.request.get(f"{base_url}/state.json").json()
+    assert [n["name"] for n in state["graph"]["nodes"]] == ["compute", "answer"]
 
 
 def test_graph_is_drawn_and_pannable(page: Page, base_url: str):
@@ -40,7 +41,7 @@ def test_graph_is_drawn_and_pannable(page: Page, base_url: str):
 
     # Dragging the scene pans the graph, which changes what is drawn.
     box = canvas.bounding_box()
-    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    x, y = box["x"] + 40, box["y"] + box["height"] - 40
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 80, y + 40, steps=5)
@@ -83,7 +84,8 @@ def test_graph_is_not_reloaded_by_default(page: Page, serve_script):
     page.wait_for_timeout(1500)
     expect(canvas).to_have_attribute("data-nodes", "1")
     # The server did not reload it either.
-    assert len(page.request.get(f"{url}/graph.json").json()["nodes"]) == 1
+    state = page.request.get(f"{url}/state.json").json()
+    assert len(state["graph"]["nodes"]) == 1
 
 
 def test_reload_button(page: Page, serve_script):
@@ -161,3 +163,65 @@ def test_broken_edit_while_watching_keeps_the_graph_and_recovers(
     script.write_text(nodebook("one", "two", "three"))
     expect(canvas).to_have_attribute("data-nodes", "3")
     expect(canvas).not_to_have_attribute("data-error", re.compile("."))
+
+
+# --- Computing -------------------------------------------------------------------
+
+MATHS = """
+import time
+from plexure import bind, node
+
+@node()
+def double(x: float) -> float:
+    return 2 * x
+
+@node()
+@bind(v=double)
+def label(v: float) -> str:
+    return f"got {v}"
+
+@node()
+def slow(seconds: int) -> int:
+    time.sleep(seconds)
+    return seconds
+"""
+
+
+def expect_output(canvas, node: str, text: str):
+    entry = f'{json.dumps(node)}:{json.dumps(text, ensure_ascii=False)}'
+    expect(canvas).to_have_attribute("data-outputs", re.compile(re.escape(entry)))
+
+
+def enter(page: Page, canvas, parameter: str, text: str):
+    """Types into a parameter field, found through `data-inputs`, and presses Enter."""
+    expect(canvas).to_have_attribute("data-inputs", re.compile(re.escape(parameter)))
+    x, y = json.loads(canvas.get_attribute("data-inputs"))[parameter]
+    canvas.click(position={"x": x, "y": y})
+    page.wait_for_timeout(200)  # egui focuses the field on the next frame
+    page.keyboard.press("Control+a")
+    page.keyboard.type(text, delay=20)
+    page.keyboard.press("Enter")
+
+
+def test_values_are_computed_live(page: Page, serve_script):
+    _, url = serve_script(MATHS)
+    canvas = canvas_of(page, url)
+    expect_output(canvas, "double", "waiting for input")
+
+    enter(page, canvas, "double.x", "21")
+    expect_output(canvas, "double", "42.0")
+    expect_output(canvas, "label", "got 42.0")
+
+    # A long computation is underway while the UI stays usable.
+    enter(page, canvas, "slow.seconds", "30")
+    expect_output(canvas, "slow", "computing…")
+    enter(page, canvas, "double.x", "1")
+    expect_output(canvas, "label", "got 2.0")
+
+
+def test_tabs_share_the_session(page: Page, serve_script):
+    _, url = serve_script(MATHS)
+    canvas = canvas_of(page, url)
+    key = {"kind": "implicit", "node": 0, "input": 0}
+    page.request.post(f"{url}/parameter", data={"key": key, "text": "5"})
+    expect_output(canvas, "double", "10.0")

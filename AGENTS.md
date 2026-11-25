@@ -10,10 +10,11 @@ The functional specification is in `docs/specification.md`; keep it up to date. 
 ## Concepts
 Plexure structures Python code as a **parameterized compute graph** (see `crates/plexure-core/src/graph.rs`):
 - `@plexure.node()` turns an annotated function into a node of the *global* graph; `@plexure.bind(input=node_or_parameter)` (below `@node()`) binds inputs to other nodes or to a `plexure.Parameter(type)`. Unbound inputs are implicit parameters.
-- The graph is acyclic by construction (bind only to existing nodes) and re-validated when loaded from JSON.
-- The Python binding keeps the global graph (`plexure.graph()`, `plexure.graph_json()`, `plexure.clear_graph()`); the UI is informed through the graph JSON: `plexure.save_graph(path)` / `plexure.show(web=...)` → `plexure ui|web [GRAPH.json or script.py]` (the web server serves it at `/graph.json`).
-- Reloading: the UI has a "Reload" button and a "Watch for changes" checkbox (which disables the button and reloads whenever the graph file changes; `plexure ui|web --watch` starts out checked). By default the graph is loaded once at startup. A script that fails to import never crashes plexure: the complete Python error is shown in the UI on top of the previous graph. The shared UI (`plexure-ui`) talks to a frontend-provided `Loader` trait; native loads in a thread (`plexure-cli/src/ui.rs`), the web UI asks the server (`POST /reload`, `POST /check` = reload if the file changed, `/state.json`; see `plexure-cli/src/web.rs`). The web build mirrors UI state into `data-*` attributes of the canvas (and toolbar widget positions) for the Playwright tests.
-- Running nodes is not implemented yet.
+- The graph is acyclic by construction (bind only to existing nodes) and re-validated when it is received from the worker.
+- The Python binding keeps the global graph and the node functions (`plexure.graph()`, `plexure.clear_graph()`). `plexure ui|web SCRIPT.py` and `plexure.show()` import the script in a long-running worker (`python/plexure/_worker.py`, JSON lines, see `plexure-core/src/protocol.rs`). Graph JSON files are not an input format.
+- Computing: `plexure-core/src/engine.rs` decides what runs (pure state machine, no threads or Python); `plexure-cli/src/session.rs` connects it to the worker and is shared by the native app and the web server.
+- Reloading starts a new worker, which replaces the old one only if the import succeeds; otherwise the complete Python error is shown and the previous graph keeps working. The UI has a "Reload" button and a "Watch for changes" checkbox (`--watch` starts out checked).
+- The shared UI (`plexure-ui`) shows `Snapshot`s from a frontend-provided `Backend` trait; native reads the session directly (`plexure-cli/src/ui.rs`), the web UI polls the server (`/state.json`, `POST /parameter|/reload|/check`). The web build mirrors UI state into `data-*` attributes of the canvas for the Playwright tests.
 
 ## Tech Stack
 - **Language**: Rust (toolchain pinned in `nix/cranelib.nix`), plus Python for tests.
@@ -35,7 +36,8 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
-- `cargo build` / `cargo test --workspace`: compile and run Rust tests (UI tests are headless).
+- `cargo build` / `cargo test --workspace` (always `--workspace`: single packages do not build): compile and run Rust tests (UI tests are headless).
+- `build-py`: build the Python module into `python/plexure/`; the Rust session tests and the worker need it.
 - `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it).
 - `e2e`: build everything and run the Playwright tests locally.
 - `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.

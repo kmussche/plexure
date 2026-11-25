@@ -49,3 +49,6 @@ def graph_json() -> str:
 
 def clear_graph() -> None:
     """Remove everything from the global compute graph."""
+
+def node_functions() -> list[Callable[..., Any]]:
+    """The node functions of the global graph, in node order (used by the worker)."""

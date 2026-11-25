@@ -1,6 +1,6 @@
 use clap::Parser;
+use plexure_cli::session::Session;
 use plexure_cli::source::Source;
-use plexure_cli::web::Session;
 use plexure_cli::{Cli, Command, ui, web};
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -8,9 +8,9 @@ use std::process::ExitCode;
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Ui { graph, watch } => {
-            let source = Source::new(graph);
-            match source.check_exists() {
+        Command::Ui { script, watch } => {
+            let source = Source::new(script);
+            match source.check() {
                 Ok(()) => ui::run(source, watch).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             }
@@ -18,14 +18,19 @@ async fn main() -> ExitCode {
         Command::Web {
             host,
             port,
-            graph,
+            script,
             watch,
         } => {
-            let source = Source::new(graph);
-            match source.check_exists() {
-                Ok(()) => web::serve(SocketAddr::new(host, port), Session::new(source, watch))
-                    .await
-                    .map_err(|e| e.to_string()),
+            let source = Source::new(script);
+            match source.check() {
+                Ok(()) => {
+                    let session = Session::new(source, watch);
+                    // Serve only once the script has been imported.
+                    session.wait_loaded();
+                    web::serve(SocketAddr::new(host, port), session)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
                 Err(e) => Err(e),
             }
         }

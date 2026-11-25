@@ -3,16 +3,18 @@
 //! `node`, `bind` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
-use plexure_core::{Binding, Graph, GraphError, Input, NodeId, ParamId};
+use plexure_core::{Binding, DefaultValue, Graph, GraphError, Input, NodeId, ParamId, ValueType};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple, PyType};
 use std::sync::{Mutex, MutexGuard};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
 /// created before are recognised as stale instead of aliasing new ones.
 struct Global {
     graph: Graph,
+    /// The node functions, indexed like the graph's nodes.
+    functions: Vec<Py<PyAny>>,
     epoch: u64,
 }
 
@@ -21,6 +23,7 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
         nodes: Vec::new(),
         parameters: Vec::new(),
     },
+    functions: Vec::new(),
     epoch: 0,
 });
 
@@ -44,6 +47,23 @@ fn version() -> &'static str {
 #[pyfunction]
 fn add(a: i64, b: i64) -> i64 {
     plexure_core::add(a, b)
+}
+
+/// The default value of an input of type `ty`, as it would be typed into the UI.
+fn default_text(ty: &str, default: &Bound<'_, PyAny>) -> Option<String> {
+    let is_int = default.is_instance_of::<PyInt>() && !default.is_instance_of::<PyBool>();
+    match ValueType::from_annotation(ty)? {
+        ValueType::Float if is_int => default.str().ok()?.extract().ok(),
+        ValueType::Float if default.is_instance_of::<PyFloat>() => {
+            default.repr().ok()?.extract().ok()
+        }
+        ValueType::Int if is_int => default.str().ok()?.extract().ok(),
+        ValueType::Bool if default.is_instance_of::<PyBool>() => {
+            default.extract::<bool>().ok().map(|b| b.to_string())
+        }
+        ValueType::Str => default.extract().ok(),
+        _ => None,
+    }
 }
 
 /// Renders a type annotation as text.
@@ -318,7 +338,12 @@ fn register(
                 "node `{name}`: parameter `{pname}` needs a type annotation"
             )));
         }
-        inputs.push((pname, annotation_text(&annotation)?));
+        let ty = annotation_text(&annotation)?;
+        let default = param.getattr("default")?;
+        let default = (!default.is(&empty)).then(|| DefaultValue {
+            text: default_text(&ty, &default),
+        });
+        inputs.push((pname, ty, default));
     }
     let returns = signature.getattr("return_annotation")?;
     if returns.is(&inspect.getattr("Signature")?.getattr("empty")?) {
@@ -329,7 +354,7 @@ fn register(
     let returns = annotation_text(&returns)?;
 
     for (bound_name, _) in bindings {
-        if !inputs.iter().any(|(n, _)| n == bound_name) {
+        if !inputs.iter().any(|(n, _, _)| n == bound_name) {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}` has no parameter `{bound_name}` to bind"
             )));
@@ -339,7 +364,7 @@ fn register(
     let mut g = global();
     let epoch = g.epoch;
     let mut graph_inputs = Vec::new();
-    for (iname, ty) in inputs {
+    for (iname, ty, default) in inputs {
         let binding = match bindings.iter().find(|(n, _)| *n == iname) {
             None => Binding::Implicit,
             Some((_, Source::Node(n))) => {
@@ -361,12 +386,14 @@ fn register(
             name: iname,
             ty,
             binding,
+            default,
         });
     }
     let id = g
         .graph
         .add_node(name.clone(), doc, graph_inputs, returns)
         .map_err(graph_error)?;
+    g.functions.push(func.clone().unbind());
     Ok(Node {
         id,
         epoch,
@@ -396,9 +423,20 @@ fn graph_json() -> String {
 /// Removes all nodes and parameters from the global compute graph.
 #[pyfunction]
 fn clear_graph() {
-    let mut g = global();
-    g.graph = Graph::new();
-    g.epoch += 1;
+    let functions = {
+        let mut g = global();
+        g.graph = Graph::new();
+        g.epoch += 1;
+        std::mem::take(&mut g.functions)
+    };
+    // Dropped without the lock: finalizers may call back into plexure.
+    drop(functions);
+}
+
+/// The node functions of the global graph, for the worker.
+#[pyfunction]
+fn node_functions(py: Python<'_>) -> Vec<Py<PyAny>> {
+    global().functions.iter().map(|f| f.clone_ref(py)).collect()
 }
 
 #[pymodule]
@@ -409,6 +447,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(node_functions, m)?)?;
     m.add_class::<Node>()?;
     m.add_class::<Parameter>()?;
     Ok(())

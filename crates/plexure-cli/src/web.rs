@@ -1,17 +1,15 @@
 //! Static file server for the embedded web bundle.
 
-use crate::source::{Fingerprint, Source};
-use axum::Router;
+use crate::session::Session;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use plexure_core::LoadState;
+use axum::{Json, Router};
+use plexure_core::SetParameter;
 use rust_embed::Embed;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 
 /// The wasm bundle, embedded at compile time.
 #[derive(Embed)]
@@ -33,100 +31,52 @@ async fn serve_asset(uri: Uri) -> Response {
     }
 }
 
-/// What the server knows about the graph: the latest load of the source.
-pub struct Session {
-    source: Source,
-    state: LoadState,
-    /// Fingerprint of the source as of the latest load.
-    loaded: Fingerprint,
+fn state(session: &Session) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        session.snapshot().to_json(),
+    )
+        .into_response()
 }
 
-impl Session {
-    /// Loads `source` once. A failure is kept as the error of the state, to be shown
-    /// in the UI. `watch` is what the UI starts out with.
-    pub fn new(source: Source, watch: bool) -> Self {
-        let loaded = source.fingerprint();
-        let state = source.load_state(LoadState {
-            watch,
-            ..LoadState::default()
-        });
-        report(&state);
-        Self {
-            source,
-            state,
-            loaded,
-        }
-    }
-
-    /// Loads the source again, keeping the previous graph if that fails.
-    async fn reload(&mut self) {
-        let loaded = self.source.fingerprint();
-        let (source, previous) = (self.source.clone(), self.state.clone());
-        // Importing a script can take a while, don't block the server on it.
-        self.state = tokio::task::spawn_blocking(move || source.load_state(previous))
-            .await
-            .expect("loading does not panic");
-        self.loaded = loaded;
-        report(&self.state);
-    }
-
-    async fn reload_if_changed(&mut self) {
-        if self.source.fingerprint() != self.loaded {
-            self.reload().await;
-        }
-    }
-}
-
-fn report(state: &LoadState) {
-    if let Some(error) = &state.error {
-        eprintln!("error: {error}");
-    }
-}
-
-type Shared = Arc<Mutex<Session>>;
-
-fn json(body: String) -> Response {
-    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-}
-
-/// Router serving the web UI. The UI fetches the state of the loaded graph from
-/// `/state.json`; `POST /reload` loads the source again, `POST /check` only if the
-/// source changed since the latest load (the UI calls it repeatedly to watch for
-/// changes). `/graph.json` is the graph alone.
+/// Router serving the web UI. The UI polls `/state.json` (a snapshot of the session)
+/// and posts to `/parameter` (JSON, which browsers do not send cross-origin without
+/// permission), `/reload`, or `/check` (reload if the file changed). Each answers
+/// with a snapshot; loading and computing carry on in the background.
 pub fn router(session: Session) -> Router {
-    let shared: Shared = Arc::new(Mutex::new(session));
     Router::new()
         .route(
-            "/graph.json",
-            get(
-                |State(s): State<Shared>| async move { json(s.lock().await.state.graph.to_json()) },
+            "/state.json",
+            get(|State(s): State<Session>| async move { state(&s) }),
+        )
+        .route(
+            "/parameter",
+            post(
+                |State(s): State<Session>, Json(body): Json<SetParameter>| async move {
+                    s.set_parameter(body.key, body.text);
+                    state(&s)
+                },
             ),
         )
         .route(
-            "/state.json",
-            get(|State(s): State<Shared>| async move { json(s.lock().await.state.to_json()) }),
-        )
-        .route(
             "/reload",
-            post(|State(s): State<Shared>| async move {
-                let mut session = s.lock().await;
-                session.reload().await;
-                json(session.state.to_json())
+            post(|State(s): State<Session>| async move {
+                s.reload();
+                state(&s)
             }),
         )
         .route(
             "/check",
-            post(|State(s): State<Shared>| async move {
-                let mut session = s.lock().await;
-                session.reload_if_changed().await;
-                json(session.state.to_json())
+            post(|State(s): State<Session>| async move {
+                s.reload_if_changed();
+                state(&s)
             }),
         )
-        .with_state(shared)
+        .with_state(session)
         .fallback(serve_asset)
 }
 
-/// Serves the web UI showing the graph of `session` on `addr` until Ctrl-C.
+/// Serves the web UI of `session` on `addr` until Ctrl-C.
 pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     println!("Serving plexure on http://{}", listener.local_addr()?);

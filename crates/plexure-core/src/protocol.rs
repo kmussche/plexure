@@ -1,0 +1,68 @@
+//! Messages between plexure and the Python worker (`plexure._worker`), sent as one
+//! JSON document per line.
+
+use crate::graph::Graph;
+use serde::{Deserialize, Serialize};
+
+/// Identifies one execution of a node.
+pub type RunId = u64;
+
+/// How the worker obtains one argument of a node function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Arg {
+    /// Converted from text to the type `ty`.
+    Value {
+        name: String,
+        ty: String,
+        text: String,
+    },
+    /// The result of an earlier run.
+    Result { name: String, run: RunId },
+}
+
+/// Sent to the worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    /// Call the function of `node`. Inputs without an argument keep their default.
+    Run {
+        run: RunId,
+        node: usize,
+        args: Vec<Arg>,
+    },
+    /// Drop the stored results of these runs.
+    Forget { runs: Vec<RunId> },
+}
+
+/// What a successful run returned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Output {
+    /// The result as text.
+    pub text: String,
+    /// Name of the result's type.
+    pub ty: String,
+    /// The result is not of the annotated return type (supported types only).
+    pub mismatch: bool,
+}
+
+/// Why a run failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    /// The exception, e.g. `ValueError: boom`.
+    pub message: String,
+    /// The complete traceback.
+    pub details: String,
+}
+
+/// Received from the worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// The file was imported; sent first.
+    Loaded { graph: Graph },
+    /// Importing failed; sent first, after which the worker exits.
+    LoadError { error: String },
+    Done { run: RunId, output: Output },
+    Failed { run: RunId, failure: Failure },
+}

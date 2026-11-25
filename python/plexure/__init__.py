@@ -3,8 +3,7 @@
 import json as _json
 import os as _os
 import subprocess as _subprocess
-import tempfile as _tempfile
-from pathlib import Path as _Path
+import sys as _sys
 
 from ._plexure import (
     Node,
@@ -27,7 +26,6 @@ __all__ = [
     "clear_graph",
     "graph",
     "node",
-    "save_graph",
     "show",
     "version",
 ]
@@ -38,28 +36,30 @@ def graph() -> dict:
     return _json.loads(graph_json())
 
 
-def save_graph(path: "str | _os.PathLike[str]") -> None:
-    """Write the global compute graph to ``path`` as JSON, for ``plexure ui/web``."""
-    _Path(path).write_text(graph_json())
-
-
 def show(*, web: bool = False, port: int = 8080) -> None:
-    """Visualize the global compute graph; blocks until the UI is closed.
+    """Show the compute graph of the running script; blocks until the UI is closed.
 
     Opens the native UI, or with ``web=True`` serves the web UI on ``port`` until
-    interrupted. Needs the bundled ``plexure`` executable (installed from a wheel).
+    interrupted. Plexure imports the script again in its own Python process (so code
+    under ``if __name__ == "__main__":`` is skipped there), which means this only
+    works when called from a script file, not from a REPL or notebook. Needs the
+    bundled ``plexure`` executable (installed from a wheel).
     """
     from ._cli import BINARY
 
+    # Set while plexure imports the script: an unguarded show() must not recurse.
+    if _os.environ.get("PLEXURE_WORKER"):
+        return
+    script = getattr(_sys.modules.get("__main__"), "__file__", None)
+    if script is None:
+        raise RuntimeError("plexure.show() can only be called from a script file")
     if not BINARY.is_file():
         raise RuntimeError(
             "the native plexure executable is not bundled in this installation"
         )
-    with _tempfile.TemporaryDirectory() as tmp:
-        path = _Path(tmp) / "graph.json"
-        save_graph(path)
-        command = [str(BINARY), "web", "--port", str(port)] if web else [str(BINARY), "ui"]
-        try:
-            _subprocess.run([*command, str(path)], check=True)
-        except KeyboardInterrupt:
-            pass
+    command = [str(BINARY), "web", "--port", str(port)] if web else [str(BINARY), "ui"]
+    env = {**_os.environ, "PLEXURE_PYTHON": _sys.executable}
+    try:
+        _subprocess.run([*command, script], check=True, env=env)
+    except KeyboardInterrupt:
+        pass

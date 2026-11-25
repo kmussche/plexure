@@ -4,16 +4,19 @@
 //! tested headlessly with `egui_kittest`, and is wrapped in an
 //! [`eframe::App`] for actually running it.
 //!
-//! The app is told about the compute graph through [`PlexureApp::new`] or
-//! [`PlexureApp::set_graph`]; frontends obtain it as JSON (see
-//! [`plexure_core::Graph::from_json`]). To support reloading (the "Reload" button
-//! and "Watch for changes"), a frontend installs a [`Loader`].
+//! The app shows a [`Snapshot`] of a session. A frontend installs a [`Backend`],
+//! which delivers new snapshots and takes the user's actions.
 
+mod graph_view;
 pub mod layout;
+mod live_view;
 
-use egui::{Align2, Color32, Context, FontId, Pos2, Rect, Stroke, StrokeKind, Ui};
-use layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
-use plexure_core::{Binding, Graph, LoadState};
+use egui::emath::TSTransform;
+use egui::{Context, Rect, Ui};
+use graph_view::Dragged;
+use layout::Layout;
+use plexure_core::{Graph, NodeId, ParamKey, Snapshot};
+use std::collections::{BTreeSet, HashMap};
 
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
@@ -21,19 +24,50 @@ pub const APP_TITLE: &str = "plexure";
 /// Seconds between checks for changes while watching.
 pub const WATCH_INTERVAL: f64 = 0.25;
 
-/// How a frontend (re)loads the graph, which happens asynchronously: the app starts
-/// a load and picks up its outcome with [`Loader::poll`] on a later frame. An
-/// implementation should call `ctx.request_repaint()` when an outcome is ready.
-pub trait Loader {
-    /// Starts loading the graph, unconditionally.
+/// How a frontend connects the app to a session. Everything happens
+/// asynchronously: outcomes arrive as snapshots from [`Backend::poll`].
+pub trait Backend {
+    /// Loads the file again, unconditionally.
     fn reload(&mut self, ctx: &Context);
-    /// Starts loading the graph if its source changed since the last load. Called
-    /// repeatedly (every [`WATCH_INTERVAL`]) while watching, so it must be cheap
-    /// when nothing changed.
+    /// Loads the file again if it changed since the last load. Called repeatedly
+    /// (every [`WATCH_INTERVAL`]) while watching, so it must be cheap when nothing
+    /// changed.
     fn reload_if_changed(&mut self, ctx: &Context);
-    /// The outcome of a finished load, if any. On `Err` (with a message such as the
-    /// complete Python traceback) the app keeps showing the previous graph.
-    fn poll(&mut self) -> Option<Result<Graph, String>>;
+    /// Gives a parameter a value, `None` to unset it.
+    fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>);
+    /// The latest snapshot, if it is new. Called every frame; an implementation has
+    /// to get a repaint requested when there is something new.
+    fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
+}
+
+/// What the user clicked to highlight its parameter or downstream set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Parameter(ParamKey),
+    Node(NodeId),
+}
+
+/// What is highlighted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Highlight {
+    pub params: BTreeSet<ParamKey>,
+    pub nodes: BTreeSet<NodeId>,
+}
+
+impl Highlight {
+    fn of(graph: &Graph, selection: Option<Selection>) -> Self {
+        match selection {
+            None => Self::default(),
+            Some(Selection::Parameter(key)) => Self {
+                params: BTreeSet::from([key]),
+                nodes: graph.downstream_set(key),
+            },
+            Some(Selection::Node(node)) => Self {
+                params: graph.parameter_set(node),
+                nodes: BTreeSet::from([node]),
+            },
+        }
+    }
 }
 
 /// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
@@ -53,32 +87,48 @@ impl Default for ToolbarRects {
     }
 }
 
+/// A box the user moved, identified so that it survives reloads.
+type BoxIdentity = (bool, String, String);
+
 /// Application state of the plexure UI.
 pub struct PlexureApp {
-    graph: Graph,
+    snapshot: Snapshot,
+    /// Egui time at which the snapshot arrived.
+    received: f64,
     layout: Layout,
+    /// Where the user moved boxes to.
+    moved: HashMap<BoxIdentity, egui::Pos2>,
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
-    /// Why the latest (re)load failed.
-    error: Option<String>,
-    loader: Option<Box<dyn Loader>>,
+    drafts: HashMap<ParamKey, live_view::Draft>,
+    selection: Option<Selection>,
+    backend: Option<Box<dyn Backend>>,
     watch: bool,
     /// Egui time of the last check for changes while watching.
     last_check: f64,
     toolbar: ToolbarRects,
+    /// Where the parameter fields were drawn, by parameter label.
+    input_rects: Vec<(String, Rect)>,
+    /// From graph coordinates to the screen, as of last frame.
+    graph_to_screen: TSTransform,
 }
 
 impl Default for PlexureApp {
     fn default() -> Self {
         Self {
-            graph: Graph::default(),
+            snapshot: Snapshot::default(),
+            received: 0.0,
             layout: Layout::default(),
+            moved: HashMap::new(),
             scene_rect: Rect::ZERO,
-            error: None,
-            loader: None,
+            drafts: HashMap::new(),
+            selection: None,
+            backend: None,
             watch: false,
             last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
+            input_rects: Vec::new(),
+            graph_to_screen: TSTransform::IDENTITY,
         }
     }
 }
@@ -86,87 +136,87 @@ impl Default for PlexureApp {
 impl std::fmt::Debug for PlexureApp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlexureApp")
-            .field("graph", &self.graph)
-            .field("error", &self.error)
+            .field("snapshot", &self.snapshot)
             .field("watch", &self.watch)
             .finish_non_exhaustive()
     }
 }
 
+fn node_identity(graph: &Graph, i: usize) -> BoxIdentity {
+    let node = &graph.nodes[i];
+    (true, node.name.clone(), node.returns.clone())
+}
+
+fn parameter_identity(graph: &Graph, i: usize) -> BoxIdentity {
+    let parameter = &graph.parameters[i];
+    (false, parameter.display_name(), parameter.ty.clone())
+}
+
 impl PlexureApp {
-    pub fn new(graph: Graph) -> Self {
-        let mut app = Self::default();
-        app.set_graph(graph);
+    /// Starts from a snapshot, including whether to start out watching.
+    pub fn from_snapshot(snapshot: Snapshot) -> Self {
+        let mut app = Self {
+            watch: snapshot.watch,
+            ..Self::default()
+        };
+        app.apply(snapshot);
         app
     }
 
-    /// Like [`Self::new`], from the JSON produced by `Graph::to_json`. An invalid
-    /// document shows up as an error message in the UI.
-    pub fn from_json(json: &str) -> Self {
-        match Graph::from_json(json) {
-            Ok(graph) => Self::new(graph),
-            Err(e) => Self {
-                error: Some(e.to_string()),
-                ..Self::default()
-            },
-        }
-    }
-
-    /// Starts from a [`LoadState`]: its graph (if any), the error of its load, and
-    /// whether to start out watching.
-    pub fn from_state(state: LoadState) -> Self {
-        let mut app = Self::new(state.graph);
-        app.error = state.error;
-        app.watch = state.watch;
-        app
-    }
-
-    /// Installs the way to reload the graph (enables the "Reload" button and the
-    /// "Watch for changes" checkbox).
-    pub fn with_loader(mut self, loader: impl Loader + 'static) -> Self {
-        self.loader = Some(Box::new(loader));
+    /// Installs the connection to the session (enables reloading and input).
+    pub fn with_backend(mut self, backend: impl Backend + 'static) -> Self {
+        self.backend = Some(Box::new(backend));
         self
     }
 
-    /// Starts out watching (or not) for changes.
-    pub fn with_watch(mut self, watch: bool) -> Self {
-        self.watch = watch;
-        self
-    }
-
-    /// Replaces the displayed graph and resets the view.
-    pub fn set_graph(&mut self, graph: Graph) {
-        self.layout = Layout::new(&graph);
-        self.graph = graph;
-        self.scene_rect = Rect::ZERO;
-        self.error = None;
-    }
-
-    /// Applies the outcome of a (re)load: shows the new graph (keeping the view the
-    /// user panned to), or on failure the error on top of the previous graph.
-    pub fn apply_load(&mut self, result: Result<Graph, String>) {
-        match result {
-            Ok(graph) => {
-                let view = self.scene_rect;
-                self.set_graph(graph);
-                self.scene_rect = view;
+    /// Shows a new snapshot. The view and where boxes were moved to are kept.
+    pub fn apply(&mut self, snapshot: Snapshot) {
+        let new_graph = snapshot.graph != self.snapshot.graph;
+        self.snapshot = snapshot;
+        if new_graph {
+            let graph = &self.snapshot.graph;
+            self.layout = Layout::new(graph);
+            for (i, rect) in self.layout.nodes.iter_mut().enumerate() {
+                if let Some(&min) = self.moved.get(&node_identity(graph, i)) {
+                    *rect = Rect::from_min_size(min, rect.size());
+                }
             }
-            Err(error) => self.error = Some(error),
+            for (i, rect) in self.layout.parameters.iter_mut().enumerate() {
+                if let Some(&min) = self.moved.get(&parameter_identity(graph, i)) {
+                    *rect = Rect::from_min_size(min, rect.size());
+                }
+            }
+            self.drafts.clear();
+            self.selection = None;
         }
     }
 
-    pub fn graph(&self) -> &Graph {
-        &self.graph
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
     }
 
     /// Why the latest load failed, if it did.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.snapshot.error.as_deref()
     }
 
-    /// Whether the source is being watched for changes.
+    /// Whether the file is being watched for changes.
     pub fn watching(&self) -> bool {
         self.watch
+    }
+
+    pub fn highlight(&self) -> Highlight {
+        Highlight::of(&self.snapshot.graph, self.selection)
+    }
+
+    /// Where the nodes and explicit parameters are, in graph coordinates.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// From graph coordinates (see [`Self::layout`]) to the screen.
+    pub fn graph_to_screen(&self) -> TSTransform {
+        self.graph_to_screen
     }
 
     /// Where the toolbar widgets were drawn last frame.
@@ -174,58 +224,59 @@ impl PlexureApp {
         self.toolbar
     }
 
-    /// Hands finished loads to the app and, while watching, asks for new ones.
-    fn drive_loader(&mut self, ctx: &Context) {
-        let Some(loader) = &mut self.loader else {
+    /// Where the fields of the parameters were drawn last frame, by label.
+    pub fn input_rects(&self) -> &[(String, Rect)] {
+        &self.input_rects
+    }
+
+    /// What the output table says, by node name.
+    pub fn output_texts(&self) -> Vec<(String, String)> {
+        self.snapshot
+            .graph
+            .nodes
+            .iter()
+            .map(|n| (n.name.clone(), live_view::output_text(self, n.id)))
+            .collect()
+    }
+
+    fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
+        // Shown right away; the next snapshot has the authoritative value.
+        if let Some(param) = self.snapshot.params.iter_mut().find(|p| p.key == key) {
+            param.state.text = text.clone();
+            param.state.error = None;
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.set_parameter(ctx, key, text);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Picks up new snapshots and, while watching, asks to reload.
+    fn drive_backend(&mut self, ctx: &Context) {
+        let Some(backend) = &mut self.backend else {
             return;
         };
-        let polled = loader.poll();
+        let now = ctx.input(|i| i.time);
         if self.watch {
-            let now = ctx.input(|i| i.time);
             if now - self.last_check >= WATCH_INTERVAL {
                 self.last_check = now;
-                loader.reload_if_changed(ctx);
+                backend.reload_if_changed(ctx);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
         }
-        if let Some(result) = polled {
-            self.apply_load(result);
+        if let Some(snapshot) = backend.poll(ctx) {
+            self.received = now;
+            self.apply(snapshot);
         }
     }
 
     /// Draws the whole UI into `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
-        self.drive_loader(&ui.ctx().clone());
-
-        ui.horizontal(|ui| {
-            ui.heading(APP_TITLE);
-            ui.weak(format!("v{}", plexure_core::version()));
-            ui.separator();
-            ui.label(self.summary());
-            ui.separator();
-            if ui.button("Reset view").clicked() {
-                self.scene_rect = Rect::ZERO;
-            }
-            ui.separator();
-            let can_reload = self.loader.is_some() && !self.watch;
-            let reload = ui.add_enabled(can_reload, egui::Button::new("Reload"));
-            if reload.clicked()
-                && let Some(loader) = &mut self.loader
-            {
-                loader.reload(ui.ctx());
-            }
-            let watch = ui.add_enabled(
-                self.loader.is_some(),
-                egui::Checkbox::new(&mut self.watch, "Watch for changes"),
-            );
-            self.toolbar = ToolbarRects {
-                reload: reload.rect,
-                watch: watch.rect,
-            };
-        });
+        self.drive_backend(&ui.ctx().clone());
+        self.show_toolbar(ui);
         ui.separator();
 
-        if let Some(error) = &self.error {
+        if let Some(error) = &self.snapshot.error {
             let color = ui.visuals().error_fg_color;
             ui.colored_label(
                 color,
@@ -243,201 +294,109 @@ impl PlexureApp {
                 });
             ui.separator();
         }
-        if !self.graph.is_empty() {
+        if !self.snapshot.graph.is_empty() {
+            let highlight = self.highlight();
+            egui::Panel::right("live-view")
+                .resizable(true)
+                .default_size(360.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::both()
+                        .auto_shrink(false)
+                        .show(ui, |ui| live_view::show(self, ui, &highlight));
+                });
             self.show_graph(ui);
-        } else if self.error.is_none() {
+        } else if self.snapshot.loading {
+            ui.centered_and_justified(|ui| ui.weak("Loading…"));
+        } else if self.snapshot.error.is_none() {
             ui.centered_and_justified(|ui| {
-                ui.weak(
-                    "No compute graph: define nodes with @plexure.node() and pass the graph on.",
-                );
+                ui.weak("No compute graph: define nodes with @plexure.node() in a Python file.");
             });
         }
     }
 
+    fn show_toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(APP_TITLE);
+            ui.weak(format!("v{}", plexure_core::version()));
+            ui.separator();
+            ui.label(self.summary());
+            ui.separator();
+            if ui.button("Reset view").clicked() {
+                self.scene_rect = Rect::ZERO;
+            }
+            ui.separator();
+            let can_reload = self.backend.is_some() && !self.watch;
+            let reload = ui.add_enabled(can_reload, egui::Button::new("Reload"));
+            if reload.clicked()
+                && let Some(backend) = &mut self.backend
+            {
+                backend.reload(ui.ctx());
+            }
+            let watch = ui.add_enabled(
+                self.backend.is_some(),
+                egui::Checkbox::new(&mut self.watch, "Watch for changes"),
+            );
+            self.toolbar = ToolbarRects {
+                reload: reload.rect,
+                watch: watch.rect,
+            };
+            if self.snapshot.loading {
+                ui.spinner();
+            }
+        });
+    }
+
     fn summary(&self) -> String {
-        let nodes = self.graph.nodes.len();
-        let edges = self.graph.edges().count();
-        let explicit = self.graph.parameters.len();
-        let implicit = self.graph.implicit_parameters().count();
+        let graph = &self.snapshot.graph;
+        let nodes = graph.nodes.len();
+        let edges = graph.edges().count();
+        let explicit = graph.parameters.len();
+        let implicit = graph.implicit_parameters().count();
         format!(
             "{nodes} nodes · {edges} edges · {explicit} explicit and {implicit} implicit parameters"
         )
     }
 
     fn show_graph(&mut self, ui: &mut Ui) {
+        let highlight = self.highlight();
         let Self {
-            graph,
+            snapshot,
             layout,
             scene_rect,
+            graph_to_screen,
             ..
         } = self;
-        egui::Scene::new()
+        let dragged = egui::Scene::new()
             .zoom_range(0.1..=3.0)
-            .show(ui, scene_rect, |ui| draw_graph(ui, graph, layout));
-    }
-}
-
-/// Output port of a box, on its right edge.
-fn out_port(rect: Rect, y: f32) -> Pos2 {
-    Pos2::new(rect.right(), y)
-}
-
-/// Row `i` of a node box (the rows after header and optional doc line).
-fn row_rect(rect: Rect, has_doc: bool, i: usize) -> Rect {
-    let top = rect.top() + HEADER_HEIGHT + if has_doc { DOC_HEIGHT } else { 0.0 };
-    Rect::from_min_size(
-        Pos2::new(rect.left(), top + i as f32 * ROW_HEIGHT),
-        egui::vec2(rect.width(), ROW_HEIGHT),
-    )
-}
-
-fn draw_graph(ui: &mut Ui, graph: &Graph, layout: &Layout) {
-    let visuals = ui.visuals().clone();
-    let edge_stroke = Stroke::new(1.5, visuals.text_color().gamma_multiply(0.7));
-    let param_color = Color32::from_rgb(0xd9, 0x9a, 0x2b);
-    let param_stroke = Stroke::new(1.5, param_color.gamma_multiply(0.8));
-    let font = FontId::proportional(13.0);
-
-    let curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
-        let dx = ((to.x - from.x).abs() * 0.5).max(30.0);
-        ui.painter()
-            .add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [
-                    from,
-                    from + egui::vec2(dx, 0.0),
-                    to - egui::vec2(dx, 0.0),
-                    to,
-                ],
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
-        ui.painter().circle_filled(to, 3.5, stroke.color);
-    };
-
-    // Edges first, so the boxes cover their ends.
-    for edge in graph.edges() {
-        let from = layout.nodes[edge.from.0];
-        let to_node = &graph.nodes[edge.to.0];
-        let row = row_rect(
-            layout.nodes[edge.to.0],
-            to_node.doc_summary().is_some(),
-            edge.input,
-        );
-        curve(
-            ui,
-            out_port(from, from.top() + HEADER_HEIGHT / 2.0),
-            Pos2::new(row.left(), row.center().y),
-            edge_stroke,
-        );
-    }
-    for node in &graph.nodes {
-        let rect = layout.nodes[node.id.0];
-        for (i, input) in node.inputs.iter().enumerate() {
-            if let Binding::Parameter { parameter } = input.binding {
-                let p = layout.parameters[parameter.0];
-                let row = row_rect(rect, node.doc_summary().is_some(), i);
-                curve(
-                    ui,
-                    out_port(p, p.center().y),
-                    Pos2::new(row.left(), row.center().y),
-                    param_stroke,
-                );
+            .show(ui, scene_rect, |ui| {
+                *graph_to_screen = ui
+                    .ctx()
+                    .layer_transform_to_global(ui.layer_id())
+                    .unwrap_or(TSTransform::IDENTITY);
+                graph_view::draw(ui, &snapshot.graph, layout, &highlight)
+            })
+            .inner;
+        let (identity, rect) = match dragged {
+            None => return,
+            Some(Dragged::Node(i, delta)) => {
+                layout.nodes[i] = layout.nodes[i].translate(delta);
+                (node_identity(&snapshot.graph, i), layout.nodes[i])
             }
-        }
-    }
-
-    for parameter in &graph.parameters {
-        let rect = layout.parameters[parameter.id.0];
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            rect.height() / 2.0,
-            param_color.gamma_multiply(0.15),
-            param_stroke,
-            StrokeKind::Inside,
-        );
-        ui.put(
-            Rect::from_min_size(
-                rect.min + egui::vec2(14.0, 4.0),
-                egui::vec2(rect.width() - 28.0, 18.0),
-            ),
-            egui::Label::new(egui::RichText::new(parameter.display_name()).strong()).truncate(),
-        );
-        ui.put(
-            Rect::from_min_size(
-                rect.min + egui::vec2(14.0, 24.0),
-                egui::vec2(rect.width() - 28.0, 16.0),
-            ),
-            egui::Label::new(egui::RichText::new(&parameter.ty).weak().small()).truncate(),
-        );
-    }
-
-    for node in &graph.nodes {
-        let rect = layout.nodes[node.id.0];
-        let doc = node.doc_summary();
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            6.0,
-            visuals.extreme_bg_color,
-            Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
-            StrokeKind::Inside,
-        );
-        let header = Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_HEIGHT));
-        painter.rect_filled(header, 6.0, visuals.widgets.inactive.bg_fill);
-        painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
-
-        let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
-        ui.put(
-            inner(header),
-            egui::Label::new(egui::RichText::new(&node.name).strong()).truncate(),
-        );
-        // Return type, right aligned in the header.
-        ui.painter().text(
-            Pos2::new(header.right() - 10.0, header.center().y),
-            Align2::RIGHT_CENTER,
-            format!("-> {}", node.returns),
-            font.clone(),
-            visuals.weak_text_color(),
-        );
-        if let Some(doc) = doc {
-            let r = Rect::from_min_size(
-                Pos2::new(rect.left(), header.bottom()),
-                egui::vec2(rect.width(), DOC_HEIGHT),
-            );
-            ui.put(
-                inner(r),
-                egui::Label::new(egui::RichText::new(doc).weak().small()).truncate(),
-            );
-        }
-        for (i, input) in node.inputs.iter().enumerate() {
-            let row = row_rect(rect, doc.is_some(), i);
-            let (text, color) = match input.binding {
-                Binding::Implicit => (
-                    format!("{}: {}  · parameter", input.name, input.ty),
-                    param_color,
-                ),
-                _ => (
-                    format!("{}: {}", input.name, input.ty),
-                    visuals.text_color(),
-                ),
-            };
-            ui.put(
-                inner(row),
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .color(color)
-                        .monospace()
-                        .size(12.0),
+            Some(Dragged::Parameter(i, delta)) => {
+                layout.parameters[i] = layout.parameters[i].translate(delta);
+                (
+                    parameter_identity(&snapshot.graph, i),
+                    layout.parameters[i],
                 )
-                .truncate(),
-            );
-            ui.painter().circle_filled(
-                Pos2::new(row.left(), row.center().y),
-                3.5,
-                edge_stroke.color,
-            );
+            }
+        };
+        self.moved.insert(identity, rect.min);
+    }
+
+    /// Repaints while computations are underway, to show their elapsed time.
+    fn keep_time(&self, ctx: &Context) {
+        if !self.snapshot.running.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
@@ -445,239 +404,9 @@ fn draw_graph(ui: &mut Ui, graph: &Graph, layout: &Layout) {
 impl eframe::App for PlexureApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| self.show(ui));
+        self.keep_time(ui.ctx());
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
-    use plexure_core::Input;
-
-    fn input(name: &str, ty: &str, binding: Binding) -> Input {
-        Input {
-            name: name.into(),
-            ty: ty.into(),
-            binding,
-        }
-    }
-
-    fn sample() -> Graph {
-        let mut g = Graph::new();
-        let compute = g
-            .add_node(
-                "compute",
-                Some("Some very complex computation".into()),
-                vec![],
-                "int",
-            )
-            .unwrap();
-        g.add_node(
-            "answer",
-            None,
-            vec![input("value", "int", Binding::Node { node: compute })],
-            "str",
-        )
-        .unwrap();
-        let p = g.add_parameter("float", Some("scale".into()));
-        g.add_node(
-            "bar",
-            None,
-            vec![
-                input("x", "float", Binding::Parameter { parameter: p }),
-                input("y", "float", Binding::Implicit),
-            ],
-            "float",
-        )
-        .unwrap();
-        g
-    }
-
-    fn harness(app: PlexureApp) -> Harness<'static, PlexureApp> {
-        Harness::new_ui_state(|ui, app: &mut PlexureApp| app.show(ui), app)
-    }
-
-    #[test]
-    fn empty_graph_shows_hint() {
-        let harness = harness(PlexureApp::default());
-        harness.get_by_label_contains("No compute graph");
-        harness.get_by_label("0 nodes · 0 edges · 0 explicit and 0 implicit parameters");
-    }
-
-    #[test]
-    fn shows_graph_structure() {
-        let harness = harness(PlexureApp::new(sample()));
-        harness.get_by_label("3 nodes · 1 edges · 1 explicit and 1 implicit parameters");
-        harness.get_by_label("compute");
-        harness.get_by_label("answer");
-        harness.get_by_label("bar");
-        harness.get_by_label("Some very complex computation");
-        harness.get_by_label("value: int");
-        harness.get_by_label("x: float");
-        harness.get_by_label("y: float  · parameter");
-        harness.get_by_label("scale");
-    }
-
-    #[test]
-    fn loads_json_and_reports_errors() {
-        let ok = harness(PlexureApp::from_json(&sample().to_json()));
-        ok.get_by_label("answer");
-
-        let bad = harness(PlexureApp::from_json("{"));
-        bad.get_by_label_contains("invalid graph JSON");
-    }
-
-    #[test]
-    fn set_graph_replaces_the_display() {
-        let mut harness = harness(PlexureApp::default());
-        harness.state_mut().set_graph(sample());
-        harness.run();
-        harness.get_by_label("answer");
-    }
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// A loader that counts calls and hands out the results the test queues up.
-    #[derive(Clone, Default)]
-    struct MockLoader {
-        calls: Rc<RefCell<Vec<&'static str>>>,
-        results: Rc<RefCell<Vec<Result<Graph, String>>>>,
-    }
-
-    impl Loader for MockLoader {
-        fn reload(&mut self, _: &Context) {
-            self.calls.borrow_mut().push("reload");
-        }
-        fn reload_if_changed(&mut self, _: &Context) {
-            self.calls.borrow_mut().push("check");
-        }
-        fn poll(&mut self) -> Option<Result<Graph, String>> {
-            self.results.borrow_mut().pop()
-        }
-    }
-
-    #[test]
-    fn reload_button_reloads_and_shows_the_new_graph() {
-        let loader = MockLoader::default();
-        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
-        harness.get_by_label("Reload").click();
-        harness.run();
-        assert_eq!(*loader.calls.borrow(), ["reload"]);
-
-        loader.results.borrow_mut().push(Ok(sample()));
-        harness.run();
-        harness.get_by_label("answer");
-        assert!(harness.state().error().is_none());
-    }
-
-    #[test]
-    fn nothing_is_reloaded_by_default() {
-        let loader = MockLoader::default();
-        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
-        harness.run_steps(20);
-        assert!(loader.calls.borrow().is_empty());
-        assert!(!harness.state().watching());
-    }
-
-    #[test]
-    fn watching_disables_reload_and_checks_for_changes() {
-        let loader = MockLoader::default();
-        let mut harness = harness(PlexureApp::default().with_loader(loader.clone()));
-        assert!(
-            !harness
-                .get_by_label("Reload")
-                .accesskit_node()
-                .is_disabled()
-        );
-
-        harness.get_by_label("Watch for changes").click();
-        harness.run_steps(20);
-        assert!(harness.state().watching());
-        assert!(
-            harness
-                .get_by_label("Reload")
-                .accesskit_node()
-                .is_disabled()
-        );
-        let calls = loader.calls.borrow().clone();
-        assert!(!calls.is_empty());
-        assert!(calls.iter().all(|c| *c == "check"), "{calls:?}");
-
-        // Unchecking brings the button back.
-        harness.get_by_label("Watch for changes").click();
-        harness.run();
-        assert!(
-            !harness
-                .get_by_label("Reload")
-                .accesskit_node()
-                .is_disabled()
-        );
-    }
-
-    #[test]
-    fn can_start_out_watching() {
-        let loader = MockLoader::default();
-        let mut harness = harness(
-            PlexureApp::default()
-                .with_loader(loader.clone())
-                .with_watch(true),
-        );
-        harness.run_steps(2);
-        assert!(
-            harness
-                .get_by_label("Reload")
-                .accesskit_node()
-                .is_disabled()
-        );
-        assert!(!loader.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn without_a_loader_reloading_is_unavailable() {
-        let harness = harness(PlexureApp::default());
-        assert!(
-            harness
-                .get_by_label("Reload")
-                .accesskit_node()
-                .is_disabled()
-        );
-        assert!(
-            harness
-                .get_by_label("Watch for changes")
-                .accesskit_node()
-                .is_disabled()
-        );
-    }
-
-    #[test]
-    fn failed_load_shows_the_complete_error_and_keeps_the_graph() {
-        let loader = MockLoader::default();
-        let mut harness = harness(PlexureApp::new(sample()).with_loader(loader.clone()));
-        let traceback = "Traceback (most recent call last):\n  File \"nodebook.py\", line 3\nRuntimeError: boom";
-        loader.results.borrow_mut().push(Err(traceback.into()));
-        harness.run();
-        harness.get_by_label("Failed to load the graph");
-        harness.get_by_label_contains("RuntimeError: boom");
-        harness.get_by_label_contains("nodebook.py");
-        harness.get_by_label("answer"); // still the previous graph
-
-        // A later successful load clears the error.
-        loader.results.borrow_mut().push(Ok(sample()));
-        harness.run();
-        assert!(harness.query_by_label("Failed to load the graph").is_none());
-    }
-
-    #[test]
-    fn starts_from_a_state_with_an_error() {
-        let app = PlexureApp::from_state(LoadState {
-            error: Some("SyntaxError: nope".into()),
-            watch: true,
-            ..LoadState::default()
-        });
-        assert!(app.watching());
-        let harness = harness(app);
-        harness.get_by_label_contains("SyntaxError: nope");
-    }
-}
+mod tests;
