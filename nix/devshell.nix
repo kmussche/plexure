@@ -37,7 +37,7 @@ let
     build-web
     build-py
     cargo build --package plexure-cli
-    PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
+    PYTHONPATH="$PWD/python" PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
   '';
 in
 craneLib.devShell {
@@ -69,7 +69,6 @@ craneLib.devShell {
   };
 
   shellHook = ''
-    export PYTHONPATH="$PWD/python''${PYTHONPATH:+:$PYTHONPATH}"
     if command -v jj > /dev/null; then
       jj config set --repo fix.tools.treefmt.command '["nix", "fmt", "--", "--stdin", "$path"]'
       jj config set --repo fix.tools.treefmt.patterns '["glob:**/*.rs", "glob:**/*.nix", "glob:**/*.toml", "glob:**/*.json", "glob:**/*.jsonc", "glob:**/*.yaml", "glob:**/*.yml", "glob:**/*.html"]'

@@ -19,6 +19,10 @@ classifiers = [
 [project.scripts]
 plexure = "plexure._cli:main"
 
+[tool.pytest.ini_options]
+# The module built into the source tree by `build-py`.
+pythonpath = [ "python" ]
+
 [tool.maturin]
 manifest-path = "crates/plexure-py/Cargo.toml"
 python-source = "python"

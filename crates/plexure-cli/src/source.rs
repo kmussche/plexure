@@ -11,6 +11,8 @@ pub struct Source {
     path: Option<PathBuf>,
     /// Interpreter that runs the worker.
     python: OsString,
+    /// Extra environment of the worker.
+    env: Vec<(OsString, OsString)>,
 }
 
 /// Identifies a version of the source file, to detect changes.
@@ -23,12 +25,19 @@ impl Source {
         Self {
             path,
             python: std::env::var_os("PLEXURE_PYTHON").unwrap_or_else(|| "python3".into()),
+            env: Vec::new(),
         }
     }
 
     /// Uses this interpreter instead.
     pub fn with_python(mut self, python: impl Into<OsString>) -> Self {
         self.python = python.into();
+        self
+    }
+
+    /// Sets an environment variable for the worker.
+    pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), value.into()));
         self
     }
 
@@ -60,6 +69,7 @@ impl Source {
         let path = self.path.as_ref()?;
         let mut command = Command::new(&self.python);
         command.args(["-m", "plexure._worker"]).arg(path);
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
         Some(command)
     }
 }

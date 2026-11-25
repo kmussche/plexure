@@ -37,7 +37,7 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
 - `cargo build` / `cargo test --workspace` (always `--workspace`: single packages do not build): compile and run Rust tests (UI tests are headless).
-- `build-py`: build the Python module into `python/plexure/`; the Rust session tests and the worker need it.
+- `build-py`: build the Python module into `python/plexure/`; the Rust session tests and `pytest` find it there on their own, for `cargo run` use `PYTHONPATH=python cargo run -- web examples/basic.py`. Never export `PYTHONPATH=python` for the whole dev shell: it shadows the packaged module and breaks `nix run`.
 - `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it).
 - `e2e`: build everything and run the Playwright tests locally.
 - `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.

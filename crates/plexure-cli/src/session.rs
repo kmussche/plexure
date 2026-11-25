@@ -5,11 +5,11 @@ use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
 use plexure_core::{Engine, Graph, ParamKey, Run, Snapshot};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -202,8 +202,9 @@ impl Inner {
         state.error = Some(error);
     }
 
-    /// Handles what worker `id` said; `None` when it closed its output.
-    fn event(&self, id: u64, event: Option<Result<Event, String>>) {
+    /// Handles what worker `id` said; `None` when it closed its output, then with
+    /// what it wrote to stderr if it never said anything.
+    fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
         let mut state = self.lock();
         let loading = state.loading.as_ref().is_some_and(|w| w.id == id);
         let current = state.worker.as_ref().is_some_and(|w| w.id == id);
@@ -231,8 +232,10 @@ impl Inner {
                     .and_then(|w| w.child.wait().ok())
                     .map_or_else(String::new, |s| format!(" ({s})"));
                 let error = format!(
-                    "the Python worker exited while importing{status}; see the terminal"
+                    "{}\n\nthe Python worker exited while importing{status}",
+                    stderr.trim()
                 );
+                let error = error.trim_start().to_owned();
                 self.load_failed(&mut state, error);
             }
             None if current => {
@@ -252,15 +255,37 @@ impl Inner {
     }
 }
 
+/// How much of a worker's stderr is kept for error messages.
+const STDERR_TAIL: usize = 16 * 1024;
+
+/// Passes a worker's stderr (which includes what the script prints) on to ours.
+/// Once it ends, the last part of it is sent to the returned channel.
+fn forward(mut from: ChildStderr) -> Receiver<String> {
+    let (done, tail) = channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0; 4096];
+        while let Ok(n @ 1..) = from.read(&mut buffer) {
+            let _ = std::io::stderr().write_all(&buffer[..n]);
+            kept.extend_from_slice(&buffer[..n]);
+            kept.drain(..kept.len().saturating_sub(STDERR_TAIL));
+        }
+        let _ = done.send(String::from_utf8_lossy(&kept).into_owned());
+    });
+    tail
+}
+
 /// Starts a worker and the threads talking to it.
 fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> Result<Worker, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", inner.source.python()))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = forward(child.stderr.take().expect("stderr is piped"));
 
     let (requests, queue) = channel::<Request>();
     std::thread::spawn(move || {
@@ -276,17 +301,29 @@ fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> Result<Worker, St
     // Weak, so that dropping the last handle ends the session and its workers.
     let session: Weak<Inner> = Arc::downgrade(inner);
     std::thread::spawn(move || {
+        let mut spoke = false;
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
+            spoke = true;
             let event = serde_json::from_str(&line)
                 .map_err(|e| format!("unexpected output of the Python worker: {e}"));
             let Some(inner) = session.upgrade() else {
                 return;
             };
-            inner.event(id, Some(event));
+            inner.event(id, Some(event), "");
         }
+        // Dying without a word, e.g. unable to `import plexure`: what it wrote
+        // to stderr says why. (Not waiting for ever: processes it started may
+        // keep stderr open.)
+        let output = if spoke {
+            String::new()
+        } else {
+            stderr
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_default()
+        };
         if let Some(inner) = session.upgrade() {
-            inner.event(id, None);
+            inner.event(id, None, &output);
         }
     });
 

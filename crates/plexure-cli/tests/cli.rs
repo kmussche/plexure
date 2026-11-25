@@ -7,6 +7,7 @@ use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
 use plexure_core::{NodeState, ParamKey, SetParameter, Snapshot};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -122,10 +123,23 @@ fn script(source: &str) -> PathBuf {
     path
 }
 
-/// A session which has finished loading `path`. Needs an interpreter that can
-/// `import plexure`: see `PLEXURE_PYTHON` and `build-py` in the dev shell.
+/// The source for `path`. Its worker has to be able to `import plexure`: from the
+/// module `build-py` put into the source tree, or (in the nix check, which has no
+/// such tree) from the environment.
+fn source(path: PathBuf) -> Source {
+    let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
+    let source = Source::new(Some(path));
+    if !tree.join("plexure/_plexure.abi3.so").exists() {
+        return source;
+    }
+    let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    let paths = std::iter::once(tree).chain(std::env::split_paths(&inherited));
+    source.with_env("PYTHONPATH", std::env::join_paths(paths).unwrap())
+}
+
+/// A session which has finished loading `path`.
 fn session(path: &std::path::Path) -> Session {
-    let session = Session::new(Source::new(Some(path.to_owned())), false);
+    let session = Session::new(source(path.to_owned()), false);
     session.wait_loaded();
     session
 }
@@ -268,6 +282,24 @@ fn a_file_that_fails_to_import_keeps_the_previous_graph_working() {
 }
 
 #[test]
+fn a_worker_dying_before_it_can_report_shows_its_stderr() {
+    // Like an interpreter that cannot `import plexure`.
+    let python = tempdir().join("python");
+    std::fs::write(
+        &python,
+        "#!/bin/sh\necho 'ModuleNotFoundError: No module named plexure' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let source = Source::new(Some(script(SAMPLE))).with_python(python);
+    let session = Session::new(source, false);
+    session.wait_loaded();
+    let error = session.snapshot().error.unwrap();
+    assert!(error.starts_with("ModuleNotFoundError"), "{error}");
+    assert!(error.contains("exited while importing"), "{error}");
+}
+
+#[test]
 fn a_missing_interpreter_is_an_error() {
     let source = Source::new(Some("nodebook.py".into())).with_python("/does/not/exist");
     let snapshot = Session::new(source, false).snapshot();
@@ -319,7 +351,7 @@ async fn unknown_path_is_404() {
 #[tokio::test]
 async fn serves_the_state_with_initial_watch() {
     for watch in [false, true] {
-        let session = Session::new(Source::new(Some(script(SAMPLE))), watch);
+        let session = Session::new(source(script(SAMPLE)), watch);
         session.wait_loaded();
         let router = web::router(session);
         let snapshot = snapshot_of(send(&router, request("GET", "/state.json")).await);
