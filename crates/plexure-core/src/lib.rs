@@ -5,6 +5,7 @@ pub mod engine;
 pub mod graph;
 pub mod protocol;
 pub mod state;
+pub mod table;
 pub mod value;
 
 pub use engine::{Active, Engine, NodeState, Param, ParamState};
@@ -13,6 +14,7 @@ pub use graph::{
     Parameter,
 };
 pub use state::{Run, SetParameter, Snapshot};
+pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use value::ValueType;
 
 /// Returns the plexure version.

@@ -10,13 +10,15 @@
 mod graph_view;
 pub mod layout;
 mod live_view;
+mod table_view;
 
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 use layout::Layout;
-use plexure_core::{Graph, NodeId, ParamKey, Snapshot};
-use std::collections::{BTreeSet, HashMap};
+use plexure_core::{Graph, NodeId, Page, PageQuery, ParamKey, Snapshot};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub use table_view::ShownTable;
 
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
@@ -38,6 +40,12 @@ pub trait Backend {
     /// The latest snapshot, if it is new. Called every frame; an implementation has
     /// to get a repaint requested when there is something new.
     fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
+    /// Asks for rows of a data frame. Every request must be answered, through
+    /// [`Backend::poll_pages`].
+    fn request_page(&mut self, ctx: &Context, query: PageQuery);
+    /// The answers that arrived since the last call. Like [`Backend::poll`], an
+    /// implementation has to get a repaint requested.
+    fn poll_pages(&mut self, ctx: &Context) -> Vec<Page>;
 }
 
 /// What the user clicked to highlight its parameter or downstream set.
@@ -111,6 +119,10 @@ pub struct PlexureApp {
     input_rects: Vec<(String, Rect)>,
     /// From graph coordinates to the screen, as of last frame.
     graph_to_screen: TSTransform,
+    /// How data frames are viewed, by node name.
+    tables: BTreeMap<String, table_view::TableView>,
+    /// Where the "Show table" buttons were drawn, by node name.
+    table_buttons: Vec<(String, Rect)>,
 }
 
 impl Default for PlexureApp {
@@ -129,6 +141,8 @@ impl Default for PlexureApp {
             toolbar: ToolbarRects::default(),
             input_rects: Vec::new(),
             graph_to_screen: TSTransform::IDENTITY,
+            tables: BTreeMap::new(),
+            table_buttons: Vec::new(),
         }
     }
 }
@@ -229,6 +243,19 @@ impl PlexureApp {
         &self.input_rects
     }
 
+    /// Where the "Show table" buttons were drawn last frame, by node name.
+    pub fn table_button_rects(&self) -> &[(String, Rect)] {
+        &self.table_buttons
+    }
+
+    /// What the open data frame windows showed last frame.
+    pub fn shown_tables(&self) -> Vec<ShownTable> {
+        self.tables
+            .values()
+            .filter_map(|t| t.shown().cloned())
+            .collect()
+    }
+
     /// What the output table says, by node name.
     pub fn output_texts(&self) -> Vec<(String, String)> {
         self.snapshot
@@ -264,9 +291,15 @@ impl PlexureApp {
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
         }
+        let pages = backend.poll_pages(ctx);
         if let Some(snapshot) = backend.poll(ctx) {
             self.received = now;
             self.apply(snapshot);
+        }
+        for page in pages {
+            for table in self.tables.values_mut() {
+                table.receive(&page);
+            }
         }
     }
 
@@ -312,6 +345,7 @@ impl PlexureApp {
                 ui.weak("No compute graph: define nodes with @plexure.node() in a Python file.");
             });
         }
+        table_view::show_windows(self, &ui.ctx().clone());
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui) {

@@ -10,6 +10,7 @@ let
   python = pkgs.python3.withPackages (ps: [
     ps.pytest
     ps.pytest-playwright
+    ps.polars
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''

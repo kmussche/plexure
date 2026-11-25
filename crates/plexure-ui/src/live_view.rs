@@ -2,7 +2,7 @@
 
 use crate::{Highlight, PlexureApp, Selection};
 use egui::{Id, Key, Rect, Response, RichText, Sense, Stroke, Ui};
-use plexure_core::{NodeId, NodeState, ParamKey, ParamState, ValueType};
+use plexure_core::{NodeId, NodeState, ParamKey, ParamState, ValueType, is_supported_output};
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -17,7 +17,7 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let Some(node) = graph.node(id) else {
         return String::new();
     };
-    let supported = ValueType::from_annotation(&node.returns).is_some();
+    let supported = is_supported_output(&node.returns);
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
@@ -184,6 +184,7 @@ fn text_input(
 }
 
 fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+    app.table_buttons.clear();
     egui::Grid::new("outputs")
         .num_columns(3)
         .striped(true)
@@ -191,7 +192,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
             for i in 0..app.snapshot.graph.nodes.len() {
                 let node = &app.snapshot.graph.nodes[i];
                 let (id, label, returns) = (node.id, node.name.clone(), node.returns.clone());
-                let supported = ValueType::from_annotation(&returns).is_some();
+                let supported = is_supported_output(&returns);
                 let on = highlight.nodes.contains(&id);
                 name(app, ui, &label, on, !supported, Selection::Node(id));
                 ui.weak(&returns);
@@ -212,7 +213,7 @@ fn first_line(text: &str) -> String {
     }
 }
 
-fn output(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let text = output_text(app, id);
     let short = first_line(&text);
     let error_color = ui.visuals().error_fg_color;
@@ -220,7 +221,8 @@ fn output(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
         .snapshot
         .graph
         .node(id)
-        .is_some_and(|n| ValueType::from_annotation(&n.returns).is_some());
+        .is_some_and(|n| is_supported_output(&n.returns));
+    let mut table_of = None;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => {
             ui.spinner();
@@ -243,12 +245,35 @@ fn output(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
                 );
                 warning_symbol(ui).on_hover_text(warning);
             }
-            ui.add(egui::Label::new(short).truncate())
-                .on_hover_text(text);
+            // Before the text, where it is not cut off in a narrow panel.
+            if output.table.is_some() {
+                table_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
+            } else {
+                ui.add(egui::Label::new(short.clone()).truncate())
+                    .on_hover_text(text);
+            }
         }
         _ => {
             ui.weak(short);
         }
+    }
+    if let Some(node) = table_of {
+        table_button(app, ui, node);
+        let text = output_text(app, id);
+        ui.add(egui::Label::new(first_line(&text)).truncate());
+    }
+}
+
+/// Opens or closes the window showing a node's data frame.
+fn table_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
+    let open = app.tables.get(&node).is_some_and(|t| t.open);
+    let button = ui.selectable_label(open, "Show table");
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show table of {node}"))
+    });
+    app.table_buttons.push((node.clone(), button.rect));
+    if button.clicked() {
+        app.tables.entry(node).or_default().open = !open;
     }
 }
 

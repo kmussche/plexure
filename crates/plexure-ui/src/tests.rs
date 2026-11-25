@@ -3,7 +3,8 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
-use plexure_core::{Binding, Engine, Input, ParamId};
+use plexure_core::{Binding, Column, Engine, Input, ParamId, TableInfo};
+use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -69,6 +70,8 @@ struct MockState {
     calls: Vec<String>,
     changed: bool,
     error: Option<String>,
+    queries: Vec<PageQuery>,
+    pages: Vec<Page>,
 }
 
 impl Mock {
@@ -125,6 +128,29 @@ impl Mock {
 }
 
 impl Backend for Mock {
+    /// Answers right away: cell `c<column> r<row>`, the row counted from the end
+    /// when sorted descending.
+    fn request_page(&mut self, _: &Context, query: PageQuery) {
+        let mut state = self.0.borrow_mut();
+        state.queries.push(query);
+        let end = (query.offset + u64::from(query.limit)).min(ROWS);
+        let rows = (query.offset..end)
+            .map(|i| {
+                let i = match query.sort {
+                    Some(s) if s.descending => ROWS - 1 - i,
+                    _ => i,
+                };
+                (0..2).map(|c| Some(format!("c{c} r{i}"))).collect()
+            })
+            .collect();
+        state.pages.push(Page {
+            query,
+            rows: Ok(rows),
+        });
+    }
+    fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
+        std::mem::take(&mut self.0.borrow_mut().pages)
+    }
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
     }
@@ -222,6 +248,7 @@ fn values_are_committed_on_enter_and_computations_are_shown() {
                 text: "42".into(),
                 ty: "int".into(),
                 mismatch: false,
+                table: None,
             },
         )
     });
@@ -307,6 +334,7 @@ fn failures_and_unexpected_types_are_shown() {
                 text: "four".into(),
                 ty: "str".into(),
                 mismatch: true,
+                table: None,
             },
         )
     });
@@ -449,4 +477,130 @@ fn the_initial_view_shows_every_box() {
         let shown = app.graph_to_screen() * rect;
         assert!(screen.contains_rect(shown), "{shown:?} not in {screen:?}");
     }
+}
+
+const ROWS: u64 = 10_000_000;
+
+/// A session with a computed data frame of [`ROWS`] rows, its table open.
+fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = Graph::new();
+    g.add_node("frame", None, vec![], "polars.DataFrame")
+        .unwrap();
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    let column = |name: &str| Column {
+        name: name.into(),
+        dtype: "Int64".into(),
+    };
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: format!("{ROWS} rows × 2 columns"),
+                ty: "DataFrame".into(),
+                mismatch: false,
+                table: Some(TableInfo {
+                    rows: ROWS,
+                    columns: vec![column("a"), column("b")],
+                }),
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show table of frame").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+#[test]
+fn data_frames_are_shown_as_tables_fetching_only_what_is_in_view() {
+    let (mock, harness) = with_table();
+    // In the output table and in the window.
+    assert_eq!(
+        harness
+            .query_all_by_label("10000000 rows × 2 columns")
+            .count(),
+        2
+    );
+    harness.get_by_label("c0 r0");
+    harness.get_by_label("c1 r5");
+    assert!(harness.query_by_label("c0 r500").is_none());
+    let queries = mock.0.borrow().queries.clone();
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert_eq!((queries[0].offset, queries[0].limit), (0, 100));
+}
+
+#[test]
+fn the_scroll_bar_reaches_the_last_row() {
+    let (mock, mut harness) = with_table();
+    let bar = harness.get_by_label("scroll table of frame").rect();
+    harness.drag_at(bar.center_top() + egui::vec2(0.0, 2.0));
+    harness.step();
+    harness.hover_at(bar.center_bottom() + egui::vec2(0.0, 50.0));
+    harness.step();
+    harness.drop_at(bar.center_bottom() + egui::vec2(0.0, 50.0));
+    steps(&mut harness);
+    harness.get_by_label("c0 r9999999");
+    let last = *mock.0.borrow().queries.last().unwrap();
+    assert!(last.offset >= ROWS - 200, "{last:?}");
+}
+
+#[test]
+fn clicking_a_column_header_cycles_the_sort_order() {
+    let (mock, mut harness) = with_table();
+    let sort = |mock: &Mock| mock.0.borrow().queries.last().unwrap().sort;
+    harness.get_by_label("sort by b").click();
+    steps(&mut harness);
+    assert_eq!(
+        sort(&mock),
+        Some(Sort {
+            column: 1,
+            descending: false
+        })
+    );
+    harness.get_by_label("sort by b (ascending)").click();
+    steps(&mut harness);
+    assert!(sort(&mock).unwrap().descending);
+    harness.get_by_label("c0 r9999999");
+    harness.get_by_label("sort by b (descending)").click();
+    steps(&mut harness);
+    assert_eq!(sort(&mock), None);
+    harness.get_by_label("c0 r0");
+}
+
+#[test]
+fn columns_can_be_hidden_and_unhidden() {
+    let (_, mut harness) = with_table();
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness.get_by_label("column a").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("c0 r0").is_none());
+    harness.get_by_label("c1 r0");
+    harness.get_by_label_contains("Columns (1 hidden)");
+
+    harness.get_by_label("column a").click();
+    steps(&mut harness);
+    harness.get_by_label("c0 r0");
+
+    harness.get_by_label("Hide all").click();
+    steps(&mut harness);
+    harness.get_by_label("all columns are hidden");
+    harness.get_by_label("Show all").click();
+    steps(&mut harness);
+    harness.get_by_label("c1 r0");
+}
+
+#[test]
+fn data_frame_parameters_are_unsupported() {
+    let mut g = Graph::new();
+    g.add_node(
+        "n",
+        None,
+        vec![input("frame", "polars.DataFrame", Binding::Implicit)],
+        "int",
+    )
+    .unwrap();
+    let (_, harness) = connected(g);
+    harness.get_by_label("unsupported data type: polars.DataFrame");
 }

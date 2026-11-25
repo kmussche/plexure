@@ -3,7 +3,7 @@
 
 use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
-use plexure_core::{Engine, Graph, ParamKey, Run, Snapshot};
+use plexure_core::{Engine, Graph, Page, PageQuery, ParamKey, Run, Snapshot};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -41,6 +41,24 @@ struct State {
     next_worker: u64,
     started: HashMap<u64, Instant>,
     notify: Option<Box<dyn Fn() + Send>>,
+    /// Page requests the worker has not answered yet, by id.
+    pages: HashMap<u64, (PageQuery, Reply)>,
+    next_page: u64,
+}
+
+/// Receives the answer to a page request.
+type Reply = Box<dyn FnOnce(Page) + Send>;
+
+impl State {
+    /// Answers every outstanding page request: their worker is gone.
+    fn drop_pages(&mut self) {
+        for (_, (query, reply)) in self.pages.drain() {
+            reply(Page {
+                query,
+                rows: Err("this result is no longer available".into()),
+            });
+        }
+    }
 }
 
 struct Inner {
@@ -96,6 +114,23 @@ impl Session {
         let mut state = self.lock();
         state.engine.set_parameter(key, text);
         self.inner.publish(&mut state);
+    }
+
+    /// Fetches rows of a data frame; `reply` gets them later, from another thread.
+    /// It must not call back into the session.
+    pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
+        let mut state = self.lock();
+        state.next_page += 1;
+        let id = state.next_page;
+        match &state.worker {
+            Some(worker) if worker.requests.send(Request::Page { id, query }).is_ok() => {
+                state.pages.insert(id, (query, Box::new(reply)));
+            }
+            _ => reply(Page {
+                query,
+                rows: Err("the Python worker is not running".into()),
+            }),
+        }
     }
 
     /// Blocks until no load is in progress.
@@ -190,6 +225,7 @@ impl Inner {
 
     fn loaded(&self, state: &mut State, graph: Graph) {
         state.worker = state.loading.take();
+        state.drop_pages();
         state.error = None;
         state.graph_version += 1;
         state.started.clear();
@@ -224,6 +260,13 @@ impl Inner {
                 state.started.remove(&run);
                 state.engine.failed(run, failure);
             }
+            Some(Ok(Event::Page { id: page, rows })) if current => {
+                if let Some((query, reply)) = state.pages.remove(&page) {
+                    reply(Page { query, rows });
+                }
+                // Nothing a snapshot shows changed.
+                return;
+            }
             Some(Err(error)) if loading => self.load_failed(&mut state, error),
             None if loading => {
                 let status = state
@@ -240,6 +283,7 @@ impl Inner {
             }
             None if current => {
                 state.worker = None;
+                state.drop_pages();
                 let message = "the Python worker exited; reload to restart it".to_owned();
                 eprintln!("error: {message}");
                 state.error = Some(message.clone());

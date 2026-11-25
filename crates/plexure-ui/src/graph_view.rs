@@ -155,15 +155,28 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
-        label(ui, inner(header), egui::RichText::new(&node.name).strong());
         // Return type, right aligned in the header.
-        ui.painter().text(
+        let returns = ui.painter().text(
             Pos2::new(header.right() - 10.0, header.center().y),
             Align2::RIGHT_CENTER,
             format!("-> {}", node.returns),
             font.clone(),
             visuals.weak_text_color(),
         );
+        // The name is centered if it then stays clear of the return type, and
+        // otherwise gets all the room left of it.
+        let mut name = inner(header);
+        name.max.x = returns.left() - 6.0;
+        let width = ui
+            .painter()
+            .layout_no_wrap(node.name.clone(), font.clone(), visuals.text_color())
+            .size()
+            .x;
+        let margin = header.right() - name.right();
+        if header.width() - 2.0 * margin >= width + 8.0 {
+            name.min.x = header.left() + margin;
+        }
+        label(ui, name, egui::RichText::new(&node.name).strong());
         if let Some(doc) = doc {
             let r = Rect::from_min_size(
                 Pos2::new(rect.left(), header.bottom()),

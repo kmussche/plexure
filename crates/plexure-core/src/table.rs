@@ -1,0 +1,61 @@
+//! Data frames, which can only be outputs. Their data stays in the Python worker:
+//! a [`TableInfo`] describes one, and a UI fetches just the rows it shows with a
+//! [`PageQuery`], so the number of rows does not matter to it.
+
+use crate::protocol::RunId;
+use crate::value::ValueType;
+use serde::{Deserialize, Serialize};
+
+/// How a return annotation of a Polars data frame appears in the graph.
+pub const DATAFRAME: &str = "polars.DataFrame";
+
+/// Whether the live view can show results of nodes annotated to return this.
+pub fn is_supported_output(annotation: &str) -> bool {
+    annotation == DATAFRAME || ValueType::from_annotation(annotation).is_some()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    /// Name of the Polars data type.
+    pub dtype: String,
+}
+
+/// The shape of a data frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableInfo {
+    pub rows: u64,
+    pub columns: Vec<Column>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Sort {
+    /// Index of the column.
+    pub column: usize,
+    pub descending: bool,
+}
+
+/// Asks for rows of the data frame that a run returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PageQuery {
+    pub run: RunId,
+    /// `None` keeps the order of the data frame. Nulls always sort last.
+    pub sort: Option<Sort>,
+    /// First row, counted after sorting.
+    pub offset: u64,
+    /// At most [`MAX_PAGE`] rows are returned.
+    pub limit: u32,
+}
+
+/// The most rows one query returns.
+pub const MAX_PAGE: u32 = 1000;
+
+/// The rows as text, one entry per column; `None` is null.
+pub type Rows = Vec<Vec<Option<String>>>;
+
+/// The answer to a [`PageQuery`]: the rows, or why there are none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub query: PageQuery,
+    pub rows: Result<Rows, String>,
+}

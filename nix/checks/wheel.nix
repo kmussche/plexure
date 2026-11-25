@@ -7,6 +7,7 @@ let
   python = pkgs.python3.withPackages (ps: [
     ps.pytest
     ps.pip
+    ps.polars
   ]);
 in
 pkgs.runCommand "wheel-check"

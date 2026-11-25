@@ -225,3 +225,35 @@ def test_tabs_share_the_session(page: Page, serve_script):
     key = {"kind": "implicit", "node": 0, "input": 0}
     page.request.post(f"{url}/parameter", data={"key": key, "text": "5"})
     expect_output(canvas, "double", "10.0")
+
+
+FRAME = """
+import polars as pl
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({"n": pl.int_range(1_000_000, eager=True)})
+"""
+
+
+def test_data_frames_are_shown_as_sortable_tables(page: Page, serve_script):
+    _, url = serve_script(FRAME)
+    canvas = canvas_of(page, url)
+    expect_output(canvas, "frame", "1000000 rows × 1 columns")
+
+    expect(canvas).to_have_attribute("data-table-buttons", re.compile("frame"))
+    x, y = json.loads(canvas.get_attribute("data-table-buttons"))["frame"]
+    canvas.click(position={"x": x, "y": y})
+    expect(canvas).to_have_attribute("data-tables", re.compile(r'\["0"\],\["1"\]'))
+
+    # Sort descending: two clicks on the header.
+    for first in ["0", "999999"]:
+        page.wait_for_timeout(500)  # the window settles
+        headers = json.loads(canvas.get_attribute("data-tables"))["frame"]["headers"]
+        x, y = headers["n"]
+        canvas.click(position={"x": x, "y": y})
+        expect(canvas).to_have_attribute(
+            "data-tables", re.compile(rf'"rows":\[\["{first}"\]')
+        )
+    expect(canvas).to_have_attribute("data-tables", re.compile(r'\["999999"\],\["999998"\]'))

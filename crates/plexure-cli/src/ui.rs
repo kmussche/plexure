@@ -3,14 +3,17 @@
 use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
-use plexure_core::{ParamKey, Snapshot};
+use plexure_core::{Page, PageQuery, ParamKey, Snapshot};
 use plexure_ui::{Backend, PlexureApp};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// The UI's view of a local [`Session`].
 struct LocalBackend {
     session: Session,
     /// Revision of the latest snapshot handed to the app.
     seen: u64,
+    /// Answers to page requests arrive here, from the session's threads.
+    pages: (Sender<Page>, Receiver<Page>),
 }
 
 impl Backend for LocalBackend {
@@ -24,6 +27,18 @@ impl Backend for LocalBackend {
 
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.session.set_parameter(key, text);
+    }
+
+    fn request_page(&mut self, ctx: &Context, query: PageQuery) {
+        let (pages, ctx) = (self.pages.0.clone(), ctx.clone());
+        self.session.page(query, move |page| {
+            let _ = pages.send(page);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
+        self.pages.1.try_iter().collect()
     }
 
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
@@ -49,7 +64,11 @@ pub fn run(source: Source, watch: bool) -> eframe::Result {
             let snapshot = session.snapshot();
             let seen = snapshot.revision;
             let app = PlexureApp::from_snapshot(snapshot)
-                .with_backend(LocalBackend { session, seen });
+                .with_backend(LocalBackend {
+                    session,
+                    seen,
+                    pages: channel(),
+                });
             Ok(Box::new(app))
         }),
     )

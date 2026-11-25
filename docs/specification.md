@@ -119,11 +119,30 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Supported data types
-Only `float`, `int`, `bool` and `str` are fully supported. The graph view works with any
-type. In the live output view, parameters and nodes of other (or unknown) types are
-listed grayed out with the message "unsupported data type: X".
+Only `float`, `int`, `bool` and `str` are fully supported, plus Polars data frames
+(`polars.DataFrame`) as node outputs. The graph view works with any type. In the live
+output view, parameters and nodes of other (or unknown) types are listed grayed out with
+the message "unsupported data type: X".
 
 - Nodes of an unsupported type are still computed, so that nodes downstream of them
   work; their errors are shown.
 - A parameter of an unsupported type cannot be filled. Nodes depending on it run only if
   Python has a default for each input bound to it; otherwise they are waiting for input.
+
+## Data frames
+A node can return a Polars data frame; downstream nodes receive it like any value. It
+cannot be a parameter. Polars is an optional dependency (`plexure[polars]`).
+
+The output table shows the size of the data frame and a "Show table" button, which opens
+(or closes) a window with the table. Several can be open at once.
+
+- Clicking a column header sorts by that column: ascending, then descending, then the
+  original order again. Nulls come last. One column at a time.
+- The "Columns" menu hides and unhides columns, one by one or all at once.
+- Cells show the value as text, cut off after 200 characters; nulls show as `null`.
+- Sort order and hidden columns are kept (by column name) when the node is recomputed or
+  the file reloaded. They are per window, so each browser tab has its own.
+
+The UI stays responsive however many rows there are: the data stays in the Python worker,
+which sorts it, and only the rows around those in view are sent to the UI. Sorting a very
+large data frame takes a moment, during which a spinner is shown.

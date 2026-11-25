@@ -16,6 +16,9 @@ classifiers = [
   "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+polars = [ "polars>=1" ]
+
 [project.scripts]
 plexure = "plexure._cli:main"
 

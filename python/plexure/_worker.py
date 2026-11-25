@@ -19,6 +19,12 @@ from plexure._plexure import node_functions
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
+# Longer table cells are cut off.
+MAX_CELL = 200
+# The most rows one page has (as in ``plexure-core/src/table.rs``).
+MAX_PAGE = 1000
+# How many sort orders are kept per data frame.
+MAX_ORDERS = 4
 
 CONVERT = {
     "float": float,
@@ -38,6 +44,63 @@ def _text(value: object) -> str:
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
 
 
+def _is_dataframe(value: object) -> bool:
+    # Polars is optional: without it having been imported there are no data frames.
+    polars = sys.modules.get("polars")
+    return polars is not None and isinstance(value, polars.DataFrame)
+
+
+def _cell(value: object) -> str | None:
+    if value is None:
+        return None
+    text = _clean(str(value))
+    return text if len(text) <= MAX_CELL else text[:MAX_CELL] + "…"
+
+
+class Table:
+    """A data frame a node returned, from which the UI fetches pages of rows."""
+
+    def __init__(self, frame) -> None:
+        # A (cheap) copy, so that in-place changes downstream do not show up.
+        self.frame = frame.clone()
+        self.lock = threading.Lock()
+        # Row indices in sorted order, by (column, descending); oldest first.
+        self.orders: dict = {}
+
+    def info(self) -> dict:
+        return {
+            "rows": self.frame.height,
+            "columns": [
+                {"name": _clean(name), "dtype": _clean(str(dtype))}
+                for name, dtype in self.frame.schema.items()
+            ],
+        }
+
+    def order(self, column: int, descending: bool):
+        # Locked, so that quick successive requests do not sort the same twice.
+        with self.lock:
+            key = (column, descending)
+            order = self.orders.pop(key, None)
+            if order is None:
+                series = self.frame.to_series(column)
+                order = series.arg_sort(descending=descending, nulls_last=True)
+            self.orders[key] = order
+            while len(self.orders) > MAX_ORDERS:
+                del self.orders[next(iter(self.orders))]
+            return order
+
+    def rows(self, sort: dict | None, offset: int, limit: int) -> list:
+        limit = min(limit, MAX_PAGE)
+        if sort is None:
+            page = self.frame.slice(offset, limit)
+        else:
+            order = self.order(sort["column"], sort["descending"])
+            page = self.frame[order.slice(offset, limit)]
+        # Column by column: unlike ``page.rows()`` this also works for no columns.
+        columns = [[_cell(v) for v in series.to_list()] for series in page]
+        return [list(row) for row in zip(*columns)]
+
+
 def _mismatch(value: object, annotation: str) -> bool:
     """Whether ``value`` is not what a (supported) return annotation promises."""
     if annotation == "float":
@@ -48,6 +111,8 @@ def _mismatch(value: object, annotation: str) -> bool:
         return not isinstance(value, bool)
     if annotation == "str":
         return not isinstance(value, str)
+    if annotation == "polars.DataFrame":
+        return not _is_dataframe(value)
     return False
 
 
@@ -67,6 +132,7 @@ class Worker:
         self.out = out
         self.lock = threading.Lock()
         self.results: dict[int, object] = {}
+        self.tables: dict[int, Table] = {}
         self.functions: list = []
         self.returns: list[str] = []
 
@@ -121,17 +187,46 @@ class Worker:
     def call(self, run, node, function, positional, keywords) -> None:
         try:
             result = function(*positional, **keywords)
+            table = Table(result) if _is_dataframe(result) else None
+            if table is None:
+                text = _text(result)
+            else:
+                text = f"{result.height} rows × {result.width} columns"
             output = {
-                "text": _text(result),
+                "text": text,
                 "ty": type(result).__qualname__,
                 "mismatch": _mismatch(result, self.returns[node]),
             }
+            if table is not None:
+                output["table"] = table.info()
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
         # Stored before reporting, so that it is there when it gets used.
         self.results[run] = result
+        if table is not None:
+            self.tables[run] = table
         self.send({"event": "done", "run": run, "output": output})
+
+    def forget(self, run: int) -> None:
+        self.results.pop(run, None)
+        self.tables.pop(run, None)
+
+    def page(self, request: dict) -> None:
+        """Answers on a thread: sorting a large data frame takes a while."""
+        threading.Thread(target=self.send_page, args=(request,), daemon=True).start()
+
+    def send_page(self, request: dict) -> None:
+        query = request["query"]
+        try:
+            table = self.tables.get(query["run"])
+            if table is None:
+                raise LookupError("this result is no longer available")
+            rows = table.rows(query["sort"], query["offset"], query["limit"])
+            result = {"Ok": rows}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "page", "id": request["id"], "rows": result})
 
 
 def main() -> None:
@@ -153,9 +248,11 @@ def main() -> None:
             request = json.loads(line)
             if request["op"] == "run":
                 worker.start(request)
+            elif request["op"] == "page":
+                worker.page(request)
             else:
                 for run in request["runs"]:
-                    worker.results.pop(run, None)
+                    worker.forget(run)
     sys.stderr.flush()
     # Do not wait for computations that are still running.
     os._exit(0)

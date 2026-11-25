@@ -2,6 +2,7 @@
 //! JSON document per line.
 
 use crate::graph::Graph;
+use crate::table::{PageQuery, Rows, TableInfo};
 use serde::{Deserialize, Serialize};
 
 /// Identifies one execution of a node.
@@ -33,6 +34,8 @@ pub enum Request {
     },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
+    /// Fetch rows of the data frame a run returned; answered with [`Event::Page`].
+    Page { id: u64, query: PageQuery },
 }
 
 /// What a successful run returned.
@@ -44,6 +47,9 @@ pub struct Output {
     pub ty: String,
     /// The result is not of the annotated return type (supported types only).
     pub mismatch: bool,
+    /// Set if the result is a Polars data frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableInfo>,
 }
 
 /// Why a run failed.
@@ -65,4 +71,6 @@ pub enum Event {
     LoadError { error: String },
     Done { run: RunId, output: Output },
     Failed { run: RunId, failure: Failure },
+    /// The answer to [`Request::Page`].
+    Page { id: u64, rows: Result<Rows, String> },
 }

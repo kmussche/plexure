@@ -7,7 +7,11 @@
 let
   common = import ../common.nix { inherit inputs pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
-  python = common.python.withPackages (_: [ (import ./plexure-py.nix { inherit inputs pkgs; }) ]);
+  # Polars, for scripts with data frames (optional for plexure itself).
+  python = common.python.withPackages (ps: [
+    (import ./plexure-py.nix { inherit inputs pkgs; })
+    ps.polars
+  ]);
 in
 common.craneLib.buildPackage (
   common.commonArgs

@@ -6,7 +6,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use plexure_core::SetParameter;
+use plexure_core::{PageQuery, SetParameter};
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -31,6 +31,18 @@ async fn serve_asset(uri: Uri) -> Response {
     }
 }
 
+/// The rows a [`PageQuery`] asks for, once the worker has them.
+async fn table(State(session): State<Session>, Json(query): Json<PageQuery>) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.page(query, move |page| {
+        let _ = sender.send(page);
+    });
+    match receiver.await {
+        Ok(page) => Json(page).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 fn state(session: &Session) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -42,7 +54,8 @@ fn state(session: &Session) -> Response {
 /// Router serving the web UI. The UI polls `/state.json` (a snapshot of the session)
 /// and posts to `/parameter` (JSON, which browsers do not send cross-origin without
 /// permission), `/reload`, or `/check` (reload if the file changed). Each answers
-/// with a snapshot; loading and computing carry on in the background.
+/// with a snapshot; loading and computing carry on in the background. `POST /table`
+/// answers a page query with rows of a data frame.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -72,6 +85,7 @@ pub fn router(session: Session) -> Router {
                 state(&s)
             }),
         )
+        .route("/table", post(table))
         .with_state(session)
         .fallback(serve_asset)
 }

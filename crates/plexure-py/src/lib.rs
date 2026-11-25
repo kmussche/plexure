@@ -3,6 +3,7 @@
 //! `node`, `bind` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
+use plexure_core::table::DATAFRAME;
 use plexure_core::{Binding, DefaultValue, Graph, GraphError, Input, NodeId, ParamId, ValueType};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -72,7 +73,15 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         return Ok("None".into());
     }
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
-        return obj.getattr("__qualname__")?.extract();
+        let name: String = obj.getattr("__qualname__")?.extract()?;
+        // Told apart from other libraries' data frames.
+        if name == "DataFrame" {
+            let module: String = obj.getattr("__module__")?.extract()?;
+            if module.split('.').next() == Some("polars") {
+                return Ok(DATAFRAME.into());
+            }
+        }
+        return Ok(name);
     }
     obj.str()?.extract()
 }

@@ -6,6 +6,8 @@ Run `python examples/basic.py` to open it in the native UI, or
 
 import sys
 
+import polars as pl
+
 import plexure
 from plexure import Parameter, bind, node
 
@@ -44,6 +46,16 @@ def bar(x: float) -> float:
 def baz(y: float, z: float) -> float:
     "The same explicit parameter can be bound in multiple nodes"
     return 3 * y + z
+
+
+@node()
+def table(rows: int = 1_000_000) -> pl.DataFrame:
+    "A Polars data frame, shown as a sortable table"
+    return pl.DataFrame({"n": pl.int_range(rows, eager=True)}).with_columns(
+        square=pl.col("n") ** 2,
+        remainder=pl.col("n") % 7,
+        label=pl.format("item {}", pl.col("n")),
+    )
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ Plexure structures Python code as a **parameterized compute graph** (see `crates
 - The Python binding keeps the global graph and the node functions (`plexure.graph()`, `plexure.clear_graph()`). `plexure ui|web SCRIPT.py` and `plexure.show()` import the script in a long-running worker (`python/plexure/_worker.py`, JSON lines, see `plexure-core/src/protocol.rs`). Graph JSON files are not an input format.
 - Computing: `plexure-core/src/engine.rs` decides what runs (pure state machine, no threads or Python); `plexure-cli/src/session.rs` connects it to the worker and is shared by the native app and the web server.
 - Reloading starts a new worker, which replaces the old one only if the import succeeds; otherwise the complete Python error is shown and the previous graph keeps working. The UI has a "Reload" button and a "Watch for changes" checkbox (`--watch` starts out checked).
-- The shared UI (`plexure-ui`) shows `Snapshot`s from a frontend-provided `Backend` trait; native reads the session directly (`plexure-cli/src/ui.rs`), the web UI polls the server (`/state.json`, `POST /parameter|/reload|/check`). The web build mirrors UI state into `data-*` attributes of the canvas for the Playwright tests.
+- Polars data frames (outputs only) stay in the worker: `Output` describes them and the UI fetches the rows in view with page queries (`plexure-core/src/table.rs`, `plexure-ui/src/table_view.rs`). Polars is optional; plexure must not import it itself.
+- The shared UI (`plexure-ui`) shows `Snapshot`s from a frontend-provided `Backend` trait; native reads the session directly (`plexure-cli/src/ui.rs`), the web UI polls the server (`/state.json`, `POST /parameter|/reload|/check|/table`). The web build mirrors UI state into `data-*` attributes of the canvas for the Playwright tests.
 
 ## Tech Stack
 - **Language**: Rust (toolchain pinned in `nix/cranelib.nix`), plus Python for tests.

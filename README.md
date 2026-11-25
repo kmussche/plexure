@@ -66,9 +66,13 @@ must be able to `import plexure`; the nix package sets it to an interpreter that
 `nix run . -- web examples/basic.py` just works). `plexure.show()` does the same with the
 running script, so it does not work from a REPL or notebook.
 
+A node annotated to return a `polars.DataFrame` can be viewed as a table, with sorting and
+hideable columns; only the rows in view are transferred, so large data frames are fine.
+Install Polars yourself or with `plexure[polars]` (the nix package includes it).
+
 The UI computes live: fill in parameters in the input table (Enter or leaving the field)
 and every node whose parameters have values runs. Only `float`, `int`, `bool` and `str`
-can be entered and shown. Click a parameter or node name to highlight what it affects or
+can be entered, and those plus data frames shown. Click a parameter or node name to highlight what it affects or
 depends on; drag boxes to rearrange the graph.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick

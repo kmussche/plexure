@@ -3,7 +3,7 @@
 #[cfg(target_arch = "wasm32")]
 mod web {
     use eframe::egui::Context;
-    use plexure_core::{ParamKey, SetParameter, Snapshot};
+    use plexure_core::{Page, PageQuery, ParamKey, SetParameter, Snapshot};
     use plexure_ui::{Backend, PlexureApp};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -15,8 +15,8 @@ mod web {
     /// Seconds between polls of the server's state.
     const POLL_INTERVAL: f64 = 0.2;
 
-    /// Requests `path` and parses the [`Snapshot`] the server answers with.
-    async fn fetch(path: &str, body: Option<String>, post: bool) -> Result<Snapshot, String> {
+    /// Requests `path` and returns the text the server answers with.
+    async fn fetch_text(path: &str, body: Option<String>, post: bool) -> Result<String, String> {
         let describe = |e: JsValue| format!("cannot reach the plexure server: {e:?}");
         let init = RequestInit::new();
         init.set_method(if post { "POST" } else { "GET" });
@@ -44,7 +44,12 @@ mod web {
         let text = JsFuture::from(response.text().map_err(describe)?)
             .await
             .map_err(describe)?;
-        Snapshot::from_json(&text.as_string().unwrap_or_default()).map_err(|e| e.to_string())
+        Ok(text.as_string().unwrap_or_default())
+    }
+
+    /// Requests `path` and parses the [`Snapshot`] the server answers with.
+    async fn fetch(path: &str, body: Option<String>, post: bool) -> Result<Snapshot, String> {
+        Snapshot::from_json(&fetch_text(path, body, post).await?).map_err(|e| e.to_string())
     }
 
     #[derive(Default)]
@@ -64,6 +69,8 @@ mod web {
         inbox: Rc<RefCell<Inbox>>,
         sent: u64,
         last_poll: f64,
+        /// Page answers not yet handed to the app.
+        pages: Rc<RefCell<Vec<Page>>>,
     }
 
     impl ServerBackend {
@@ -122,6 +129,26 @@ mod web {
             self.request("/parameter", Some(body), true, ctx);
         }
 
+        fn request_page(&mut self, ctx: &Context, query: PageQuery) {
+            let (pages, ctx) = (self.pages.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::to_string(&query).expect("serializable");
+                let page = fetch_text("/table", Some(body), true)
+                    .await
+                    .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                    .unwrap_or_else(|error| Page {
+                        query,
+                        rows: Err(error),
+                    });
+                pages.borrow_mut().push(page);
+                ctx.request_repaint();
+            });
+        }
+
+        fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
+            std::mem::take(&mut *self.pages.borrow_mut())
+        }
+
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
             let now = ctx.input(|i| i.time);
             if now - self.last_poll >= POLL_INTERVAL
@@ -142,7 +169,10 @@ mod web {
     /// `data-nodes`, `data-error`, `data-watch`, `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` (`x,y`)
-    /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`).
+    /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`). For data
+    /// frames: the "Show table" buttons as `data-table-buttons` (JSON, node name to
+    /// `[x, y]`) and the open tables as `data-tables` (JSON, node name to the column
+    /// header centers `headers` and the cell texts of the rows in view, `rows`).
     struct WebApp {
         app: PlexureApp,
         canvas: HtmlCanvasElement,
@@ -165,6 +195,25 @@ mod web {
                 .iter()
                 .map(|(label, r)| (label, [r.center().x, r.center().y]))
                 .collect();
+            let buttons: BTreeMap<_, _> = app
+                .table_button_rects()
+                .iter()
+                .map(|(node, r)| (node, [r.center().x, r.center().y]))
+                .collect();
+            let tables: BTreeMap<_, _> = app
+                .shown_tables()
+                .into_iter()
+                .map(|t| {
+                    let headers: BTreeMap<_, _> = t
+                        .headers
+                        .iter()
+                        .map(|(name, r)| (name.clone(), [r.center().x, r.center().y]))
+                        .collect();
+                    (t.node, serde_json::json!({"headers": headers, "rows": t.rows}))
+                })
+                .collect();
+            set("data-table-buttons", serde_json::to_string(&buttons).ok());
+            set("data-tables", serde_json::to_string(&tables).ok());
             set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
             set("data-error", app.error().map(str::to_owned));
             set("data-watch", Some(app.watching().to_string()));

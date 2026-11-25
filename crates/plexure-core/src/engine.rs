@@ -392,6 +392,7 @@ mod tests {
             text: text.into(),
             ty: "float".into(),
             mismatch: false,
+            table: None,
         }
     }
 
@@ -408,7 +409,7 @@ mod tests {
             .into_iter()
             .filter_map(|r| match r {
                 Request::Run { run, node, .. } => Some((run, node)),
-                Request::Forget { .. } => None,
+                _ => None,
             })
             .collect()
     }

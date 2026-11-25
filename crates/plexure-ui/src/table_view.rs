@@ -1,0 +1,485 @@
+//! Windows showing data frames. Only the rows in view are fetched (see
+//! [`plexure_core::table`]) and drawn, so any number of rows stays responsive.
+//!
+//! The rows are scrolled by row number with a scroll bar of our own: egui scrolls
+//! by `f32` points, which cannot tell millions of rows apart.
+
+use crate::PlexureApp;
+use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::{
+    Align, Context, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
+};
+use plexure_core::{NodeState, Page, PageQuery, Sort, TableInfo};
+use std::collections::BTreeSet;
+
+const HEADER_HEIGHT: f32 = 38.0;
+const ROW_HEIGHT: f32 = 20.0;
+const SCROLL_BAR_WIDTH: f32 = 12.0;
+/// Rows are fetched in multiples of this, so small scroll steps need no new ones.
+const BLOCK: u64 = 100;
+
+/// How one data frame is viewed. Kept across recomputations and reloads.
+#[derive(Debug, Default)]
+pub(crate) struct TableView {
+    pub open: bool,
+    /// Column name, and whether descending.
+    sort: Option<(String, bool)>,
+    /// Names of the hidden columns.
+    hidden: BTreeSet<String>,
+    /// The first row in view; fractional while scrolling.
+    top: f64,
+    /// The latest rows received.
+    page: Option<Page>,
+    /// The latest query that was not answered yet.
+    pending: Option<PageQuery>,
+    shown: Option<ShownTable>,
+}
+
+/// What a data frame window showed last frame.
+#[derive(Clone, Debug)]
+pub struct ShownTable {
+    pub node: String,
+    /// Where the column headers were drawn, by column name.
+    pub headers: Vec<(String, Rect)>,
+    /// The cell texts of the rows in view, of the columns in view.
+    pub rows: Vec<Vec<String>>,
+}
+
+impl TableView {
+    pub(crate) fn receive(&mut self, page: &Page) {
+        if self.pending == Some(page.query) {
+            self.pending = None;
+            self.page = Some(page.clone());
+        }
+    }
+
+    pub(crate) fn shown(&self) -> Option<&ShownTable> {
+        self.shown.as_ref()
+    }
+
+    fn sort_of(&self, info: &TableInfo) -> Option<Sort> {
+        let (name, descending) = self.sort.as_ref()?;
+        let column = info.columns.iter().position(|c| &c.name == name)?;
+        Some(Sort {
+            column,
+            descending: *descending,
+        })
+    }
+
+    /// Ascending, then descending, then the order of the data frame.
+    fn cycle_sort(&mut self, column: &str) {
+        self.sort = match &self.sort {
+            Some((name, false)) if name == column => Some((column.to_owned(), true)),
+            Some((name, true)) if name == column => None,
+            _ => Some((column.to_owned(), false)),
+        };
+        self.top = 0.0;
+    }
+
+    /// The query to send, if the rows `first..end` are neither there nor on the way.
+    fn missing(&self, run: u64, sort: Option<Sort>, first: u64, end: u64) -> Option<PageQuery> {
+        let covers = |q: &PageQuery| {
+            q.run == run && q.sort == sort && q.offset <= first && q.offset + u64::from(q.limit) >= end
+        };
+        if self.page.as_ref().is_some_and(|p| covers(&p.query)) {
+            return None;
+        }
+        // One at a time while scrolling; a new order or result does not wait.
+        if self
+            .pending
+            .is_some_and(|q| q.run == run && q.sort == sort)
+        {
+            return None;
+        }
+        let offset = first / BLOCK * BLOCK;
+        let limit = (end - offset).max(1).div_ceil(BLOCK) * BLOCK;
+        Some(PageQuery {
+            run,
+            sort,
+            offset,
+            limit: u32::try_from(limit)
+                .unwrap_or(u32::MAX)
+                .min(plexure_core::table::MAX_PAGE),
+        })
+    }
+}
+
+/// The open data frame windows.
+pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
+    let mut tables = std::mem::take(&mut app.tables);
+    for (name, view) in &mut tables {
+        view.shown = None;
+        let Some(node) = app.snapshot.graph.nodes.iter().find(|n| &n.name == name) else {
+            continue;
+        };
+        if !view.open {
+            continue;
+        }
+        let id = node.id;
+        let mut open = true;
+        egui::Window::new(format!("Table: {name}"))
+            .id(Id::unique(("table", name)))
+            .open(&mut open)
+            .default_pos([16.0, 48.0])
+            .default_size([560.0, 420.0])
+            .show(ctx, |ui| {
+                let done = match app.snapshot.nodes.get(id.0) {
+                    Some(NodeState::Done { run, output }) => {
+                        output.table.as_ref().map(|info| (*run, info.clone()))
+                    }
+                    _ => None,
+                };
+                match done {
+                    Some((run, info)) => contents(app, ui, name, view, run, &info),
+                    None => {
+                        ui.weak(crate::live_view::output_text(app, id));
+                        ui.allocate_space(ui.available_size());
+                    }
+                }
+            });
+        view.open = open;
+    }
+    app.tables = tables;
+}
+
+fn column_width(name: &str, dtype: &str) -> f32 {
+    let chars = (name.chars().count() + 3).max(dtype.chars().count());
+    (chars as f32 * 8.0).clamp(90.0, 240.0)
+}
+
+fn contents(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    node: &str,
+    view: &mut TableView,
+    run: u64,
+    info: &TableInfo,
+) {
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "{} rows × {} columns",
+            info.rows,
+            info.columns.len()
+        ));
+        columns_menu(ui, view, info);
+        if view.pending.is_some() {
+            ui.spinner();
+        }
+    });
+    let columns: Vec<usize> = (0..info.columns.len())
+        .filter(|&i| !view.hidden.contains(&info.columns[i].name))
+        .collect();
+    if columns.is_empty() {
+        ui.weak(if info.columns.is_empty() {
+            "no columns"
+        } else {
+            "all columns are hidden"
+        });
+        ui.allocate_space(ui.available_size());
+        return;
+    }
+
+    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let mut body = rect;
+    body.max.x -= SCROLL_BAR_WIDTH;
+    let in_view = (((rect.height() - HEADER_HEIGHT) / ROW_HEIGHT).floor()).max(1.0) as u64;
+    let max_top = info.rows.saturating_sub(in_view) as f64;
+
+    // Taken before the horizontal scroll area can claim it.
+    if ui.rect_contains_pointer(rect) {
+        let delta = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+        view.top -= f64::from(delta / ROW_HEIGHT);
+    }
+    scroll_bar(ui, node, view, rect, in_view, info.rows);
+    view.top = view.top.clamp(0.0, max_top);
+
+    let first = view.top.round() as u64;
+    let end = (first + in_view).min(info.rows);
+    let sort = view.sort_of(info);
+    if let Some(query) = view.missing(run, sort, first, end)
+        && let Some(backend) = &mut app.backend
+    {
+        view.pending = Some(query);
+        backend.request_page(ui.ctx(), query);
+    }
+
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(body)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.shrink_clip_rect(body);
+    grid(&mut child, node, view, info, &columns, run, first..end);
+}
+
+/// A menu to hide and unhide columns.
+fn columns_menu(ui: &mut Ui, view: &mut TableView, info: &TableInfo) {
+    let hidden = info
+        .columns
+        .iter()
+        .filter(|c| view.hidden.contains(&c.name))
+        .count();
+    let label = if hidden == 0 {
+        "Columns".to_owned()
+    } else {
+        format!("Columns ({hidden} hidden)")
+    };
+    MenuButton::new(label)
+        .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Show all").clicked() {
+                    view.hidden.clear();
+                }
+                if ui.button("Hide all").clicked() {
+                    view.hidden
+                        .extend(info.columns.iter().map(|c| c.name.clone()));
+                }
+            });
+            let height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().max_height(300.0).show_rows(
+                ui,
+                height,
+                info.columns.len(),
+                |ui, range| {
+                    for column in &info.columns[range] {
+                        let mut shown = !view.hidden.contains(&column.name);
+                        let checkbox = ui.checkbox(&mut shown, &column.name);
+                        checkbox.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                true,
+                                shown,
+                                format!("column {}", column.name),
+                            )
+                        });
+                        if checkbox.changed() {
+                            if shown {
+                                view.hidden.remove(&column.name);
+                            } else {
+                                view.hidden.insert(column.name.clone());
+                            }
+                        }
+                    }
+                },
+            );
+        });
+}
+
+fn scroll_bar(ui: &mut Ui, node: &str, view: &mut TableView, rect: Rect, in_view: u64, rows: u64) {
+    if rows <= in_view {
+        return;
+    }
+    let mut track = rect;
+    track.min.x = rect.right() - SCROLL_BAR_WIDTH + 2.0;
+    track.min.y += HEADER_HEIGHT;
+    let handle = (track.height() * (in_view as f64 / rows as f64) as f32)
+        .max(20.0)
+        .min(track.height());
+    let travel = (track.height() - handle).max(1.0);
+    let max_top = (rows - in_view) as f64;
+
+    let response = ui.interact(
+        track,
+        Id::unique(("table-scroll", node)),
+        Sense::click_and_drag(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::ScrollBar,
+            true,
+            format!("scroll table of {node}"),
+        )
+    });
+    if (response.dragged() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let fraction = ((pointer.y - track.top() - handle / 2.0) / travel).clamp(0.0, 1.0);
+        view.top = f64::from(fraction) * max_top;
+    }
+
+    let fraction = (view.top.clamp(0.0, max_top) / max_top) as f32;
+    let visuals = ui.style().interact(&response);
+    ui.painter()
+        .rect_filled(track, 3.0, ui.visuals().extreme_bg_color);
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            track.min + egui::vec2(0.0, fraction * travel),
+            egui::vec2(track.width(), handle),
+        ),
+        3.0,
+        visuals.fg_stroke.color.gamma_multiply(0.6),
+    );
+}
+
+/// Puts widgets in a cell, left aligned.
+fn cell<R>(ui: &mut Ui, rect: Rect, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
+            .layout(layout),
+    );
+    child.shrink_clip_rect(rect);
+    add(&mut child)
+}
+
+/// A small triangle pointing up (ascending) or down.
+fn sort_arrow(ui: &mut Ui, descending: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+    let (base, tip) = if descending {
+        (rect.top() + 1.0, rect.bottom() - 1.0)
+    } else {
+        (rect.bottom() - 1.0, rect.top() + 1.0)
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left(), base),
+            egui::pos2(rect.right(), base),
+            egui::pos2(rect.center().x, tip),
+        ],
+        ui.visuals().text_color(),
+        egui::Stroke::NONE,
+    ));
+}
+
+/// The header and the rows in view, scrolling horizontally.
+fn grid(
+    ui: &mut Ui,
+    node: &str,
+    view: &mut TableView,
+    info: &TableInfo,
+    columns: &[usize],
+    run: u64,
+    rows: std::ops::Range<u64>,
+) {
+    let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
+    let widths: Vec<f32> = columns
+        .iter()
+        .map(|&i| column_width(&info.columns[i].name, &info.columns[i].dtype))
+        .collect();
+    let size = Vec2::new(
+        number_width + widths.iter().sum::<f32>(),
+        ui.available_height(),
+    );
+    let sort = view.sort_of(info);
+    // Rows of an earlier result or order are not shown.
+    let page = view
+        .page
+        .as_ref()
+        .filter(|p| p.query.run == run && p.query.sort == sort);
+    let error = page.and_then(|p| p.rows.as_ref().err()).cloned();
+    let mut shown = ShownTable {
+        node: node.to_owned(),
+        headers: Vec::new(),
+        rows: vec![Vec::new(); (rows.end - rows.start) as usize],
+    };
+    let mut clicked = None;
+
+    egui::ScrollArea::horizontal()
+        .id_salt(("table-columns", node))
+        .auto_shrink(false)
+        .show_viewport(ui, |ui, viewport| {
+            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+            let stripe = ui.visuals().faint_bg_color;
+            let row_top = |i: usize| area.top() + HEADER_HEIGHT + i as f32 * ROW_HEIGHT;
+            for (i, row) in rows.clone().enumerate() {
+                let line = Rect::from_min_size(
+                    egui::pos2(area.left(), row_top(i)),
+                    egui::vec2(area.width(), ROW_HEIGHT),
+                );
+                if row % 2 == 1 {
+                    ui.painter().rect_filled(line, 0.0, stripe);
+                }
+                let number = Rect::from_min_size(line.min, egui::vec2(number_width, ROW_HEIGHT));
+                cell(ui, number, Layout::left_to_right(Align::Center), |ui| {
+                    ui.weak((row + 1).to_string());
+                });
+            }
+
+            let mut x = area.left() + number_width;
+            for (&column, &width) in columns.iter().zip(&widths) {
+                let left = x;
+                x += width;
+                // Only the columns in view, there may be very many.
+                if x - area.left() < viewport.left() || left - area.left() > viewport.right() {
+                    continue;
+                }
+                let info = &info.columns[column];
+                let header = Rect::from_min_size(
+                    egui::pos2(left, area.top()),
+                    egui::vec2(width, HEADER_HEIGHT),
+                );
+                // `Some(descending)` if sorted by this column.
+                let order = sort.filter(|s| s.column == column).map(|s| s.descending);
+                let label = match order {
+                    Some(false) => format!("sort by {} (ascending)", info.name),
+                    Some(true) => format!("sort by {} (descending)", info.name),
+                    None => format!("sort by {}", info.name),
+                };
+                cell(ui, header, Layout::top_down(Align::Min), |ui| {
+                    let name = egui::Button::new(RichText::new(&info.name).strong())
+                        .frame(false)
+                        .truncate();
+                    let button = ui
+                        .horizontal(|ui| {
+                            // Leaves room for the arrow.
+                            ui.set_max_width(ui.available_width() - 14.0);
+                            let button = ui.add(name);
+                            if let Some(descending) = order {
+                                sort_arrow(ui, descending);
+                            }
+                            button
+                        })
+                        .inner;
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
+                    });
+                    shown.headers.push((info.name.clone(), button.rect));
+                    if button.on_hover_text("Sort").clicked() {
+                        clicked = Some(info.name.clone());
+                    }
+                    ui.add(egui::Label::new(RichText::new(&info.dtype).weak().small()).truncate());
+                });
+
+                for (i, row) in rows.clone().enumerate() {
+                    let value = page.and_then(|p| {
+                        let index = row.checked_sub(p.query.offset)?;
+                        let cells = p.rows.as_ref().ok()?.get(usize::try_from(index).ok()?)?;
+                        cells.get(column)
+                    });
+                    let (text, weak) = match value {
+                        Some(Some(text)) => (text.replace(['\n', '\r'], " "), false),
+                        Some(None) => ("null".to_owned(), true),
+                        None => ("…".to_owned(), true),
+                    };
+                    shown.rows[i].push(text.clone());
+                    let rect = Rect::from_min_size(
+                        egui::pos2(left, row_top(i)),
+                        egui::vec2(width, ROW_HEIGHT),
+                    );
+                    cell(ui, rect, Layout::left_to_right(Align::Center), |ui| {
+                        let mut text = RichText::new(text);
+                        if weak {
+                            text = text.weak();
+                        }
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                }
+            }
+        });
+
+    if let Some(error) = error {
+        ui.painter().text(
+            ui.max_rect().left_top() + egui::vec2(8.0, HEADER_HEIGHT + 4.0),
+            egui::Align2::LEFT_TOP,
+            error,
+            egui::FontId::proportional(13.0),
+            ui.visuals().error_fg_color,
+        );
+    }
+    view.shown = Some(shown);
+    if let Some(column) = clicked {
+        view.cycle_sort(&column);
+        ui.ctx().request_repaint();
+    }
+}
