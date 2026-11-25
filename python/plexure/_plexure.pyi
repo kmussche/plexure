@@ -44,6 +44,20 @@ def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:
     Apply below ``@node()``.
     """
 
+class _ImageDecorator:
+    def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
+
+def image(
+    dims: str, vmin: float | None = None, vmax: float | None = None
+) -> _ImageDecorator:
+    """Show the arrays a node returns as images.
+
+    ``dims`` names the axes, separated by ``x``: ``H`` and ``W``, optionally ``B``
+    (batch) and the number of channels (1, 3 or 4), e.g. ``"BxHxWx3"``. ``vmin``
+    and ``vmax`` default to the limits of integer data types and to 0 and 1
+    otherwise. Apply below ``@node()``.
+    """
+
 def graph_json() -> str:
     """The global compute graph as a JSON document."""
 

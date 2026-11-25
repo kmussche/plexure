@@ -6,7 +6,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use plexure_core::{PageQuery, SetParameter};
+use plexure_core::{ImageQuery, PageQuery, SetParameter};
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -43,6 +43,18 @@ async fn table(State(session): State<Session>, Json(query): Json<PageQuery>) -> 
     }
 }
 
+/// The image an [`ImageQuery`] asks for, once the worker has it.
+async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.image(query, move |image| {
+        let _ = sender.send(image);
+    });
+    match receiver.await {
+        Ok(image) => Json(image).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 fn state(session: &Session) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -55,7 +67,8 @@ fn state(session: &Session) -> Response {
 /// and posts to `/parameter` (JSON, which browsers do not send cross-origin without
 /// permission), `/reload`, or `/check` (reload if the file changed). Each answers
 /// with a snapshot; loading and computing carry on in the background. `POST /table`
-/// answers a page query with rows of a data frame.
+/// answers a page query with rows of a data frame, `POST /image` an image query with
+/// the pixels of an image.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -86,6 +99,7 @@ pub fn router(session: Session) -> Router {
             }),
         )
         .route("/table", post(table))
+        .route("/image", post(image))
         .with_state(session)
         .fallback(serve_asset)
 }

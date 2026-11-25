@@ -11,6 +11,8 @@ let
     ps.pytest
     ps.pytest-playwright
     ps.polars
+    ps.numpy
+    ps.pillow
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''

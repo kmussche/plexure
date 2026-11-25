@@ -1,0 +1,412 @@
+//! Images, which can only be outputs: `PIL.Image` objects, and arrays of nodes with
+//! an [`ImageSpec`] (the `image` decorator). Like data frames their data stays in
+//! the Python worker: an [`ImageInfo`] describes one, and a UI fetches the pixels
+//! of the image it shows (one of a batch) with an [`ImageQuery`].
+
+use crate::protocol::RunId;
+use serde::{Deserialize, Serialize};
+
+/// How a return annotation of a PIL image appears in the graph.
+pub const PIL_IMAGE: &str = "PIL.Image.Image";
+
+/// How to see the arrays a node returns as images.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageSpec {
+    /// As written, e.g. `BxHxWx3`.
+    pub dims: String,
+    /// Which axis of the array counts the images of a batch.
+    pub batch: Option<usize>,
+    pub height: usize,
+    pub width: usize,
+    /// Which axis holds the channels; `None` for gray images without one.
+    pub channel: Option<usize>,
+    pub channels: u32,
+    /// The value shown as black; `None` for the minimum of the data type.
+    pub vmin: Option<f64>,
+    /// The value shown at full intensity; `None` for the maximum of the data type.
+    pub vmax: Option<f64>,
+}
+
+impl ImageSpec {
+    /// Parses `dims`: axis names separated by `x`, being `H` and `W` once each,
+    /// optionally `B` (batch) and optionally the number of channels, 1, 3 or 4.
+    pub fn new(dims: &str, vmin: Option<f64>, vmax: Option<f64>) -> Result<Self, String> {
+        let invalid = |why: &str| {
+            Err(format!(
+                "invalid image dims `{dims}`: {why} (expected e.g. `HxW`, `HxWx3`, \
+                 `BxHxWx4` or `Bx3xHxW`)"
+            ))
+        };
+        let (mut batch, mut height, mut width, mut channel) = (None, None, None, None);
+        let mut channels = 1;
+        for (i, token) in dims.split('x').enumerate() {
+            let slot = match token {
+                "B" => &mut batch,
+                "H" => &mut height,
+                "W" => &mut width,
+                "1" | "3" | "4" => {
+                    channels = token.parse().expect("a digit");
+                    &mut channel
+                }
+                _ => return invalid(&format!("unknown dimension `{token}`")),
+            };
+            if slot.replace(i).is_some() {
+                return invalid("a dimension is repeated");
+            }
+        }
+        let (Some(height), Some(width)) = (height, width) else {
+            return invalid("both `H` and `W` are needed");
+        };
+        if vmin.into_iter().chain(vmax).any(|v| !v.is_finite()) {
+            return Err("vmin and vmax must be finite".into());
+        }
+        if let (Some(lo), Some(hi)) = (vmin, vmax)
+            && lo >= hi
+        {
+            return Err(format!("vmin ({lo}) must be less than vmax ({hi})"));
+        }
+        Ok(Self {
+            dims: dims.to_owned(),
+            batch,
+            height,
+            width,
+            channel,
+            channels,
+            vmin,
+            vmax,
+        })
+    }
+}
+
+/// The images a run returned.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageInfo {
+    /// The `dims` of the array; `None` for a PIL image.
+    #[serde(default)]
+    pub dims: Option<String>,
+    /// The number of images; `None` if it is not a batch.
+    #[serde(default)]
+    pub batch: Option<u64>,
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    /// Name of the data type of the values.
+    pub dtype: String,
+    /// Anything else worth knowing, such as a conversion.
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub vmin: Option<f64>,
+    #[serde(default)]
+    pub vmax: Option<f64>,
+}
+
+impl ImageInfo {
+    /// The values shown as black and as full intensity.
+    pub fn range(&self, dtype: Dtype) -> (f64, f64) {
+        let (min, max) = dtype.default_range();
+        (self.vmin.unwrap_or(min), self.vmax.unwrap_or(max))
+    }
+
+    /// Where the pixel at `x`, `y` of image `index` is in the array, e.g.
+    /// `[2, 5, 3, :]`; `None` for a PIL image.
+    pub fn array_index(&self, index: u64, x: u32, y: u32) -> Option<String> {
+        let axes: Vec<String> = self
+            .dims
+            .as_deref()?
+            .split('x')
+            .map(|axis| match axis {
+                "B" => index.to_string(),
+                "H" => y.to_string(),
+                "W" => x.to_string(),
+                "1" => "0".into(),
+                _ => ":".into(),
+            })
+            .collect();
+        Some(format!("[{}]", axes.join(", ")))
+    }
+}
+
+/// The data type of pixel values as they are sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dtype {
+    Bool,
+    Uint8,
+    Uint16,
+    Uint32,
+    Uint64,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    Float32,
+    Float64,
+}
+
+impl Dtype {
+    /// Bytes per value.
+    pub fn size(self) -> usize {
+        match self {
+            Self::Bool | Self::Uint8 | Self::Int8 => 1,
+            Self::Uint16 | Self::Int16 => 2,
+            Self::Uint32 | Self::Int32 | Self::Float32 => 4,
+            Self::Uint64 | Self::Int64 | Self::Float64 => 8,
+        }
+    }
+
+    /// The limits of an integer type; 0 to 1 for booleans and floats.
+    pub fn default_range(self) -> (f64, f64) {
+        match self {
+            Self::Bool | Self::Float32 | Self::Float64 => (0.0, 1.0),
+            Self::Uint8 => (0.0, u8::MAX.into()),
+            Self::Uint16 => (0.0, u16::MAX.into()),
+            Self::Uint32 => (0.0, u32::MAX.into()),
+            Self::Uint64 => (0.0, u64::MAX as f64),
+            Self::Int8 => (i8::MIN.into(), i8::MAX.into()),
+            Self::Int16 => (i16::MIN.into(), i16::MAX.into()),
+            Self::Int32 => (i32::MIN.into(), i32::MAX.into()),
+            Self::Int64 => (i64::MIN as f64, i64::MAX as f64),
+        }
+    }
+
+    /// The value in `bytes` (little endian, [`Self::size`] of them) as a number.
+    fn number(self, bytes: &[u8]) -> f64 {
+        fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+            bytes.try_into().expect("the size of the data type")
+        }
+        match self {
+            Self::Bool | Self::Uint8 => bytes[0].into(),
+            Self::Int8 => i8::from_le_bytes(array(bytes)).into(),
+            Self::Uint16 => u16::from_le_bytes(array(bytes)).into(),
+            Self::Int16 => i16::from_le_bytes(array(bytes)).into(),
+            Self::Uint32 => u32::from_le_bytes(array(bytes)).into(),
+            Self::Int32 => i32::from_le_bytes(array(bytes)).into(),
+            Self::Float32 => f32::from_le_bytes(array(bytes)).into(),
+            Self::Uint64 => u64::from_le_bytes(array(bytes)) as f64,
+            Self::Int64 => i64::from_le_bytes(array(bytes)) as f64,
+            Self::Float64 => f64::from_le_bytes(array(bytes)),
+        }
+    }
+
+    /// The exact value in `bytes` as text.
+    fn text(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Bool => (if bytes[0] == 0 { "False" } else { "True" }).into(),
+            // The shortest text that reads back as the same value.
+            Self::Float32 => format!("{:?}", self.number(bytes) as f32),
+            Self::Float64 => format!("{:?}", self.number(bytes)),
+            // Beyond what a float holds exactly.
+            Self::Uint64 => u64::from_le_bytes(bytes.try_into().expect("8 bytes")).to_string(),
+            Self::Int64 => i64::from_le_bytes(bytes.try_into().expect("8 bytes")).to_string(),
+            _ => (self.number(bytes) as i64).to_string(),
+        }
+    }
+}
+
+/// The values of one image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pixels {
+    pub dtype: Dtype,
+    pub width: u32,
+    pub height: u32,
+    /// 1 (gray), 2 (gray and alpha), 3 (RGB) or 4 (RGBA).
+    pub channels: u32,
+    /// Row by row, the channels of a pixel together, little endian.
+    #[serde(with = "as_base64")]
+    pub data: Vec<u8>,
+}
+
+impl Pixels {
+    /// Checks that there is as much data as the shape says.
+    pub fn validate(&self) -> Result<(), String> {
+        let expected = [self.width, self.height, self.channels]
+            .iter()
+            .try_fold(self.dtype.size(), |n, &d| n.checked_mul(d as usize));
+        if (1..=4).contains(&self.channels) && expected == Some(self.data.len()) {
+            Ok(())
+        } else {
+            Err("the image data does not match its shape".into())
+        }
+    }
+
+    /// The names of the channels.
+    pub fn channel_names(&self) -> &'static [&'static str] {
+        match self.channels {
+            2 => &["gray", "A"],
+            3 => &["R", "G", "B"],
+            4 => &["R", "G", "B", "A"],
+            _ => &["value"],
+        }
+    }
+
+    /// The exact values of a pixel as text, one per channel.
+    pub fn values(&self, x: u32, y: u32) -> Option<Vec<String>> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let size = self.dtype.size();
+        let pixel = size * self.channels as usize;
+        let start = (y as usize * self.width as usize + x as usize) * pixel;
+        let bytes = self.data.get(start..start + pixel)?;
+        Some(bytes.chunks(size).map(|v| self.dtype.text(v)).collect())
+    }
+
+    /// What to display: RGBA bytes (alpha not premultiplied) of the rectangle at
+    /// `x`, `y`, mapping `vmin` to 0 and `vmax` to 255. NaN is shown as 0. The
+    /// rectangle must be within the image, and the data [valid](Self::validate).
+    pub fn rgba(&self, x: u32, y: u32, width: u32, height: u32, range: (f64, f64)) -> Vec<u8> {
+        let (vmin, vmax) = range;
+        let scale = 255.0 / (vmax - vmin);
+        let byte = |value: &[u8]| {
+            let v = self.dtype.number(value);
+            if vmax > vmin {
+                // `as` saturates, and turns NaN into 0.
+                ((v - vmin) * scale).round() as u8
+            } else if v > vmin {
+                255
+            } else {
+                0
+            }
+        };
+        let size = self.dtype.size();
+        let pixel = size * self.channels as usize;
+        let row = self.width as usize * pixel;
+        let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+        for line in y as usize..(y + height) as usize {
+            let start = line * row + x as usize * pixel;
+            for p in self.data[start..start + width as usize * pixel].chunks(pixel) {
+                let channel = |i: usize| byte(&p[i * size..(i + 1) * size]);
+                out.extend_from_slice(&match self.channels {
+                    1 => [channel(0), channel(0), channel(0), 255],
+                    2 => [channel(0), channel(0), channel(0), channel(1)],
+                    3 => [channel(0), channel(1), channel(2), 255],
+                    _ => [channel(0), channel(1), channel(2), channel(3)],
+                });
+            }
+        }
+        out
+    }
+}
+
+mod as_base64 {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(data))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD.decode(text).map_err(D::Error::custom)
+    }
+}
+
+/// Asks for one image of what a run returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImageQuery {
+    pub run: RunId,
+    /// Which image of a batch; 0 if it is not a batch.
+    pub index: u64,
+}
+
+/// The answer to an [`ImageQuery`]: the pixels, or why there are none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageData {
+    pub query: ImageQuery,
+    pub pixels: Result<Pixels, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dims() {
+        let s = ImageSpec::new("BxHxWx3", Some(0.0), Some(255.0)).unwrap();
+        assert_eq!((s.batch, s.height, s.width), (Some(0), 1, 2));
+        assert_eq!((s.channel, s.channels), (Some(3), 3));
+        let s = ImageSpec::new("HxW", None, None).unwrap();
+        assert_eq!((s.batch, s.channel, s.channels), (None, None, 1));
+        let s = ImageSpec::new("Bx4xHxW", None, None).unwrap();
+        assert_eq!((s.channel, s.channels, s.height), (Some(1), 4, 2));
+        for bad in ["", "H", "BxHx3", "HxWx2", "HxWxC", "HxWxH", "HxWx3x1", "hxw"] {
+            assert!(ImageSpec::new(bad, None, None).is_err(), "{bad}");
+        }
+        assert!(ImageSpec::new("HxW", Some(1.0), Some(1.0)).is_err());
+        assert!(ImageSpec::new("HxW", Some(f64::NAN), None).is_err());
+    }
+
+    fn pixels(dtype: Dtype, channels: u32, data: Vec<u8>) -> Pixels {
+        let width = (data.len() / (dtype.size() * channels as usize)) as u32;
+        Pixels {
+            dtype,
+            width,
+            height: 1,
+            channels,
+            data,
+        }
+    }
+
+    #[test]
+    fn maps_the_range_to_display_bytes() {
+        let floats = [-1.0f32, 0.0, 0.5, 2.0, f32::NAN];
+        let p = pixels(
+            Dtype::Float32,
+            1,
+            floats.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        );
+        p.validate().unwrap();
+        let red: Vec<u8> = p.rgba(0, 0, 5, 1, (0.0, 1.0)).chunks(4).map(|c| c[0]).collect();
+        assert_eq!(red, [0, 0, 128, 255, 0]);
+
+        let p = pixels(Dtype::Uint8, 3, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(p.rgba(1, 0, 1, 1, (0.0, 255.0)), [4, 5, 6, 255]);
+        let p = pixels(Dtype::Int16, 1, vec![0, 0x80, 0xff, 0x7f]);
+        assert_eq!(
+            p.rgba(0, 0, 2, 1, Dtype::Int16.default_range()),
+            [0, 0, 0, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn gives_exact_values() {
+        let p = pixels(Dtype::Uint64, 1, u64::MAX.to_le_bytes().to_vec());
+        assert_eq!(p.values(0, 0).unwrap(), ["18446744073709551615"]);
+        let p = pixels(Dtype::Float32, 1, 0.1f32.to_le_bytes().to_vec());
+        assert_eq!(p.values(0, 0).unwrap(), ["0.1"]);
+        let p = pixels(Dtype::Int8, 3, vec![255, 0, 1]);
+        assert_eq!(p.values(0, 0).unwrap(), ["-1", "0", "1"]);
+        assert_eq!(p.values(1, 0), None);
+    }
+
+    #[test]
+    fn data_is_sent_as_base64_and_checked() {
+        let p = pixels(Dtype::Uint8, 1, vec![1, 2, 3]);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r#""dtype":"uint8""#) && json.contains(r#""AQID""#));
+        assert_eq!(serde_json::from_str::<Pixels>(&json).unwrap(), p);
+        let mut short = p;
+        short.data.pop();
+        assert!(short.validate().is_err());
+    }
+
+    #[test]
+    fn finds_the_array_index() {
+        let info = |dims: &str| ImageInfo {
+            dims: Some(dims.into()),
+            batch: None,
+            width: 8,
+            height: 8,
+            channels: 3,
+            dtype: "uint8".into(),
+            note: None,
+            vmin: None,
+            vmax: None,
+        };
+        assert_eq!(info("BxHxWx3").array_index(2, 3, 5).unwrap(), "[2, 5, 3, :]");
+        assert_eq!(info("1xWxH").array_index(0, 3, 5).unwrap(), "[0, 3, 5]");
+    }
+}

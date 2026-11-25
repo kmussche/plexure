@@ -3,7 +3,9 @@
 
 use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
-use plexure_core::{Engine, Graph, Page, PageQuery, ParamKey, Run, Snapshot};
+use plexure_core::{
+    Engine, Graph, ImageData, ImageQuery, Page, PageQuery, ParamKey, Run, Snapshot,
+};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -41,22 +43,45 @@ struct State {
     next_worker: u64,
     started: HashMap<u64, Instant>,
     notify: Option<Box<dyn Fn() + Send>>,
-    /// Page requests the worker has not answered yet, by id.
-    pages: HashMap<u64, (PageQuery, Reply)>,
-    next_page: u64,
+    /// Requests for data the worker has not answered yet, by id.
+    queries: HashMap<u64, Query>,
+    next_query: u64,
 }
 
-/// Receives the answer to a page request.
-type Reply = Box<dyn FnOnce(Page) + Send>;
+/// A request for data of a result, with what receives the answer.
+enum Query {
+    Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
+    Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
+}
+
+impl Query {
+    fn request(&self, id: u64) -> Request {
+        match *self {
+            Self::Page(query, _) => Request::Page { id, query },
+            Self::Image(query, _) => Request::Image { id, query },
+        }
+    }
+
+    /// Answers that there is no data, and why.
+    fn fail(self, error: &str) {
+        match self {
+            Self::Page(query, reply) => reply(Page {
+                query,
+                rows: Err(error.into()),
+            }),
+            Self::Image(query, reply) => reply(ImageData {
+                query,
+                pixels: Err(error.into()),
+            }),
+        }
+    }
+}
 
 impl State {
-    /// Answers every outstanding page request: their worker is gone.
-    fn drop_pages(&mut self) {
-        for (_, (query, reply)) in self.pages.drain() {
-            reply(Page {
-                query,
-                rows: Err("this result is no longer available".into()),
-            });
+    /// Answers every outstanding query: their worker is gone.
+    fn drop_queries(&mut self) {
+        for (_, query) in self.queries.drain() {
+            query.fail("this result is no longer available");
         }
     }
 }
@@ -119,17 +144,23 @@ impl Session {
     /// Fetches rows of a data frame; `reply` gets them later, from another thread.
     /// It must not call back into the session.
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
+        self.ask(Query::Page(query, Box::new(reply)));
+    }
+
+    /// Fetches an image of a result, like [`Self::page`] does rows.
+    pub fn image(&self, query: ImageQuery, reply: impl FnOnce(ImageData) + Send + 'static) {
+        self.ask(Query::Image(query, Box::new(reply)));
+    }
+
+    fn ask(&self, query: Query) {
         let mut state = self.lock();
-        state.next_page += 1;
-        let id = state.next_page;
+        state.next_query += 1;
+        let id = state.next_query;
         match &state.worker {
-            Some(worker) if worker.requests.send(Request::Page { id, query }).is_ok() => {
-                state.pages.insert(id, (query, Box::new(reply)));
+            Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
+                state.queries.insert(id, query);
             }
-            _ => reply(Page {
-                query,
-                rows: Err("the Python worker is not running".into()),
-            }),
+            _ => query.fail("the Python worker is not running"),
         }
     }
 
@@ -225,7 +256,7 @@ impl Inner {
 
     fn loaded(&self, state: &mut State, graph: Graph) {
         state.worker = state.loading.take();
-        state.drop_pages();
+        state.drop_queries();
         state.error = None;
         state.graph_version += 1;
         state.started.clear();
@@ -261,10 +292,16 @@ impl Inner {
                 state.engine.failed(run, failure);
             }
             Some(Ok(Event::Page { id: page, rows })) if current => {
-                if let Some((query, reply)) = state.pages.remove(&page) {
+                if let Some(Query::Page(query, reply)) = state.queries.remove(&page) {
                     reply(Page { query, rows });
                 }
                 // Nothing a snapshot shows changed.
+                return;
+            }
+            Some(Ok(Event::Image { id: image, pixels })) if current => {
+                if let Some(Query::Image(query, reply)) = state.queries.remove(&image) {
+                    reply(ImageData { query, pixels });
+                }
                 return;
             }
             Some(Err(error)) if loading => self.load_failed(&mut state, error),
@@ -283,7 +320,7 @@ impl Inner {
             }
             None if current => {
                 state.worker = None;
-                state.drop_pages();
+                state.drop_queries();
                 let message = "the Python worker exited; reload to restart it".to_owned();
                 eprintln!("error: {message}");
                 state.error = Some(message.clone());

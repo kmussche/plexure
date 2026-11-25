@@ -8,6 +8,8 @@
 //! The graph only describes structure (names, docs, type annotations as text); it
 //! does not know how to run anything.
 
+use crate::image::ImageSpec;
+use crate::table::is_supported_output;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -64,7 +66,7 @@ pub enum ParamKey {
 }
 
 /// An operation in the graph.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     pub name: String,
@@ -72,9 +74,17 @@ pub struct Node {
     pub inputs: Vec<Input>,
     /// The return type annotation, as text.
     pub returns: String,
+    /// Set if the arrays it returns are to be seen as images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageSpec>,
 }
 
 impl Node {
+    /// Whether the live view can show its results.
+    pub fn has_supported_output(&self) -> bool {
+        self.image.is_some() || is_supported_output(&self.returns)
+    }
+
     /// The first non-empty line of the docstring.
     pub fn doc_summary(&self) -> Option<&str> {
         self.doc
@@ -147,7 +157,7 @@ pub struct Edge {
 }
 
 /// A parameterized compute graph.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub parameters: Vec<Parameter>,
@@ -197,10 +207,18 @@ impl Graph {
             doc,
             inputs,
             returns: returns.into(),
+            image: None,
         };
         self.check_node(&node, id.0)?;
         self.nodes.push(node);
         Ok(id)
+    }
+
+    /// Has the arrays `node` returns seen as images.
+    pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.image = Some(image);
+        }
     }
 
     /// Checks one node; references must point below `node_limit`.

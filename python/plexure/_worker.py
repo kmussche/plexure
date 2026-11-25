@@ -5,6 +5,8 @@ lines (see ``plexure-core/src/protocol.rs``): events on stdout, requests on stdi
 Every run happens on its own thread. It exits when stdin is closed.
 """
 
+import array
+import base64
 import importlib.util
 import inspect
 import json
@@ -25,6 +27,18 @@ MAX_CELL = 200
 MAX_PAGE = 1000
 # How many sort orders are kept per data frame.
 MAX_ORDERS = 4
+# The largest single image, in bytes of its values.
+MAX_IMAGE_BYTES = 256 * 1024 * 1024
+
+# Array data types sent as they are (as in ``plexure-core/src/image.rs``), and
+# those converted without loss.
+DTYPES = {
+    "bool",
+    *(f"{kind}{bits}" for kind in ("uint", "int") for bits in (8, 16, 32, 64)),
+    "float32",
+    "float64",
+}
+CONVERTED = {"float16": "float32", "bfloat16": "float32"}
 
 CONVERT = {
     "float": float,
@@ -101,6 +115,153 @@ class Table:
         return [list(row) for row in zip(*columns)]
 
 
+def _is_pil_image(value: object) -> bool:
+    # Like polars, PIL is optional.
+    pil = sys.modules.get("PIL.Image")
+    return pil is not None and isinstance(value, pil.Image)
+
+
+def _check_size(width: int, height: int, channels: int, itemsize: int) -> None:
+    if width == 0 or height == 0:
+        raise ValueError("the image is empty")
+    if width * height * channels * itemsize > MAX_IMAGE_BYTES:
+        raise ValueError(f"the image of {width} × {height} pixels is too large to show")
+
+
+def _pixels(dtype: str, width: int, height: int, channels: int, data: bytes) -> dict:
+    return {
+        "dtype": dtype,
+        "width": width,
+        "height": height,
+        "channels": channels,
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
+class ArrayImages:
+    """The images in an array a node with ``@image`` returned.
+
+    Any array that ``numpy.asarray`` takes will do, such as those of numpy, torch
+    (on the CPU, without gradient) and jax.
+    """
+
+    def __init__(self, value: object, spec: dict) -> None:
+        import numpy
+
+        values = numpy.asarray(value)
+        dims = spec["dims"]
+        axes = dims.split("x")
+        shape = " × ".join(map(str, values.shape)) or "()"
+        channel = spec["channel"]
+        if values.ndim != len(axes) or (
+            channel is not None and values.shape[channel] != spec["channels"]
+        ):
+            raise ValueError(f"an array of shape {shape} does not match dims {dims}")
+        name = values.dtype.name
+        if name not in DTYPES and name not in CONVERTED:
+            raise TypeError(f"arrays of {name} cannot be shown as images")
+        sent = CONVERTED.get(name, name)
+
+        # To (batch,) height, width, channels.
+        order = [spec["height"], spec["width"]]
+        if spec["batch"] is not None:
+            order.insert(0, spec["batch"])
+        if channel is not None:
+            order.append(channel)
+        values = values.transpose(order)
+        batch = values.shape[0] if spec["batch"] is not None else None
+        if batch == 0:
+            raise ValueError("the batch is empty")
+        height, width = values.shape[0 if batch is None else 1 :][:2]
+        channels = spec["channels"]
+        _check_size(width, height, channels, numpy.dtype(sent).itemsize)
+
+        # A copy, so that in-place changes downstream do not show up.
+        little = numpy.dtype(sent).newbyteorder("<")
+        values = numpy.array(values, dtype=little, order="C", copy=True)
+        self.values = values.reshape((batch or 1, height, width, channels))
+        self.dtype = sent
+        self.info = {
+            "dims": dims,
+            "batch": batch,
+            "width": width,
+            "height": height,
+            "channels": channels,
+            "dtype": name,
+            "vmin": spec["vmin"],
+            "vmax": spec["vmax"],
+        }
+
+    def pixels(self, index: int) -> dict:
+        if not 0 <= index < len(self.values):
+            raise IndexError(f"there is no image {index}")
+        _, height, width, channels = self.values.shape
+        data = self.values[index].tobytes()
+        return _pixels(self.dtype, width, height, channels, data)
+
+
+class PilImage:
+    """A PIL image a node returned. Needs nothing but PIL itself."""
+
+    # By mode: data type, channels and the values shown as black and white (None
+    # for the limits of the data type).
+    MODES = {
+        "L": ("uint8", 1, None),
+        "LA": ("uint8", 2, None),
+        "RGB": ("uint8", 3, None),
+        "RGBA": ("uint8", 4, None),
+        "I;16": ("uint16", 1, None),
+        "I;16L": ("uint16", 1, None),
+        "I;16N": ("uint16", 1, None),
+        "I;16B": ("uint16", 1, None),
+        # Mostly used for 16 bit images; the limits of int32 would show black.
+        "I": ("int32", 1, (0, 65535)),
+        "F": ("float32", 1, None),
+    }
+
+    def __init__(self, image) -> None:
+        mode = image.mode
+        note = None if mode in ("L", "LA", "RGB", "RGBA") else f"PIL mode {mode}"
+        if mode in self.MODES:
+            image = image.copy()
+        else:
+            if mode == "1":
+                target = "L"
+            else:
+                target = "RGBA" if image.has_transparency_data else "RGB"
+            image = image.convert(target)
+            note = f"{note}, shown as {target}"
+        self.dtype, self.channels, limits = self.MODES[image.mode]
+        itemsize = {"uint8": 1, "uint16": 2}.get(self.dtype, 4)
+        _check_size(image.width, image.height, self.channels, itemsize)
+        self.data = image.tobytes()
+        if image.mode == "I;16B":
+            swapped = array.array("H", self.data)
+            swapped.byteswap()
+            self.data = swapped.tobytes()
+        self.size = image.size
+        self.info = {
+            "width": image.width,
+            "height": image.height,
+            "channels": self.channels,
+            "dtype": self.dtype,
+            "note": note,
+            "vmin": limits[0] if limits else None,
+            "vmax": limits[1] if limits else None,
+        }
+
+    def pixels(self, index: int) -> dict:
+        if index != 0:
+            raise IndexError(f"there is no image {index}")
+        return _pixels(self.dtype, *self.size, self.channels, self.data)
+
+
+def _image_text(info: dict) -> str:
+    batch = info.get("batch")
+    what = "image" if batch is None else f"batch of {batch} images"
+    return f"{what} · {info['width']} × {info['height']} pixels"
+
+
 def _mismatch(value: object, annotation: str) -> bool:
     """Whether ``value`` is not what a (supported) return annotation promises."""
     if annotation == "float":
@@ -113,6 +274,8 @@ def _mismatch(value: object, annotation: str) -> bool:
         return not isinstance(value, str)
     if annotation == "polars.DataFrame":
         return not _is_dataframe(value)
+    if annotation == "PIL.Image.Image":
+        return not _is_pil_image(value)
     return False
 
 
@@ -133,8 +296,11 @@ class Worker:
         self.lock = threading.Lock()
         self.results: dict[int, object] = {}
         self.tables: dict[int, Table] = {}
+        self.images: dict[int, ArrayImages | PilImage] = {}
         self.functions: list = []
         self.returns: list[str] = []
+        # The ``@image`` of each node, if it has one.
+        self.specs: list[dict | None] = []
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -156,6 +322,7 @@ class Worker:
             graph = plexure.graph()
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
+            self.specs = [node.get("image") for node in graph["nodes"]]
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
@@ -187,11 +354,25 @@ class Worker:
     def call(self, run, node, function, positional, keywords) -> None:
         try:
             result = function(*positional, **keywords)
-            table = Table(result) if _is_dataframe(result) else None
-            if table is None:
-                text = _text(result)
-            else:
+            table = images = image_error = None
+            spec = self.specs[node]
+            if spec is not None or _is_pil_image(result):
+                # Failing to show it is not a failure of the computation.
+                try:
+                    if spec is not None:
+                        images = ArrayImages(result, spec)
+                    else:
+                        images = PilImage(result)
+                except Exception as error:
+                    image_error = _failure(error)["message"]
+            elif _is_dataframe(result):
+                table = Table(result)
+            if table is not None:
                 text = f"{result.height} rows × {result.width} columns"
+            elif images is not None:
+                text = _image_text(images.info)
+            else:
+                text = _text(result)
             output = {
                 "text": text,
                 "ty": type(result).__qualname__,
@@ -199,6 +380,10 @@ class Worker:
             }
             if table is not None:
                 output["table"] = table.info()
+            if images is not None:
+                output["image"] = images.info
+            if image_error is not None:
+                output["image_error"] = image_error
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
@@ -206,11 +391,14 @@ class Worker:
         self.results[run] = result
         if table is not None:
             self.tables[run] = table
+        if images is not None:
+            self.images[run] = images
         self.send({"event": "done", "run": run, "output": output})
 
     def forget(self, run: int) -> None:
         self.results.pop(run, None)
         self.tables.pop(run, None)
+        self.images.pop(run, None)
 
     def page(self, request: dict) -> None:
         """Answers on a thread: sorting a large data frame takes a while."""
@@ -227,6 +415,21 @@ class Worker:
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
         self.send({"event": "page", "id": request["id"], "rows": result})
+
+    def image(self, request: dict) -> None:
+        """Answers on a thread: encoding a large image takes a while."""
+        threading.Thread(target=self.send_image, args=(request,), daemon=True).start()
+
+    def send_image(self, request: dict) -> None:
+        query = request["query"]
+        try:
+            images = self.images.get(query["run"])
+            if images is None:
+                raise LookupError("this result is no longer available")
+            result = {"Ok": images.pixels(query["index"])}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "image", "id": request["id"], "pixels": result})
 
 
 def main() -> None:
@@ -250,6 +453,8 @@ def main() -> None:
                 worker.start(request)
             elif request["op"] == "page":
                 worker.page(request)
+            elif request["op"] == "image":
+                worker.image(request)
             else:
                 for run in request["runs"]:
                     worker.forget(run)

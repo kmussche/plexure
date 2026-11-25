@@ -8,6 +8,7 @@
 //! which delivers new snapshots and takes the user's actions.
 
 mod graph_view;
+mod image_view;
 pub mod layout;
 mod live_view;
 mod table_view;
@@ -16,8 +17,11 @@ use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 use layout::Layout;
-use plexure_core::{Graph, NodeId, Page, PageQuery, ParamKey, Snapshot};
+use plexure_core::{
+    Graph, ImageData, ImageQuery, NodeId, Page, PageQuery, ParamKey, Snapshot,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub use image_view::ShownImage;
 pub use table_view::ShownTable;
 
 /// Window / page title.
@@ -46,6 +50,11 @@ pub trait Backend {
     /// The answers that arrived since the last call. Like [`Backend::poll`], an
     /// implementation has to get a repaint requested.
     fn poll_pages(&mut self, ctx: &Context) -> Vec<Page>;
+    /// Asks for an image of a result; answered like [`Backend::request_page`],
+    /// through [`Backend::poll_images`].
+    fn request_image(&mut self, ctx: &Context, query: ImageQuery);
+    /// The answers that arrived since the last call.
+    fn poll_images(&mut self, ctx: &Context) -> Vec<ImageData>;
 }
 
 /// What the user clicked to highlight its parameter or downstream set.
@@ -123,6 +132,10 @@ pub struct PlexureApp {
     tables: BTreeMap<String, table_view::TableView>,
     /// Where the "Show table" buttons were drawn, by node name.
     table_buttons: Vec<(String, Rect)>,
+    /// How images are viewed, by node name.
+    images: BTreeMap<String, image_view::ImageView>,
+    /// Where the "Show image" buttons were drawn, by node name.
+    image_buttons: Vec<(String, Rect)>,
 }
 
 impl Default for PlexureApp {
@@ -143,6 +156,8 @@ impl Default for PlexureApp {
             graph_to_screen: TSTransform::IDENTITY,
             tables: BTreeMap::new(),
             table_buttons: Vec::new(),
+            images: BTreeMap::new(),
+            image_buttons: Vec::new(),
         }
     }
 }
@@ -256,6 +271,19 @@ impl PlexureApp {
             .collect()
     }
 
+    /// Where the "Show image" buttons were drawn last frame, by node name.
+    pub fn image_button_rects(&self) -> &[(String, Rect)] {
+        &self.image_buttons
+    }
+
+    /// What the open image windows showed last frame.
+    pub fn shown_images(&self) -> Vec<ShownImage> {
+        self.images
+            .values()
+            .filter_map(|i| i.shown().cloned())
+            .collect()
+    }
+
     /// What the output table says, by node name.
     pub fn output_texts(&self) -> Vec<(String, String)> {
         self.snapshot
@@ -292,6 +320,7 @@ impl PlexureApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
         }
         let pages = backend.poll_pages(ctx);
+        let images = backend.poll_images(ctx);
         if let Some(snapshot) = backend.poll(ctx) {
             self.received = now;
             self.apply(snapshot);
@@ -299,6 +328,11 @@ impl PlexureApp {
         for page in pages {
             for table in self.tables.values_mut() {
                 table.receive(&page);
+            }
+        }
+        for image in images {
+            for view in self.images.values_mut() {
+                view.receive(&image);
             }
         }
     }
@@ -346,6 +380,7 @@ impl PlexureApp {
             });
         }
         table_view::show_windows(self, &ui.ctx().clone());
+        image_view::show_windows(self, &ui.ctx().clone());
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui) {

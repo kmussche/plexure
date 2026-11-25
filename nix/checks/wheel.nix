@@ -8,6 +8,8 @@ let
     ps.pytest
     ps.pip
     ps.polars
+    ps.numpy
+    ps.pillow
   ]);
 in
 pkgs.runCommand "wheel-check"

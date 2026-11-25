@@ -119,8 +119,9 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Supported data types
-Only `float`, `int`, `bool` and `str` are fully supported, plus Polars data frames
-(`polars.DataFrame`) as node outputs. The graph view works with any type. In the live
+Only `float`, `int`, `bool` and `str` are fully supported, plus these node outputs:
+Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`) and arrays of
+nodes decorated with `image`. The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
 
@@ -146,3 +147,52 @@ The output table shows the size of the data frame and a "Show table" button, whi
 The UI stays responsive however many rows there are: the data stays in the Python worker,
 which sorts it, and only the rows around those in view are sent to the UI. Sorting a very
 large data frame takes a moment, during which a spinner is shown.
+
+## Images
+A node returning a PIL image, annotated `-> PIL.Image.Image`, shows it as an image.
+Arrays are only shown as images on request, with the `image` decorator, which like
+`bind` goes below `node`:
+```python
+import numpy as np
+from plexure import node, image
+
+@node()
+@image(dims="BxHxWx3", vmin=0, vmax=255)
+def img() -> np.ndarray:
+    ...
+```
+- `dims` (required) names the axes of the array in order, separated by `x`: `H` (height)
+  and `W` (width), optionally `B` (batch) and optionally the number of channels: 1
+  (gray), 3 (RGB) or 4 (RGBA). Examples: `HxW`, `HxWx3`, `Bx1xHxW`, `Bx3xHxW`.
+  Mistakes in it are reported when the file is imported.
+- `vmin` is shown as black and `vmax` at full intensity; values outside are clipped and
+  NaN is shown as `vmin`. They default to the limits of the data type for integers and
+  to 0 and 1 for booleans and floating point numbers. For RGBA they apply to alpha too.
+- Anything `numpy.asarray` accepts works, whatever the return annotation: numpy, jax and
+  torch arrays among them, with booleans, integers or floating point numbers. numpy must
+  be installed. Torch tensors must be on the CPU and not require grad
+  (`tensor.detach().cpu()`), and cannot be bfloat16.
+- The array is passed downstream unchanged. If it cannot be shown (such as a shape not
+  matching `dims`), the output table shows it as text with a warning explaining why.
+- `image` also applies to a returned PIL image, which then counts as an array.
+
+PIL images need no decorator, and there is no batch of them. Without a decorator, 8 bit
+values are shown from 0 to 255, 16 bit (and mode `I`) from 0 to 65535 and mode `F` from
+0 to 1. Modes other than gray, RGB(A) and those are converted to gray or RGB(A) first,
+which the window mentions.
+
+Neither can be a parameter. numpy and Pillow are optional dependencies
+(`plexure[image]`). One image can be at most 256 MiB.
+
+The output table has a "Show image" button, which opens (or closes) a window with the
+image. Several can be open at once.
+
+- For a batch, "Prev" and "Next" buttons and an index field (counting from 0) choose the
+  image. The index is kept when the node is recomputed.
+- Scrolling or pinching zooms around the pointer, dragging pans, and "Fit" or a double
+  click shows the whole image again. Zoomed in, pixels are sharp squares.
+- Hovering over a pixel shows a tooltip with its position (`x`, `y`), for arrays its
+  index in the array, and the exact values (before applying `vmin` and `vmax`; for 16 bit
+  floating point numbers, as the same number in 32 bits).
+
+Only the image in view is transferred to the UI; the data stays in the Python worker.

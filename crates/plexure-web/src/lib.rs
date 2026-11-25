@@ -3,7 +3,9 @@
 #[cfg(target_arch = "wasm32")]
 mod web {
     use eframe::egui::Context;
-    use plexure_core::{Page, PageQuery, ParamKey, SetParameter, Snapshot};
+    use plexure_core::{
+        ImageData, ImageQuery, Page, PageQuery, ParamKey, SetParameter, Snapshot,
+    };
     use plexure_ui::{Backend, PlexureApp};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -71,6 +73,32 @@ mod web {
         last_poll: f64,
         /// Page answers not yet handed to the app.
         pages: Rc<RefCell<Vec<Page>>>,
+        /// Image answers not yet handed to the app.
+        images: Rc<RefCell<Vec<ImageData>>>,
+    }
+
+    /// Posts `query` and puts the answer, or what `failed` makes of an error, into
+    /// `answers`.
+    fn query<Q, A>(
+        ctx: &Context,
+        path: &'static str,
+        query: Q,
+        answers: Rc<RefCell<Vec<A>>>,
+        failed: fn(Q, String) -> A,
+    ) where
+        Q: serde::Serialize + Copy + 'static,
+        A: serde::de::DeserializeOwned + 'static,
+    {
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::to_string(&query).expect("serializable");
+            let answer = fetch_text(path, Some(body), true)
+                .await
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                .unwrap_or_else(|error| failed(query, error));
+            answers.borrow_mut().push(answer);
+            ctx.request_repaint();
+        });
     }
 
     impl ServerBackend {
@@ -129,20 +157,22 @@ mod web {
             self.request("/parameter", Some(body), true, ctx);
         }
 
-        fn request_page(&mut self, ctx: &Context, query: PageQuery) {
-            let (pages, ctx) = (self.pages.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let body = serde_json::to_string(&query).expect("serializable");
-                let page = fetch_text("/table", Some(body), true)
-                    .await
-                    .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-                    .unwrap_or_else(|error| Page {
-                        query,
-                        rows: Err(error),
-                    });
-                pages.borrow_mut().push(page);
-                ctx.request_repaint();
+        fn request_page(&mut self, ctx: &Context, q: PageQuery) {
+            query(ctx, "/table", q, self.pages.clone(), |query, error| Page {
+                query,
+                rows: Err(error),
             });
+        }
+
+        fn request_image(&mut self, ctx: &Context, q: ImageQuery) {
+            query(ctx, "/image", q, self.images.clone(), |query, error| ImageData {
+                query,
+                pixels: Err(error),
+            });
+        }
+
+        fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
+            std::mem::take(&mut *self.images.borrow_mut())
         }
 
         fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
@@ -172,7 +202,10 @@ mod web {
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`). For data
     /// frames: the "Show table" buttons as `data-table-buttons` (JSON, node name to
     /// `[x, y]`) and the open tables as `data-tables` (JSON, node name to the column
-    /// header centers `headers` and the cell texts of the rows in view, `rows`).
+    /// header centers `headers` and the cell texts of the rows in view, `rows`). For
+    /// images likewise: `data-image-buttons`, and `data-images` (JSON, node name to
+    /// the `index` shown, its `size` `[width, height]`, where it is on screen
+    /// `rect` `[x, y, width, height]` and the tooltip text `hover`).
     struct WebApp {
         app: PlexureApp,
         canvas: HtmlCanvasElement,
@@ -212,6 +245,27 @@ mod web {
                     (t.node, serde_json::json!({"headers": headers, "rows": t.rows}))
                 })
                 .collect();
+            let image_buttons: BTreeMap<_, _> = app
+                .image_button_rects()
+                .iter()
+                .map(|(node, r)| (node, [r.center().x, r.center().y]))
+                .collect();
+            let images: BTreeMap<_, _> = app
+                .shown_images()
+                .into_iter()
+                .map(|i| {
+                    let r = i.image_rect;
+                    let value = serde_json::json!({
+                        "index": i.index,
+                        "size": i.size,
+                        "rect": [r.min.x, r.min.y, r.width(), r.height()],
+                        "hover": i.hover,
+                    });
+                    (i.node, value)
+                })
+                .collect();
+            set("data-image-buttons", serde_json::to_string(&image_buttons).ok());
+            set("data-images", serde_json::to_string(&images).ok());
             set("data-table-buttons", serde_json::to_string(&buttons).ok());
             set("data-tables", serde_json::to_string(&tables).ok());
             set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));

@@ -26,7 +26,7 @@ pub struct Param {
 }
 
 /// Where the computation of a node stands.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum NodeState {
     /// Not everything in its parameter set has a value.
@@ -392,7 +392,7 @@ mod tests {
             text: text.into(),
             ty: "float".into(),
             mismatch: false,
-            table: None,
+            ..Output::default()
         }
     }
 

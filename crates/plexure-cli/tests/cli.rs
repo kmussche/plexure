@@ -246,6 +246,9 @@ fn a_dying_worker_is_reported_and_reload_recovers() {
     let snapshot = wait_until(&session, |s| s.error.is_some());
     assert!(snapshot.error.unwrap().contains("exited"));
 
+    // Values survive a reload: unset, or the new worker crashes too (when it does
+    // so before the check below, that fails).
+    set(&session, "crash.code", "");
     session.reload();
     session.wait_loaded();
     assert_eq!(session.snapshot().error, None);
@@ -291,6 +294,14 @@ fn a_worker_dying_before_it_can_report_shows_its_stderr() {
     )
     .unwrap();
     std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A process forked by another test while the file was open for writing holds on
+    // to it until it execs, which makes running it fail with "text file busy".
+    while std::process::Command::new(&python)
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+    {
+        std::thread::yield_now();
+    }
     let source = Source::new(Some(script(SAMPLE))).with_python(python);
     let session = Session::new(source, false);
     session.wait_loaded();

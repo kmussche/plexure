@@ -12,6 +12,7 @@ from ._plexure import (
     bind,
     clear_graph,
     graph_json,
+    image,
     node,
     version,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "bind",
     "clear_graph",
     "graph",
+    "image",
     "node",
     "show",
     "version",

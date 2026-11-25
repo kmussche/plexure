@@ -1,4 +1,9 @@
+import importlib.util
+import json
+import os
 import runpy
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,3 +23,26 @@ def test_basic_example_builds_a_valid_graph():
     assert len(g["parameters"]) == 1
     assert g["nodes"][-1]["returns"] == "polars.DataFrame"
     plexure.clear_graph()
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")
+def test_images_example_declares_how_to_show_its_arrays():
+    for module in ["numpy", "PIL"]:
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    # In its own process: nixpkgs' numpy crashes when imported after its polars.
+    source = (
+        "import json, runpy, sys, plexure; "
+        "runpy.run_path(sys.argv[1], run_name='example'); "
+        "print(json.dumps(plexure.graph()))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    command = [sys.executable, "-c", source, str(EXAMPLES / "images.py")]
+    nodes = json.loads(subprocess.check_output(command, env=env))["nodes"]
+    assert [n["name"] for n in nodes] == ["gradient", "waves", "labelled"]
+    assert [n.get("image", {}).get("dims") for n in nodes] == [
+        "HxWx3",
+        "Bx1xHxW",
+        None,
+    ]
+    assert nodes[2]["returns"] == "PIL.Image.Image"

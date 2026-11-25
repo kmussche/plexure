@@ -4,6 +4,8 @@ let
   python = pkgs.python3.withPackages (ps: [
     ps.pytest
     ps.polars
+    ps.numpy
+    ps.pillow
     flake.packages.${pkgs.stdenv.hostPlatform.system}.plexure-py
   ]);
 in

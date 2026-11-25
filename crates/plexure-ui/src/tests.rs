@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{Binding, Column, Engine, Input, ParamId, TableInfo};
+use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -72,6 +73,8 @@ struct MockState {
     error: Option<String>,
     queries: Vec<PageQuery>,
     pages: Vec<Page>,
+    image_queries: Vec<ImageQuery>,
+    images: Vec<ImageData>,
 }
 
 impl Mock {
@@ -150,6 +153,27 @@ impl Backend for Mock {
     }
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
         std::mem::take(&mut self.0.borrow_mut().pages)
+    }
+    /// Answers right away with a 4 × 2 RGB image; its red values count the pixels,
+    /// green is the index in the batch.
+    fn request_image(&mut self, _: &Context, query: ImageQuery) {
+        let mut state = self.0.borrow_mut();
+        state.image_queries.push(query);
+        let index = query.index as u8;
+        let data = (0..8).flat_map(|i| [i * 10, index, 255]).collect();
+        state.images.push(ImageData {
+            query,
+            pixels: Ok(Pixels {
+                dtype: Dtype::Uint8,
+                width: 4,
+                height: 2,
+                channels: 3,
+                data,
+            }),
+        });
+    }
+    fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
+        std::mem::take(&mut self.0.borrow_mut().images)
     }
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
@@ -248,7 +272,7 @@ fn values_are_committed_on_enter_and_computations_are_shown() {
                 text: "42".into(),
                 ty: "int".into(),
                 mismatch: false,
-                table: None,
+                ..Output::default()
             },
         )
     });
@@ -334,7 +358,7 @@ fn failures_and_unexpected_types_are_shown() {
                 text: "four".into(),
                 ty: "str".into(),
                 mismatch: true,
-                table: None,
+                ..Output::default()
             },
         )
     });
@@ -503,6 +527,7 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
                     rows: ROWS,
                     columns: vec![column("a"), column("b")],
                 }),
+                ..Output::default()
             },
         )
     });
@@ -603,4 +628,148 @@ fn data_frame_parameters_are_unsupported() {
     .unwrap();
     let (_, harness) = connected(g);
     harness.get_by_label("unsupported data type: polars.DataFrame");
+}
+
+fn batch_info() -> ImageInfo {
+    ImageInfo {
+        dims: Some("BxHxWx3".into()),
+        batch: Some(5),
+        width: 4,
+        height: 2,
+        channels: 3,
+        dtype: "uint8".into(),
+        note: None,
+        vmin: None,
+        vmax: None,
+    }
+}
+
+/// A node `img` with `@image`, computed with the given result.
+fn with_image(output: Output) -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = Graph::new();
+    let node = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.set_image(node, ImageSpec::new("BxHxWx3", None, None).unwrap());
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| s.engine.done(run, output));
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn with_open_image() -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = with_image(Output {
+        text: "batch of 5 images".into(),
+        ty: "ndarray".into(),
+        image: Some(Box::new(batch_info())),
+        ..Output::default()
+    });
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+fn shown_image(harness: &Harness<'static, PlexureApp>) -> ShownImage {
+    harness.state().shown_images().remove(0)
+}
+
+#[test]
+fn batches_are_stepped_through_fetching_one_image_at_a_time() {
+    let (mock, mut harness) = with_open_image();
+    let indices = |mock: &Mock| -> Vec<u64> {
+        let state = mock.0.borrow();
+        state.image_queries.iter().map(|q| q.index).collect()
+    };
+    harness.get_by_label("4 × 2 pixels · RGB · uint8 · values 0 to 255");
+    assert_eq!(indices(&mock), [0]);
+    assert!(disabled(&harness, "previous image of img"));
+
+    harness.get_by_label("next image of img").click();
+    steps(&mut harness);
+    harness.get_by_label("next image of img").click();
+    steps(&mut harness);
+    harness.get_by_label("previous image of img").click();
+    steps(&mut harness);
+    assert_eq!(indices(&mock), [0, 1, 2, 1]);
+    assert_eq!(shown_image(&harness).index, 1);
+
+    // Typing an index; one beyond the batch is clamped.
+    harness.get_by_label("image index of img").click();
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("40".into()));
+    steps(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    assert_eq!(indices(&mock), [0, 1, 2, 1, 4]);
+    assert!(disabled(&harness, "next image of img"));
+}
+
+#[test]
+fn hovering_a_pixel_shows_its_index_and_exact_values() {
+    let (_, mut harness) = with_open_image();
+    harness.get_by_label("next image of img").click();
+    steps(&mut harness);
+    let shown = shown_image(&harness);
+    assert_eq!(shown.size, [4, 2]);
+    let scale = shown.image_rect.width() / 4.0;
+    // The middle of the pixel at x 2, y 1.
+    harness.hover_at(shown.image_rect.min + egui::vec2(2.5, 1.5) * scale);
+    steps(&mut harness);
+    let expected = "x 2, y 1 · index [1, 1, 2, :]\nR: 60   G: 1   B: 255";
+    assert_eq!(shown_image(&harness).hover.as_deref(), Some(expected));
+    harness.get_by_label(expected);
+
+    // Outside the image there is nothing to tell.
+    harness.hover_at(egui::pos2(1.0, 1.0));
+    steps(&mut harness);
+    assert_eq!(shown_image(&harness).hover, None);
+}
+
+#[test]
+fn images_can_be_zoomed_panned_and_fitted_again() {
+    let (_, mut harness) = with_open_image();
+    let fitted = shown_image(&harness);
+    assert!(fitted.view.expand(0.5).contains_rect(fitted.image_rect));
+
+    // Zooming keeps the point under the pointer where it is.
+    let pointer = fitted.image_rect.center() + egui::vec2(40.0, 10.0);
+    let point = |s: &ShownImage| (pointer - s.image_rect.min) / s.image_rect.width();
+    harness.hover_at(pointer);
+    harness.event(egui::Event::Zoom(2.0));
+    steps(&mut harness);
+    let zoomed = shown_image(&harness);
+    assert!((zoomed.image_rect.width() - 2.0 * fitted.image_rect.width()).abs() < 0.1);
+    assert!((point(&zoomed) - point(&fitted)).length() < 0.001);
+
+    let from = zoomed.view.center();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(30.0, 20.0));
+    harness.step();
+    harness.drop_at(from + egui::vec2(30.0, 20.0));
+    steps(&mut harness);
+    let panned = shown_image(&harness);
+    let moved = panned.image_rect.min - zoomed.image_rect.min;
+    assert!((moved - egui::vec2(30.0, 20.0)).length() < 1.0, "{moved:?}");
+
+    harness.get_by_label("Fit").click();
+    steps(&mut harness);
+    assert_eq!(shown_image(&harness).image_rect, fitted.image_rect);
+}
+
+#[test]
+fn arrays_that_cannot_be_shown_as_images_say_why() {
+    let (_, harness) = with_image(Output {
+        text: "[1 2 3]".into(),
+        ty: "ndarray".into(),
+        image_error: Some("ValueError: wrong shape".into()),
+        ..Output::default()
+    });
+    harness.get_by_label("[1 2 3]");
+    harness.get_by_label("warning");
+    assert!(harness.query_by_label("show image of img").is_none());
 }

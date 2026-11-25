@@ -1,10 +1,13 @@
 //! Python bindings (module `plexure._plexure`). Thin wrappers around `plexure-core`.
 //!
-//! `node`, `bind` and `Parameter` build up the *global* compute graph, which lives
+//! `node`, `bind`, `image` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
 use plexure_core::table::DATAFRAME;
-use plexure_core::{Binding, DefaultValue, Graph, GraphError, Input, NodeId, ParamId, ValueType};
+use plexure_core::{
+    Binding, DefaultValue, Graph, GraphError, ImageSpec, Input, NodeId, PIL_IMAGE, ParamId,
+    ValueType,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple, PyType};
@@ -74,11 +77,13 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     }
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
-        // Told apart from other libraries' data frames.
-        if name == "DataFrame" {
+        // Told apart from other libraries' data frames and images.
+        if name == "DataFrame" || name == "Image" {
             let module: String = obj.getattr("__module__")?.extract()?;
-            if module.split('.').next() == Some("polars") {
-                return Ok(DATAFRAME.into());
+            match (name.as_str(), module.split('.').next()) {
+                ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
+                ("Image", Some("PIL")) => return Ok(PIL_IMAGE.into()),
+                _ => {}
             }
         }
         return Ok(name);
@@ -177,11 +182,48 @@ impl Source {
     }
 }
 
-/// A function with `bind` decorations applied, waiting for `node`.
+/// A function with `bind` or `image` decorations applied, waiting for `node`.
 #[pyclass(module = "plexure", frozen)]
 struct BoundFunction {
     func: Py<PyAny>,
     bindings: Vec<(String, Source)>,
+    image: Option<ImageSpec>,
+}
+
+impl BoundFunction {
+    /// What `decorator` (`bind` or `image`) has to add to: `target` with the
+    /// decorations it already has.
+    fn from_target(target: &Bound<'_, PyAny>, decorator: &str) -> PyResult<Self> {
+        let py = target.py();
+        if target.is_instance_of::<Node>() {
+            return Err(PyTypeError::new_err(format!(
+                "`{decorator}` must be applied before `node`: put `@{decorator}(...)` below \
+                 `@node()`"
+            )));
+        }
+        if let Ok(bound) = target.cast::<BoundFunction>() {
+            let bound = bound.get();
+            return Ok(Self {
+                func: bound.func.clone_ref(py),
+                bindings: bound
+                    .bindings
+                    .iter()
+                    .map(|(n, s)| (n.clone(), s.clone_ref(py)))
+                    .collect(),
+                image: bound.image.clone(),
+            });
+        }
+        if !target.is_callable() {
+            return Err(PyTypeError::new_err(format!(
+                "`{decorator}` can only decorate a function"
+            )));
+        }
+        Ok(Self {
+            func: target.clone().unbind(),
+            bindings: Vec::new(),
+            image: None,
+        })
+    }
 }
 
 #[pymethods]
@@ -206,40 +248,43 @@ struct Bind {
 #[pymethods]
 impl Bind {
     fn __call__(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
-        if target.is_instance_of::<Node>() {
-            return Err(PyTypeError::new_err(
-                "`bind` must be applied before `node`: put `@bind(...)` below `@node()`",
-            ));
-        }
-        let (func, mut bindings) = match target.cast::<BoundFunction>() {
-            Ok(bound) => {
-                let bound = bound.get();
-                (
-                    bound.func.clone_ref(py),
-                    bound
-                        .bindings
-                        .iter()
-                        .map(|(n, s)| (n.clone(), s.clone_ref(py)))
-                        .collect::<Vec<_>>(),
-                )
-            }
-            Err(_) => {
-                if !target.is_callable() {
-                    return Err(PyTypeError::new_err("`bind` can only decorate a function"));
-                }
-                (target.clone().unbind(), Vec::new())
-            }
-        };
+        let mut function = BoundFunction::from_target(target, "bind")?;
         for (name, source) in &self.bindings {
-            if bindings.iter().any(|(n, _)| n == name) {
+            if function.bindings.iter().any(|(n, _)| n == name) {
                 return Err(PyValueError::new_err(format!(
                     "input `{name}` is bound more than once"
                 )));
             }
-            bindings.push((name.clone(), source.clone_ref(py)));
+            function.bindings.push((name.clone(), source.clone_ref(py)));
         }
-        Ok(BoundFunction { func, bindings })
+        Ok(function)
     }
+}
+
+/// The decorator returned by `image(...)`.
+#[pyclass(module = "plexure", frozen)]
+struct ImageDecorator {
+    spec: ImageSpec,
+}
+
+#[pymethods]
+impl ImageDecorator {
+    fn __call__(&self, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
+        let mut function = BoundFunction::from_target(target, "image")?;
+        if function.image.replace(self.spec.clone()).is_some() {
+            return Err(PyValueError::new_err("`image` is applied more than once"));
+        }
+        Ok(function)
+    }
+}
+
+/// Shows the arrays the decorated node returns as images, e.g.
+/// `@image(dims="BxHxWx3", vmin=0, vmax=255)`. Apply it below `@node()`.
+#[pyfunction]
+#[pyo3(signature = (dims, vmin=None, vmax=None))]
+fn image(dims: &str, vmin: Option<f64>, vmax: Option<f64>) -> PyResult<ImageDecorator> {
+    let spec = ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?;
+    Ok(ImageDecorator { spec })
 }
 
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
@@ -281,7 +326,7 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings) = match target.cast::<BoundFunction>() {
+        let (func, bindings, image) = match target.cast::<BoundFunction>() {
             Ok(bound) => {
                 let bound = bound.get();
                 (
@@ -291,14 +336,15 @@ impl NodeDecorator {
                         .iter()
                         .map(|(n, s)| (n.as_str(), s))
                         .collect::<Vec<_>>(),
+                    bound.image.clone(),
                 )
             }
-            Err(_) => (target.clone(), Vec::new()),
+            Err(_) => (target.clone(), Vec::new(), None),
         };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
-        register(py, &func, &bindings)
+        register(py, &func, &bindings, image)
     }
 }
 
@@ -307,6 +353,7 @@ fn register(
     py: Python<'_>,
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
+    image: Option<ImageSpec>,
 ) -> PyResult<Node> {
     let name: String = func
         .getattr("__name__")
@@ -402,6 +449,9 @@ fn register(
         .graph
         .add_node(name.clone(), doc, graph_inputs, returns)
         .map_err(graph_error)?;
+    if let Some(image) = image {
+        g.graph.set_image(id, image);
+    }
     g.functions.push(func.clone().unbind());
     Ok(Node {
         id,
@@ -454,6 +504,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(node, m)?)?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
+    m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;

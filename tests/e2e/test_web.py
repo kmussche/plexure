@@ -257,3 +257,39 @@ def test_data_frames_are_shown_as_sortable_tables(page: Page, serve_script):
             "data-tables", re.compile(rf'"rows":\[\["{first}"\]')
         )
     expect(canvas).to_have_attribute("data-tables", re.compile(r'\["999999"\],\["999998"\]'))
+
+
+IMAGES = """
+import numpy as np
+from plexure import image, node
+
+@node()
+@image(dims="BxHxWx3")
+def batch() -> np.ndarray:
+    values = np.zeros((3, 3000, 4000, 3), dtype=np.uint8)
+    for i in range(3):
+        values[i] = [200, 10 * i, 0]
+    return values
+"""
+
+
+def test_images_are_shown_with_exact_values_on_hover(page: Page, serve_script):
+    _, url = serve_script(IMAGES)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    canvas = canvas_of(page, url)
+    expect_output(canvas, "batch", "batch of 3 images · 4000 × 3000 pixels")
+
+    expect(canvas).to_have_attribute("data-image-buttons", re.compile("batch"))
+    x, y = json.loads(canvas.get_attribute("data-image-buttons"))["batch"]
+    canvas.click(position={"x": x, "y": y})
+    # Larger than a texture, so it is drawn in tiles.
+    expect(canvas).to_have_attribute("data-images", re.compile(r'"size":\[4000,3000\]'))
+    page.wait_for_timeout(500)  # the window settles
+
+    left, top, width, height = json.loads(canvas.get_attribute("data-images"))["batch"][
+        "rect"
+    ]
+    page.mouse.move(left + width / 2, top + height / 2)
+    expect(canvas).to_have_attribute("data-images", re.compile("R: 200   G: 0   B: 0"))
+    assert errors == []

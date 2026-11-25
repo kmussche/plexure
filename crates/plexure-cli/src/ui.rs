@@ -3,7 +3,7 @@
 use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
-use plexure_core::{Page, PageQuery, ParamKey, Snapshot};
+use plexure_core::{ImageData, ImageQuery, Page, PageQuery, ParamKey, Snapshot};
 use plexure_ui::{Backend, PlexureApp};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -14,6 +14,8 @@ struct LocalBackend {
     seen: u64,
     /// Answers to page requests arrive here, from the session's threads.
     pages: (Sender<Page>, Receiver<Page>),
+    /// Likewise for image requests.
+    images: (Sender<ImageData>, Receiver<ImageData>),
 }
 
 impl Backend for LocalBackend {
@@ -39,6 +41,18 @@ impl Backend for LocalBackend {
 
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
         self.pages.1.try_iter().collect()
+    }
+
+    fn request_image(&mut self, ctx: &Context, query: ImageQuery) {
+        let (images, ctx) = (self.images.0.clone(), ctx.clone());
+        self.session.image(query, move |image| {
+            let _ = images.send(image);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
+        self.images.1.try_iter().collect()
     }
 
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
@@ -68,6 +82,7 @@ pub fn run(source: Source, watch: bool) -> eframe::Result {
                     session,
                     seen,
                     pages: channel(),
+                    images: channel(),
                 });
             Ok(Box::new(app))
         }),

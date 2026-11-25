@@ -2,6 +2,7 @@
 //! a [`TableInfo`] describes one, and a UI fetches just the rows it shows with a
 //! [`PageQuery`], so the number of rows does not matter to it.
 
+use crate::image::PIL_IMAGE;
 use crate::protocol::RunId;
 use crate::value::ValueType;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,9 @@ pub const DATAFRAME: &str = "polars.DataFrame";
 
 /// Whether the live view can show results of nodes annotated to return this.
 pub fn is_supported_output(annotation: &str) -> bool {
-    annotation == DATAFRAME || ValueType::from_annotation(annotation).is_some()
+    annotation == DATAFRAME
+        || annotation == PIL_IMAGE
+        || ValueType::from_annotation(annotation).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

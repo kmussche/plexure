@@ -3,6 +3,7 @@
 
 pub mod engine;
 pub mod graph;
+pub mod image;
 pub mod protocol;
 pub mod state;
 pub mod table;
@@ -13,6 +14,7 @@ pub use graph::{
     Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter,
 };
+pub use image::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
 pub use state::{Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use value::ValueType;

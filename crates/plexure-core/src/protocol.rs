@@ -2,6 +2,7 @@
 //! JSON document per line.
 
 use crate::graph::Graph;
+use crate::image::{ImageInfo, ImageQuery, Pixels};
 use crate::table::{PageQuery, Rows, TableInfo};
 use serde::{Deserialize, Serialize};
 
@@ -36,10 +37,12 @@ pub enum Request {
     Forget { runs: Vec<RunId> },
     /// Fetch rows of the data frame a run returned; answered with [`Event::Page`].
     Page { id: u64, query: PageQuery },
+    /// Fetch an image a run returned; answered with [`Event::Image`].
+    Image { id: u64, query: ImageQuery },
 }
 
 /// What a successful run returned.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Output {
     /// The result as text.
     pub text: String,
@@ -50,6 +53,12 @@ pub struct Output {
     /// Set if the result is a Polars data frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableInfo>,
+    /// Set if the result can be seen as an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Box<ImageInfo>>,
+    /// Why a result that should be an image cannot be shown as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_error: Option<String>,
 }
 
 /// Why a run failed.
@@ -62,7 +71,7 @@ pub struct Failure {
 }
 
 /// Received from the worker.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The file was imported; sent first.
@@ -73,4 +82,9 @@ pub enum Event {
     Failed { run: RunId, failure: Failure },
     /// The answer to [`Request::Page`].
     Page { id: u64, rows: Result<Rows, String> },
+    /// The answer to [`Request::Image`].
+    Image {
+        id: u64,
+        pixels: Result<Pixels, String>,
+    },
 }

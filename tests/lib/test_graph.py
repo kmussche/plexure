@@ -3,7 +3,7 @@ import json
 import pytest
 
 import plexure
-from plexure import Parameter, bind, node
+from plexure import Parameter, bind, image, node
 
 
 @pytest.fixture(autouse=True)
@@ -235,3 +235,48 @@ def test_python_defaults_are_recorded():
         {"text": "0.5"},
         None,
     ]
+
+
+def test_image_is_recorded_on_the_node():
+
+    @node()
+    @image(dims="BxHxWx3", vmin=0, vmax=255)
+    def batch() -> list:
+        return []
+
+    @node()
+    @image("HxW")
+    @bind(x=batch)
+    def above_bind(x: list) -> list:
+        return x
+
+    nodes = plexure.graph()["nodes"]
+    assert nodes[0]["image"] == {
+        "dims": "BxHxWx3",
+        "batch": 0,
+        "height": 1,
+        "width": 2,
+        "channel": 3,
+        "channels": 3,
+        "vmin": 0.0,
+        "vmax": 255.0,
+    }
+    assert (nodes[1]["image"]["vmin"], nodes[1]["image"]["channel"]) == (None, None)
+    assert nodes[1]["inputs"][0]["binding"] == {"kind": "node", "node": 0}
+
+
+def test_image_rejects_mistakes():
+
+    def f() -> list:
+        return []
+
+    with pytest.raises(TypeError):
+        image()  # dims is required
+    with pytest.raises(ValueError, match="unknown dimension `C`"):
+        image(dims="HxWxC")
+    with pytest.raises(ValueError, match="less than"):
+        image(dims="HxW", vmin=1, vmax=0)
+    with pytest.raises(TypeError, match="below `@node"):
+        image(dims="HxW")(node()(f))
+    with pytest.raises(ValueError, match="more than once"):
+        image(dims="HxW")(image(dims="HxW")(f))
