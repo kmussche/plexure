@@ -3,7 +3,7 @@
 This document provides guidelines for AI agents working on this project.
 
 ## What plexure is
-Functional specification is still to come. What is fixed so far:
+The functional specification is in `docs/specification.md`; keep it up to date. In short:
 - A **Python library** `plexure` and a **tool** `plexure` (CLI, native egui app, web egui app).
 - Meant to be used with Python, but as much as possible is written in Rust.
 
