@@ -90,13 +90,18 @@ def img() -> np.ndarray: ...
 Images can be zoomed and panned, hovering shows pixel values, and batches can be stepped
 through. See `examples/images.py`; numpy and Pillow come with `plexure[image]`.
 
+A node annotated `-> plt.Figure` shows its matplotlib figure with "Show plot", as a
+zoomable picture. Nodes returning figures run one at a time, so they can use `pyplot`. See
+`examples/plots.py`; matplotlib comes with `plexure[plot]`.
+
 Known problem with the nix packages (`nix run`, `nix develop`): a script that imports Polars
 before numpy crashes Python (nixpkgs' Polars and numpy clash, without plexure too). Import
 numpy first.
 
 The UI computes live: fill in parameters in the input table (Enter or leaving the field)
 and every node whose parameters have values runs. Only `float`, `int`, `bool` and `str`
-can be entered (and enums, flags and literals chosen), and those plus data frames, images and structured values shown. Click a parameter or node name to highlight what it affects or
+can be entered (and enums, flags and literals chosen), and those plus data frames, images,
+plots and structured values shown. Click a parameter or node name to highlight what it affects or
 depends on; drag boxes to rearrange the graph.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick

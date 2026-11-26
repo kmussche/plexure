@@ -140,7 +140,7 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
 supported, plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), arrays of
-nodes decorated with `image`, and structured values (see below). The graph view works with any type. In the live
+nodes decorated with `image`, matplotlib figures and structured values (see below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
 
@@ -269,3 +269,32 @@ image. Several can be open at once.
   floating point numbers, as the same number in 32 bits).
 
 Only the image in view is transferred to the UI; the data stays in the Python worker.
+
+## Plots
+A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is
+what `plt.Figure` is). It cannot be a parameter. matplotlib is an optional dependency
+(`plexure[plot]`).
+```python
+import matplotlib.pyplot as plt
+from plexure import node
+
+@node()
+def plot() -> plt.Figure:
+    fig, axes = plt.subplots()
+    axes.plot([1, 3, 2])
+    return fig
+```
+The figure is drawn as `savefig` would (PNG, at twice the figure's dpi) and the "Show
+plot" button opens it in an image window, which zooms and pans but shows no pixel values.
+It is a picture: matplotlib's own interactivity is not available, and resizing the window
+scales the picture rather than laying out the plot again. Figures inside structured
+values have their own "Show plot" button.
+
+- plexure sets matplotlib's backend to `Agg` in the worker (`MPLBACKEND`); `plt.show()`
+  does nothing there.
+- Nodes whose return annotation is or contains a figure type run one at a time, so they
+  can use `pyplot`'s global state. Other nodes still run in parallel and should not use
+  `pyplot`.
+- A returned figure is closed in `pyplot` once drawn, so figures do not pile up. The
+  figure object is passed downstream and remains usable (not through `plt.gcf()`).
+- A node changing a figure it receives does not change the picture already drawn.

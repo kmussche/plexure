@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// How a return annotation of a PIL image appears in the graph.
 pub const PIL_IMAGE: &str = "PIL.Image.Image";
 
+/// How a return annotation of a matplotlib figure appears in the graph. Its
+/// results are shown as images of the plot.
+pub const FIGURE: &str = "matplotlib.figure.Figure";
+
 /// How to see the arrays a node returns as images.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageSpec {
@@ -100,6 +104,9 @@ pub struct ImageInfo {
     pub vmin: Option<f64>,
     #[serde(default)]
     pub vmax: Option<f64>,
+    /// It is a plot: a drawing, whose pixel values mean nothing.
+    #[serde(default)]
+    pub figure: bool,
 }
 
 impl ImageInfo {
@@ -409,6 +416,7 @@ mod tests {
             note: None,
             vmin: None,
             vmax: None,
+            figure: false,
         };
         assert_eq!(info("BxHxWx3").array_index(2, 3, 5).unwrap(), "[2, 5, 3, :]");
         assert_eq!(info("1xWxH").array_index(0, 3, 5).unwrap(), "[0, 3, 5]");

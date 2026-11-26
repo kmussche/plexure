@@ -413,3 +413,29 @@ def test_choices_are_made_in_dropdowns(page: Page, serve_script):
     click_at(page, canvas, "data-choices", "pick.mode: READ")
     expect(canvas).to_have_attribute("data-outputs", re.compile('"upper 3"'))
     assert errors == []
+
+
+# --- Plots ------------------------------------------------------------------------
+
+
+PLOT = """
+import matplotlib.pyplot as plt
+from plexure import node
+
+@node()
+def plot() -> plt.Figure:
+    fig, axes = plt.subplots(figsize=(2, 1.5))
+    axes.plot([1, 3, 2])
+    return fig
+"""
+
+
+def test_plots_are_shown(page: Page, serve_script):
+    _, url = serve_script(PLOT)
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+
+    click_at(page, canvas, "data-image-buttons", "plot")
+    shown = re.compile(r'"size":\[400,300\]')
+    expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
+    assert errors == []

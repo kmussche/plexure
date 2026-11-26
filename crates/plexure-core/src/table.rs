@@ -2,7 +2,7 @@
 //! a [`TableInfo`] describes one, and a UI fetches just the rows it shows with a
 //! [`PageQuery`], so the number of rows does not matter to it.
 
-use crate::image::PIL_IMAGE;
+use crate::image::{FIGURE, PIL_IMAGE};
 use crate::protocol::RunId;
 use crate::tree::Path;
 use crate::value::ValueType;
@@ -15,6 +15,7 @@ pub const DATAFRAME: &str = "polars.DataFrame";
 pub fn is_supported_output(annotation: &str) -> bool {
     annotation == DATAFRAME
         || annotation == PIL_IMAGE
+        || annotation == FIGURE
         || ValueType::from_annotation(annotation).is_some()
 }
 

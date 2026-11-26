@@ -7,9 +7,11 @@ Every run happens on its own thread. It exits when stdin is closed.
 
 import array
 import base64
+import contextlib
 import enum
 import importlib.util
 import inspect
+import io
 import json
 import os
 import sys
@@ -152,6 +154,51 @@ def _pixels(dtype: str, width: int, height: int, channels: int, data: bytes) -> 
     }
 
 
+# Figures are drawn at this many times their own resolution, to stay sharp when
+# zoomed in and on high resolution screens.
+FIGURE_SCALE = 2
+# pyplot keeps global state (the current figure) and matplotlib is not thread
+# safe: held while a node returning figures runs, and while drawing one.
+PLOT_LOCK = threading.RLock()
+
+
+def _figure_class() -> type | None:
+    # Like polars, matplotlib is optional.
+    figure = sys.modules.get("matplotlib.figure")
+    return None if figure is None else figure.Figure
+
+
+def _is_figure(value: object) -> bool:
+    cls = _figure_class()
+    return cls is not None and isinstance(value, cls)
+
+
+def _makes_figures(annotation: object) -> bool:
+    """Whether a return annotation is, or mentions, a figure."""
+    cls = _figure_class()
+    if cls is None:
+        return False
+    if isinstance(annotation, type) and issubclass(annotation, cls):
+        return True
+    return any(_makes_figures(part) for part in typing.get_args(annotation))
+
+
+def _render(figure):
+    """The figure as an image, as ``savefig`` draws it."""
+    from PIL import Image  # matplotlib needs Pillow itself
+
+    buffer = io.BytesIO()
+    with PLOT_LOCK:
+        figure.savefig(buffer, format="png", dpi=figure.dpi * FIGURE_SCALE)
+        # pyplot would keep every figure of every run alive. It can still be
+        # used afterwards.
+        pyplot = sys.modules.get("matplotlib.pyplot")
+        if pyplot is not None:
+            pyplot.close(figure)
+    buffer.seek(0)
+    return Image.open(buffer).convert("RGBA")
+
+
 class ArrayImages:
     """The images in an array a node with ``@image`` returned.
 
@@ -215,7 +262,8 @@ class ArrayImages:
 
 
 class PilImage:
-    """A PIL image a node returned. Needs nothing but PIL itself."""
+    """A PIL image a node returned, or the drawing of a figure. Needs nothing but
+    PIL itself."""
 
     # By mode: data type, channels and the values shown as black and white (None
     # for the limits of the data type).
@@ -270,9 +318,19 @@ class PilImage:
         return _pixels(self.dtype, *self.size, self.channels, self.data)
 
 
+class FigureImage(PilImage):
+    """The drawing of a matplotlib figure a node returned."""
+
+    def __init__(self, figure) -> None:
+        super().__init__(_render(figure))
+        self.info["figure"] = True
+
+
 def _image_text(info: dict) -> str:
     batch = info.get("batch")
     what = "image" if batch is None else f"batch of {batch} images"
+    if info.get("figure"):
+        what = "plot"
     return f"{what} · {info['width']} × {info['height']} pixels"
 
 
@@ -290,6 +348,8 @@ def _mismatch(value: object, annotation: str) -> bool:
         return not _is_dataframe(value)
     if annotation == "PIL.Image.Image":
         return not _is_pil_image(value)
+    if annotation == "matplotlib.figure.Figure":
+        return not _is_figure(value)
     return False
 
 
@@ -405,7 +465,9 @@ class Picture:
         self.ty = type(value).__qualname__
         self.images = self.error = None
         try:
-            if spec is not None and not _is_pil_image(value):
+            if _is_figure(value):
+                self.images = FigureImage(value)
+            elif spec is not None and not _is_pil_image(value):
                 self.images = ArrayImages(value, spec)
             else:
                 self.images = PilImage(value)
@@ -446,7 +508,11 @@ def _snapshot(result: object, spec: dict | None):
         if shown is None:
             if _is_dataframe(value):
                 shown = Table(value)
-            elif _is_pil_image(value) or (spec is not None and _is_array(value)):
+            elif (
+                _is_pil_image(value)
+                or _is_figure(value)
+                or (spec is not None and _is_array(value))
+            ):
                 shown = Picture(value, spec)
             else:
                 return value
@@ -604,6 +670,8 @@ class Worker:
         self.checks: list = []
         # The values of each node's inputs with choices.
         self.choices: list[dict[str, list]] = []
+        # Whether each node's return annotation mentions figures.
+        self.plots: list[bool] = []
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -628,6 +696,12 @@ class Worker:
             self.specs = [node.get("image") for node in graph["nodes"]]
             self.checks = [_return_check(f) for f in self.functions]
             self.choices = node_choices()
+            self.plots = [
+                _makes_figures(
+                    inspect.signature(f, eval_str=True).return_annotation
+                )
+                for f in self.functions
+            ]
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
@@ -662,14 +736,22 @@ class Worker:
         ).start()
 
     def call(self, run, node, function, positional, keywords) -> None:
+        # One at a time for plots, so that nodes can safely use pyplot.
+        lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
+        with lock:
+            self.compute(run, node, function, positional, keywords)
+
+    def compute(self, run, node, function, positional, keywords) -> None:
         try:
             result = function(*positional, **keywords)
             table = images = image_error = tree = None
             spec = self.specs[node]
-            if spec is not None or _is_pil_image(result):
+            if spec is not None or _is_pil_image(result) or _is_figure(result):
                 # Failing to show it is not a failure of the computation.
                 try:
-                    if spec is not None:
+                    if _is_figure(result):
+                        images = FigureImage(result)
+                    elif spec is not None:
                         images = ArrayImages(result, spec)
                     else:
                         images = PilImage(result)
@@ -805,6 +887,9 @@ def main() -> None:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     os.environ["PLEXURE_WORKER"] = "1"
+    # Figures are only drawn into images; matplotlib's windows do not work from
+    # the threads nodes run on.
+    os.environ["MPLBACKEND"] = "Agg"
 
     script = Path(sys.argv[1]).resolve()
     sys.argv = [str(script)]

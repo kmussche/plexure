@@ -21,6 +21,8 @@ const MAX_ZOOM: f32 = 128.0;
 #[derive(Default)]
 pub(crate) struct ImageView {
     pub open: bool,
+    /// It shows a plot.
+    pub figure: bool,
     /// Which image of a batch is wanted.
     index: u64,
     /// The latest answer received.
@@ -126,11 +128,16 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
             continue;
         }
         let mut open = true;
-        egui::Window::new(format!("Image: {}", target.label))
+        let (what, size) = if view.figure {
+            ("Plot", [660.0, 560.0])
+        } else {
+            ("Image", [520.0, 460.0])
+        };
+        egui::Window::new(format!("{what}: {}", target.label))
             .id(Id::unique(("image", &target.node, &target.path)))
             .open(&mut open)
             .default_pos(target.window_pos([32.0, 64.0]))
-            .default_size([520.0, 460.0])
+            .default_size(size)
             .show(ctx, |ui| {
                 let image = target_item(app, target).and_then(|(run, item)| {
                     let info = item.image.ok_or("this is not an image (any more)")?;
@@ -151,6 +158,9 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
 
 /// E.g. `64 × 48 pixels · RGB · uint8 · values 0 to 255`.
 fn summary(info: &ImageInfo, pixels: Option<&Pixels>) -> String {
+    if info.figure {
+        return format!("plot drawn at {} × {} pixels", info.width, info.height);
+    }
     let channels = match info.channels {
         1 => "gray",
         2 => "gray + alpha",
@@ -192,6 +202,7 @@ fn contents(
         backend.request_image(ui.ctx(), query);
     }
     let pixels = view.loaded.as_ref().and_then(|l| l.pixels.as_ref().ok());
+    view.figure = info.figure;
     ui.add(egui::Label::new(summary(info, pixels)).truncate());
     ui.horizontal(|ui| {
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
@@ -256,13 +267,23 @@ fn batch_controls(ui: &mut Ui, node: &str, view: &mut ImageView, count: u64) {
 }
 
 /// The textures of an image, in tiles the GPU takes.
-fn textures(ctx: &Context, pixels: &Pixels, range: (f64, f64)) -> Vec<(Rect, TextureHandle)> {
+fn textures(
+    ctx: &Context,
+    pixels: &Pixels,
+    range: (f64, f64),
+    figure: bool,
+) -> Vec<(Rect, TextureHandle)> {
     let tile = ctx.input(|i| i.max_texture_side).clamp(1, MAX_TILE) as u32;
-    let options = TextureOptions {
-        // Zoomed in, pixels are squares.
-        magnification: TextureFilter::Nearest,
-        minification: TextureFilter::Linear,
-        ..TextureOptions::default()
+    let options = if figure {
+        // A drawing: smooth, also the thin lines when shrunk.
+        TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear))
+    } else {
+        TextureOptions {
+            // Zoomed in, pixels are squares.
+            magnification: TextureFilter::Nearest,
+            minification: TextureFilter::Linear,
+            ..TextureOptions::default()
+        }
     };
     let mut textures = Vec::new();
     for y in (0..pixels.height).step_by(tile as usize) {
@@ -316,7 +337,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
         egui::WidgetInfo::labeled(egui::Role::Image, true, format!("image of {node}"))
     });
     if loaded.textures.is_empty() {
-        loaded.textures = textures(ui.ctx(), pixels, info.range(pixels.dtype));
+        loaded.textures = textures(ui.ctx(), pixels, info.range(pixels.dtype), info.figure);
     }
 
     if view.size != (pixels.width, pixels.height) {
@@ -379,7 +400,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
     let index = loaded.query.index;
     let pixel = response
         .hover_pos()
-        .filter(|_| !response.dragged())
+        .filter(|_| !response.dragged() && !info.figure)
         .map(|p| (p - origin) / zoom.scale)
         .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < full.x && p.y < full.y)
         .map(|p| (p.x as u32, p.y as u32));

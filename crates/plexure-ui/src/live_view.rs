@@ -351,6 +351,7 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     // Of which node to offer a button that shows more.
     let mut table_of = None;
     let mut image_of = None;
+    let mut figure = false;
     let mut value_of = None;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => {
@@ -380,7 +381,8 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
             // Before the text, where it is not cut off in a narrow panel.
             if output.table.is_some() {
                 table_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
-            } else if output.image.is_some() {
+            } else if let Some(image) = &output.image {
+                figure = image.figure;
                 image_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
             } else if output.tree {
                 value_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
@@ -400,7 +402,7 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
     if let Some(node) = image_of {
         let target = Target::result(&node);
-        image_button(ui, &mut app.images, &mut app.image_buttons, target);
+        image_button(ui, &mut app.images, &mut app.image_buttons, target, figure);
     }
     if let Some(node) = value_of {
         value_button(app, ui, node);
@@ -446,10 +448,14 @@ pub(crate) fn image_button(
     images: &mut BTreeMap<Target, ImageView>,
     buttons: &mut Vec<(String, Rect)>,
     target: Target,
+    figure: bool,
 ) {
     let open = images.get(&target).is_some_and(|i| i.open);
-    if show_button(ui, buttons, open, "image", &target.label) {
-        images.entry(target).or_default().open = !open;
+    let what = if figure { "plot" } else { "image" };
+    if show_button(ui, buttons, open, what, &target.label) {
+        let view = images.entry(target).or_default();
+        view.open = !open;
+        view.figure = figure;
     }
 }
 

@@ -11,6 +11,7 @@ let
     ps.numpy
     ps.pillow
     ps.pydantic
+    ps.matplotlib
   ]);
 in
 pkgs.runCommand "wheel-check"

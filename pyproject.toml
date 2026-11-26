@@ -20,6 +20,7 @@ classifiers = [
 polars = [ "polars>=1" ]
 image = [ "numpy>=1.24", "pillow>=10.1" ]
 pydantic = [ "pydantic>=2" ]
+plot = [ "matplotlib>=3.8" ]
 
 [project.scripts]
 plexure = "plexure._cli:main"

@@ -684,6 +684,7 @@ fn batch_info() -> ImageInfo {
         note: None,
         vmin: None,
         vmax: None,
+        figure: false,
     }
 }
 
@@ -947,6 +948,7 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
             note: None,
             vmin: None,
             vmax: None,
+            figure: false,
         })),
         ..item("'picture'", "Image", "image · 4 × 2 pixels", None)
     };
@@ -1188,4 +1190,44 @@ fn long_type_names_are_shortened() {
     g.add_node("n", None, vec![], ty).unwrap();
     let (_, harness) = connected(g);
     assert!(has(&harness, "Literal['alpha', '…"));
+}
+
+#[test]
+fn plots_have_their_own_button_and_no_pixel_tooltip() {
+    let mut g = Graph::new();
+    g.add_node("plot", None, vec![], plexure_core::FIGURE)
+        .unwrap();
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: "plot · 4 × 2 pixels".into(),
+                ty: "Figure".into(),
+                image: Some(Box::new(ImageInfo {
+                    dims: None,
+                    batch: None,
+                    width: 4,
+                    height: 2,
+                    channels: 4,
+                    dtype: "uint8".into(),
+                    note: None,
+                    vmin: None,
+                    vmax: None,
+                    figure: true,
+                })),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    assert!(!has(&harness, "show image of plot"));
+    harness.get_by_label("show plot of plot").click();
+    steps(&mut harness);
+    assert!(has(&harness, "plot drawn at 4 × 2 pixels"));
+    let shown = harness.state().shown_images()[0].clone();
+    harness.hover_at(shown.image_rect.center());
+    steps(&mut harness);
+    assert_eq!(harness.state().shown_images()[0].hover, None);
 }

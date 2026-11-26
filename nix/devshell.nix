@@ -14,6 +14,7 @@ let
     ps.numpy
     ps.pillow
     ps.pydantic
+    ps.matplotlib
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''

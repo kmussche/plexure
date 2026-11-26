@@ -17,7 +17,7 @@ pub use graph::{
     Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter,
 };
-pub use image::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
+pub use image::{Dtype, FIGURE, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
 pub use state::{OpenFile, Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

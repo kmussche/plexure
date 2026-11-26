@@ -389,3 +389,20 @@ def test_explicit_parameters_have_the_choices_of_their_type():
     (x,) = g["nodes"][0]["inputs"]
     assert x["choices"]["options"] == ["a", "b"]
     assert x["default"] == {"text": "b"}
+
+
+def test_matplotlib_figures_are_told_apart_by_name():
+    # Without importing matplotlib: what matters is where the class comes from.
+    figure = type("Figure", (), {"__module__": "matplotlib.figure"})
+    other = type("Figure", (), {"__module__": "plotly.graph_objs"})
+
+    @node()
+    def f() -> figure:
+        pass
+
+    @node()
+    def g() -> other:
+        pass
+
+    returns = [n["returns"] for n in plexure.graph()["nodes"]]
+    assert returns == ["matplotlib.figure.Figure", "Figure"]

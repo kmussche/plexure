@@ -7,6 +7,7 @@ let
     ps.numpy
     ps.pillow
     ps.pydantic
+    ps.matplotlib
     flake.packages.${pkgs.stdenv.hostPlatform.system}.plexure-py
   ]);
 in

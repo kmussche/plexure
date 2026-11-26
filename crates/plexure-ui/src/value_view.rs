@@ -362,8 +362,9 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
     };
     if item.table.is_some() {
         table_button(ui, tree.tables, tree.table_buttons, target());
-    } else if item.image.is_some() {
-        image_button(ui, tree.images, tree.image_buttons, target());
+    } else if let Some(image) = &item.image {
+        let figure = image.figure;
+        image_button(ui, tree.images, tree.image_buttons, target(), figure);
     }
     let short = first_line(&item.text);
     let response = ui.add(egui::Label::new(&short).extend());

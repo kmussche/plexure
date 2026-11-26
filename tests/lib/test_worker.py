@@ -742,3 +742,103 @@ def test_enum_outputs(start):
         "Name.BOB",
         "Mode(0)",
     ]
+
+
+FIGURES = """
+import threading
+import time
+import matplotlib
+import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from plexure import bind, node
+
+@node()
+def plot(width: float = 2.0) -> plt.Figure:
+    fig = plt.figure(figsize=(width, 1), dpi=50, facecolor=(1, 0, 0))
+    return fig
+
+@node()
+@bind(f=plot)
+def title(f: plt.Figure) -> str:
+    f.suptitle("changed downstream")
+    return f"{matplotlib.get_backend()} {plt.get_fignums()}"
+
+@node()
+def without_pyplot() -> Figure:
+    fig = Figure(figsize=(1, 1), dpi=10)
+    fig.subplots().plot([1, 2])
+    return fig
+
+@node()
+def wrong() -> Figure:
+    return 1
+
+@node()
+def inside() -> dict[str, Figure]:
+    return {"a": plt.figure(figsize=(1, 1), dpi=10), "n": 1}
+
+def _current(seconds):
+    fig = plt.figure()
+    time.sleep(seconds)
+    # Another node plotting meanwhile would have changed the current figure.
+    assert plt.gcf() is fig
+    return fig
+
+@node()
+def first() -> Figure:
+    return _current(0.3)
+
+@node()
+def second() -> Figure:
+    return _current(0.0)
+
+@node()
+def huge() -> Figure:
+    return Figure(figsize=(1000, 1000))
+"""
+
+
+def test_figures_are_drawn_as_images(start):
+    require("matplotlib")
+    worker, loaded = start(FIGURES)
+    returns = loaded["graph"]["nodes"][0]["returns"]
+    assert returns == "matplotlib.figure.Figure"
+
+    output = run(worker, 0, 1)
+    assert (output["text"], output["mismatch"]) == ("plot · 200 × 100 pixels", False)
+    assert output["image"]["figure"] and output["image"]["channels"] == 4
+    drawn = fetch(worker, 1)
+    assert values(drawn, "B")[:4] == [255, 0, 0, 255]
+
+    # The figure itself goes downstream, but is no longer kept by pyplot; changes
+    # there do not change the drawing. Nothing needs a display.
+    figure = {"kind": "result", "name": "f", "run": 1}
+    assert run(worker, 1, 2, [figure])["text"].lower() == "agg []"
+    assert fetch(worker, 1) == drawn
+
+    assert run(worker, 2, 3)["image"]["width"] == 20
+    output = run(worker, 3, 4)
+    assert output["mismatch"] and "image" not in output
+
+    output = run(worker, 4, 5)
+    assert output["tree"]
+    child = tree(worker, 5)["Ok"]["children"][0]
+    assert child["image"]["figure"] and child["text"] == "plot · 20 × 20 pixels"
+    send(worker, op="image", id=9, query={"run": 5, "path": [0], "index": 0})
+    assert len(values(receive(worker)["pixels"], "B")) == 20 * 20 * 4
+
+
+def test_plot_nodes_do_not_run_at_the_same_time(start):
+    require("matplotlib")
+    worker, _ = start(FIGURES)
+    send(worker, op="run", run=1, node=5, args=[])
+    send(worker, op="run", run=2, node=6, args=[])
+    events = [receive(worker), receive(worker)]
+    assert [e["event"] for e in events] == ["done", "done"], events
+
+
+def test_figures_too_large_to_draw_say_why(start):
+    require("matplotlib")
+    worker, _ = start(FIGURES)
+    output = run(worker, 7, 1)
+    assert output["image_error"] and "image" not in output
