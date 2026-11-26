@@ -4,10 +4,10 @@
 use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
 use plexure_core::{
-    DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Run,
-    Snapshot, ValueData, ValueQuery, files,
+    DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Restore,
+    Run, SavedValue, Snapshot, ValueData, ValueQuery, file_key, files,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -51,6 +51,10 @@ struct State {
     /// Requests for data the worker has not answered yet, by id.
     queries: HashMap<u64, Query>,
     next_query: u64,
+    /// Whether a UI still has to say what to restore.
+    awaiting_restore: bool,
+    /// The parameter values of the files seen, by [`file_key`].
+    values: BTreeMap<String, Vec<SavedValue>>,
 }
 
 /// A request for data of a result, with what receives the answer.
@@ -98,6 +102,27 @@ impl Query {
 }
 
 impl State {
+    fn graph_key(&self) -> Option<String> {
+        let file = self.graph_file.as_deref()?;
+        Some(file_key(Some(&self.source.root_name()), file))
+    }
+
+    /// The values the current graph's file had.
+    fn recalled(&self) -> Vec<SavedValue> {
+        self.graph_key()
+            .and_then(|key| self.values.get(&key).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Stops waiting for a UI to restore: with what it says, or because the user
+    /// does something.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.awaiting_restore) {
+            let values = self.recalled();
+            self.engine.release(&values);
+        }
+    }
+
     /// Answers every outstanding query: their worker is gone.
     fn drop_queries(&mut self) {
         for (_, query) in self.queries.drain() {
@@ -107,7 +132,6 @@ impl State {
 }
 
 struct Inner {
-    watch: bool,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -119,20 +143,59 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts loading `source`. `watch` is what the UI starts out with.
-    pub fn new(source: Source, watch: bool) -> Self {
+    /// Starts loading `source`.
+    pub fn new(source: Source) -> Self {
+        Self::start(State {
+            source,
+            ..State::default()
+        })
+    }
+
+    /// Like [`Self::new`], for a UI that stores state: nodes with parameters do not
+    /// run before it has called [`Self::restore`] (or the user did something), so
+    /// they do not run with other values than they had.
+    pub fn awaiting_restore(source: Source) -> Self {
+        let mut engine = Engine::default();
+        engine.hold();
+        Self::start(State {
+            source,
+            engine,
+            awaiting_restore: true,
+            ..State::default()
+        })
+    }
+
+    fn start(state: State) -> Self {
         let session = Self {
             inner: Arc::new(Inner {
-                watch,
-                state: Mutex::new(State {
-                    source,
-                    ..State::default()
-                }),
+                state: Mutex::new(state),
                 changed: Condvar::new(),
             }),
         };
         session.reload();
         session
+    }
+
+    /// Brings back where an earlier session was. Only the first call does anything,
+    /// and only for a session from [`Self::awaiting_restore`].
+    pub fn restore(&self, restore: Restore) {
+        let mut state = self.lock();
+        if !state.awaiting_restore {
+            return;
+        }
+        state.values = restore.values;
+        let file = restore.file.filter(|_| state.source.file_name().is_none());
+        let source = file.and_then(|f| state.source.open(&f).ok());
+        // A file that is gone by now is not worth an error.
+        let source = source.filter(|s| s.fingerprint().is_some());
+        state.release();
+        if let Some(source) = source {
+            state.source = source;
+            state.loading = None;
+            self.start_loading(&mut state);
+        } else {
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Calls `notify` after every change.
@@ -154,6 +217,7 @@ impl Session {
         let mut state = self.lock();
         match state.source.open(relative) {
             Ok(source) => {
+                state.release();
                 state.source = source;
                 state.loading = None;
                 state.error = None;
@@ -184,6 +248,7 @@ impl Session {
     /// Gives a parameter a value, `None` to unset it.
     pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
         let mut state = self.lock();
+        state.release();
         state.engine.set_parameter(key, text);
         self.inner.publish(&mut state);
     }
@@ -242,7 +307,7 @@ impl Session {
             graph_file: state.graph_file.clone(),
             error: state.error.clone(),
             loading: state.loading.is_some(),
-            watch: self.inner.watch,
+            awaiting_restore: state.awaiting_restore,
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             running: state
@@ -303,6 +368,13 @@ impl Inner {
                 let _ = worker.requests.send(request);
             }
         }
+        // Remembered for when another file is shown and this one again later.
+        if !state.awaiting_restore
+            && let Some(key) = state.graph_key()
+        {
+            let values = state.engine.saved_values();
+            state.values.insert(key, values);
+        }
         state.revision += 1;
         if let Some(notify) = &state.notify {
             notify();
@@ -317,12 +389,15 @@ impl Inner {
         state.graph_version += 1;
         state.started.clear();
         let file = state.source.file_name();
-        // Another file's values and highlighting mean nothing here.
+        // Another file's values mean nothing here; it may have had its own.
         if state.graph_file != file {
             state.engine.forget_values();
             state.graph_file = file;
+            let values = state.recalled();
+            state.engine.set_graph_with(graph, &values);
+        } else {
+            state.engine.set_graph(graph);
         }
-        state.engine.set_graph(graph);
     }
 
     fn load_failed(&self, state: &mut State, error: String) {

@@ -1,0 +1,432 @@
+//! Keeping everything as it was across restarts. The app turns how things are
+//! viewed, and the values entered, into entries of JSON text by key, which a
+//! frontend keeps in a [`Store`]. Results are not kept: they are computed again.
+//!
+//! Increase [`plexure_core::SCHEMA_VERSION`] when changing the meaning or shape of
+//! anything stored here.
+//!
+//! The keys are `global`, `root:<root directory>` and `file:<`[`file_key`]`>`.
+
+use crate::image_view::ImageView;
+use crate::table_view::TableView;
+use crate::value_view::{Target, ValueView};
+use crate::{BoxIdentity, PlexureApp, Selection};
+use egui::{Context, Pos2, Rect, pos2, vec2};
+use plexure_core::{Graph, Restore, SavedValue, file_key};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Where a frontend keeps the state of the app.
+pub trait Store {
+    /// Writes entries, replacing those with the same keys.
+    fn write(&mut self, entries: &[(String, String)]);
+}
+
+/// The least time between writes, in seconds.
+const SAVE_INTERVAL: f64 = 0.25;
+
+const GLOBAL: &str = "global";
+const ROOT: &str = "root:";
+const FILE: &str = "file:";
+
+/// Where a window is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Frame {
+    pos: [f32; 2],
+    /// Of the whole window.
+    size: [f32; 2],
+    collapsed: bool,
+}
+
+impl Frame {
+    /// Puts a window where `frame` says it was, if it does. Egui only does this
+    /// when it has not shown the window yet.
+    pub fn place<'a>(
+        frame: Option<Self>,
+        window: egui::Window<'a>,
+        pos: [f32; 2],
+        size: [f32; 2],
+    ) -> egui::Window<'a> {
+        let window = window
+            .default_pos(frame.map_or(pos, |f| f.pos))
+            .default_size(frame.map_or(size, |f| f.size));
+        match frame {
+            Some(f) if f.collapsed => window.default_open(false),
+            _ => window,
+        }
+    }
+
+    /// Notes where a window was drawn.
+    pub fn note<R>(frame: &mut Option<Self>, shown: &egui::InnerResponse<Option<R>>) {
+        let outer = shown.response.rect;
+        let collapsed = shown.inner.is_none();
+        // A collapsed window keeps the size it returns to.
+        let size = match frame {
+            Some(previous) if collapsed => previous.size,
+            _ => [outer.width(), outer.height()],
+        };
+        let pos = [outer.min.x, outer.min.y];
+        if pos.iter().chain(&size).all(|v| v.is_finite()) {
+            *frame = Some(Self {
+                pos,
+                size,
+                collapsed,
+            });
+        }
+    }
+}
+
+/// Where the window of the native app is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub size: [f32; 2],
+    /// Not known everywhere.
+    pub position: Option<[f32; 2]>,
+    pub maximized: bool,
+}
+
+impl Window {
+    /// The one in stored entries.
+    pub fn load(entries: &BTreeMap<String, String>) -> Option<Self> {
+        parse::<Global>(entries, GLOBAL)?.window
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Global {
+    watch: bool,
+    upstream: bool,
+    downstream: bool,
+    /// Width of the panel with the tables.
+    panel_width: Option<f32>,
+    window: Option<Window>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Root {
+    /// The chosen file, below the root.
+    file: Option<String>,
+    browser_open: bool,
+    /// Which directories of the file browser were opened or closed.
+    dirs: BTreeMap<String, bool>,
+    browser_frame: Option<Frame>,
+}
+
+/// Generic so that it is written from references to the views.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+#[serde(bound(deserialize = "T: Deserialize<'de> + Default, I: Deserialize<'de> + Default, \
+                             V: Deserialize<'de> + Default"))]
+#[serde(bound(serialize = "T: Serialize, I: Serialize, V: Serialize"))]
+struct File<T, I, V> {
+    values: Vec<SavedValue>,
+    /// Where boxes were moved to.
+    moved: Vec<(BoxIdentity, [f32; 2])>,
+    /// The visible part of the graph.
+    view: Option<[f32; 4]>,
+    /// Whether it is a node, and its name or the label of the parameter.
+    selection: Option<(bool, String)>,
+    tables: Vec<(Target, T)>,
+    images: Vec<(Target, I)>,
+    trees: Vec<(String, V)>,
+}
+
+impl<T, I, V> Default for File<T, I, V> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            moved: Vec::new(),
+            view: None,
+            selection: None,
+            tables: Vec::new(),
+            images: Vec::new(),
+            trees: Vec::new(),
+        }
+    }
+}
+
+type StoredFile = File<TableView, ImageView, ValueView>;
+
+/// An entry, unless there is none or it makes no sense.
+fn parse<T: DeserializeOwned>(entries: &BTreeMap<String, String>, key: &str) -> Option<T> {
+    serde_json::from_str(entries.get(key)?).ok()
+}
+
+fn selection_identity(graph: &Graph, selection: Selection) -> Option<(bool, String)> {
+    match selection {
+        Selection::Node(id) => Some((true, graph.node(id)?.name.clone())),
+        Selection::Parameter(key) => Some((false, graph.parameter_label(key))),
+    }
+}
+
+fn find_selection(graph: &Graph, (is_node, name): &(bool, String)) -> Option<Selection> {
+    if *is_node {
+        let node = graph.nodes.iter().find(|n| &n.name == name)?;
+        Some(Selection::Node(node.id))
+    } else {
+        let mut keys = graph.parameter_keys().into_iter();
+        let key = keys.find(|&k| &graph.parameter_label(k) == name)?;
+        Some(Selection::Parameter(key))
+    }
+}
+
+/// The state of the app as it is stored.
+#[derive(Default)]
+pub(crate) struct Persistence {
+    /// Everything stored, as last read or written.
+    entries: BTreeMap<String, String>,
+    store: Option<Box<dyn Store>>,
+    /// The window of the native app.
+    window: Option<Window>,
+    /// Something may have changed since the last save.
+    dirty: bool,
+    last_save: f64,
+}
+
+impl PlexureApp {
+    /// Restores what `entries` (read from `store`) say, and keeps the store up to
+    /// date from now on.
+    pub fn with_store(
+        mut self,
+        entries: BTreeMap<String, String>,
+        store: impl Store + 'static,
+    ) -> Self {
+        self.persistence = Persistence {
+            window: Window::load(&entries),
+            entries,
+            store: Some(Box::new(store)),
+            dirty: true,
+            last_save: f64::NEG_INFINITY,
+        };
+        if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
+            self.watch = global.watch;
+            self.upstream = global.upstream;
+            self.downstream = global.downstream;
+            self.panel_width = global.panel_width;
+        }
+        if let Some(root) = self.stored_root() {
+            self.files.open = root.browser_open;
+            self.files.dirs_open = root.dirs;
+            self.files.frame = root.browser_frame;
+        }
+        self.load_file();
+        self.relayout();
+        self
+    }
+
+    fn root_key(&self) -> Option<String> {
+        Some(format!("{ROOT}{}", self.snapshot.root.as_ref()?))
+    }
+
+    /// The key of the file the graph comes from.
+    fn graph_key(&self) -> Option<String> {
+        let file = self.snapshot.graph_file.as_deref()?;
+        let key = file_key(self.snapshot.root.as_deref(), file);
+        Some(format!("{FILE}{key}"))
+    }
+
+    fn stored_root(&self) -> Option<Root> {
+        parse(&self.persistence.entries, &self.root_key()?)
+    }
+
+    /// What a new session is to restore.
+    pub(crate) fn restore_request(&self) -> Restore {
+        let values = self.persistence.entries.keys().filter_map(|key| {
+            let file = key.strip_prefix(FILE)?;
+            let stored: StoredFile = parse(&self.persistence.entries, key)?;
+            Some((file.to_owned(), stored.values))
+        });
+        Restore {
+            file: self.stored_root().and_then(|r| r.file),
+            values: values.collect(),
+        }
+    }
+
+    /// Views the file of the current graph as it was last time.
+    pub(crate) fn load_file(&mut self) {
+        let Some(key) = self.graph_key() else {
+            return;
+        };
+        let Some(stored) = parse::<StoredFile>(&self.persistence.entries, &key) else {
+            return;
+        };
+        self.moved = stored
+            .moved
+            .into_iter()
+            .map(|(identity, [x, y])| (identity, pos2(x, y)))
+            .collect();
+        self.scene_rect = stored.view.map_or(Rect::ZERO, |[x0, y0, x1, y1]| {
+            Rect::from_min_max(pos2(x0, y0), pos2(x1, y1))
+        });
+        self.selection = stored
+            .selection
+            .and_then(|s| find_selection(&self.snapshot.graph, &s));
+        self.tables = stored.tables.into_iter().collect();
+        self.images = stored.images.into_iter().collect();
+        self.trees = stored.trees.into_iter().collect();
+    }
+
+    /// Writes what changed since the last time; whether anything did.
+    pub fn save(&mut self) -> bool {
+        let mut entries = Vec::new();
+        let global = Global {
+            watch: self.watch,
+            upstream: self.upstream,
+            downstream: self.downstream,
+            panel_width: self.panel_width,
+            window: self.persistence.window,
+        };
+        entries.push((GLOBAL.to_owned(), serde_json::to_string(&global)));
+
+        // Until the session has restored, it does not show what is to be kept.
+        let restored = !self.snapshot.awaiting_restore;
+        if let Some(key) = self.root_key() {
+            let chosen = self
+                .snapshot
+                .file
+                .clone()
+                .filter(|f| restored && !f.starts_with('/'));
+            let root = Root {
+                file: chosen.or_else(|| self.stored_root().and_then(|r| r.file)),
+                browser_open: self.files.open,
+                dirs: self.files.dirs_open.clone(),
+                browser_frame: self.files.frame,
+            };
+            entries.push((key, serde_json::to_string(&root)));
+        }
+
+        if let Some(key) = self.graph_key() {
+            let graph = &self.snapshot.graph;
+            let values = if restored {
+                self.snapshot
+                    .params
+                    .iter()
+                    .map(|p| SavedValue {
+                        label: graph.parameter_label(p.key),
+                        ty: graph.parameter_type(p.key).to_owned(),
+                        text: p.state.text.clone(),
+                    })
+                    .collect()
+            } else {
+                parse::<StoredFile>(&self.persistence.entries, &key)
+                    .map(|f| f.values)
+                    .unwrap_or_default()
+            };
+            let mut moved: Vec<_> = self
+                .moved
+                .iter()
+                .map(|(identity, p)| (identity.clone(), [p.x, p.y]))
+                .collect();
+            // The same every time, to tell whether anything changed.
+            moved.sort_by(|a, b| a.0.cmp(&b.0));
+            let view = self.scene_rect;
+            let file = File {
+                values,
+                moved,
+                view: (view != Rect::ZERO && view.is_finite())
+                    .then_some([view.min.x, view.min.y, view.max.x, view.max.y]),
+                selection: self.selection.and_then(|s| selection_identity(graph, s)),
+                tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
+                images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
+                trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),
+            };
+            entries.push((key, serde_json::to_string(&file)));
+        }
+
+        let changed: Vec<(String, String)> = entries
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value.ok()?)))
+            .filter(|(key, value)| self.persistence.entries.get(key) != Some(value))
+            .collect();
+        if changed.is_empty() {
+            return false;
+        }
+        if let Some(store) = &mut self.persistence.store {
+            store.write(&changed);
+        }
+        self.persistence.entries.extend(changed);
+        true
+    }
+
+    /// The window of the native app, to be found again.
+    fn note_window(&mut self, ctx: &Context) {
+        let (maximized, outer) = ctx.input(|i| (i.viewport().maximized, i.viewport().outer_rect));
+        let maximized = maximized.unwrap_or(false);
+        let size = ctx.content_rect().size() * ctx.zoom_factor();
+        // As when minimized.
+        if size.x < 1.0 || size.y < 1.0 {
+            return;
+        }
+        let previous = self.persistence.window;
+        // A maximized window keeps where it returns to.
+        self.persistence.window = Some(match previous {
+            Some(window) if maximized => Window {
+                maximized,
+                ..window
+            },
+            _ => Window {
+                size: vec2(size.x, size.y).into(),
+                position: outer.map(|r: Rect| {
+                    let min: Pos2 = r.min;
+                    [min.x, min.y]
+                }),
+                maximized,
+            },
+        });
+    }
+
+    /// Saves soon after something changed; called every frame.
+    pub(crate) fn autosave(&mut self, ctx: &Context, new_snapshot: bool) {
+        if self.persistence.store.is_none() {
+            return;
+        }
+        self.note_window(ctx);
+        let (now, input) = ctx.input(|i| (i.time, !i.events.is_empty()));
+        self.persistence.dirty |= input || new_snapshot;
+        if !self.persistence.dirty {
+            return;
+        }
+        if now - self.persistence.last_save >= SAVE_INTERVAL {
+            self.persistence.last_save = now;
+            // Once nothing changes any more, there is no need to keep looking.
+            self.persistence.dirty = self.save();
+        }
+        if self.persistence.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SAVE_INTERVAL));
+        }
+    }
+}
+
+/// What changed in the last moment before closing.
+impl Drop for PlexureApp {
+    fn drop(&mut self) {
+        if self.persistence.store.is_some() {
+            self.save();
+        }
+    }
+}
+
+/// Serializes maps whose keys cannot be those of JSON objects.
+pub(crate) mod pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        map: &BTreeMap<K, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map)
+    }
+
+    pub fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?.into_iter().collect())
+    }
+}

@@ -5,15 +5,49 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         DirQuery, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
-        SetParameter, Snapshot, ValueData, ValueQuery,
+        Restore, SCHEMA_VERSION, SetParameter, Snapshot, ValueData, ValueQuery,
     };
-    use plexure_ui::{Backend, PlexureApp};
+    use plexure_ui::{Backend, PlexureApp, Store};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{Headers, HtmlCanvasElement, RequestInit, Response};
+
+    /// The browser's database, see `db.js`.
+    #[wasm_bindgen(module = "/src/db.js")]
+    extern "C" {
+        /// Opens it, discarding another version, and returns all entries as a JSON
+        /// object.
+        #[wasm_bindgen(catch)]
+        async fn load(version: u32) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        fn save(keys: Vec<String>, values: Vec<String>) -> Result<(), JsValue>;
+    }
+
+    struct BrowserStore;
+
+    impl Store for BrowserStore {
+        fn write(&mut self, entries: &[(String, String)]) {
+            let (keys, values) = entries.iter().cloned().unzip();
+            if let Err(e) = save(keys, values) {
+                web_sys::console::warn_2(&"cannot save the state:".into(), &e);
+            }
+        }
+    }
+
+    /// What the database holds; `None` (e.g. when the browser does not allow
+    /// storage) if it cannot be used.
+    async fn stored() -> Option<BTreeMap<String, String>> {
+        match load(SCHEMA_VERSION).await {
+            Ok(json) => serde_json::from_str(&json.as_string()?).ok(),
+            Err(e) => {
+                web_sys::console::warn_2(&"nothing will be kept:".into(), &e);
+                None
+            }
+        }
+    }
 
     /// Seconds between polls of the server's state.
     const POLL_INTERVAL: f64 = 0.2;
@@ -137,6 +171,8 @@ mod web {
                     },
                 };
                 if snapshot.revision != inbox.latest.revision
+                    // A restarted server counts from the start again.
+                    || snapshot.awaiting_restore != inbox.latest.awaiting_restore
                     || snapshot.error != inbox.latest.error
                 {
                     inbox.latest = snapshot;
@@ -156,6 +192,11 @@ mod web {
             if !std::mem::replace(&mut self.inbox.borrow_mut().polling, true) {
                 self.request("/check", None, true, ctx);
             }
+        }
+
+        fn restore(&mut self, ctx: &Context, restore: Restore) {
+            let body = serde_json::to_string(&restore).expect("serializable");
+            self.request("/restore", Some(body), true, ctx);
         }
 
         fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
@@ -229,9 +270,11 @@ mod web {
 
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise (used by the browser tests):
-    /// `data-nodes`, `data-error`, `data-watch`, `data-reload-enabled`, the output
+    /// `data-nodes`, `data-error`, `data-watch`, `data-upstream`, `data-downstream`,
+    /// `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
-    /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` (`x,y`)
+    /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` /
+    /// `data-upstream-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
     /// `[x, y]`). For data
@@ -346,10 +389,14 @@ mod web {
             set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
             set("data-error", app.error().map(str::to_owned));
             set("data-watch", Some(app.watching().to_string()));
+            let (upstream, downstream) = app.highlighting();
+            set("data-upstream", Some(upstream.to_string()));
+            set("data-downstream", Some(downstream.to_string()));
             set("data-outputs", serde_json::to_string(&outputs).ok());
             set("data-inputs", serde_json::to_string(&inputs).ok());
             set("data-reload-pos", Some(pos(bar.reload)));
             set("data-watch-pos", Some(pos(bar.watch)));
+            set("data-upstream-pos", Some(pos(bar.upstream)));
             set("data-reload-enabled", Some((!app.watching()).to_string()));
         }
     }
@@ -374,13 +421,18 @@ mod web {
 
         let app = match state_json {
             Some(json) => {
+                let entries = stored().await;
                 let backend = ServerBackend::default();
                 let snapshot = Snapshot::from_json(&json).unwrap_or_else(|e| Snapshot {
                     error: Some(format!("invalid state: {e}")),
                     ..Snapshot::default()
                 });
                 backend.inbox.borrow_mut().latest = snapshot.clone();
-                PlexureApp::from_snapshot(snapshot).with_backend(backend)
+                let app = PlexureApp::from_snapshot(snapshot).with_backend(backend);
+                match entries {
+                    Some(entries) => app.with_store(entries, BrowserStore),
+                    None => app,
+                }
             }
             None => PlexureApp::default(),
         };

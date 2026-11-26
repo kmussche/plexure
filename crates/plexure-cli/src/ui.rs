@@ -5,9 +5,11 @@ use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
     DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot, ValueData,
-    ValueQuery,
+    Restore, ValueQuery,
 };
-use plexure_ui::{Backend, PlexureApp};
+use crate::state_db::StateDb;
+use plexure_ui::{Backend, PlexureApp, Window};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// The UI's view of a local [`Session`].
@@ -32,6 +34,10 @@ impl Backend for LocalBackend {
 
     fn reload_if_changed(&mut self, _: &Context) {
         self.session.reload_if_changed();
+    }
+
+    fn restore(&mut self, _: &Context, restore: Restore) {
+        self.session.restore(restore);
     }
 
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
@@ -97,27 +103,57 @@ impl Backend for LocalBackend {
     }
 }
 
+/// Opens the state database. Without one, plexure works but forgets.
+fn open_state() -> Option<(StateDb, BTreeMap<String, String>)> {
+    let Some(path) = StateDb::default_path() else {
+        eprintln!("warning: no home directory, so nothing is kept after closing");
+        return None;
+    };
+    match StateDb::open(&path).and_then(|db| db.load().map(|entries| (db, entries))) {
+        Ok(opened) => Some(opened),
+        Err(e) => {
+            eprintln!(
+                "warning: cannot use {}, so nothing is kept after closing: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 /// Runs the native egui app, computing the graph from `source`. Failing to load it is
-/// shown in the UI. With `watch`, starts out reloading whenever the file changes.
-pub fn run(source: Source, watch: bool) -> eframe::Result {
-    let session = Session::new(source, watch);
+/// shown in the UI. How things were left is restored from the state database.
+pub fn run(source: Source) -> eframe::Result {
+    let state = open_state();
+    let mut options = eframe::NativeOptions::default();
+    if let Some(window) = state.as_ref().and_then(|(_, entries)| Window::load(entries)) {
+        let mut viewport = options.viewport.with_inner_size(window.size);
+        // Not everything (Wayland) lets a program place its window.
+        if let Some(position) = window.position {
+            viewport = viewport.with_position(position);
+        }
+        options.viewport = viewport.with_maximized(window.maximized);
+    }
+    let session = Session::awaiting_restore(source);
     eframe::run_native(
         plexure_ui::APP_TITLE,
-        eframe::NativeOptions::default(),
+        options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             session.on_change(move || ctx.request_repaint());
             let snapshot = session.snapshot();
             let seen = snapshot.revision;
-            let app = PlexureApp::from_snapshot(snapshot)
-                .with_backend(LocalBackend {
-                    session,
-                    seen,
-                    pages: channel(),
-                    images: channel(),
-                    listings: Vec::new(),
-                    values: channel(),
-                });
+            let mut app = PlexureApp::from_snapshot(snapshot).with_backend(LocalBackend {
+                session,
+                seen,
+                pages: channel(),
+                images: channel(),
+                listings: Vec::new(),
+                values: channel(),
+            });
+            if let Some((db, entries)) = state {
+                app = app.with_store(entries, db);
+            }
             Ok(Box::new(app))
         }),
     )

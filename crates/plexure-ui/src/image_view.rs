@@ -3,6 +3,7 @@
 //! is fetched (see [`plexure_core::image`]).
 
 use crate::PlexureApp;
+use crate::persist::Frame;
 use crate::value_view::{Target, target_item};
 use egui::{
     Color32, Context, Id, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
@@ -10,6 +11,7 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{ImageData, ImageInfo, ImageQuery, Pixels};
+use serde::{Deserialize, Serialize};
 
 /// Images larger than this (or than the GPU takes) are split into several textures.
 const MAX_TILE: usize = 2048;
@@ -17,31 +19,37 @@ const MAX_TILE: usize = 2048;
 const MAX_ZOOM: f32 = 128.0;
 
 /// How the images of one node are viewed. The index, zoom and position are kept
-/// across recomputations and reloads.
-#[derive(Default)]
+/// across recomputations, reloads and restarts.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct ImageView {
     pub open: bool,
+    /// Of its window.
+    frame: Option<Frame>,
     /// It shows a plot.
     pub figure: bool,
     /// Which image of a batch is wanted.
     index: u64,
     /// The latest answer received.
+    #[serde(skip)]
     loaded: Option<Loaded>,
     /// The query that was not answered yet.
+    #[serde(skip)]
     pending: Option<ImageQuery>,
     /// `None` fits the image into the window.
     zoom: Option<Zoom>,
     /// Width and height of the image last drawn.
     size: (u32, u32),
+    #[serde(skip)]
     shown: Option<ShownImage>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Zoom {
     /// Points per image pixel.
     scale: f32,
     /// The point of the image (in pixels) in the middle of the view.
-    center: Pos2,
+    center: [f32; 2],
 }
 
 struct Loaded {
@@ -133,12 +141,12 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
         } else {
             ("Image", [520.0, 460.0])
         };
-        egui::Window::new(format!("{what}: {}", target.label))
-            .id(Id::unique(("image", &target.node, &target.path)))
-            .open(&mut open)
-            .default_pos(target.window_pos([32.0, 64.0]))
-            .default_size(size)
-            .show(ctx, |ui| {
+        let file = &app.snapshot.graph_file;
+        let window = egui::Window::new(format!("{what}: {}", target.label))
+            .id(Id::unique(("image", file, &target.node, &target.path)))
+            .open(&mut open);
+        let pos = target.window_pos([32.0, 64.0]);
+        let shown = Frame::place(view.frame, window, pos, size).show(ctx, |ui| {
                 let image = target_item(app, target).and_then(|(run, item)| {
                     let info = item.image.ok_or("this is not an image (any more)")?;
                     Ok((run, *info))
@@ -151,6 +159,9 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
                     }
                 }
             });
+        if let Some(shown) = shown {
+            Frame::note(&mut view.frame, &shown);
+        }
         view.open = open;
     }
     app.images = images;
@@ -348,11 +359,12 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
     let fit = (area.width() / full.x).min(area.height() / full.y);
     let mut zoom = view.zoom.unwrap_or(Zoom {
         scale: fit,
-        center: (full / 2.0).to_pos2(),
+        center: (full / 2.0).into(),
     });
+    let mut center = Pos2::from(zoom.center);
     let mut changed = false;
     if response.dragged() {
-        zoom.center -= response.drag_delta() / zoom.scale;
+        center -= response.drag_delta() / zoom.scale;
         changed = true;
     }
     if let Some(pointer) = response.hover_pos() {
@@ -365,16 +377,17 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
         if factor != 1.0 {
             // The point under the pointer stays there.
             let offset = pointer - area.center();
-            let point = zoom.center + offset / zoom.scale;
+            let point = center + offset / zoom.scale;
             let min = fit.min(1.0) / 4.0;
             zoom.scale = (zoom.scale * factor).clamp(min, MAX_ZOOM.max(fit * 4.0));
-            zoom.center = point - offset / zoom.scale;
+            center = point - offset / zoom.scale;
             changed = true;
         }
     }
     if changed {
         // The image cannot get lost.
-        zoom.center = zoom.center.clamp(Pos2::ZERO, full.to_pos2());
+        center = center.clamp(Pos2::ZERO, full.to_pos2());
+        zoom.center = center.into();
         view.zoom = Some(zoom);
     }
     if response.double_clicked() {
@@ -382,7 +395,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
         ui.ctx().request_repaint();
     }
 
-    let origin = area.center() - zoom.center.to_vec2() * zoom.scale;
+    let origin = area.center() - center.to_vec2() * zoom.scale;
     let on_screen = |r: Rect| {
         Rect::from_min_max(
             origin + r.min.to_vec2() * zoom.scale,

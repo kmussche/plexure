@@ -106,9 +106,14 @@ select it; **Highlight upstream** and **Highlight downstream** also show what it
 and what depends on it. Drag boxes to rearrange the graph.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick
-**Watch for changes** (or pass `--watch`) to reload automatically whenever it changes. If
+**Watch for changes** to reload automatically whenever it changes. If
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
+
+Plexure remembers how you left things: the chosen file, parameter values, toggles, the
+graph layout and the open windows. After a restart only the values are computed again. The
+native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/plexure/`),
+the web UI in the browser (per address, so keep the same port). Delete that to start over.
 
 The web UI runs your code on request, including any Python file below the root. It only
 listens on localhost unless `--host` says otherwise.

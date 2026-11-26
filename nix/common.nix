@@ -19,6 +19,7 @@ rec {
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
       (root + "/crates/plexure-web/index.html")
+      (root + "/crates/plexure-web/src/db.js")
     ];
   };
 

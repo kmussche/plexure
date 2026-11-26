@@ -6,6 +6,7 @@ pub mod files;
 pub mod graph;
 pub mod image;
 pub mod protocol;
+pub mod saved;
 pub mod state;
 pub mod table;
 pub mod tree;
@@ -17,6 +18,7 @@ pub use graph::{
     Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter,
 };
+pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use image::{Dtype, FIGURE, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
 pub use state::{OpenFile, Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

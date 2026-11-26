@@ -20,6 +20,12 @@ pkgs.runCommand "examples"
       url=$(grep -o 'http://[^ ]*' out.txt)
       python3 - "$url" <<'PY'
     import json, sys, time, urllib.request
+    # Nodes with parameters wait until a browser has said what to restore: nothing.
+    urllib.request.urlopen(urllib.request.Request(
+        sys.argv[1] + "/restore",
+        data=json.dumps({"file": None, "values": {}}).encode(),
+        headers={"content-type": "application/json"},
+    ))
     # Nodes with all their inputs (e.g. from defaults) are computed right away.
     for _ in range(600):
         state = json.load(urllib.request.urlopen(sys.argv[1] + "/state.json"))

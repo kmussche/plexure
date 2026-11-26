@@ -5,6 +5,7 @@
 
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, Request, RunId};
+use crate::saved::SavedValue;
 use crate::value::{Kind, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -71,6 +72,8 @@ pub struct Engine {
     requests: Vec<Request>,
     /// Set when there is no worker to run anything: the reason.
     broken: Option<Failure>,
+    /// Nodes with parameters are not run yet.
+    held: bool,
 }
 
 impl Engine {
@@ -113,25 +116,65 @@ impl Engine {
         self.requests.clear();
     }
 
+    /// The values of all parameters, to be kept across restarts.
+    pub fn saved_values(&self) -> Vec<SavedValue> {
+        self.params
+            .iter()
+            .map(|(&key, state)| {
+                let (label, ty) = identity(&self.graph, key);
+                SavedValue {
+                    label,
+                    ty,
+                    text: state.text.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Does not run nodes with parameters until [`Self::release`], while the
+    /// values they had in an earlier session may still arrive.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Gives parameters the values they had, where label and type match, and runs
+    /// what was held back.
+    pub fn release(&mut self, saved: &[SavedValue]) {
+        if !std::mem::take(&mut self.held) {
+            return;
+        }
+        let saved = by_identity(saved);
+        for (&key, state) in &mut self.params {
+            let old = saved.get(&identity(&self.graph, key));
+            if let Some(restored) = old.and_then(|s| restored(&self.graph, key, s.clone())) {
+                *state = restored;
+            }
+        }
+        self.schedule();
+    }
+
     /// Switches to a (re)loaded graph with a fresh worker: values are kept for
     /// parameters with the same label and type, and everything is recomputed.
     pub fn set_graph(&mut self, graph: Graph) {
+        self.set_graph_with(graph, &[]);
+    }
+
+    /// Like [`Self::set_graph`], with the values in `saved` taking precedence over
+    /// the current ones.
+    pub fn set_graph_with(&mut self, graph: Graph, saved: &[SavedValue]) {
         let mut old: HashMap<(String, String), ParamState> = self
             .params
             .iter()
             .map(|(&key, state)| (identity(&self.graph, key), state.clone()))
             .collect();
+        old.extend(by_identity(saved));
         self.params = graph
             .parameter_keys()
             .into_iter()
             .map(|key| {
                 let state = old
                     .remove(&identity(&graph, key))
-                    // The choices may have changed.
-                    .filter(|s| match (graph.parameter_kind(key), &s.text) {
-                        (Some(kind @ Kind::Choice(_)), Some(text)) => kind.parse(text).is_ok(),
-                        _ => true,
-                    })
+                    .and_then(|s| restored(&graph, key, s))
                     .unwrap_or_else(|| prefill(&graph, key));
                 (key, state)
             })
@@ -299,6 +342,8 @@ impl Engine {
             NodeState::Failed {
                 failure: failure.clone(),
             }
+        } else if self.held && !self.graph.parameter_set(id).is_empty() {
+            NodeState::Pending
         } else {
             let run = self.next_run;
             self.next_run += 1;
@@ -326,6 +371,34 @@ fn identity(graph: &Graph, key: ParamKey) -> (String, String) {
         graph.parameter_label(key),
         graph.parameter_type(key).to_owned(),
     )
+}
+
+fn by_identity(saved: &[SavedValue]) -> HashMap<(String, String), ParamState> {
+    saved
+        .iter()
+        .map(|s| {
+            let state = ParamState {
+                text: s.text.clone(),
+                error: None,
+            };
+            ((s.label.clone(), s.ty.clone()), state)
+        })
+        .collect()
+}
+
+/// An earlier state of a parameter, for `key` in `graph`; `None` if it no longer
+/// applies, as when the choices have changed.
+fn restored(graph: &Graph, key: ParamKey, old: ParamState) -> Option<ParamState> {
+    match graph.parameter_kind(key) {
+        Some(kind @ Kind::Choice(_)) => old
+            .text
+            .as_deref()
+            .is_none_or(|text| kind.parse(text).is_ok())
+            .then(|| checked(kind, old.text.clone())),
+        // Checked again: whether text is valid is not stored.
+        Some(kind) => Some(checked(kind, old.text)),
+        None => Some(old),
+    }
 }
 
 /// The state for entered text.
@@ -647,6 +720,60 @@ mod tests {
         assert_eq!(e.params()[0].state.text, None);
         let after = runs(&mut e);
         assert!(after[0].0 > before.last().unwrap().0);
+    }
+
+    fn saved(label: &str, ty: &str, text: Option<&str>) -> SavedValue {
+        SavedValue {
+            label: label.into(),
+            ty: ty.into(),
+            text: text.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn saved_values_replace_defaults_of_a_new_graph() {
+        let graph = || with_default("int", &[Some("3")]);
+        let mut e = Engine::default();
+        e.set_graph_with(graph(), &[saved("p", "int", Some("7"))]);
+        assert_eq!(e.saved_values(), [saved("p", "int", Some("7"))]);
+        assert_eq!(runs(&mut e), [(0, 0)]);
+
+        // Unset stays unset, invalid stays invalid, another type does not apply.
+        for (text, ty, expected) in [
+            (None, "int", None),
+            (Some("x"), "int", Some("x")),
+            (Some("9"), "float", Some("3")),
+        ] {
+            let mut e = Engine::default();
+            e.set_graph_with(graph(), &[saved("p", ty, text)]);
+            assert_eq!(e.params()[0].state.text.as_deref(), expected);
+            assert_eq!(e.params()[0].state.error.is_some(), text == Some("x"));
+        }
+    }
+
+    #[test]
+    fn nodes_with_parameters_are_held_until_released() {
+        let mut e = Engine::default();
+        e.hold();
+        e.set_graph(sample());
+        assert_eq!(runs(&mut e), [(0, 0)]); // no parameters
+        e.release(&[saved("scale", "float", Some("1"))]);
+        assert!(runs(&mut e).is_empty()); // no parameter of that name
+
+        let mut e = Engine::default();
+        e.hold();
+        e.set_graph(with_default("int", &[Some("3")]));
+        assert!(runs(&mut e).is_empty());
+        assert_eq!(e.node_states(), [NodeState::Pending]);
+        e.release(&[saved("p", "int", Some("5"))]);
+        assert!(matches!(
+            e.take_requests().as_slice(),
+            [Request::Run { args, .. }]
+                if matches!(args.as_slice(), [Arg::Value { text, .. }] if text == "5")
+        ));
+        // Only the first release restores.
+        e.release(&[saved("p", "int", Some("6"))]);
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
     }
 
     #[test]

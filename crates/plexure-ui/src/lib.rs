@@ -13,6 +13,7 @@ mod image_view;
 mod file_view;
 pub mod layout;
 mod live_view;
+mod persist;
 mod table_view;
 mod value_view;
 
@@ -23,9 +24,11 @@ use highlight::{DOWNSTREAM_COLOR, UPSTREAM_COLOR, tint};
 pub use highlight::{Highlight, Relation, Selection};
 use layout::Layout;
 use plexure_core::{
-    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey,
+    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey, Restore,
     Snapshot, ValueData, ValueQuery,
 };
+use persist::Persistence;
+pub use persist::{Store, Window};
 use std::collections::{BTreeMap, HashMap};
 pub use image_view::ShownImage;
 pub use table_view::ShownTable;
@@ -47,6 +50,9 @@ pub trait Backend {
     /// (every [`WATCH_INTERVAL`]) while watching, so it must be cheap when nothing
     /// changed.
     fn reload_if_changed(&mut self, ctx: &Context);
+    /// Tells a session that awaits it (see [`Snapshot::awaiting_restore`]) what to
+    /// restore from an earlier one.
+    fn restore(&mut self, ctx: &Context, restore: Restore);
     /// Gives a parameter a value, `None` to unset it.
     fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>);
     /// The latest snapshot, if it is new. Called every frame; an implementation has
@@ -84,6 +90,8 @@ pub struct ToolbarRects {
     pub files: Rect,
     pub reload: Rect,
     pub watch: Rect,
+    /// "Highlight upstream".
+    pub upstream: Rect,
 }
 
 impl Default for ToolbarRects {
@@ -92,6 +100,7 @@ impl Default for ToolbarRects {
             files: Rect::ZERO,
             reload: Rect::ZERO,
             watch: Rect::ZERO,
+            upstream: Rect::ZERO,
         }
     }
 }
@@ -141,6 +150,11 @@ pub struct PlexureApp {
     value_buttons: Vec<(String, Rect)>,
     /// The parts of structured results fetched.
     values: value_view::Values,
+    /// Width of the panel with the tables.
+    panel_width: Option<f32>,
+    /// The latest snapshot awaits being told what to restore.
+    restore_due: bool,
+    persistence: Persistence,
 }
 
 impl Default for PlexureApp {
@@ -170,6 +184,9 @@ impl Default for PlexureApp {
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
+            panel_width: None,
+            restore_due: false,
+            persistence: Persistence::default(),
         }
     }
 }
@@ -194,13 +211,9 @@ fn parameter_identity(graph: &Graph, i: usize) -> BoxIdentity {
 }
 
 impl PlexureApp {
-    /// Starts from a snapshot, including whether to start out watching. Without a
-    /// file, the file browser starts out open.
+    /// Starts from a snapshot. Without a file, the file browser starts out open.
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
-        let mut app = Self {
-            watch: snapshot.watch,
-            ..Self::default()
-        };
+        let mut app = Self::default();
         app.files.open = snapshot.root.is_some() && snapshot.file.is_none();
         app.apply(snapshot);
         app
@@ -213,10 +226,15 @@ impl PlexureApp {
     }
 
     /// Shows a new snapshot. The view and where boxes were moved to are kept,
-    /// unless the graph comes from another file.
+    /// unless the graph comes from another file, which is viewed as it was last
+    /// time.
     pub fn apply(&mut self, snapshot: Snapshot) {
         let new_file = snapshot.graph_file != self.snapshot.graph_file;
         if new_file {
+            // How the file being left is viewed.
+            if self.snapshot.graph_file.is_some() {
+                self.save();
+            }
             self.moved.clear();
             self.scene_rect = Rect::ZERO;
             self.tables.clear();
@@ -225,6 +243,7 @@ impl PlexureApp {
             self.values.clear();
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
+        self.restore_due = snapshot.awaiting_restore;
         self.snapshot = snapshot;
         let runs = self
             .snapshot
@@ -237,20 +256,28 @@ impl PlexureApp {
             .collect();
         self.values.retain_runs(&runs);
         if new_graph {
-            let graph = &self.snapshot.graph;
-            self.layout = Layout::new(graph);
-            for (i, rect) in self.layout.nodes.iter_mut().enumerate() {
-                if let Some(&min) = self.moved.get(&node_identity(graph, i)) {
-                    *rect = Rect::from_min_size(min, rect.size());
-                }
-            }
-            for (i, rect) in self.layout.parameters.iter_mut().enumerate() {
-                if let Some(&min) = self.moved.get(&parameter_identity(graph, i)) {
-                    *rect = Rect::from_min_size(min, rect.size());
-                }
-            }
             self.drafts.clear();
             self.selection = None;
+            if new_file {
+                self.load_file();
+            }
+            self.relayout();
+        }
+    }
+
+    /// Lays out the graph, with boxes where the user moved them to.
+    fn relayout(&mut self) {
+        let graph = &self.snapshot.graph;
+        self.layout = Layout::new(graph);
+        for (i, rect) in self.layout.nodes.iter_mut().enumerate() {
+            if let Some(&min) = self.moved.get(&node_identity(graph, i)) {
+                *rect = Rect::from_min_size(min, rect.size());
+            }
+        }
+        for (i, rect) in self.layout.parameters.iter_mut().enumerate() {
+            if let Some(&min) = self.moved.get(&parameter_identity(graph, i)) {
+                *rect = Rect::from_min_size(min, rect.size());
+            }
         }
     }
 
@@ -266,6 +293,11 @@ impl PlexureApp {
     /// Whether the file is being watched for changes.
     pub fn watching(&self) -> bool {
         self.watch
+    }
+
+    /// Whether upstream and downstream highlighting are on.
+    pub fn highlighting(&self) -> (bool, bool) {
+        (self.upstream, self.downstream)
     }
 
     pub fn highlight(&self) -> Highlight {
@@ -376,11 +408,16 @@ impl PlexureApp {
         ctx.request_repaint();
     }
 
-    /// Picks up new snapshots and, while watching, asks to reload.
-    fn drive_backend(&mut self, ctx: &Context) {
+    /// Picks up new snapshots and, while watching, asks to reload. Whether there
+    /// was a new snapshot.
+    fn drive_backend(&mut self, ctx: &Context) -> bool {
+        let restore = std::mem::take(&mut self.restore_due).then(|| self.restore_request());
         let Some(backend) = &mut self.backend else {
-            return;
+            return false;
         };
+        if let Some(restore) = restore {
+            backend.restore(ctx, restore);
+        }
         let now = ctx.input(|i| i.time);
         if self.watch {
             if now - self.last_check >= WATCH_INTERVAL {
@@ -397,7 +434,9 @@ impl PlexureApp {
         }
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
-        if let Some(snapshot) = backend.poll(ctx) {
+        let snapshot = backend.poll(ctx);
+        let new_snapshot = snapshot.is_some();
+        if let Some(snapshot) = snapshot {
             self.received = now;
             self.apply(snapshot);
         }
@@ -411,11 +450,12 @@ impl PlexureApp {
                 view.receive(&image);
             }
         }
+        new_snapshot
     }
 
     /// Draws the whole UI into `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
-        self.drive_backend(&ui.ctx().clone());
+        let new_snapshot = self.drive_backend(&ui.ctx().clone());
         self.show_toolbar(ui);
         ui.separator();
 
@@ -439,14 +479,15 @@ impl PlexureApp {
         }
         if !self.snapshot.graph.is_empty() {
             let highlight = self.highlight();
-            egui::Panel::right("live-view")
+            let panel = egui::Panel::right("live-view")
                 .resizable(true)
-                .default_size(380.0)
+                .default_size(self.panel_width.unwrap_or(380.0))
                 .show(ui, |ui| {
                     egui::ScrollArea::both()
                         .auto_shrink(false)
                         .show(ui, |ui| live_view::show(self, ui, &highlight));
                 });
+            self.panel_width = Some(panel.response.rect.width());
             self.show_graph(ui);
         } else if self.snapshot.loading {
             ui.centered_and_justified(|ui| ui.weak("Loading…"));
@@ -466,6 +507,7 @@ impl PlexureApp {
         table_view::show_windows(self, &ui.ctx().clone());
         image_view::show_windows(self, &ui.ctx().clone());
         self.request_values(ui.ctx());
+        self.autosave(ui.ctx(), new_snapshot);
     }
 
     /// Asks for the parts of structured results that were missing while drawing.
@@ -504,7 +546,7 @@ impl PlexureApp {
                 self.scene_rect = Rect::ZERO;
             }
             ui.separator();
-            relation_toggle(
+            let upstream = relation_toggle(
                 ui,
                 &mut self.upstream,
                 "Highlight upstream",
@@ -534,6 +576,7 @@ impl PlexureApp {
                 files: files_rect,
                 reload: reload.rect,
                 watch: watch.rect,
+                upstream,
             };
             if self.snapshot.loading {
                 ui.spinner();
@@ -611,15 +654,23 @@ impl PlexureApp {
 }
 
 /// A toolbar button which stays pressed, in the color of what it highlights.
-fn relation_toggle(ui: &mut Ui, on: &mut bool, text: &str, color: egui::Color32, hint: &str) {
+fn relation_toggle(
+    ui: &mut Ui,
+    on: &mut bool,
+    text: &str,
+    color: egui::Color32,
+    hint: &str,
+) -> Rect {
     let mut button = egui::Button::new(text).selected(*on);
     if *on {
         button = button.fill(tint(color));
     }
-    if ui.add(button).on_hover_text(hint).clicked() {
+    let response = ui.add(button).on_hover_text(hint);
+    if response.clicked() {
         *on = !*on;
         ui.ctx().request_repaint();
     }
+    response.rect
 }
 
 impl eframe::App for PlexureApp {

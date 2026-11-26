@@ -6,12 +6,14 @@
 //! that are results themselves; a [`Target`] says which one a window is about.
 
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
+use crate::persist::{Frame, pairs};
 use crate::{PlexureApp, image_view, table_view};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
 use egui::{Context, Id, Rect, RichText, Ui};
 use plexure_core::tree::{Path, VALUE_PAGE};
 use plexure_core::protocol::Output;
 use plexure_core::{Item, NodeState, ValueData, ValuePage, ValueQuery};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -20,7 +22,7 @@ const OPEN_DEPTH: usize = 2;
 const OPEN_LEN: u64 = 20;
 
 /// What a window is about: the result of a node, or something inside it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Target {
     pub node: String,
     pub path: Path,
@@ -95,11 +97,19 @@ impl Values {
 }
 
 /// How the tree of one node is viewed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct ValueView {
     pub open: bool,
+    /// Of its window.
+    frame: Option<Frame>,
     /// How many pages of children are shown, where more than one.
-    pages: HashMap<Path, u64>,
+    #[serde(with = "pairs")]
+    pages: BTreeMap<Path, u64>,
+    /// Which values were opened or closed, against how they start out.
+    #[serde(with = "pairs")]
+    toggled: BTreeMap<Path, bool>,
+    #[serde(skip)]
     shown: Option<ShownValue>,
 }
 
@@ -168,6 +178,7 @@ pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64,
 
 /// Everything drawing a tree needs.
 struct Tree<'a> {
+    file: Option<String>,
     node: &'a str,
     run: u64,
     values: &'a mut Values,
@@ -198,12 +209,12 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
             continue;
         }
         let mut open = true;
-        egui::Window::new(format!("Value: {name}"))
-            .id(Id::unique(("value", name)))
-            .open(&mut open)
-            .default_pos([48.0, 80.0])
-            .default_size([480.0, 420.0])
-            .show(ctx, |ui| {
+        let file = app.snapshot.graph_file.clone();
+        let window = egui::Window::new(format!("Value: {name}"))
+            .id(Id::unique(("value", &file, name)))
+            .open(&mut open);
+        let window = Frame::place(view.frame, window, [48.0, 80.0], [480.0, 420.0]);
+        let shown = window.show(ctx, |ui| {
                 let run = match done(app, name) {
                     Some((run, output)) if output.tree => run,
                     _ => {
@@ -213,6 +224,7 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
                     }
                 };
                 let mut tree = Tree {
+                    file,
                     node: name,
                     run,
                     values: &mut app.values,
@@ -230,6 +242,9 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
                 contents(&mut tree, ui);
                 tree.view.shown = Some(tree.shown);
             });
+        if let Some(shown) = shown {
+            Frame::note(&mut view.frame, &shown);
+        }
         view.open = open;
     }
     app.trees = views;
@@ -329,9 +344,10 @@ fn row(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &str, d
         });
         return;
     };
-    let id = Id::unique(("value", tree.node, &path));
+    let id = Id::unique(("value", &tree.file, tree.node, &path));
     let default_open = depth <= OPEN_DEPTH && len <= OPEN_LEN;
-    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let open = tree.view.toggled.get(&path).copied().unwrap_or(default_open);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, open);
     let header = ui.horizontal(|ui| {
         state.show_toggle_button(ui, paint_default_icon);
         let name = ui.selectable_label(false, key);
@@ -344,6 +360,11 @@ fn row(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &str, d
         }
         details(tree, ui, item, path.clone(), label);
     });
+    if state.is_open() == default_open {
+        tree.view.toggled.remove(&path);
+    } else {
+        tree.view.toggled.insert(path.clone(), state.is_open());
+    }
     state.show_body_indented(&header.response, ui, |ui| {
         children(tree, ui, &path, label, len, depth + 1);
     });

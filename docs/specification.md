@@ -20,7 +20,7 @@ anew. Clicking a file loads it and closes the window. The toolbar names the chos
 
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
-- Values, node positions and open windows are not carried over to another file.
+- Each file has its own values, node positions and open windows (see "Keeping state").
 - Only files below the root can be chosen. A file given on the command line may be
   elsewhere. `--root` does not change how that argument or the working directory of the
   worker are interpreted.
@@ -90,7 +90,7 @@ Connected items are not type checked: Python gets the value and succeeds or fail
 ## User interface
 Once the graph is loaded a graphical user interface is presented with these parts:
 - The **graph view** shows the graph structure in a typical graph layout (like a node
-  editor). Node positions are editable, but not persistent.
+  editor). Node positions are editable.
 - The **live output view** shows two tables: an input table with per row a parameter
   input, and an output table with per row a node with its output value.
 - The **running computations** view lists all running computations with the node name
@@ -106,6 +106,10 @@ related to it, each in its own color, more subtle than that of the selection:
 - **Highlight downstream** (violet): every node that depends on the selection, directly or
   indirectly.
 
+The toolbar has a "Reload" button, which loads the file again, and a "Watch for changes"
+checkbox, off at first, which reloads it whenever it changes (there is no command line
+option for this). The button is disabled while watching.
+
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything. A file that fails to import leaves the previous graph working.
 
@@ -113,6 +117,48 @@ In the web UI all browser tabs share one session: they see the same inputs and r
 The web UI runs your code on request; it only listens on localhost unless `--host` says
 otherwise, in which case anyone who can reach it can trigger computations and run any
 Python file below the root.
+
+## Keeping state
+After a restart everything is as it was left, except that values are computed again.
+Nothing has to be saved by hand.
+
+Kept for plexure as a whole:
+- "Highlight upstream", "Highlight downstream" and "Watch for changes";
+- the width of the panel with the tables, and for the native UI the size, position (where
+  the system lets programs place windows) and maximizing of its window.
+
+Kept per root directory:
+- the chosen file. It is loaded again if no file is given on the command line, and still
+  exists. A file outside the root is not remembered.
+- the file browser: whether it is open, where, and which directories are open.
+
+Kept per file (by its full path), also while another file is shown:
+- the values of the parameters, including "unset" and invalid text, matched by name and
+  type as on reload. A stored value wins over a Python default, also over a changed one;
+- where boxes were moved to, the visible part of the graph and the selection;
+- which table, image, plot and value windows are open, where they are, their size and
+  whether they are collapsed;
+- what is viewed in them: sort order, hidden columns and first row of a table; index,
+  zoom and position of an image; which values of a tree are open and how many are shown.
+
+Not kept: results (also not the figures), text typed but not entered, other scroll
+positions, the stacking order of windows and open menus or dropdowns.
+
+Nodes with parameters (directly or upstream) only run once the stored values are there,
+so they never run with other values than before. Nodes without run on load. For `web`,
+this means they wait until a browser has opened the page (or a parameter is set or a file
+chosen through the server).
+
+The native UI keeps this in an SQLite database, `$XDG_STATE_HOME/plexure/state.sqlite3`
+(`$XDG_STATE_HOME` is `~/.local/state` by default). The web UI keeps it in the browser, in
+an IndexedDB database called `plexure`, which belongs to the address (including the port)
+the page was opened at: with another port or in another browser, nothing is restored.
+Since all tabs share one session, a restarted server restores the values and file stored
+by the first tab to reach it.
+
+Both databases carry a schema version. A database of another version, older or newer, is
+emptied entirely; there is no migration. A damaged SQLite file is replaced. If the database
+cannot be used at all, plexure works without keeping anything.
 
 ## Computation
 Functions run in a long-running Python worker process, which is replaced on reload.

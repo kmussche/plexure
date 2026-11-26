@@ -6,7 +6,9 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use plexure_core::{DirQuery, ImageQuery, OpenFile, PageQuery, SetParameter, ValueQuery};
+use plexure_core::{
+    DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter, ValueQuery,
+};
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -87,7 +89,8 @@ fn state(session: &Session) -> Response {
 /// answers a page query with rows of a data frame, `POST /image` an image query with
 /// the pixels of an image, `POST /value` a value query with part of a structured
 /// result. `POST /files` lists a directory below the root and
-/// `POST /open` shows another file below it.
+/// `POST /open` shows another file below it. `POST /restore` is how a browser
+/// hands a new server what it stored of an earlier one.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -122,6 +125,15 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<OpenFile>| async move {
                     s.open(&body.file);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/restore",
+            post(
+                |State(s): State<Session>, Json(body): Json<Restore>| async move {
+                    s.restore(body);
                     state(&s)
                 },
             ),

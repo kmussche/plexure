@@ -3,12 +3,13 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
-use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, TableInfo};
+use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 fn input(name: &str, ty: &str, binding: Binding) -> Input {
@@ -71,6 +72,8 @@ struct Mock(Rc<RefCell<MockState>>);
 #[derive(Default)]
 struct MockState {
     engine: Engine,
+    awaiting_restore: bool,
+    restores: Vec<Restore>,
     calls: Vec<String>,
     changed: bool,
     error: Option<String>,
@@ -106,6 +109,7 @@ impl Mock {
             root: state.root.clone(),
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
+            awaiting_restore: state.awaiting_restore,
             running: state
                 .engine
                 .active()
@@ -146,6 +150,9 @@ impl Mock {
 }
 
 impl Backend for Mock {
+    fn restore(&mut self, _: &Context, restore: Restore) {
+        self.0.borrow_mut().restores.push(restore);
+    }
     /// Answers right away: cell `c<column> r<row>`, the row counted from the end
     /// when sorted descending.
     fn request_page(&mut self, _: &Context, query: PageQuery) {
@@ -625,10 +632,8 @@ fn failed_load_shows_the_complete_error_and_keeps_the_graph() {
 fn starts_from_a_snapshot_with_an_error() {
     let app = PlexureApp::from_snapshot(Snapshot {
         error: Some("SyntaxError: nope".into()),
-        watch: true,
         ..Snapshot::default()
     });
-    assert!(app.watching());
     let harness = harness(app);
     harness.get_by_label_contains("SyntaxError: nope");
 }
@@ -1329,4 +1334,174 @@ fn plots_have_their_own_button_and_no_pixel_tooltip() {
     harness.hover_at(shown.image_rect.center());
     steps(&mut harness);
     assert_eq!(harness.state().shown_images()[0].hover, None);
+}
+
+// --- Keeping state -----------------------------------------------------------
+
+/// A store in memory, which outlives the app as a database would.
+#[derive(Clone, Default)]
+struct Memory(Rc<RefCell<BTreeMap<String, String>>>);
+
+impl Store for Memory {
+    fn write(&mut self, entries: &[(String, String)]) {
+        self.0.borrow_mut().extend(entries.iter().cloned());
+    }
+}
+
+/// The app as it starts with `memory`, showing the session of `mock`.
+fn started(mock: &Mock, memory: &Memory) -> Harness<'static, PlexureApp> {
+    let entries = memory.0.borrow().clone();
+    let app = PlexureApp::from_snapshot(mock.snapshot())
+        .with_backend(mock.clone())
+        .with_store(entries, memory.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness
+}
+
+/// A session showing `graph` of the file `a.py`.
+fn of_file(graph: Graph) -> Mock {
+    let mock = Mock::new(graph);
+    mock.update(|s| {
+        s.root = Some("/project".into());
+        s.file = Some("a.py".into());
+        s.graph_file = Some("a.py".into());
+    });
+    mock
+}
+
+#[test]
+fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    for label in ["Watch for changes", "Highlight upstream", "Highlight downstream"] {
+        harness.get_by_label(label).click();
+        steps(&mut harness);
+    }
+    mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));
+    let app = harness.state_mut();
+    app.moved.insert(node_identity(&sample(), 0), egui::pos2(-40.0, 300.0));
+    app.relayout();
+    app.toggle_selection(Selection::Node(NodeId(1)));
+    app.scene_rect = Rect::from_min_max(egui::pos2(-100.0, 0.0), egui::pos2(700.0, 500.0));
+    steps(&mut harness);
+    let before = harness.state().highlight();
+    let view = harness.state().graph_to_screen();
+    drop(harness);
+
+    // A new session knows nothing, and awaits what to restore.
+    let mock = of_file(sample());
+    mock.update(|s| s.awaiting_restore = true);
+    let harness = started(&mock, &memory);
+    let app = harness.state();
+    assert!(app.watching());
+    assert_eq!(app.highlighting(), (true, true));
+    assert_eq!(app.highlight(), before);
+    assert_eq!(app.layout().nodes[0].min, egui::pos2(-40.0, 300.0));
+    assert_eq!(app.graph_to_screen(), view);
+
+    let restore = mock.0.borrow().restores[0].clone();
+    assert_eq!(restore.file.as_deref(), Some("a.py"));
+    let values = &restore.values["/project/a.py"];
+    assert!(
+        values
+            .iter()
+            .any(|v| v.label == "scale" && v.text.as_deref() == Some("2.5"))
+    );
+    // What the new session shows before restoring is not kept.
+    drop(harness);
+    let harness = started(&mock, &memory);
+    assert_eq!(mock.0.borrow().restores.last(), Some(&restore));
+    drop(harness);
+}
+
+#[test]
+fn each_file_keeps_its_own_layout() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    let moved = egui::pos2(-40.0, 300.0);
+    let app = harness.state_mut();
+    app.moved.insert(node_identity(&sample(), 0), moved);
+    app.relayout();
+    let show = |mock: &Mock, file: &str| {
+        mock.update(|s| {
+            s.file = Some(file.into());
+            s.graph_file = Some(file.into());
+        });
+    };
+    show(&mock, "b.py");
+    steps(&mut harness);
+    assert_ne!(harness.state().layout().nodes[0].min, moved);
+    show(&mock, "a.py");
+    steps(&mut harness);
+    assert_eq!(harness.state().layout().nodes[0].min, moved);
+}
+
+/// Where the window with this title is.
+fn window_rect(harness: &Harness<'static, PlexureApp>, title: &str) -> Rect {
+    harness
+        .get_by_role_and_label(Role::Window, title)
+        .rect()
+}
+
+#[test]
+fn windows_are_where_they_were_after_restarts() {
+    let memory = Memory::default();
+    let mut graph = Graph::new();
+    graph
+        .add_node("frame", None, vec![], "polars.DataFrame")
+        .unwrap();
+    let computed = || {
+        let mock = of_file(graph.clone());
+        let run = mock.run_of(0);
+        let column = Column {
+            name: "n".into(),
+            dtype: "Int64".into(),
+        };
+        mock.update(|s| {
+            s.engine.done(
+                run,
+                Output {
+                    text: "a table".into(),
+                    ty: "DataFrame".into(),
+                    table: Some(TableInfo {
+                        rows: 1000,
+                        columns: vec![column],
+                    }),
+                    ..Output::default()
+                },
+            );
+        });
+        mock
+    };
+    let mock = computed();
+    let mut harness = started(&mock, &memory);
+    harness.get_by_label("show table of frame").click();
+    steps(&mut harness);
+    // Drag the window by its title bar.
+    let title = "Table: frame";
+    let from = window_rect(&harness, title).center_top() + egui::vec2(0.0, 8.0);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(90.0, 40.0));
+    harness.step();
+    harness.drop_at(from + egui::vec2(90.0, 40.0));
+    steps(&mut harness);
+    harness.get_by_label("sort by n").click();
+    steps(&mut harness);
+    let before = window_rect(&harness, title);
+    assert!(before.min.x > 90.0, "the window was not moved: {before:?}");
+    drop(harness);
+
+    // Several restarts, so that nothing creeps.
+    for _ in 0..3 {
+        let mock = computed();
+        let mut harness = started(&mock, &memory);
+        steps(&mut harness);
+        assert_eq!(window_rect(&harness, title), before);
+        harness.get_by_label("sort by n (ascending)");
+        drop(harness);
+    }
 }

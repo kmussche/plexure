@@ -5,6 +5,7 @@
 //! by `f32` points, which cannot tell millions of rows apart.
 
 use crate::PlexureApp;
+use crate::persist::Frame;
 use crate::value_view::{Target, target_item};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
@@ -12,6 +13,7 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{Page, PageQuery, Sort, TableInfo};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const HEADER_HEIGHT: f32 = 38.0;
@@ -20,10 +22,14 @@ const SCROLL_BAR_WIDTH: f32 = 12.0;
 /// Rows are fetched in multiples of this, so small scroll steps need no new ones.
 const BLOCK: u64 = 100;
 
-/// How one data frame is viewed. Kept across recomputations and reloads.
-#[derive(Debug, Default)]
+/// How one data frame is viewed. Kept across recomputations, reloads and, but for
+/// the rows themselves, restarts.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct TableView {
     pub open: bool,
+    /// Of its window.
+    frame: Option<Frame>,
     /// Column name, and whether descending.
     sort: Option<(String, bool)>,
     /// Names of the hidden columns.
@@ -31,9 +37,12 @@ pub(crate) struct TableView {
     /// The first row in view; fractional while scrolling.
     top: f64,
     /// The latest rows received.
+    #[serde(skip)]
     page: Option<Page>,
     /// The latest query that was not answered yet.
+    #[serde(skip)]
     pending: Option<PageQuery>,
+    #[serde(skip)]
     shown: Option<ShownTable>,
 }
 
@@ -131,12 +140,12 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
             continue;
         }
         let mut open = true;
-        egui::Window::new(format!("Table: {}", target.label))
-            .id(Id::unique(("table", &target.node, &target.path)))
-            .open(&mut open)
-            .default_pos(target.window_pos([16.0, 48.0]))
-            .default_size([560.0, 420.0])
-            .show(ctx, |ui| {
+        let file = &app.snapshot.graph_file;
+        let window = egui::Window::new(format!("Table: {}", target.label))
+            .id(Id::unique(("table", file, &target.node, &target.path)))
+            .open(&mut open);
+        let pos = target.window_pos([16.0, 48.0]);
+        let shown = Frame::place(view.frame, window, pos, [560.0, 420.0]).show(ctx, |ui| {
                 let table = target_item(app, target).and_then(|(run, item)| {
                     let info = item.table.ok_or("this is not a data frame (any more)")?;
                     Ok((run, info))
@@ -149,6 +158,9 @@ pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
                     }
                 }
             });
+        if let Some(shown) = shown {
+            Frame::note(&mut view.frame, &shown);
+        }
         view.open = open;
     }
     app.tables = tables;

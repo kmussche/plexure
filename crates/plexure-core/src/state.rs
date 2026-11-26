@@ -54,8 +54,10 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Whether the file is being loaded right now.
     pub loading: bool,
-    /// Whether the UI should start out watching the file for changes.
-    pub watch: bool,
+    /// Whether a UI still has to say what to restore from an earlier session (see
+    /// [`crate::Restore`]). Until then, nodes with parameters are not run.
+    #[serde(default)]
+    pub awaiting_restore: bool,
     /// All parameters of the graph.
     pub params: Vec<Param>,
     /// The state of every node, indexed like the graph.
@@ -97,7 +99,7 @@ mod tests {
             graph_version: 1,
             graph,
             error: Some("boom".into()),
-            watch: true,
+            awaiting_restore: true,
             params: engine.params(),
             nodes: engine.node_states().to_vec(),
             running: vec![Run {

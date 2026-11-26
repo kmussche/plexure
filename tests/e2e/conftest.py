@@ -31,10 +31,10 @@ def script_file(tmp_path_factory):
 
 
 @contextlib.contextmanager
-def serve(*args):
-    """Runs `plexure web --port 0 *args` and yields its URL."""
+def serve(*args, port=0):
+    """Runs `plexure web --port PORT *args` and yields its URL."""
     proc = subprocess.Popen(
-        [PLEXURE_BIN, "web", "--port", "0", *map(str, args)],
+        [PLEXURE_BIN, "web", "--port", str(port), *map(str, args)],
         stdout=subprocess.PIPE,
         text=True,
     )

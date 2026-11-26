@@ -7,7 +7,8 @@ use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
 use plexure_core::{
-    DirQuery, Listing, NodeState, OpenFile, ParamKey, SetParameter, Snapshot, ValueData, ValueQuery,
+    DirQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    ValueData, ValueQuery, file_key,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -129,8 +130,12 @@ fn script(source: &str) -> PathBuf {
 /// module `build-py` put into the source tree, or (in the nix check, which has no
 /// such tree) from the environment.
 fn source(path: PathBuf) -> Source {
+    with_python_path(Source::new(Some(path)))
+}
+
+/// Lets the worker find the module built into the source tree.
+fn with_python_path(source: Source) -> Source {
     let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
-    let source = Source::new(Some(path));
     if !tree.join("plexure/_plexure.abi3.so").exists() {
         return source;
     }
@@ -141,7 +146,7 @@ fn source(path: PathBuf) -> Source {
 
 /// A session which has finished loading `path`.
 fn session(path: &std::path::Path) -> Session {
-    let session = Session::new(source(path.to_owned()), false);
+    let session = Session::new(source(path.to_owned()));
     session.wait_loaded();
     session
 }
@@ -305,7 +310,7 @@ fn a_worker_dying_before_it_can_report_shows_its_stderr() {
         std::thread::yield_now();
     }
     let source = Source::new(Some(script(SAMPLE))).with_python(python);
-    let session = Session::new(source, false);
+    let session = Session::new(source);
     session.wait_loaded();
     let error = session.snapshot().error.unwrap();
     assert!(error.starts_with("ModuleNotFoundError"), "{error}");
@@ -315,7 +320,7 @@ fn a_worker_dying_before_it_can_report_shows_its_stderr() {
 #[test]
 fn a_missing_interpreter_is_an_error() {
     let source = Source::new(Some("nodebook.py".into())).with_python("/does/not/exist");
-    let snapshot = Session::new(source, false).snapshot();
+    let snapshot = Session::new(source).snapshot();
     assert!(snapshot.error.unwrap().contains("cannot run"));
 }
 
@@ -339,7 +344,7 @@ fn request(method: &str, path: &str) -> Request<Body> {
 }
 
 async fn get(path: &str) -> (StatusCode, Option<String>, Vec<u8>) {
-    let router = web::router(Session::new(Source::default(), false));
+    let router = web::router(Session::new(Source::default()));
     send(&router, request("GET", path)).await
 }
 
@@ -359,19 +364,6 @@ async fn serves_index() {
 #[tokio::test]
 async fn unknown_path_is_404() {
     assert_eq!(get("/does-not-exist").await.0, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn serves_the_state_with_initial_watch() {
-    for watch in [false, true] {
-        let session = Session::new(source(script(SAMPLE)), watch);
-        session.wait_loaded();
-        let router = web::router(session);
-        let snapshot = snapshot_of(send(&router, request("GET", "/state.json")).await);
-        assert_eq!(names(&snapshot), ["compute"]);
-        assert_eq!(snapshot.error, None);
-        assert_eq!(snapshot.watch, watch);
-    }
 }
 
 #[tokio::test]
@@ -446,14 +438,13 @@ fn only_python_files_are_accepted() {
 }
 
 #[test]
-fn watch_flag_is_accepted() {
+fn there_is_no_watch_flag() {
     for sub in ["ui", "web"] {
-        let out = Command::cargo_bin("plexure")
+        Command::cargo_bin("plexure")
             .unwrap()
-            .args([sub, "--help"])
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains("--watch"));
+            .args([sub, "--watch"])
+            .assert()
+            .failure();
     }
 }
 
@@ -471,7 +462,7 @@ fn files_below_the_root_can_be_opened() {
     let root = project();
     // As `source`, but without a file to start with.
     let source = source(root.join("a.py")).with_root(&root);
-    let session = Session::new(source, false);
+    let session = Session::new(source);
     session.wait_loaded();
     let snapshot = session.snapshot();
     assert_eq!(snapshot.file.as_deref(), Some("a.py"));
@@ -487,17 +478,103 @@ fn files_below_the_root_can_be_opened() {
     assert_eq!(snapshot.graph_file.as_deref(), Some("sub/b.py"));
     assert_eq!(names(&snapshot), ["compute"]);
 
-    // Values are not carried over between files.
+    // Each file keeps its own values.
     session.open("a.py");
     session.wait_loaded();
-    assert!(session.snapshot().params.iter().all(|p| p.state.text.is_none() || p.state.text.as_deref() == Some("3")));
+    assert_eq!(result(&session, "double").0, "4.0");
+}
+
+/// Nodes `double(x=1)`, with a default, and `compute()`.
+const DEFAULTED: &str = "
+import plexure
+
+@plexure.node()
+def double(x: int = 1) -> int:
+    return 2 * x
+
+@plexure.node()
+def compute() -> int:
+    return 42
+";
+
+/// What an earlier session stored: `double.x` of `file` below `root` was 5.
+fn earlier(root: &std::path::Path, file: &str) -> Restore {
+    let key = file_key(Some(&root.display().to_string()), file);
+    let value = SavedValue {
+        label: "double.x".into(),
+        ty: "int".into(),
+        text: Some("5".into()),
+    };
+    Restore {
+        file: Some(file.into()),
+        values: [(key, vec![value])].into(),
+    }
+}
+
+/// A root with `a.py` defining [`DEFAULTED`].
+fn defaulted() -> PathBuf {
+    let root = tempdir();
+    std::fs::write(root.join("a.py"), DEFAULTED).unwrap();
+    root
+}
+
+#[test]
+fn restoring_chooses_the_file_and_gives_it_its_values() {
+    let root = defaulted();
+    let source = with_python_path(Source::new(None).with_root(&root));
+    let session = Session::awaiting_restore(source);
+    assert!(session.snapshot().awaiting_restore);
+    session.restore(earlier(&root, "a.py"));
+    session.wait_loaded();
+    assert_eq!(session.snapshot().file.as_deref(), Some("a.py"));
+    assert_eq!(result(&session, "double").0, "10");
+}
+
+#[test]
+fn nodes_with_parameters_wait_to_be_restored() {
+    let root = defaulted();
+    let session = Session::awaiting_restore(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    assert_eq!(result(&session, "compute").0, "42");
+    let snapshot = session.snapshot();
+    assert!(snapshot.awaiting_restore);
+    assert_eq!(snapshot.nodes[0], NodeState::Pending);
+
+    // The file that was given stays, whatever was chosen before.
+    let mut restore = earlier(&root, "a.py");
+    restore.file = Some("other.py".into());
+    session.restore(restore);
+    assert!(!session.snapshot().awaiting_restore);
+    assert_eq!(result(&session, "double").0, "10");
+}
+
+#[tokio::test]
+async fn restores_over_http_only_once() {
+    let root = defaulted();
+    let session = Session::awaiting_restore(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let router = web::router(session.clone());
+    let post = |restore: &Restore| {
+        Request::builder()
+            .method("POST")
+            .uri("/restore")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_string(restore).unwrap()))
+            .unwrap()
+    };
+    let snapshot = snapshot_of(send(&router, post(&Restore::default())).await);
+    assert!(!snapshot.awaiting_restore);
+    assert_eq!(snapshot.params[0].state.text.as_deref(), Some("1"));
+    // Another browser tab cannot change what the first one restored.
+    let snapshot = snapshot_of(send(&router, post(&earlier(&root, "a.py"))).await);
+    assert_eq!(snapshot.params[0].state.text.as_deref(), Some("1"));
 }
 
 #[test]
 fn a_chosen_file_that_fails_keeps_the_graph_and_is_the_one_reloaded() {
     let root = project();
     std::fs::write(root.join("bad.py"), "raise RuntimeError('boom')\n").unwrap();
-    let session = Session::new(source(root.join("sub/b.py")).with_root(&root), false);
+    let session = Session::new(source(root.join("sub/b.py")).with_root(&root));
     session.wait_loaded();
 
     session.open("bad.py");
@@ -519,7 +596,7 @@ fn a_chosen_file_that_fails_keeps_the_graph_and_is_the_one_reloaded() {
 #[test]
 fn nothing_outside_the_root_can_be_opened() {
     let root = project();
-    let session = Session::new(Source::new(None).with_root(root.join("sub")), false);
+    let session = Session::new(Source::new(None).with_root(root.join("sub")));
     for bad in ["../a.py", "/etc/passwd", "b.txt"] {
         session.open(bad);
         let snapshot = session.snapshot();
@@ -542,7 +619,7 @@ fn post_json(path: &str, body: &impl serde::Serialize) -> Request<Body> {
 
 #[tokio::test]
 async fn the_web_lists_and_opens_files() {
-    let session = Session::new(source("unused.py".into()).with_root(project()), false);
+    let session = Session::new(source("unused.py".into()).with_root(project()));
     session.wait_loaded();
     let router = web::router(session.clone());
 

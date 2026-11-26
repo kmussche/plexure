@@ -8,14 +8,10 @@ use std::process::ExitCode;
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Ui {
-            script,
-            watch,
-            root,
-        } => {
+        Command::Ui { script, root } => {
             let source = Source::new(script).with_root(root);
             match source.check() {
-                Ok(()) => ui::run(source, watch).map_err(|e| e.to_string()),
+                Ok(()) => ui::run(source).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             }
         }
@@ -23,14 +19,14 @@ async fn main() -> ExitCode {
             host,
             port,
             script,
-            watch,
             root,
         } => {
             let source = Source::new(script).with_root(root);
             match source.check() {
                 Ok(()) => {
-                    let session = Session::new(source, watch);
-                    // Serve only once the script has been imported.
+                    let session = Session::awaiting_restore(source);
+                    // Serve only once the script has been imported. A browser then says
+                    // what to restore.
                     session.wait_loaded();
                     web::serve(SocketAddr::new(host, port), session)
                         .await

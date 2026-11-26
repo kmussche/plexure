@@ -1,5 +1,6 @@
 import json
 import re
+import socket
 
 from conftest import serve
 
@@ -70,7 +71,7 @@ def canvas_of(page: Page, url: str):
 
 
 def click(page: Page, canvas, widget: str):
-    """Clicks a toolbar widget ("reload" or "watch"), found through the canvas's
+    """Clicks a toolbar widget (such as "reload" or "watch"), found through the canvas's
     `data-<widget>-pos` attribute (the center of the widget in CSS pixels)."""
     x, y = map(float, canvas.get_attribute(f"data-{widget}-pos").split(","))
     canvas.click(position={"x": x, "y": y})
@@ -125,16 +126,6 @@ def test_watch_reloads_on_every_change(page: Page, serve_script):
     expect(canvas).to_have_attribute("data-nodes", "4")
 
 
-def test_watch_flag_starts_out_watching(page: Page, serve_script):
-    script, url = serve_script(nodebook("one"), "--watch")
-    canvas = canvas_of(page, url)
-    expect(canvas).to_have_attribute("data-watch", "true")
-    expect(canvas).to_have_attribute("data-reload-enabled", "false")
-
-    script.write_text(nodebook("one", "two"))
-    expect(canvas).to_have_attribute("data-nodes", "2")
-
-
 def test_import_error_is_shown_with_the_python_traceback(page: Page, serve_script):
     # A script that cannot be imported at startup does not stop plexure.
     script, url = serve_script(nodebook("one", extra="\nraise RuntimeError('kaboom')\n"))
@@ -154,9 +145,11 @@ def test_import_error_is_shown_with_the_python_traceback(page: Page, serve_scrip
 def test_broken_edit_while_watching_keeps_the_graph_and_recovers(
     page: Page, serve_script
 ):
-    script, url = serve_script(nodebook("one", "two"), "--watch")
+    script, url = serve_script(nodebook("one", "two"))
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "2")
+    click(page, canvas, "watch")
+    expect(canvas).to_have_attribute("data-watch", "true")
 
     script.write_text("def broken(:\n")
     expect(canvas).to_have_attribute("data-error", re.compile("SyntaxError"))
@@ -441,4 +434,81 @@ def test_plots_are_shown(page: Page, serve_script):
     click_at(page, canvas, "data-image-buttons", "plot")
     shown = re.compile(r'"size":\[400,300\]')
     expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
+    assert errors == []
+
+
+# --- Keeping state ----------------------------------------------------------------
+
+
+def free_port() -> int:
+    """A port to serve on again later: the browser keeps state per address."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+STATEFUL = """
+import polars as pl
+from plexure import node
+
+@node()
+def frame(rows: int = 1) -> pl.DataFrame:
+    return pl.DataFrame({"n": range(rows)})
+"""
+
+
+def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
+    (tmp_path / "state.py").write_text(STATEFUL)
+    port = free_port()
+    with serve("--root", tmp_path, port=port) as url:
+        canvas = canvas_of(page, url)
+        click_row(page, canvas, "state.py")
+        enter(page, canvas, "frame.rows", "3")
+        expect_output(canvas, "frame", "3 rows × 1 columns")
+        click_at(page, canvas, "data-table-buttons", "frame")
+        expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
+        click(page, canvas, "watch")
+        click(page, canvas, "upstream")
+        expect(canvas).to_have_attribute("data-upstream", "true")
+        page.wait_for_timeout(1000)  # saved shortly after
+
+    def check():
+        canvas = canvas_of(page, url)
+        expect(canvas).to_have_attribute("data-file", "state.py")
+        expect(canvas).to_have_attribute("data-watch", "true")
+        expect(canvas).to_have_attribute("data-upstream", "true")
+        expect(canvas).to_have_attribute("data-downstream", "false")
+        # The value is entered again, the table open again.
+        expect_output(canvas, "frame", "3 rows × 1 columns")
+        expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
+        return canvas
+
+    with serve("--root", tmp_path, port=port) as url:
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        canvas = check()
+        page.wait_for_timeout(1000)
+        check()  # reloading the page
+        assert errors == []
+
+
+def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
+    _, url = serve_script(nodebook("one"))
+    canvas = canvas_of(page, url)
+    click(page, canvas, "watch")
+    page.wait_for_timeout(1000)
+    expect(canvas_of(page, url)).to_have_attribute("data-watch", "true")
+
+    # As a newer plexure would leave the database.
+    page.goto(f"{url}/nope")
+    page.evaluate(
+        """() => new Promise((resolve, reject) => {
+            const request = indexedDB.open("plexure", 1000);
+            request.onsuccess = () => { request.result.close(); resolve(); };
+            request.onerror = () => reject(request.error);
+        })"""
+    )
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+    expect(canvas).to_have_attribute("data-watch", "false")
     assert errors == []

@@ -2,13 +2,19 @@
 //! the root, to choose the file to show. A directory is listed when it is opened.
 
 use crate::PlexureApp;
+use crate::persist::Frame;
+use egui::collapsing_header::CollapsingState;
 use egui::{CollapsingHeader, Context, Rect, RichText, Ui};
 use plexure_core::{DirQuery, Entry, Listing};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Default)]
 pub(crate) struct FileBrowser {
     pub open: bool,
+    /// Which directories were opened or closed.
+    pub dirs_open: BTreeMap<String, bool>,
+    /// Of the window.
+    pub frame: Option<Frame>,
     /// The directories asked for, by path; `None` while there is no answer.
     dirs: HashMap<String, Option<Result<Vec<Entry>, String>>>,
     /// Where the rows were drawn last frame.
@@ -57,11 +63,9 @@ pub(crate) fn show_window(app: &mut PlexureApp, ctx: &Context) {
     let browser = &mut app.files;
     let mut actions = Actions::default();
     let mut open = true;
-    egui::Window::new("Files")
-        .open(&mut open)
-        .default_pos([16.0, 48.0])
-        .default_size([300.0, 420.0])
-        .show(ctx, |ui| {
+    let window = egui::Window::new("Files").open(&mut open);
+    let window = Frame::place(browser.frame, window, [16.0, 48.0], [300.0, 420.0]);
+    let shown = window.show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Refresh").clicked() {
                     browser.dirs.clear();
@@ -73,6 +77,9 @@ pub(crate) fn show_window(app: &mut PlexureApp, ctx: &Context) {
                 directory(browser, ui, "", current.as_deref(), &mut actions);
             });
         });
+    if let Some(shown) = shown {
+        Frame::note(&mut browser.frame, &shown);
+    }
     browser.open = open;
 
     for dir in actions.list {
@@ -124,11 +131,21 @@ fn directory(
             format!("{path}/{}", entry.name)
         };
         if entry.is_dir {
+            // The way to the current file starts out open.
+            let default_open = browser
+                .dirs_open
+                .get(&child)
+                .copied()
+                .unwrap_or_else(|| current.is_some_and(|c| c.starts_with(&format!("{child}/"))));
             let header = CollapsingHeader::new(format!("{}/", entry.name))
                 .id_salt(("files", &child))
-                // The way to the current file starts out open.
-                .default_open(current.is_some_and(|c| c.starts_with(&format!("{child}/"))))
+                .default_open(default_open)
                 .show(ui, |ui| directory(browser, ui, &child, current, actions));
+            if header.header_response.clicked()
+                && let Some(state) = CollapsingState::load(ui.ctx(), header.header_response.id)
+            {
+                browser.dirs_open.insert(child.clone(), state.is_open());
+            }
             browser
                 .rows
                 .push((format!("{child}/"), header.header_response.rect));
