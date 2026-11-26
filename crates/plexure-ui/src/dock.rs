@@ -4,10 +4,11 @@
 //! By default the graph is in the main area, the inputs and outputs are to its
 //! right, the running computations below it, and the file browser to the left. Data
 //! frames, images, plots and values open as further tabs of the main area, which is
-//! wherever the graph is.
+//! wherever the graph is. Without the graph, the tabs of documents say where it is,
+//! and without those either, it is made anew when needed.
 //!
-//! The file browser is limited to the left and right: it has to be beside the graph,
-//! not above or below it, in a tab group with it, or floating.
+//! The file browser is limited to the left and right: it has to be beside the main
+//! area, not above or below it, in a tab group with it, or floating.
 
 use crate::value_view::Target;
 use crate::{PlexureApp, docs_view, file_view, image_view, live_view, table_view, value_view};
@@ -24,8 +25,8 @@ use std::collections::HashSet;
 pub(crate) enum Tab {
     Graph,
     Files,
-    Inputs,
-    Outputs,
+    /// The tables of parameters and of outputs.
+    Live,
     Running,
     /// The user documentation.
     Docs,
@@ -41,12 +42,17 @@ impl Tab {
     fn is_document(&self) -> bool {
         matches!(self, Self::Table(_) | Self::Image(_) | Self::Value(_))
     }
+
+    /// Whether the main area is where it is by default.
+    fn belongs_in_main(&self) -> bool {
+        self.is_document() || matches!(self, Self::Graph | Self::Docs)
+    }
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
 pub(crate) const PANELS: [(Tab, &str); 3] = [
-    (Tab::Inputs, "Inputs"),
-    (Tab::Outputs, "Outputs"),
+    (Tab::Graph, "Graph"),
+    (Tab::Live, "Inputs & Outputs"),
     (Tab::Running, "Running"),
 ];
 
@@ -56,8 +62,6 @@ const MIN_PANE: f32 = 60.0;
 const FILES_WIDTH: f32 = 0.2;
 /// The share of the width the inputs and outputs get.
 const RIGHT_WIDTH: f32 = 0.32;
-/// The share of the height of the right area the inputs get.
-const INPUTS_HEIGHT: f32 = 0.45;
 /// The share of the height the area below the graph gets.
 const BOTTOM_HEIGHT: f32 = 0.18;
 
@@ -65,9 +69,7 @@ const BOTTOM_HEIGHT: f32 = 0.18;
 fn default_state() -> DockState<Tab> {
     let mut state = DockState::new(vec![Tab::Graph]);
     let tree = state.main_surface_mut();
-    let [main, right] =
-        tree.split_right(NodeIndex::root(), 1.0 - RIGHT_WIDTH, vec![Tab::Inputs]);
-    tree.split_below(right, INPUTS_HEIGHT, vec![Tab::Outputs]);
+    let [main, _] = tree.split_right(NodeIndex::root(), 1.0 - RIGHT_WIDTH, vec![Tab::Live]);
     tree.split_below(main, 1.0 - BOTTOM_HEIGHT, vec![Tab::Running]);
     state
 }
@@ -84,36 +86,70 @@ fn is_ancestor_or_self(ancestor: NodeIndex, mut node: NodeIndex) -> bool {
     }
 }
 
-/// The side of the graph the file browser is on, `Some(true)` for the right; `None`
-/// if it is not beside it.
-fn files_side(state: &DockState<Tab>) -> Option<bool> {
-    let files = state.find_tab(&Tab::Files)?;
-    let graph = state.find_tab(&Tab::Graph)?;
-    if !files.surface.is_main() || !graph.surface.is_main() || files.node == graph.node {
-        return None;
+/// The tabs which say where the main area is: the graph if it is shown, else the
+/// documents, apart from any put with the file browser.
+fn main_tabs(state: &DockState<Tab>) -> Vec<TabPath> {
+    let files = state.find_tab(&Tab::Files).map(|p| p.node_path());
+    if let Some(graph) = state.find_tab(&Tab::Graph) {
+        return vec![graph];
     }
-    // The split which separates the two.
-    let mut split = files.node;
-    while !is_ancestor_or_self(split, graph.node) {
-        split = split.parent()?;
-    }
-    let tree: &Tree<Tab> = state.main_surface();
-    tree[split]
-        .is_horizontal()
-        .then(|| is_ancestor_or_self(split.right(), files.node))
+    state
+        .iter_all_tabs()
+        .filter(|(path, tab)| {
+            tab.belongs_in_main() && path.surface.is_main() && Some(path.node_path()) != files
+        })
+        .map(|(path, _)| path)
+        .collect()
 }
 
-/// Whether the file browser, if shown, is where it may be.
-fn files_allowed(state: &DockState<Tab>) -> bool {
-    state.find_tab(&Tab::Files).is_none() || files_side(state).is_some()
+/// The side the file browser is on, `Some(true)` for the right; `None` if it is
+/// somewhere else: not beside the main area, or if there is none, not beside
+/// anything.
+fn files_side(state: &DockState<Tab>) -> Option<bool> {
+    let files = state.find_tab(&Tab::Files)?;
+    if !files.surface.is_main() {
+        return None;
+    }
+    let tree: &Tree<Tab> = state.main_surface();
+    let right_of = |split: NodeIndex| is_ancestor_or_self(split.right(), files.node);
+    let main = main_tabs(state);
+    if main.is_empty() {
+        // Alone, it is as much at a side as anywhere.
+        let mut node = files.node;
+        while let Some(parent) = node.parent() {
+            if tree[parent].is_horizontal() {
+                return Some(right_of(parent));
+            }
+            node = parent;
+        }
+        return (files.node == NodeIndex::root()).then_some(false);
+    }
+    main.into_iter().find_map(|main| {
+        if !main.surface.is_main() || main.node == files.node {
+            return None;
+        }
+        // The split which separates the two.
+        let mut split = files.node;
+        while !is_ancestor_or_self(split, main.node) {
+            split = split.parent()?;
+        }
+        tree[split].is_horizontal().then(|| right_of(split))
+    })
+}
+
+/// Whether the file browser, if shown, is where it may be, and the graph is not
+/// floating.
+fn is_allowed(state: &DockState<Tab>) -> bool {
+    let graph_docked = state
+        .find_tab(&Tab::Graph)
+        .is_none_or(|p| p.surface.is_main());
+    graph_docked && (state.find_tab(&Tab::Files).is_none() || files_side(state).is_some())
 }
 
 /// Whether a stored layout makes sense.
 fn is_valid(state: &DockState<Tab>) -> bool {
     let mut seen = HashSet::new();
-    let unique = state.iter_all_tabs().all(|(_, tab)| seen.insert(tab));
-    let graph = state.find_tab(&Tab::Graph);
-    unique && graph.is_some_and(|p| p.surface.is_main()) && files_allowed(state)
+    state.iter_all_tabs().all(|(_, tab)| seen.insert(tab)) && is_allowed(state)
 }
 
 /// The layout, and what is needed to keep it.
@@ -181,38 +217,52 @@ impl Docking {
         true
     }
 
+    /// Puts a tab beside everything else: [`Split::Left`], [`Split::Right`] or
+    /// [`Split::Below`] it, with `share` of the space.
+    fn split_all(&mut self, split: Split, share: f32, tab: Tab) {
+        let tree = self.state.main_surface_mut();
+        // Without any tabs there is nothing to split.
+        if tree.num_tabs() == 0 {
+            *tree = Tree::new(vec![tab]);
+            return;
+        }
+        let fraction = match split {
+            Split::Left | Split::Above => share,
+            Split::Right | Split::Below => 1.0 - share,
+        };
+        tree.split(NodeIndex::root(), split, fraction, Node::leaf(tab));
+    }
+
     /// Shows one of the [`PANELS`] where it is by default, as far as possible.
     pub fn add_panel(&mut self, tab: Tab) {
         if self.has(&tab) {
             return;
         }
-        let beside = match tab {
-            Tab::Inputs => self.split_at(&Tab::Outputs, Split::Above, INPUTS_HEIGHT, tab.clone()),
-            Tab::Outputs => self.split_at(&Tab::Inputs, Split::Below, INPUTS_HEIGHT, tab.clone()),
-            _ => false,
-        };
-        if beside {
-            return;
-        }
         match tab {
+            Tab::Graph => self.add_to_main(tab),
             Tab::Running => {
-                self.split_at(&Tab::Graph, Split::Below, 1.0 - BOTTOM_HEIGHT, tab);
+                let below = 1.0 - BOTTOM_HEIGHT;
+                let main = main_tabs(&self.state).first().copied();
+                match main {
+                    Some(main) => {
+                        self.state
+                            .split(main.node_path(), Split::Below, below, Node::leaf(tab));
+                    }
+                    None => self.split_all(Split::Below, BOTTOM_HEIGHT, tab),
+                }
             }
-            _ => {
-                let tree = self.state.main_surface_mut();
-                tree.split_right(NodeIndex::root(), 1.0 - RIGHT_WIDTH, vec![tab]);
-            }
+            _ => self.split_all(Split::Right, RIGHT_WIDTH, tab),
         }
     }
 
     fn add_files(&mut self) {
         let width = self.files_width.clamp(0.05, 0.8);
-        let tree = self.state.main_surface_mut();
-        if self.files_right {
-            tree.split_right(NodeIndex::root(), 1.0 - width, vec![Tab::Files]);
+        let side = if self.files_right {
+            Split::Right
         } else {
-            tree.split_left(NodeIndex::root(), width, vec![Tab::Files]);
-        }
+            Split::Left
+        };
+        self.split_all(side, width, Tab::Files);
     }
 
     /// Brings a tab to the front, adding it to the main area if it is not there.
@@ -224,13 +274,27 @@ impl Docking {
         }
     }
 
-    /// Adds a tab to the main area, in front.
+    /// Adds a tab to the main area, in front, making that area if there is none.
     fn add_to_main(&mut self, tab: Tab) {
-        let Some(graph) = self.state.find_tab(&Tab::Graph) else {
-            return;
-        };
-        if let Ok(leaf) = self.state.leaf_mut(graph.node_path()) {
-            leaf.append_tab(tab.clone());
+        let main = main_tabs(&self.state).first().copied();
+        if let Some(main) = main
+            && let Ok(leaf) = self.state.leaf_mut(main.node_path())
+        {
+            // The graph comes first.
+            if tab == Tab::Graph {
+                leaf.insert_tab(0, tab.clone());
+            } else {
+                leaf.append_tab(tab.clone());
+            }
+        } else if !(self.split_at(&Tab::Running, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
+            || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
+        {
+            let beside = if self.files_right {
+                Split::Left
+            } else {
+                Split::Right
+            };
+            self.split_all(beside, 1.0 - FILES_WIDTH, tab.clone());
         }
         self.focus(&tab);
     }
@@ -307,6 +371,8 @@ impl Docking {
     fn note(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.state.find_tab(&Tab::Files)
             && let Some(right) = files_side(&self.state)
+            // Not when it has all the space.
+            && path.node != NodeIndex::root()
         {
             self.files_right = right;
             let width = |path: NodePath| self.state[path].rect().map(|r| r.width());
@@ -360,15 +426,16 @@ impl TabViewer for Viewer<'_> {
     type Tab = Tab;
 
     fn id(&mut self, tab: &mut Tab) -> Id {
-        Id::unique(("tab", &self.app.snapshot.graph_file, tab))
+        // Panels stay as they are (scrolled, opened) when another file is shown.
+        let file = tab.belongs_in_main().then_some(&self.app.snapshot.graph_file);
+        Id::unique(("tab", file, tab))
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
         match tab {
             Tab::Graph => "Graph".into(),
             Tab::Files => "Files".into(),
-            Tab::Inputs => "Inputs".into(),
-            Tab::Outputs => "Outputs".into(),
+            Tab::Live => "Inputs & Outputs".into(),
             Tab::Running => "Running".into(),
             Tab::Docs => "Documentation".into(),
             Tab::Table(target) => format!("Table: {}", target.label).into(),
@@ -386,18 +453,13 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
-            Tab::Inputs => live_view::inputs(app, ui, &app.highlight()),
-            Tab::Outputs => live_view::outputs(app, ui, &app.highlight()),
+            Tab::Live => live_view::show(app, ui, &app.highlight()),
             Tab::Running => live_view::running(app, ui),
             Tab::Docs => docs_view::show(ui),
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
         }
-    }
-
-    fn is_closeable(&self, tab: &Tab) -> bool {
-        *tab != Tab::Graph
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
@@ -410,13 +472,14 @@ impl TabViewer for Viewer<'_> {
     }
 
     // The graph marks where the main area is, and the file browser is at a side.
+    // Neither floats.
     fn allowed_in_windows(&self, tab: &mut Tab) -> bool {
         !matches!(tab, Tab::Graph | Tab::Files)
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Inputs | Tab::Outputs | Tab::Running => [true, true],
+            Tab::Live | Tab::Running => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.
@@ -455,7 +518,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         closed,
         dragging_files,
     } = viewer;
-    if !files_allowed(&state) || state.find_tab(&Tab::Graph).is_none_or(not_in_main) {
+    if !is_allowed(&state) {
         state = before;
         ui.ctx().request_repaint();
     }
@@ -466,10 +529,6 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         app.close(&tab);
         ui.ctx().request_repaint();
     }
-}
-
-fn not_in_main(path: TabPath) -> bool {
-    !path.surface.is_main()
 }
 
 #[cfg(test)]
@@ -498,7 +557,7 @@ mod tests {
     fn the_file_browser_may_only_be_beside_the_graph() {
         // Where it may be moved to, as seen from another tab, and what is allowed.
         let cases = [
-            (Tab::Inputs, Split::Below, true),
+            (Tab::Live, Split::Below, true),
             (Tab::Graph, Split::Left, true),
             (Tab::Running, Split::Left, false),
             (Tab::Graph, Split::Above, false),
@@ -507,33 +566,61 @@ mod tests {
         for (sibling, split, allowed) in cases {
             let mut docking = Docking::default();
             assert!(docking.split_at(&sibling, split, 0.5, Tab::Files));
-            assert_eq!(
-                files_allowed(&docking.state),
-                allowed,
-                "{sibling:?} {split:?}"
-            );
+            assert_eq!(is_allowed(&docking.state), allowed, "{sibling:?} {split:?}");
         }
         // Not in a group with the graph.
         let mut docking = Docking::default();
         docking.open_in_main(Tab::Files);
-        assert!(!files_allowed(&docking.state));
+        assert!(!is_allowed(&docking.state));
         // Nor floating.
         let mut docking = Docking::default();
         docking.state.add_window(vec![Tab::Files]);
-        assert!(!files_allowed(&docking.state));
+        assert!(!is_allowed(&docking.state));
     }
 
     #[test]
-    fn panels_return_to_where_they_were_by_default() {
-        let mut docking = Docking::default();
-        for (tab, _) in PANELS {
-            docking.remove(&tab);
+    fn panels_can_be_hidden_and_shown_in_any_order() {
+        let panels = || PANELS.iter().map(|(tab, _)| tab.clone());
+        let document = Tab::Value("config".into());
+        for files in [false, true] {
+            let mut docking = Docking::default();
+            let open = [document.clone()];
+            // Hidden one by one, down to nothing, with a document or without.
+            for documents in [&open[..], &[]] {
+                docking.sync(files, documents);
+                for tab in panels() {
+                    docking.remove(&tab);
+                    assert!(is_valid(&docking.state), "without {tab:?}");
+                }
+                docking.sync(false, &[]);
+                assert_eq!(docking.state.iter_all_tabs().count(), 0);
+                docking.sync(files, documents);
+                assert!(is_valid(&docking.state), "from nothing");
+                for tab in panels() {
+                    docking.add_panel(tab.clone());
+                    assert!(docking.has(&tab));
+                    assert!(is_valid(&docking.state), "with {tab:?}");
+                }
+            }
         }
-        for (tab, _) in PANELS {
-            docking.add_panel(tab.clone());
-            assert!(docking.has(&tab));
-        }
+    }
+
+    #[test]
+    fn without_the_graph_documents_have_a_main_area() {
+        let mut docking = with_files(false);
+        docking.remove(&Tab::Graph);
         assert!(is_valid(&docking.state));
+        let [first, second] = ["a", "b"].map(|node| Tab::Value(node.into()));
+        docking.sync(true, std::slice::from_ref(&first));
+        docking.sync(true, &[first.clone(), second.clone()]);
+        assert!(is_valid(&docking.state));
+        let node = |tab: &Tab| docking.state.find_tab(tab).unwrap().node_path();
+        assert_eq!(node(&first), node(&second));
+        assert_ne!(node(&first), node(&Tab::Running));
+        // The graph joins them.
+        docking.add_panel(Tab::Graph);
+        let node = |tab: &Tab| docking.state.find_tab(tab).unwrap().node_path();
+        assert_eq!(node(&first), node(&Tab::Graph));
     }
 
     #[test]
@@ -548,9 +635,9 @@ mod tests {
         assert!(without.find_tab(&Tab::Value("config".into())).is_none());
 
         let mut docking = Docking::default();
-        docking.load(DockState::new(vec![Tab::Inputs]));
-        assert!(docking.has(&Tab::Graph));
         docking.load(DockState::new(vec![Tab::Graph, Tab::Graph]));
-        assert!(docking.has(&Tab::Inputs));
+        assert!(docking.has(&Tab::Live));
+        docking.load(DockState::new(vec![Tab::Files, Tab::Graph]));
+        assert!(docking.has(&Tab::Live));
     }
 }

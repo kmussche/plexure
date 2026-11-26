@@ -345,8 +345,8 @@ mod web {
     /// as `data-values` (JSON, node name to the texts of the `rows` and where to
     /// click to open or close them, `toggles`, by label). Tables and images inside a
     /// tree are listed by their label, such as `node['a']`. For choosing
-    /// files: the chosen one as `data-file`, the "Files" button as `data-files-pos`
-    /// and the rows of the open file browser as `data-files` (JSON, path to
+    /// files: the chosen one as `data-file`
+    /// and the rows of the file browser as `data-files` (JSON, path to
     /// `[x, y]`; directories end in `/`).
     struct WebApp {
         app: PlexureApp,
@@ -419,7 +419,6 @@ mod web {
                 .map(|(path, r)| (path, [r.center().x, r.center().y]))
                 .collect();
             set("data-files", serde_json::to_string(&files).ok());
-            set("data-files-pos", Some(pos(bar.files)));
             let value_buttons: BTreeMap<_, _> = app
                 .value_button_rects()
                 .iter()

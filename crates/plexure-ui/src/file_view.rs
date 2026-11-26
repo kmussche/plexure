@@ -81,7 +81,6 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         && let Some(backend) = &mut app.backend
     {
         backend.open_file(ui.ctx(), file);
-        app.files.open = false;
         ui.ctx().request_repaint();
     }
 }

@@ -115,7 +115,7 @@ and what depends on it. Drag boxes to rearrange the graph.
 
 The UI is a set of dockable tabs: the graph and whatever you open from the outputs in the
 middle, inputs and outputs on the right, running computations below and the file browser
-at the side. Drag tabs to rearrange them; the **View** menu brings closed panels back.
+at the side. Drag tabs to rearrange them; the **View** menu shows and hides the panels.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick
 **Watch for changes** to reload automatically whenever it changes. If

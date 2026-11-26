@@ -1,5 +1,4 @@
-//! The panels of the live view: the parameter table, the output table and the
-//! running computations.
+//! The live view (parameter and output tables) and the running computations.
 
 use crate::dock::Tab;
 use crate::highlight::tint;
@@ -37,6 +36,14 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     }
 }
 
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+    ui.strong("Inputs");
+    inputs(app, ui, highlight);
+    ui.separator();
+    ui.strong("Outputs");
+    outputs(app, ui, highlight);
+}
+
 /// A clickable name which toggles the selection of what it names.
 fn name(
     app: &mut PlexureApp,
@@ -61,7 +68,7 @@ fn name(
     }
 }
 
-pub(crate) fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     if app.snapshot.params.is_empty() {
         ui.weak("no parameters");
         return;
@@ -307,7 +314,7 @@ fn text_input(
     rect
 }
 
-pub(crate) fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
+fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     egui::Grid::new("outputs")
         .num_columns(3)
         .striped(true)

@@ -324,10 +324,7 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         click_row(page, canvas, "top.py")
         expect(canvas).to_have_attribute("data-file", "top.py")
         expect(canvas).to_have_attribute("data-nodes", "1")
-        # Choosing closed the browser.
-        expect(canvas).to_have_attribute("data-files", "{}")
-
-        click(page, canvas, "files")
+        # The browser stays, to choose another one.
         click_row(page, canvas, "sub/")
         click_row(page, canvas, "sub/inner.py")
         expect(canvas).to_have_attribute("data-file", "sub/inner.py")

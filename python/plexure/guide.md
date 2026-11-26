@@ -197,8 +197,8 @@ of your settings, and switching runs them again.
 
 - Click a node or parameter to select it; "Highlight upstream" and "Highlight downstream"
   show what it depends on and what depends on it. Drag boxes to rearrange the graph.
-- Drag tabs to dock them elsewhere. "View" brings back closed panels and resets the
-  layout. The file browser stays left or right.
+- Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
+  browser, and resets the layout. The file browser stays left or right.
 - Values, node positions, the layout and open tabs are remembered per file, the theme
   for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
   for the web UI in the browser, per address. Results are computed again.

@@ -106,7 +106,6 @@ pub trait Backend {
 /// web), relative to the top left of the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarRects {
-    pub files: Rect,
     pub reload: Rect,
     pub watch: Rect,
     /// "Highlight upstream".
@@ -118,7 +117,6 @@ pub struct ToolbarRects {
 impl Default for ToolbarRects {
     fn default() -> Self {
         Self {
-            files: Rect::ZERO,
             reload: Rect::ZERO,
             watch: Rect::ZERO,
             upstream: Rect::ZERO,
@@ -647,7 +645,7 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Graph | Tab::Inputs | Tab::Outputs | Tab::Running | Tab::Docs => {}
+            Tab::Graph | Tab::Live | Tab::Running | Tab::Docs => {}
         }
     }
 
@@ -677,15 +675,6 @@ impl PlexureApp {
         ctx.request_repaint();
     }
 
-    /// Shows or hides the file browser, or brings it to the front.
-    fn toggle_files(&mut self) {
-        if self.files.open && self.docking.has(&Tab::Files) && !self.docking.visible(&Tab::Files) {
-            self.docking.focus(&Tab::Files);
-        } else {
-            self.files.toggle();
-        }
-    }
-
     /// Asks for the parts of structured results that were missing while drawing.
     fn request_values(&mut self, ctx: &Context) {
         let wanted = self.values.take_wanted();
@@ -702,15 +691,6 @@ impl PlexureApp {
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
             ui.separator();
-            let files = ui.add_enabled(
-                self.backend.is_some() && self.snapshot.root.is_some(),
-                egui::Button::new("Files").selected(self.files.open),
-            );
-            let files_rect = files.rect;
-            if files.on_hover_text("Choose the Python file to show").clicked() {
-                self.toggle_files();
-                ui.ctx().request_repaint();
-            }
             if let Some(file) = &self.snapshot.file {
                 // Bounded, so that a long path does not push the buttons away.
                 ui.scope(|ui| {
@@ -762,7 +742,6 @@ impl PlexureApp {
                 egui::Checkbox::new(&mut self.watch, "Watch for changes"),
             );
             self.toolbar = ToolbarRects {
-                files: files_rect,
                 reload: reload.rect,
                 watch: watch.rect,
                 upstream,
@@ -835,7 +814,7 @@ impl PlexureApp {
             ui.centered_and_justified(|ui| ui.weak("Loading…"));
         } else if self.snapshot.error.is_none() {
             let hint = if self.snapshot.root.is_some() && self.snapshot.file.is_none() {
-                "No file loaded: choose a Python file in the file browser (\"Files\")."
+                "No file loaded: choose a Python file in the file browser (View, File browser)."
             } else {
                 "No compute graph: define nodes with @plexure.node() in a Python file."
             };

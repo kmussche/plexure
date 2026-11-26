@@ -1017,6 +1017,14 @@ fn arrays_that_cannot_be_shown_as_images_say_why() {
     assert!(harness.query_by_label("show image of img").is_none());
 }
 
+/// Ticks or unticks an entry of the "View" menu.
+fn toggle_view(harness: &mut Harness<'static, PlexureApp>, entry: &str) {
+    harness.get_by_label("View").click();
+    steps(harness);
+    harness.get_by_role_and_label(Role::CheckBox, entry).click();
+    steps(harness);
+}
+
 /// A session without a file, offering `top.py` and `sub/inner.py`.
 fn browsing() -> (Mock, Harness<'static, PlexureApp>) {
     let mock = Mock::new(Graph::new());
@@ -1052,13 +1060,14 @@ fn without_a_file_the_browser_is_open_and_a_file_can_be_chosen() {
     harness.get_by_label("open sub/inner.py").click();
     steps(&mut harness);
     assert_eq!(mock.calls()[2], "open sub/inner.py");
-    // Choosing closes the window; the toolbar names the file.
-    assert!(!has(&harness, "open top.py"));
+    // The browser stays; the toolbar names the file.
+    harness.get_by_label("open top.py");
     harness.get_by_label("sub/inner.py");
 
-    // Reopening lists anew, with the way to the file opened.
-    harness.get_by_label("Files").click();
-    steps(&mut harness);
+    // Closing and reopening lists anew, with the way to the file opened.
+    toggle_view(&mut harness, "File browser");
+    assert!(!has(&harness, "open top.py"));
+    toggle_view(&mut harness, "File browser");
     harness.get_by_label("open sub/inner.py");
     harness.get_by_label("open top.py");
     assert_eq!(mock.calls()[3..], ["list \"\"", "list \"sub\""]);
@@ -1074,7 +1083,7 @@ fn with_a_file_the_browser_starts_closed() {
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
     steps(&mut harness);
-    harness.get_by_label("Files");
+    assert!(!has_tab(&harness, "Files"));
     assert!(!has(&harness, "Refresh"));
     assert!(mock.calls().is_empty());
 }
@@ -1681,19 +1690,43 @@ fn documents_open_as_tabs_of_the_main_area() {
 #[test]
 fn panels_can_be_closed_and_shown_again() {
     let (_, mut harness) = connected(sample());
-    for title in ["Graph", "Inputs", "Outputs", "Running"] {
+    let panels = ["Graph", "Inputs & Outputs", "Running"];
+    for title in panels {
         assert!(has_tab(&harness, title), "{title}");
     }
-    harness.get_by_label("View").click();
-    steps(&mut harness);
-    harness.get_by_role_and_label(Role::CheckBox, "Outputs").click();
-    steps(&mut harness);
-    assert!(!has_tab(&harness, "Outputs"));
+    // Down to nothing, and back.
+    for title in panels {
+        toggle_view(&mut harness, title);
+        assert!(!has_tab(&harness, title), "{title}");
+    }
+    assert!(harness.query_by_label("Some very complex computation").is_none());
+    for title in panels {
+        toggle_view(&mut harness, title);
+        assert!(has_tab(&harness, title), "{title}");
+    }
+    toggle_view(&mut harness, "Graph");
     harness.get_by_label("View").click();
     steps(&mut harness);
     harness.get_by_label("Reset layout").click();
     steps(&mut harness);
-    assert!(has_tab(&harness, "Outputs"));
+    assert!(has_tab(&harness, "Graph"));
+}
+
+#[test]
+fn documents_open_without_the_graph_and_it_stays_hidden_after_a_restart() {
+    let memory = Memory::default();
+    let mock = frame_of_file();
+    let mut harness = started(&mock, &memory);
+    toggle_view(&mut harness, "Graph");
+    harness.get_by_label("show table of frame").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().shown_tables().len(), 1);
+    drop(harness);
+
+    let mock = frame_of_file();
+    let harness = started(&mock, &memory);
+    assert!(!has_tab(&harness, "Graph"));
+    assert!(has_tab(&harness, "Table: frame"));
 }
 
 #[test]
@@ -1714,7 +1747,7 @@ fn the_file_browser_can_only_be_moved_to_the_left_or_right() {
     }
 
     // Into the group of the inputs, on the right.
-    let inputs = tab_rect(&harness, "Inputs");
+    let inputs = tab_rect(&harness, "Inputs & Outputs");
     drag_tab(
         &mut harness,
         "Files",
@@ -1730,11 +1763,11 @@ fn the_layout_is_as_it_was_after_restarts() {
     let mut harness = started(&mock, &memory);
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
-    // The outputs join the group of the inputs, the table floats.
-    let inputs = tab_rect(&harness, "Inputs");
-    drag_tab(&mut harness, "Outputs", inputs.right_center() + egui::vec2(40.0, 0.0));
-    let outputs = tab_rect(&harness, "Outputs");
-    assert_eq!(outputs.top(), inputs.top());
+    // The running computations join the group of the inputs, the table floats.
+    let inputs = tab_rect(&harness, "Inputs & Outputs");
+    drag_tab(&mut harness, "Running", inputs.right_center() + egui::vec2(40.0, 0.0));
+    let running = tab_rect(&harness, "Running");
+    assert_eq!(running.top(), inputs.top());
     let surface = harness
         .state_mut()
         .docking
@@ -1749,7 +1782,7 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     harness.get_by_label("sort by n").click();
     steps(&mut harness);
-    let titles = ["Graph", "Inputs", "Outputs", "Running", "Table: frame"];
+    let titles = ["Graph", "Inputs & Outputs", "Running", "Table: frame"];
     let places = |harness: &Harness<'static, PlexureApp>| titles.map(|t| tab_rect(harness, t));
     let before = places(&harness);
     drop(harness);

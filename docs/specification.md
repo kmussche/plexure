@@ -14,9 +14,10 @@ from a REPL or notebook). There is no other graph input format.
 loaded and the **file browser** is open.
 
 The file browser is a panel with the tree of directories and Python files (`*.py`) below
-the root, opened and closed with the "Files" button. Hidden files and directories and
-`__pycache__` are left out. Directories are listed when opened; "Refresh" lists them
-anew. Clicking a file loads it and closes the browser. The toolbar names the chosen file.
+the root, shown and hidden with "File browser" in the "View" menu. Hidden files and
+directories and `__pycache__` are left out. Directories are listed when opened; "Refresh"
+lists them anew. Clicking a file loads it; the browser stays. The toolbar names the chosen
+file.
 
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
@@ -92,8 +93,9 @@ Connected items are not type checked: Python gets the value and succeeds or fail
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
   editor). Node positions are editable.
-- The **live output view** consists of two tables: **Inputs** with per row a parameter
-  input, and **Outputs** with per row a node with its output value.
+- The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
+  row a parameter input, and below it an output table with per row a node with its output
+  value.
 - The **Running** view lists all running computations with the node name and elapsed
   time. There is no cancel button.
 - The file browser (see "Choosing files").
@@ -110,7 +112,7 @@ related to it, each in its own color, more subtle than that of the selection:
   indirectly.
 
 ### Layout
-By default the graph is in the **main** area, Inputs above Outputs in the **right** area,
+By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
 Running in the **bottom** area below the graph, and the file browser, when open, in the
 **left** area.
 
@@ -118,15 +120,17 @@ As in other docking interfaces, tabs can be dragged to reorder them, to move the
 another group, or to split a group in two; dragging the line between two areas resizes
 them. Tabs can also float as a window inside plexure (drag one out, or use "Eject" in its
 context menu). Two tabs are limited:
-- The graph stays in the layout (it cannot be closed or floated): it marks the main area.
-- The file browser is limited to the left and right: it has to be beside the graph, not
-  above or below it, in a group with it, or floating. A drag that would put it elsewhere
-  has no effect.
+- The graph cannot float: it marks the main area.
+- The file browser is limited to the left and right: it has to be beside the main area,
+  not above or below it, in a group with it, or floating. A drag that would put it
+  elsewhere has no effect.
 
-The file browser returns to the side and width it last had. The other tabs can be closed
-with their cross. The "View" menu shows and hides the file browser, Inputs, Outputs and
-Running (which return to where they are by default), and "Reset layout" restores the
-default layout, keeping what is open.
+Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
+Graph, Inputs & Outputs and Running (which return to where they are by default; the file
+browser to the side and width it last had), and "Reset layout" restores the default
+layout, keeping what is open. Without the graph, the main area is where the data frames,
+images, plots, values and documentation are; if there are none, the other tabs take its
+space, until one is opened.
 
 Data frames, images, plots and values open as tabs of the main area (the group of the
 graph), in front. Their "Show ..." button is pressed while the tab is open. Clicking it
