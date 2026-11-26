@@ -101,8 +101,9 @@ numpy first.
 The UI computes live: fill in parameters in the input table (Enter or leaving the field)
 and every node whose parameters have values runs. Only `float`, `int`, `bool` and `str`
 can be entered (and enums, flags and literals chosen), and those plus data frames, images,
-plots and structured values shown. Click a parameter or node name to highlight what it affects or
-depends on; drag boxes to rearrange the graph.
+plots and structured values shown. Click a parameter or node, by name or in the graph, to
+select it; **Highlight upstream** and **Highlight downstream** also show what it depends on
+and what depends on it. Drag boxes to rearrange the graph.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick
 **Watch for changes** (or pass `--watch`) to reload automatically whenever it changes. If

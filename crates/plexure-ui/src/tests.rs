@@ -3,7 +3,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
-use plexure_core::{Binding, Column, Engine, Input, ParamId, TableInfo};
+use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, TableInfo};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
@@ -428,20 +428,119 @@ fn replaced_runs_are_listed_as_stale() {
     assert!(has(&harness, "waiting for input"));
 }
 
+fn toggle(harness: &mut Harness<'static, PlexureApp>, label: &str) {
+    harness.get_by_label(label).click();
+    steps(harness);
+}
+
+fn highlighted(params: &[(ParamKey, Relation)], nodes: &[(usize, Relation)]) -> Highlight {
+    Highlight {
+        params: params.iter().copied().collect(),
+        nodes: nodes.iter().map(|&(n, r)| (NodeId(n), r)).collect(),
+    }
+}
+
 #[test]
-fn clicking_names_highlights_sets_and_clicking_again_clears() {
+fn clicking_names_selects_only_that_and_clicking_again_clears() {
     let (_, mut harness) = connected(sample());
     click_name(&mut harness, "scale");
-    let highlight = harness.state().highlight();
-    assert_eq!(highlight.params, BTreeSet::from([SCALE]));
-    assert_eq!(highlight.nodes, BTreeSet::from([NodeId(2)]));
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Relation::Selected)], &[])
+    );
 
     click_name(&mut harness, "bar");
-    let highlight = harness.state().highlight();
-    assert_eq!(highlight.nodes, BTreeSet::from([NodeId(2)]));
-    assert_eq!(highlight.params.len(), 2);
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(2, Relation::Selected)])
+    );
 
     click_name(&mut harness, "bar");
+    assert_eq!(harness.state().highlight(), Highlight::default());
+}
+
+#[test]
+fn upstream_and_downstream_are_highlighted_when_toggled_on() {
+    use Relation::{Downstream, Selected, Upstream};
+    let (_, mut harness) = connected(sample());
+    let y = ParamKey::Implicit {
+        node: NodeId(2),
+        input: 1,
+    };
+    click_name(&mut harness, "answer");
+    toggle(&mut harness, "Highlight downstream");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(1, Selected)])
+    );
+    toggle(&mut harness, "Highlight upstream");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Upstream), (1, Selected)])
+    );
+
+    click_name(&mut harness, "compute");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Selected), (1, Downstream)])
+    );
+
+    click_name(&mut harness, "bar");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Upstream), (y, Upstream)], &[(2, Selected)])
+    );
+
+    click_name(&mut harness, "scale");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Selected)], &[(2, Downstream)])
+    );
+
+    toggle(&mut harness, "Highlight downstream");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Selected)], &[])
+    );
+}
+
+#[test]
+fn clicking_in_the_graph_selects_like_clicking_the_name() {
+    let (_, mut harness) = connected(sample());
+    let click = |harness: &mut Harness<'static, PlexureApp>, pos: egui::Pos2| {
+        let pos = harness.state().graph_to_screen() * pos;
+        harness.hover_at(pos);
+        harness.drag_at(pos);
+        harness.drop_at(pos);
+        steps(harness);
+    };
+    let selected = |harness: &Harness<'static, PlexureApp>, name: &str| {
+        let node = harness.get_by_role_and_label(Role::Button, name);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+
+    let compute = harness.state().layout().nodes[0].center();
+    click(&mut harness, compute);
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Relation::Selected)])
+    );
+    assert!(selected(&harness, "compute"));
+
+    let scale = harness.state().layout().parameters[0].center();
+    click(&mut harness, scale);
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Relation::Selected)], &[])
+    );
+    assert!(selected(&harness, "scale") && !selected(&harness, "compute"));
+
+    // The last row of `bar` is its implicit parameter `y`.
+    let bar = harness.state().layout().nodes[2];
+    let row = egui::pos2(bar.center().x, bar.bottom() - layout::ROW_HEIGHT / 2.0);
+    click(&mut harness, row);
+    assert!(selected(&harness, "bar.y"));
+    click(&mut harness, row);
     assert_eq!(harness.state().highlight(), Highlight::default());
 }
 

@@ -1,7 +1,8 @@
 //! The graph view: boxes for nodes and explicit parameters, which can be dragged.
 
-use crate::Highlight;
+use crate::highlight::tint;
 use crate::layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
+use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use plexure_core::{Binding, Graph, ParamKey};
@@ -13,6 +14,23 @@ const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 pub enum Dragged {
     Node(usize, Vec2),
     Parameter(usize, Vec2),
+}
+
+/// What the user did with the graph.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Interaction {
+    pub dragged: Option<Dragged>,
+    pub clicked: Option<Selection>,
+}
+
+/// The outline of a box, given how it is highlighted.
+fn outline(relation: Option<Relation>, accent: Stroke, normal: Stroke) -> Stroke {
+    match relation {
+        None => normal,
+        Some(relation) => relation
+            .color()
+            .map_or(accent, |color| Stroke::new(1.5, color)),
+    }
 }
 
 /// Output port of a box, on its right edge.
@@ -37,20 +55,23 @@ fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
     );
 }
 
-fn drag_area(ui: &mut Ui, rect: Rect, id: Id) -> Option<Vec2> {
+/// A box which can be clicked and dragged: whether it was clicked, and how far it
+/// was dragged.
+fn box_area(ui: &mut Ui, rect: Rect, id: Id) -> (bool, Option<Vec2>) {
     let response = ui
-        .interact(rect, id, Sense::drag())
+        .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Grab);
-    response.dragged().then(|| response.drag_delta())
+    let delta = response.dragged().then(|| response.drag_delta());
+    (response.clicked(), delta)
 }
 
-pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) -> Option<Dragged> {
+pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) -> Interaction {
     let visuals = ui.visuals().clone();
     let accent = Stroke::new(2.5, visuals.selection.stroke.color);
     let edge_stroke = Stroke::new(1.5, visuals.text_color().gamma_multiply(0.7));
     let param_stroke = Stroke::new(1.5, PARAM_COLOR.gamma_multiply(0.8));
     let font = FontId::proportional(13.0);
-    let mut dragged = None;
+    let mut done = Interaction::default();
 
     let curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
         let dx = ((to.x - from.x).abs() * 0.5).max(30.0);
@@ -98,23 +119,29 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
     for parameter in &graph.parameters {
         let i = parameter.id.0;
         let rect = layout.parameters[i];
-        if let Some(delta) = drag_area(ui, rect, Id::unique(("parameter-box", i))) {
-            dragged = Some(Dragged::Parameter(i, delta));
-        }
         let key = ParamKey::Explicit {
             parameter: parameter.id,
         };
+        let (clicked, delta) = box_area(ui, rect, Id::unique(("parameter-box", i)));
+        if clicked {
+            done.clicked = Some(Selection::Parameter(key));
+        }
+        if let Some(delta) = delta {
+            done.dragged = Some(Dragged::Parameter(i, delta));
+        }
+        let relation = highlight.params.get(&key).copied();
         ui.painter().rect(
             rect,
             rect.height() / 2.0,
             PARAM_COLOR.gamma_multiply(0.15),
-            if highlight.params.contains(&key) {
-                accent
-            } else {
-                param_stroke
-            },
+            outline(relation, accent, param_stroke),
             StrokeKind::Inside,
         );
+        if let Some(color) = relation.and_then(Relation::color) {
+            let inside = rect.shrink(1.5);
+            ui.painter()
+                .rect_filled(inside, inside.height() / 2.0, tint(color));
+        }
         label(
             ui,
             Rect::from_min_size(
@@ -135,24 +162,32 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
 
     for node in &graph.nodes {
         let rect = layout.nodes[node.id.0];
-        if let Some(delta) = drag_area(ui, rect, Id::unique(("node-box", node.id.0))) {
-            dragged = Some(Dragged::Node(node.id.0, delta));
+        let (clicked, delta) = box_area(ui, rect, Id::unique(("node-box", node.id.0)));
+        if clicked {
+            done.clicked = Some(Selection::Node(node.id));
         }
+        if let Some(delta) = delta {
+            done.dragged = Some(Dragged::Node(node.id.0, delta));
+        }
+        let relation = highlight.nodes.get(&node.id).copied();
         let doc = node.doc_summary();
         let painter = ui.painter();
         painter.rect(
             rect,
             6.0,
             visuals.extreme_bg_color,
-            if highlight.nodes.contains(&node.id) {
-                accent
-            } else {
-                Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color)
-            },
+            outline(
+                relation,
+                accent,
+                Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+            ),
             StrokeKind::Inside,
         );
         let header = Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_HEIGHT));
         painter.rect_filled(header.shrink(2.5), 4.0, visuals.widgets.inactive.bg_fill);
+        if let Some(color) = relation.and_then(Relation::color) {
+            painter.rect_filled(rect.shrink(1.5), 4.5, tint(color));
+        }
         painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
@@ -201,11 +236,16 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                         node: node.id,
                         input: i,
                     };
-                    if highlight.params.contains(&key) {
+                    // On top of the box, which still gets the drags.
+                    let id = Id::unique(("implicit-parameter", node.id.0, i));
+                    if ui.interact(row, id, Sense::click()).clicked() {
+                        done.clicked = Some(Selection::Parameter(key));
+                    }
+                    if let Some(relation) = highlight.params.get(&key) {
                         ui.painter().rect_filled(
                             row.shrink2(egui::vec2(4.0, 1.0)),
                             3.0,
-                            visuals.selection.bg_fill,
+                            relation.color().map_or(visuals.selection.bg_fill, tint),
                         );
                     }
                     (
@@ -233,5 +273,5 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             );
         }
     }
-    dragged
+    done
 }

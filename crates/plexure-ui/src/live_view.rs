@@ -1,9 +1,10 @@
 //! The live output view (parameter and output tables) and the running computations.
 
+use crate::highlight::tint;
 use crate::image_view::ImageView;
 use crate::table_view::TableView;
 use crate::value_view::Target;
-use crate::{Highlight, PlexureApp, Selection};
+use crate::{Highlight, PlexureApp, Relation, Selection};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
 use plexure_core::{Choices, Kind, NodeId, NodeState, ParamKey, ParamState, ValueType};
 use std::collections::BTreeMap;
@@ -48,14 +49,27 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     running(app, ui);
 }
 
-/// A clickable name which toggles the highlighting of what belongs to it.
-fn name(app: &mut PlexureApp, ui: &mut Ui, text: &str, on: bool, weak: bool, what: Selection) {
+/// A clickable name which toggles the selection of what it names.
+fn name(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    text: &str,
+    relation: Option<Relation>,
+    weak: bool,
+    what: Selection,
+) {
     let mut text = RichText::new(text);
     if weak {
         text = text.weak();
     }
-    if ui.selectable_label(on, text).clicked() {
-        app.selection = (app.selection != Some(what)).then_some(what);
+    let mut button = egui::Button::selectable(relation == Some(Relation::Selected), text);
+    if let Some(color) = relation.and_then(Relation::color) {
+        button = button.fill(tint(color));
+    }
+    if ui.add(button).clicked() {
+        app.toggle_selection(what);
+        // The graph and the rows above were drawn with the old selection.
+        ui.ctx().request_repaint();
     }
 }
 
@@ -75,12 +89,12 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 let label = app.snapshot.graph.parameter_label(key);
                 let ty = app.snapshot.graph.parameter_type(key).to_owned();
                 let supported = app.snapshot.graph.parameter_kind(key).map(Supported::from);
-                let on = highlight.params.contains(&key);
+                let relation = highlight.params.get(&key).copied();
                 name(
                     app,
                     ui,
                     &label,
-                    on,
+                    relation,
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
@@ -319,8 +333,8 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 let node = &app.snapshot.graph.nodes[i];
                 let (id, label, returns) = (node.id, node.name.clone(), node.returns.clone());
                 let supported = node.has_supported_output();
-                let on = highlight.nodes.contains(&id);
-                name(app, ui, &label, on, !supported, Selection::Node(id));
+                let relation = highlight.nodes.get(&id).copied();
+                name(app, ui, &label, relation, !supported, Selection::Node(id));
                 type_name(ui, &returns);
                 ui.horizontal(|ui| output(app, ui, id));
                 ui.end_row();

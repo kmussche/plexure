@@ -8,6 +8,7 @@
 //! which delivers new snapshots and takes the user's actions.
 
 mod graph_view;
+mod highlight;
 mod image_view;
 mod file_view;
 pub mod layout;
@@ -18,12 +19,14 @@ mod value_view;
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
+use highlight::{DOWNSTREAM_COLOR, UPSTREAM_COLOR, tint};
+pub use highlight::{Highlight, Relation, Selection};
 use layout::Layout;
 use plexure_core::{
-    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeId, NodeState, Page, PageQuery, ParamKey,
+    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey,
     Snapshot, ValueData, ValueQuery,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 pub use image_view::ShownImage;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
@@ -74,36 +77,6 @@ pub trait Backend {
     fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
 }
 
-/// What the user clicked to highlight its parameter or downstream set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selection {
-    Parameter(ParamKey),
-    Node(NodeId),
-}
-
-/// What is highlighted.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Highlight {
-    pub params: BTreeSet<ParamKey>,
-    pub nodes: BTreeSet<NodeId>,
-}
-
-impl Highlight {
-    fn of(graph: &Graph, selection: Option<Selection>) -> Self {
-        match selection {
-            None => Self::default(),
-            Some(Selection::Parameter(key)) => Self {
-                params: BTreeSet::from([key]),
-                nodes: graph.downstream_set(key),
-            },
-            Some(Selection::Node(node)) => Self {
-                params: graph.parameter_set(node),
-                nodes: BTreeSet::from([node]),
-            },
-        }
-    }
-}
-
 /// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
 /// web), relative to the top left of the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +111,10 @@ pub struct PlexureApp {
     scene_rect: Rect,
     drafts: HashMap<ParamKey, live_view::Draft>,
     selection: Option<Selection>,
+    /// Whether to also highlight what the selection depends on.
+    upstream: bool,
+    /// Whether to also highlight what depends on the selection.
+    downstream: bool,
     backend: Option<Box<dyn Backend>>,
     watch: bool,
     /// Egui time of the last check for changes while watching.
@@ -176,6 +153,8 @@ impl Default for PlexureApp {
             scene_rect: Rect::ZERO,
             drafts: HashMap::new(),
             selection: None,
+            upstream: false,
+            downstream: false,
             backend: None,
             watch: false,
             last_check: f64::NEG_INFINITY,
@@ -290,7 +269,17 @@ impl PlexureApp {
     }
 
     pub fn highlight(&self) -> Highlight {
-        Highlight::of(&self.snapshot.graph, self.selection)
+        Highlight::of(
+            &self.snapshot.graph,
+            self.selection,
+            self.upstream,
+            self.downstream,
+        )
+    }
+
+    /// Selects something, or clears the selection if it is already selected.
+    fn toggle_selection(&mut self, what: Selection) {
+        self.selection = (self.selection != Some(what)).then_some(what);
     }
 
     /// Where the nodes and explicit parameters are, in graph coordinates.
@@ -515,6 +504,21 @@ impl PlexureApp {
                 self.scene_rect = Rect::ZERO;
             }
             ui.separator();
+            relation_toggle(
+                ui,
+                &mut self.upstream,
+                "Highlight upstream",
+                UPSTREAM_COLOR,
+                "Also highlight what the selection depends on",
+            );
+            relation_toggle(
+                ui,
+                &mut self.downstream,
+                "Highlight downstream",
+                DOWNSTREAM_COLOR,
+                "Also highlight what depends on the selection",
+            );
+            ui.separator();
             let can_reload = self.backend.is_some() && !self.watch;
             let reload = ui.add_enabled(can_reload, egui::Button::new("Reload"));
             if reload.clicked()
@@ -560,7 +564,7 @@ impl PlexureApp {
             graph_to_screen,
             ..
         } = self;
-        let dragged = egui::Scene::new()
+        let interaction = egui::Scene::new()
             .zoom_range(0.1..=3.0)
             .show(ui, scene_rect, |ui| {
                 *graph_to_screen = ui
@@ -570,7 +574,18 @@ impl PlexureApp {
                 graph_view::draw(ui, &snapshot.graph, layout, &highlight)
             })
             .inner;
-        let (identity, rect) = match dragged {
+        if let Some(what) = interaction.clicked {
+            self.toggle_selection(what);
+            // The live view was already drawn with the old selection.
+            ui.ctx().request_repaint();
+        }
+        let Self {
+            snapshot,
+            layout,
+            moved,
+            ..
+        } = self;
+        let (identity, rect) = match interaction.dragged {
             None => return,
             Some(Dragged::Node(i, delta)) => {
                 layout.nodes[i] = layout.nodes[i].translate(delta);
@@ -584,7 +599,7 @@ impl PlexureApp {
                 )
             }
         };
-        self.moved.insert(identity, rect.min);
+        moved.insert(identity, rect.min);
     }
 
     /// Repaints while computations are underway, to show their elapsed time.
@@ -592,6 +607,18 @@ impl PlexureApp {
         if !self.snapshot.running.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+}
+
+/// A toolbar button which stays pressed, in the color of what it highlights.
+fn relation_toggle(ui: &mut Ui, on: &mut bool, text: &str, color: egui::Color32, hint: &str) {
+    let mut button = egui::Button::new(text).selected(*on);
+    if *on {
+        button = button.fill(tint(color));
+    }
+    if ui.add(button).on_hover_text(hint).clicked() {
+        *on = !*on;
+        ui.ctx().request_repaint();
     }
 }
 

@@ -413,6 +413,32 @@ impl Graph {
             .collect()
     }
 
+    /// The nodes that `node` depends on, directly or indirectly.
+    pub fn upstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let mut nodes = BTreeSet::new();
+        let mut todo = vec![node];
+        while let Some(id) = todo.pop() {
+            let Some(n) = self.node(id) else { continue };
+            for input in &n.inputs {
+                if let Binding::Node { node } = input.binding
+                    && nodes.insert(node)
+                {
+                    todo.push(node);
+                }
+            }
+        }
+        nodes
+    }
+
+    /// The nodes that depend on `node`, directly or indirectly.
+    pub fn downstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .map(|n| n.id)
+            .filter(|&n| self.upstream_nodes(n).contains(&node))
+            .collect()
+    }
+
     /// Nodes ordered so that every node comes after the nodes it depends on.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
         let mut pending: Vec<usize> = vec![0; self.nodes.len()];
@@ -559,6 +585,24 @@ mod tests {
         assert!(g.parameter_set(NodeId(1)).is_empty());
         assert_eq!(g.downstream_set(p), BTreeSet::from([NodeId(2), NodeId(3)]));
         assert_eq!(g.downstream_set(x), BTreeSet::from([NodeId(4)]));
+    }
+
+    #[test]
+    fn upstream_and_downstream_nodes() {
+        let mut g = sample();
+        let baz = Binding::Node { node: NodeId(3) };
+        g.add_node("last", None, vec![input("x", baz)], "float")
+            .unwrap();
+        assert_eq!(
+            g.upstream_nodes(NodeId(5)),
+            BTreeSet::from([NodeId(2), NodeId(3)])
+        );
+        assert!(g.upstream_nodes(NodeId(2)).is_empty());
+        assert_eq!(
+            g.downstream_nodes(NodeId(2)),
+            BTreeSet::from([NodeId(3), NodeId(5)])
+        );
+        assert!(g.downstream_nodes(NodeId(5)).is_empty());
     }
 
     #[test]

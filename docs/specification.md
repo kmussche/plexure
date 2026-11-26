@@ -96,10 +96,15 @@ Once the graph is loaded a graphical user interface is presented with these part
 - The **running computations** view lists all running computations with the node name
   and elapsed time. There is no cancel button.
 
-Clicking a parameter name in the live output view highlights its *downstream set* (the
-nodes affected by it); clicking a node name highlights its *parameter set* (the
-parameters affecting its result). Highlighting applies to graph and tables; clicking
-again clears it.
+Clicking a node or parameter selects it: its name in the live output view, or its box in
+the graph view (an implicit parameter: its row in the node's box). There is one selection,
+highlighted in both the graph and the tables; clicking it again clears it. By default only
+the selection itself is highlighted. Two toolbar toggles, both off at first, add what is
+related to it, each in its own color, more subtle than that of the selection:
+- **Highlight upstream** (green): everything the selected node depends on, directly or
+  indirectly: nodes and parameters. A parameter has nothing upstream.
+- **Highlight downstream** (violet): every node that depends on the selection, directly or
+  indirectly.
 
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything. A file that fails to import leaves the previous graph working.
