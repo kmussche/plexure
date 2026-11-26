@@ -1,6 +1,7 @@
 //! Core logic of plexure. Everything that does not depend on a frontend
 //! (Python, CLI, native or web UI) lives here.
 
+pub mod commit;
 pub mod engine;
 pub mod files;
 pub mod graph;
@@ -12,6 +13,7 @@ pub mod table;
 pub mod tree;
 pub mod value;
 
+pub use commit::{COMMIT, COMMIT_HEADER, PageAction, page_action};
 pub use engine::{Active, Engine, NodeState, Param, ParamState};
 pub use files::{DirQuery, Entry, Listing};
 pub use graph::{

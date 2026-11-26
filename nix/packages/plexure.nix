@@ -28,6 +28,7 @@ common.craneLib.buildPackage (
     doCheck = false;
     nativeBuildInputs = common.commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
     env = common.commonArgs.env // {
+      PLEXURE_COMMIT = common.commit;
       PLEXURE_WEB_DIST = import ./plexure-web.nix { inherit inputs pkgs; };
     };
     postInstall = ''

@@ -4,11 +4,11 @@
 mod web {
     use eframe::egui::Context;
     use plexure_core::{
-        DirQuery, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
+        COMMIT, COMMIT_HEADER, DirQuery, PageAction, page_action, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
         Restore, SCHEMA_VERSION, SetParameter, Snapshot, ValueData, ValueQuery,
     };
     use plexure_ui::{Backend, PlexureApp, Store};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
@@ -52,6 +52,47 @@ mod web {
     /// Seconds between polls of the server's state.
     const POLL_INTERVAL: f64 = 0.2;
 
+    /// Session storage key of the server commit the page was last reloaded for.
+    const RELOADED_FOR: &str = "plexure-reloaded-for";
+
+    thread_local! {
+        /// The page is being reloaded.
+        static RELOADING: Cell<bool> = const { Cell::new(false) };
+        /// Set if the page does not match the server and reloading did not help.
+        static MISMATCH: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Reloads the page if it was not built from the commit the server answering with
+    /// `response` was. Returns whether it is being reloaded.
+    fn check_commit(response: &Response) -> bool {
+        if RELOADING.get() {
+            return true;
+        }
+        // Answers without it (e.g. a proxy's while the server is down) say nothing.
+        let Ok(Some(server)) = response.headers().get(COMMIT_HEADER) else {
+            return false;
+        };
+        let window = web_sys::window();
+        let storage = window.as_ref().and_then(|w| w.session_storage().ok()?);
+        let reloaded_for = storage
+            .as_ref()
+            .and_then(|s| s.get_item(RELOADED_FOR).ok()?);
+        let action = page_action(COMMIT, &server, reloaded_for.as_deref());
+        // Only reload if it can be remembered, or it might never stop.
+        let reloading = action == PageAction::Reload
+            && storage.is_some_and(|s| s.set_item(RELOADED_FOR, &server).is_ok())
+            && window.is_some_and(|w| w.location().reload().is_ok());
+        RELOADING.set(reloading);
+        let mismatch = (action != PageAction::Keep && !reloading).then(|| {
+            format!(
+                "this page (commit {COMMIT}) does not match the plexure server \
+                 (commit {server}); reload the page"
+            )
+        });
+        MISMATCH.set(mismatch);
+        reloading
+    }
+
     /// Requests `path` and returns the text the server answers with.
     async fn fetch_text(path: &str, body: Option<String>, post: bool) -> Result<String, String> {
         let describe = |e: JsValue| format!("cannot reach the plexure server: {e:?}");
@@ -71,6 +112,9 @@ mod web {
             .map_err(describe)?
             .dyn_into::<Response>()
             .map_err(describe)?;
+        if check_commit(&response) {
+            return Err("the plexure server was replaced, reloading the page".into());
+        }
         if !response.ok() {
             return Err(format!(
                 "the plexure server answered `{path}` with {} {}",
@@ -153,6 +197,10 @@ mod web {
             let (number, inbox, ctx) = (self.sent, self.inbox.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let outcome = fetch(path, body, post).await;
+                // The page is going away: do not act on what the new server says.
+                if RELOADING.get() {
+                    return;
+                }
                 let mut inbox = inbox.borrow_mut();
                 if path == "/state.json" || path == "/check" {
                     inbox.polling = false;
@@ -161,7 +209,7 @@ mod web {
                     return;
                 }
                 inbox.answered = number;
-                let snapshot = match outcome {
+                let mut snapshot = match outcome {
                     Ok(snapshot) => snapshot,
                     // Keep showing what there was, with the problem on top.
                     Err(error) => Snapshot {
@@ -170,6 +218,9 @@ mod web {
                         ..inbox.latest.clone()
                     },
                 };
+                if let Some(mismatch) = MISMATCH.with_borrow(Clone::clone) {
+                    snapshot.error.get_or_insert(mismatch);
+                }
                 if snapshot.revision != inbox.latest.revision
                     // A restarted server counts from the start again.
                     || snapshot.awaiting_restore != inbox.latest.awaiting_restore

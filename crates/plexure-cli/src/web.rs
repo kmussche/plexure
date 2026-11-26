@@ -2,12 +2,13 @@
 
 use crate::session::Session;
 use axum::extract::State;
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use plexure_core::{
-    DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter, ValueQuery,
+    COMMIT, COMMIT_HEADER, DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter, ValueQuery,
 };
 use rust_embed::Embed;
 use std::net::SocketAddr;
@@ -82,6 +83,16 @@ fn state(session: &Session) -> Response {
         .into_response()
 }
 
+/// Added to every response: the commit of the server, which the page compares with
+/// its own, and that the bundle must not be used from a cache without asking, so that
+/// reloading the page gets the one of this server.
+async fn add_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(COMMIT_HEADER, HeaderValue::from_static(COMMIT));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
 /// Router serving the web UI. The UI polls `/state.json` (a snapshot of the session)
 /// and posts to `/parameter` (JSON, which browsers do not send cross-origin without
 /// permission), `/reload`, or `/check` (reload if the file changed). Each answers
@@ -144,6 +155,7 @@ pub fn router(session: Session) -> Router {
         .route("/value", post(value))
         .with_state(session)
         .fallback(serve_asset)
+        .layer(map_response(add_headers))
 }
 
 /// Serves the web UI of `session` on `addr` until Ctrl-C.

@@ -13,6 +13,10 @@ rec {
   # The root Cargo.toml is a virtual workspace, so crane can't infer these.
   version = (fromTOML (builtins.readFile (root + "/Cargo.toml"))).workspace.package.version;
 
+  # The commit being built, which the web page and server compare. Only given to the
+  # final builds, so that dependencies are not rebuilt for every commit.
+  commit = inputs.self.rev or inputs.self.dirtyRev or "unknown";
+
   # Rust sources plus the non-rust files the build needs.
   src = lib.fileset.toSource {
     inherit root;

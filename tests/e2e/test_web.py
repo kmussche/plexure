@@ -512,3 +512,54 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     canvas = page.locator("canvas#plexure_canvas")
     expect(canvas).to_have_attribute("data-watch", "false")
     assert errors == []
+
+
+# --- Page and server of different builds ------------------------------------------
+
+
+def other_commit(route):
+    """Answers as a server built from another commit would."""
+    response = route.fetch()
+    headers = {**response.headers, "x-plexure-commit": "another"}
+    route.fulfill(response=response, headers=headers)
+
+
+def count_loads(page: Page) -> list[None]:
+    loads: list[None] = []
+    page.on("load", lambda _: loads.append(None))
+    return loads
+
+
+def test_server_states_its_commit(page: Page, base_url: str):
+    for path in ["/", "/plexure_web_bg.wasm", "/state.json"]:
+        headers = page.request.get(f"{base_url}{path}").headers
+        assert headers["x-plexure-commit"]
+        assert headers["cache-control"] == "no-cache"
+
+
+def test_page_reloads_when_the_server_was_replaced(page: Page, base_url: str):
+    loads = count_loads(page)
+    canvas = canvas_of(page, base_url)
+    expect(canvas).to_have_attribute("data-nodes", "2")
+    page.wait_for_timeout(1000)
+    assert len(loads) == 1  # page and server match
+
+    # One answer from another server.
+    with page.expect_event("load"):
+        page.route("**/state.json", other_commit, times=1)
+    expect(canvas).to_have_attribute("data-state", "running", timeout=30_000)
+    expect(canvas).to_have_attribute("data-nodes", "2")
+    page.wait_for_timeout(1000)
+    assert len(loads) == 2
+
+
+def test_page_does_not_keep_reloading(page: Page, base_url: str):
+    loads = count_loads(page)
+    canvas = canvas_of(page, base_url)
+    page.route("**/state.json", other_commit)
+    expect(canvas).to_have_attribute(
+        "data-error", re.compile("does not match"), timeout=30_000
+    )
+    page.wait_for_timeout(2000)
+    assert len(loads) == 2
+    expect(canvas).to_have_attribute("data-nodes", "2")

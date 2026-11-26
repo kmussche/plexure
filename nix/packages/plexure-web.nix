@@ -10,6 +10,7 @@ common.craneLib.buildPackage (
     pname = "plexure-web";
     cargoArtifacts = common.craneLib.buildDepsOnly common.wasmArgs;
     nativeBuildInputs = [ wasm-bindgen-cli ];
+    env.PLEXURE_COMMIT = common.commit;
     installPhaseCommand = ''
       mkdir -p $out
       wasm-bindgen --target web --no-typescript \
