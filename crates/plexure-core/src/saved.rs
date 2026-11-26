@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The value of one parameter, identified such that it survives restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,9 @@ pub struct Restore {
     pub file: Option<String>,
     /// The parameter values of files, by [`file_key`].
     pub values: BTreeMap<String, Vec<SavedValue>>,
+    /// Whether the UI is dark.
+    #[serde(default)]
+    pub dark: Option<bool>,
 }
 
 /// Identifies a file across restarts, whatever the root: the root and the file as

@@ -41,6 +41,8 @@ pub enum Request {
         run: RunId,
         node: usize,
         args: Vec<Arg>,
+        /// Draw figures in dark colors.
+        dark: bool,
     },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
@@ -73,6 +75,9 @@ pub struct Output {
     /// The result is structured: it can be seen as a tree (see [`crate::tree`]).
     #[serde(default)]
     pub tree: bool,
+    /// Figures were drawn for it, in the colors of the run.
+    #[serde(default)]
+    pub figures: bool,
 }
 
 /// Why a run failed.

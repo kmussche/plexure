@@ -74,6 +74,10 @@ struct MockState {
     engine: Engine,
     awaiting_restore: bool,
     restores: Vec<Restore>,
+    /// As in snapshots.
+    dark: Option<bool>,
+    /// The themes chosen.
+    themes: Vec<bool>,
     calls: Vec<String>,
     changed: bool,
     error: Option<String>,
@@ -110,6 +114,7 @@ impl Mock {
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
             awaiting_restore: state.awaiting_restore,
+            dark: state.dark,
             running: state
                 .engine
                 .active()
@@ -196,6 +201,13 @@ impl Backend for Mock {
     }
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
         std::mem::take(&mut self.0.borrow_mut().images)
+    }
+    fn set_theme(&mut self, _: &Context, dark: bool) {
+        self.update(|s| {
+            s.themes.push(dark);
+            s.dark = Some(dark);
+            s.engine.set_dark(dark);
+        });
     }
     fn open_file(&mut self, _: &Context, file: String) {
         self.update(|s| {
@@ -1507,6 +1519,49 @@ fn each_file_keeps_its_own_layout() {
     show(&mock, "a.py");
     steps(&mut harness);
     assert_eq!(harness.state().layout().nodes[0].min, moved);
+}
+
+fn is_dark(harness: &Harness<'static, PlexureApp>) -> bool {
+    harness.ctx.global_style().visuals.dark_mode
+}
+
+#[test]
+fn the_theme_can_be_switched_and_the_session_is_told() {
+    let (mock, mut harness) = connected(sample());
+    steps(&mut harness);
+    // Without a preference of the system, egui is dark.
+    assert!(is_dark(&harness));
+    assert_eq!(mock.0.borrow().themes, [true]);
+
+    toggle(&mut harness, "Dark mode");
+    assert!(!is_dark(&harness));
+    assert_eq!(mock.0.borrow().themes, [true, false]);
+    toggle(&mut harness, "Dark mode");
+    assert!(is_dark(&harness));
+    assert_eq!(mock.0.borrow().themes, [true, false, true]);
+
+    // Chosen elsewhere (another browser tab): followed, not sent back.
+    mock.update(|s| s.dark = Some(false));
+    steps(&mut harness);
+    assert!(!is_dark(&harness));
+    assert_eq!(mock.0.borrow().themes.len(), 3);
+}
+
+#[test]
+fn the_theme_is_as_it_was_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    toggle(&mut harness, "Dark mode");
+    assert!(!is_dark(&harness));
+    drop(harness);
+
+    // A new session is told with what it restores.
+    let mock = of_file(sample());
+    mock.update(|s| s.awaiting_restore = true);
+    let harness = started(&mock, &memory);
+    assert!(!is_dark(&harness));
+    assert_eq!(mock.0.borrow().restores[0].dark, Some(false));
 }
 
 /// A session with a computed data frame of the file `a.py`.

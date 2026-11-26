@@ -53,6 +53,8 @@ struct State {
     next_query: u64,
     /// Whether a UI still has to say what to restore.
     awaiting_restore: bool,
+    /// Whether the dark theme was chosen.
+    dark: Option<bool>,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
 }
@@ -184,6 +186,11 @@ impl Session {
             return;
         }
         state.values = restore.values;
+        // Before running what was held back. A theme chosen since counts for more.
+        if let (None, Some(dark)) = (state.dark, restore.dark) {
+            state.dark = Some(dark);
+            state.engine.set_dark(dark);
+        }
         let file = restore.file.filter(|_| state.source.file_name().is_none());
         let source = file.and_then(|f| state.source.open(&f).ok());
         // A file that is gone by now is not worth an error.
@@ -253,6 +260,16 @@ impl Session {
         self.inner.publish(&mut state);
     }
 
+    /// Chooses the dark or light theme, which figures are drawn for.
+    pub fn set_theme(&self, dark: bool) {
+        let mut state = self.lock();
+        if state.dark != Some(dark) {
+            state.dark = Some(dark);
+            state.engine.set_dark(dark);
+            self.inner.publish(&mut state);
+        }
+    }
+
     /// Fetches rows of a data frame; `reply` gets them later, from another thread.
     /// It must not call back into the session.
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
@@ -308,6 +325,7 @@ impl Session {
             error: state.error.clone(),
             loading: state.loading.is_some(),
             awaiting_restore: state.awaiting_restore,
+            dark: state.dark,
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             running: state

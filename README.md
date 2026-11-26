@@ -119,6 +119,9 @@ The file is loaded once at startup. Use the **Reload** button to load it again, 
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
+**Dark mode** in the toolbar switches the theme, of matplotlib plots too (which runs the
+nodes drawing them again).
+
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the
 graph layout, the docking layout and the open tabs. After a restart only the values are computed again. The
 native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/plexure/`),

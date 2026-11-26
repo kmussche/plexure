@@ -8,7 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use plexure_core::{
-    COMMIT, COMMIT_HEADER, DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter, ValueQuery,
+    COMMIT, COMMIT_HEADER, DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter,
+    SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
 use std::net::SocketAddr;
@@ -100,7 +101,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// answers a page query with rows of a data frame, `POST /image` an image query with
 /// the pixels of an image, `POST /value` a value query with part of a structured
 /// result. `POST /files` lists a directory below the root and
-/// `POST /open` shows another file below it. `POST /restore` is how a browser
+/// `POST /open` shows another file below it. `POST /theme` chooses the dark or light
+/// theme, which figures are drawn for. `POST /restore` is how a browser
 /// hands a new server what it stored of an earlier one.
 pub fn router(session: Session) -> Router {
     Router::new()
@@ -130,6 +132,15 @@ pub fn router(session: Session) -> Router {
                 s.reload_if_changed();
                 state(&s)
             }),
+        )
+        .route(
+            "/theme",
+            post(
+                |State(s): State<Session>, Json(body): Json<SetTheme>| async move {
+                    s.set_theme(body.dark);
+                    state(&s)
+                },
+            ),
         )
         .route(
             "/open",

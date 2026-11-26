@@ -183,6 +183,30 @@ def _makes_figures(annotation: object) -> bool:
     return any(_makes_figures(part) for part in typing.get_args(annotation))
 
 
+class Theme:
+    """The colors figures are drawn in: matplotlib's ``dark_background`` style on
+    top of what the script set up, or just that."""
+
+    def __init__(self) -> None:
+        # While dark: what the settings it changes were.
+        self.light: dict | None = None
+
+    def apply(self, dark: bool) -> None:
+        # Like polars, matplotlib is optional: nothing to do until it is imported.
+        if "matplotlib" not in sys.modules or dark == (self.light is not None):
+            return
+        import matplotlib.style
+
+        rc = matplotlib.rcParams
+        if dark:
+            colors = matplotlib.style.library["dark_background"]
+            self.light = {key: rc[key] for key in colors}
+            rc.update(colors)
+        else:
+            rc.update(self.light)
+            self.light = None
+
+
 def _render(figure):
     """The figure as an image, as ``savefig`` draws it."""
     from PIL import Image  # matplotlib needs Pillow itself
@@ -531,13 +555,16 @@ def _snapshot(result: object, spec: dict | None):
     return root
 
 
-def _has_pictures(root: Struct) -> bool:
+def _has_pictures(root: Struct, figures: bool = False) -> bool:
+    """Whether there are images in a tree, or with ``figures``, drawings of
+    figures."""
     seen = set()
     todo = [root]
     while todo:
         value = todo.pop()
         if isinstance(value, Picture) and value.images is not None:
-            return True
+            if not figures or value.images.info.get("figure"):
+                return True
         if isinstance(value, Struct) and id(value) not in seen:
             seen.add(id(value))
             todo.extend(value.values)
@@ -681,6 +708,7 @@ class Worker:
         self.choices: list[dict[str, list]] = []
         # Whether each node's return annotation mentions figures.
         self.plots: list[bool] = []
+        self.theme = Theme()
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -717,6 +745,7 @@ class Worker:
         """Gathers the arguments right away, then calls the function on a thread."""
         run, node = request["run"], request["node"]
         try:
+            self.theme.apply(request.get("dark", False))
             function = self.functions[node]
             values = {}
             for arg in request["args"]:
@@ -793,6 +822,10 @@ class Worker:
                 output["image_error"] = image_error
             if tree is not None:
                 output["tree"] = True
+            if (images is not None and images.info.get("figure")) or (
+                tree is not None and _has_pictures(tree, figures=True)
+            ):
+                output["figures"] = True
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return

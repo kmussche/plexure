@@ -139,6 +139,12 @@ plexure's license and the license notices of everything it includes. The notices
 generated from the dependencies when plexure is built; the wheel also has them as
 `plexure/THIRD_PARTY_LICENSES.txt`, the nix package in `share/doc/plexure`.
 
+### Dark and light mode
+The toolbar's "Dark mode" button switches between the dark and the light theme. Until it
+is used, plexure follows the preference of the system or browser. The theme belongs to
+the session: all browser tabs show the same one. It is also used for matplotlib figures
+(see "Plots").
+
 ### Toolbar and selection
 The toolbar starts with the name and version of plexure; hovering over the version shows
 the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
@@ -166,7 +172,8 @@ After a restart everything is as it was left, except that values are computed ag
 Nothing has to be saved by hand.
 
 Kept for plexure as a whole:
-- "Highlight upstream", "Highlight downstream" and "Watch for changes";
+- "Highlight upstream", "Highlight downstream", "Watch for changes" and the theme, if
+  one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
   position (where the system lets programs place windows) and maximizing of its window.
@@ -387,6 +394,12 @@ It is a picture: matplotlib's own interactivity is not available, and resizing t
 scales the picture rather than laying out the plot again. Figures inside structured
 values have their own "Show plot" button.
 
+- In dark mode the settings of matplotlib's `dark_background` style are applied on top
+  of what the script set up; colors a node gives explicitly stay. Matplotlib fixes colors
+  when things are created, so switching the theme runs the nodes whose results had figures
+  again, and everything downstream of them. Figures created while the script is imported
+  keep their colors, and if the script does not import matplotlib itself (only inside a
+  node), the first figure drawn may be light.
 - plexure sets matplotlib's backend to `Agg` in the worker (`MPLBACKEND`); `plt.show()`
   does nothing there.
 - Nodes whose return annotation is or contains a figure type run one at a time, so they

@@ -508,6 +508,7 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
     Restore {
         file: Some(file.into()),
         values: [(key, vec![value])].into(),
+        dark: None,
     }
 }
 

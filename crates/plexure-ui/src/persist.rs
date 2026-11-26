@@ -54,6 +54,8 @@ struct Global {
     watch: bool,
     upstream: bool,
     downstream: bool,
+    /// Whether the dark theme was chosen; `None` follows the system.
+    dark: Option<bool>,
     /// The docking layout last used, without the tabs of documents. For files
     /// without a layout of their own.
     layout: Option<DockState<Tab>>,
@@ -165,6 +167,8 @@ impl PlexureApp {
             self.watch = global.watch;
             self.upstream = global.upstream;
             self.downstream = global.downstream;
+            // A session that has a theme already knows better.
+            self.theme = self.theme.or(global.dark);
             if let Some(layout) = global.layout {
                 self.docking.load(layout);
             }
@@ -207,6 +211,8 @@ impl PlexureApp {
         Restore {
             file: self.stored_root().and_then(|r| r.file),
             values: values.collect(),
+            // How the app looks, also when that follows the system.
+            dark: self.theme.or(self.dark),
         }
     }
 
@@ -244,6 +250,7 @@ impl PlexureApp {
             watch: self.watch,
             upstream: self.upstream,
             downstream: self.downstream,
+            dark: self.theme,
             layout: Some(self.docking.stored(false)),
             window: self.persistence.window,
         };

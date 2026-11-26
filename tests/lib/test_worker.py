@@ -864,3 +864,58 @@ del Local
     assert loaded["event"] == "loaded", loaded
     output = run(worker, 0, 1)
     assert output["tree"] and not output["mismatch"]
+
+
+STYLED = """
+import matplotlib
+import matplotlib.pyplot as plt
+from plexure import node
+
+matplotlib.rcParams["lines.linewidth"] = 7.0
+matplotlib.rcParams["axes.facecolor"] = "yellow"
+
+@node()
+def settings() -> str:
+    rc = matplotlib.rcParams
+    return f"{rc['axes.facecolor']} {rc['lines.linewidth']}"
+
+@node()
+def figure() -> plt.Figure:
+    fig, axes = plt.subplots(figsize=(1, 1))
+    return fig
+
+@node()
+def inside() -> list:
+    return [plt.figure(figsize=(1, 1))]
+"""
+
+
+def test_figures_are_drawn_in_the_theme(start):
+    require("matplotlib")
+    worker, _ = start(STYLED)
+
+    def done(run, name_index, dark):
+        send(worker, op="run", run=run, node=name_index, args=[], dark=dark)
+        event = receive(worker)
+        assert event["event"] == "done", event
+        return event["output"]
+
+    def corner(run):
+        query = {"run": run, "path": [], "index": 0}
+        send(worker, op="image", id=run, query=query)
+        data = receive(worker)["pixels"]["Ok"]["data"]
+        return list(base64.b64decode(data)[:3])
+
+    # What the script set stays, but for what the dark colors change.
+    assert done(1, 0, False)["text"] == "yellow 7.0"
+    assert done(2, 0, True)["text"] == "black 7.0"
+    assert done(3, 0, True)["text"] == "black 7.0"
+    assert done(4, 0, False)["text"] == "yellow 7.0"
+
+    assert done(5, 1, True)["figures"]
+    assert corner(5) == [0, 0, 0]
+    assert done(6, 1, False)["figures"]
+    assert corner(6) == [255, 255, 255]
+    assert done(7, 2, True)["figures"]
+    assert "figures" not in done(8, 0, True)
+

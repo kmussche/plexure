@@ -5,7 +5,7 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         COMMIT, COMMIT_HEADER, DirQuery, PageAction, page_action, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
-        Restore, SCHEMA_VERSION, SetParameter, Snapshot, ValueData, ValueQuery,
+        Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, ValueData, ValueQuery,
     };
     use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
@@ -280,6 +280,11 @@ mod web {
             std::mem::take(&mut *self.values.borrow_mut())
         }
 
+        fn set_theme(&mut self, ctx: &Context, dark: bool) {
+            let body = serde_json::to_string(&SetTheme { dark }).expect("serializable");
+            self.request("/theme", Some(body), true, ctx);
+        }
+
         fn open_file(&mut self, ctx: &Context, file: String) {
             let body = serde_json::to_string(&OpenFile { file }).expect("serializable");
             self.request("/open", Some(body), true, ctx);
@@ -322,6 +327,7 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise (used by the browser tests):
     /// `data-nodes`, `data-error`, `data-watch`, `data-upstream`, `data-downstream`,
+    /// `data-dark`, the "Dark mode" button as `data-dark-pos`,
     /// `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` /
@@ -442,6 +448,8 @@ mod web {
             set("data-watch", Some(app.watching().to_string()));
             let (upstream, downstream) = app.highlighting();
             set("data-upstream", Some(upstream.to_string()));
+            set("data-dark", app.dark().map(|d| d.to_string()));
+            set("data-dark-pos", Some(pos(bar.dark)));
             set("data-downstream", Some(downstream.to_string()));
             set("data-outputs", serde_json::to_string(&outputs).ok());
             set("data-inputs", serde_json::to_string(&inputs).ok());

@@ -22,7 +22,7 @@ pub use graph::{
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use image::{Dtype, FIGURE, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
-pub use state::{OpenFile, Run, SetParameter, Snapshot};
+pub use state::{OpenFile, Run, SetParameter, SetTheme, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, Kind, ValueType};

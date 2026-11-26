@@ -80,6 +80,10 @@ impl Backend for LocalBackend {
         self.values.1.try_iter().collect()
     }
 
+    fn set_theme(&mut self, _: &Context, dark: bool) {
+        self.session.set_theme(dark);
+    }
+
     fn open_file(&mut self, _: &Context, file: String) {
         self.session.open(&file);
     }

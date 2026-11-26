@@ -89,6 +89,8 @@ pub trait Backend {
     fn request_value(&mut self, ctx: &Context, query: ValueQuery);
     /// The answers that arrived since the last call.
     fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
+    /// Chooses the dark or light theme, which figures are drawn for.
+    fn set_theme(&mut self, ctx: &Context, dark: bool);
     /// Shows the file at this path below the root.
     fn open_file(&mut self, ctx: &Context, file: String);
     /// Asks what a directory below the root contains; answered like
@@ -107,6 +109,8 @@ pub struct ToolbarRects {
     pub watch: Rect,
     /// "Highlight upstream".
     pub upstream: Rect,
+    /// "Dark mode".
+    pub dark: Rect,
 }
 
 impl Default for ToolbarRects {
@@ -116,6 +120,7 @@ impl Default for ToolbarRects {
             reload: Rect::ZERO,
             watch: Rect::ZERO,
             upstream: Rect::ZERO,
+            dark: Rect::ZERO,
         }
     }
 }
@@ -176,6 +181,12 @@ pub struct PlexureApp {
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
+    /// The theme chosen: `Some(true)` for dark, `None` to follow the system.
+    theme: Option<bool>,
+    /// Whether the last frame was dark.
+    dark: Option<bool>,
+    /// The theme the session was told, until it says otherwise.
+    told_theme: Option<bool>,
     /// The "About" window, while open.
     about: Option<about::About>,
     /// Buttons clicked while drawing the tabs.
@@ -214,6 +225,9 @@ impl Default for PlexureApp {
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
             docking: Docking::default(),
+            theme: None,
+            dark: None,
+            told_theme: None,
             about: None,
             requests: Vec::new(),
             restore_due: false,
@@ -275,6 +289,15 @@ impl PlexureApp {
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
         self.restore_due = snapshot.awaiting_restore;
+        // The session's theme changed: another UI of it chose one.
+        if snapshot.dark != self.snapshot.dark {
+            self.told_theme = None;
+            if let Some(dark) = snapshot.dark
+                && self.dark != Some(dark)
+            {
+                self.theme = Some(dark);
+            }
+        }
         self.snapshot = snapshot;
         let runs = self
             .snapshot
@@ -324,6 +347,11 @@ impl PlexureApp {
     /// Whether the file is being watched for changes.
     pub fn watching(&self) -> bool {
         self.watch
+    }
+
+    /// Whether the UI was dark last frame.
+    pub fn dark(&self) -> Option<bool> {
+        self.dark
     }
 
     /// Whether upstream and downstream highlighting are on.
@@ -443,11 +471,21 @@ impl PlexureApp {
     /// was a new snapshot.
     fn drive_backend(&mut self, ctx: &Context) -> bool {
         let restore = std::mem::take(&mut self.restore_due).then(|| self.restore_request());
+        // A session being restored is told the theme with that.
+        let theme = self.dark.filter(|&dark| {
+            !self.snapshot.awaiting_restore
+                && self.snapshot.dark != Some(dark)
+                && self.told_theme != Some(dark)
+        });
         let Some(backend) = &mut self.backend else {
             return false;
         };
         if let Some(restore) = restore {
             backend.restore(ctx, restore);
+        }
+        if let Some(dark) = theme {
+            self.told_theme = Some(dark);
+            backend.set_theme(ctx, dark);
         }
         let now = ctx.input(|i| i.time);
         if self.watch {
@@ -470,6 +508,10 @@ impl PlexureApp {
         if let Some(snapshot) = snapshot {
             self.received = now;
             self.apply(snapshot);
+            // To be applied in another frame.
+            if self.theme.is_some() && self.theme != self.dark {
+                ctx.request_repaint();
+            }
         }
         for page in pages {
             for table in self.tables.values_mut() {
@@ -484,8 +526,34 @@ impl PlexureApp {
         new_snapshot
     }
 
+    /// Makes egui look as chosen, and notes how that is.
+    fn apply_theme(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(dark) = self.theme {
+            let theme = if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            if ctx.options(|o| o.theme_preference) != theme.into() {
+                ctx.set_theme(theme);
+                // The decorations of the native window too.
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
+                    egui::SystemTheme::Dark
+                } else {
+                    egui::SystemTheme::Light
+                }));
+                // `ui` was made with the previous style.
+                ui.set_style(ctx.global_style());
+                ctx.request_repaint();
+            }
+        }
+        self.dark = Some(ctx.theme() == egui::Theme::Dark);
+    }
+
     /// Draws the whole UI into `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.apply_theme(ui);
         let new_snapshot = self.drive_backend(&ui.ctx().clone());
         self.show_toolbar(ui);
         let title = window_title(&self.snapshot);
@@ -652,6 +720,15 @@ impl PlexureApp {
             ui.separator();
             self.view_menu(ui);
             self.help_menu(ui);
+            let dark = ui.visuals().dark_mode;
+            let toggle = ui
+                .add(egui::Button::new("Dark mode").selected(dark))
+                .on_hover_text("Switch between the dark and light theme, also for plots");
+            let dark_rect = toggle.rect;
+            if toggle.clicked() {
+                self.theme = Some(!dark);
+                ui.ctx().request_repaint();
+            }
             if ui.button("Reset view").clicked() {
                 self.scene_rect = Rect::ZERO;
             }
@@ -687,6 +764,7 @@ impl PlexureApp {
                 reload: reload.rect,
                 watch: watch.rect,
                 upstream,
+                dark: dark_rect,
             };
             if self.snapshot.loading {
                 ui.spinner();

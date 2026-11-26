@@ -8,7 +8,7 @@ use crate::protocol::{Arg, Failure, Output, Request, RunId};
 use crate::saved::SavedValue;
 use crate::value::{Kind, ValueType};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The value of a parameter as the user sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,8 @@ pub struct Active {
     pub node: NodeId,
     /// Its result will be discarded.
     pub stale: bool,
+    /// It draws figures in dark colors.
+    pub dark: bool,
 }
 
 #[derive(Debug, Default)]
@@ -74,6 +76,8 @@ pub struct Engine {
     broken: Option<Failure>,
     /// Nodes with parameters are not run yet.
     held: bool,
+    /// Figures are drawn in dark colors.
+    dark: bool,
 }
 
 impl Engine {
@@ -204,8 +208,31 @@ impl Engine {
         if !changed {
             return;
         }
+        self.invalidate(self.graph.downstream_set(key));
+        self.schedule();
+    }
+
+    /// Draws figures in dark or light colors from now on, computing those drawn in
+    /// the other ones again, and what depends on them.
+    pub fn set_dark(&mut self, dark: bool) {
+        if std::mem::replace(&mut self.dark, dark) == dark || self.broken.is_some() {
+            return;
+        }
+        let mut nodes = BTreeSet::new();
+        for (i, state) in self.nodes.iter().enumerate() {
+            if matches!(state, NodeState::Done { output, .. } if output.figures) {
+                nodes.insert(NodeId(i));
+                nodes.extend(self.graph.downstream_nodes(NodeId(i)));
+            }
+        }
+        self.invalidate(nodes);
+        self.schedule();
+    }
+
+    /// Drops the results of `nodes`, so that they are computed again.
+    fn invalidate(&mut self, nodes: BTreeSet<NodeId>) {
         let mut forget = Vec::new();
-        for node in self.graph.downstream_set(key) {
+        for node in nodes {
             match std::mem::take(&mut self.nodes[node.0]) {
                 NodeState::Running { run } => {
                     if let Some(active) = self.active.get_mut(&run) {
@@ -219,14 +246,21 @@ impl Engine {
         if !forget.is_empty() {
             self.requests.push(Request::Forget { runs: forget });
         }
-        self.schedule();
     }
 
     /// A run succeeded.
     pub fn done(&mut self, run: RunId, output: Output) {
+        // Figures drawn before the colors changed are drawn again.
+        let outdated = output.figures
+            && self.active.get(&run).is_some_and(|a| a.dark != self.dark);
         match self.finish(run) {
-            Some(node) => self.nodes[node.0] = NodeState::Done { run, output },
-            None => self.requests.push(Request::Forget { runs: vec![run] }),
+            Some(node) if !outdated => self.nodes[node.0] = NodeState::Done { run, output },
+            node => {
+                if let Some(node) = node {
+                    self.nodes[node.0] = NodeState::Waiting;
+                }
+                self.requests.push(Request::Forget { runs: vec![run] });
+            }
         }
         self.schedule();
     }
@@ -353,12 +387,14 @@ impl Engine {
                     run,
                     node: id,
                     stale: false,
+                    dark: self.dark,
                 },
             );
             self.requests.push(Request::Run {
                 run,
                 node: id.0,
                 args,
+                dark: self.dark,
             });
             NodeState::Running { run }
         }
@@ -548,6 +584,7 @@ mod tests {
                         run: 1
                     },
                 ],
+                dark: false,
             }]
         );
         // Entering the same value again changes nothing.
@@ -645,7 +682,8 @@ mod tests {
             [Request::Run {
                 run: 0,
                 node: 0,
-                args: vec![]
+                args: vec![],
+                dark: false
             }]
         );
         let mut g = Graph::new();
@@ -687,6 +725,7 @@ mod tests {
                 indices: indices.to_vec(),
                 multiple,
             }],
+            dark: false,
         };
         assert_eq!(e.take_requests(), [choice(&[1], false)]);
         e.set_parameter(P, Some("X".into()));
@@ -788,5 +827,56 @@ mod tests {
         other_type.add_parameter("int", None);
         e.set_graph(other_type);
         assert_eq!(e.params()[0].state.text, None);
+    }
+
+    #[test]
+    fn figures_are_drawn_again_in_other_colors() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("2".into()));
+        let figures = |text: &str| Output {
+            figures: true,
+            ..output(text)
+        };
+        assert_eq!(runs(&mut e), [(0, 0), (1, 1)]);
+        e.done(0, output("42"));
+        e.done(1, figures("plot"));
+        assert_eq!(runs(&mut e), [(2, 2)]);
+        e.done(2, output("1.0"));
+        assert_eq!(runs(&mut e), [(3, 3)]);
+
+        // The node with the figure and what depends on it, not the others.
+        e.set_dark(true);
+        let requests = e.take_requests();
+        assert!(matches!(
+            requests[..],
+            [
+                Request::Forget { .. },
+                Request::Run {
+                    node: 1,
+                    dark: true,
+                    ..
+                }
+            ]
+        ));
+        assert!(matches!(e.node_states()[0], NodeState::Done { .. }));
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        assert!(e.active().any(|a| a.node == NodeId(3) && a.stale));
+        e.set_dark(true);
+        assert!(e.take_requests().is_empty());
+
+        // Colors changing while drawing: drawn again.
+        e.set_dark(false);
+        e.done(4, figures("plot"));
+        assert!(matches!(
+            e.take_requests()[..],
+            [
+                Request::Forget { .. },
+                Request::Run {
+                    node: 1,
+                    dark: false,
+                    ..
+                }
+            ]
+        ));
     }
 }

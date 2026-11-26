@@ -22,6 +22,12 @@ pub struct SetParameter {
     pub text: Option<String>,
 }
 
+/// Chooses the dark or light theme: the body of `POST /theme`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTheme {
+    pub dark: bool,
+}
+
 /// Shows another file, given relative to the root: the body of `POST /open`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFile {
@@ -58,6 +64,10 @@ pub struct Snapshot {
     /// [`crate::Restore`]). Until then, nodes with parameters are not run.
     #[serde(default)]
     pub awaiting_restore: bool,
+    /// Whether the dark theme was chosen, which figures are drawn for; `None` if
+    /// no UI has said yet.
+    #[serde(default)]
+    pub dark: Option<bool>,
     /// All parameters of the graph.
     pub params: Vec<Param>,
     /// The state of every node, indexed like the graph.
@@ -100,6 +110,7 @@ mod tests {
             graph,
             error: Some("boom".into()),
             awaiting_restore: true,
+            dark: Some(true),
             params: engine.params(),
             nodes: engine.node_states().to_vec(),
             running: vec![Run {

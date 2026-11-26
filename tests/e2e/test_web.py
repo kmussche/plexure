@@ -182,9 +182,11 @@ def slow(seconds: int) -> int:
 """
 
 
-def expect_output(canvas, node: str, text: str):
+def expect_output(canvas, node: str, text: str, timeout: float | None = None):
     entry = f'{json.dumps(node)}:{json.dumps(text, ensure_ascii=False)}'
-    expect(canvas).to_have_attribute("data-outputs", re.compile(re.escape(entry)))
+    expect(canvas).to_have_attribute(
+        "data-outputs", re.compile(re.escape(entry)), timeout=timeout
+    )
 
 
 def enter(page: Page, canvas, parameter: str, text: str):
@@ -449,6 +451,25 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def wait_saved(page: Page, text: str):
+    """Waits until the browser has stored an entry with ``text`` in it: how long
+    that takes depends on how busy the machine is."""
+    page.wait_for_function(
+        """text => new Promise(resolve => {
+            const request = indexedDB.open("plexure");
+            request.onsuccess = () => {
+                const db = request.result;
+                const all = db.transaction("entries").objectStore("entries").getAll();
+                all.onsuccess = () => {
+                    db.close();
+                    resolve(all.result.some(value => value.includes(text)));
+                };
+            };
+        })""",
+        arg=text,
+    )
+
+
 STATEFUL = """
 import polars as pl
 from plexure import node
@@ -472,7 +493,7 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         click(page, canvas, "watch")
         click(page, canvas, "upstream")
         expect(canvas).to_have_attribute("data-upstream", "true")
-        page.wait_for_timeout(1000)  # saved shortly after
+        wait_saved(page, '"upstream":true')
 
     def check():
         canvas = canvas_of(page, url)
@@ -480,8 +501,9 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         expect(canvas).to_have_attribute("data-watch", "true")
         expect(canvas).to_have_attribute("data-upstream", "true")
         expect(canvas).to_have_attribute("data-downstream", "false")
-        # The value is entered again, the table open again.
-        expect_output(canvas, "frame", "3 rows × 1 columns")
+        # The value is entered again, the table open again. A new server imports
+        # Polars first, which takes a while on a busy machine.
+        expect_output(canvas, "frame", "3 rows × 1 columns", timeout=30_000)
         expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
         return canvas
 
@@ -498,7 +520,8 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     _, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
     click(page, canvas, "watch")
-    page.wait_for_timeout(1000)
+    expect(canvas).to_have_attribute("data-watch", "true")
+    wait_saved(page, '"watch":true')
     expect(canvas_of(page, url)).to_have_attribute("data-watch", "true")
 
     # As a newer plexure would leave the database.
@@ -514,6 +537,37 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     canvas = page.locator("canvas#plexure_canvas")
     expect(canvas).to_have_attribute("data-watch", "false")
     assert errors == []
+
+
+# --- Theme -----------------------------------------------------------------------
+
+
+def test_the_theme_is_kept_and_plots_follow_it(page: Page, serve_script):
+    _, url = serve_script(PLOT)
+    canvas = canvas_of(page, url)
+    # Chromium prefers light colors by default.
+    expect(canvas).to_have_attribute("data-dark", "false")
+    click_at(page, canvas, "data-image-buttons", "plot")
+    expect(canvas).to_have_attribute(
+        "data-images", re.compile(r'"size":\[400,300\]'), timeout=30_000
+    )
+
+    def theme():
+        return page.request.get(f"{url}/state.json").json()["dark"]
+
+    assert theme() is False
+    light = canvas.screenshot()
+    click(page, canvas, "dark")
+    expect(canvas).to_have_attribute("data-dark", "true")
+    expect(canvas).to_have_attribute(
+        "data-images", re.compile(r'"size":\[400,300\]'), timeout=30_000
+    )
+    assert theme() is True
+    assert canvas.screenshot() != light
+
+    wait_saved(page, '"dark":true')
+    canvas = canvas_of(page, url)
+    expect(canvas).to_have_attribute("data-dark", "true")
 
 
 # --- Page and server of different builds ------------------------------------------
