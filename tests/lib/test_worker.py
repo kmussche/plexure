@@ -842,3 +842,25 @@ def test_figures_too_large_to_draw_say_why(start):
     worker, _ = start(FIGURES)
     output = run(worker, 7, 1)
     assert output["image_error"] and "image" not in output
+
+
+def test_annotations_that_cannot_be_evaluated_later_do_not_stop_loading(start):
+    source = """
+from __future__ import annotations
+from plexure import node
+
+class Local(dict):
+    pass
+
+kept = Local
+
+@node()
+def f() -> Local:
+    return kept(a=1)
+
+del Local
+"""
+    worker, loaded = start(source)
+    assert loaded["event"] == "loaded", loaded
+    output = run(worker, 0, 1)
+    assert output["tree"] and not output["mismatch"]

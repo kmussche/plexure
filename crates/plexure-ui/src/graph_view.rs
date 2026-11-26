@@ -2,6 +2,7 @@
 
 use crate::Highlight;
 use crate::layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use plexure_core::{Binding, Graph, ParamKey};
 
@@ -155,23 +156,31 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
-        // Return type, right aligned in the header.
-        let returns = ui.painter().text(
-            Pos2::new(header.right() - 10.0, header.center().y),
-            Align2::RIGHT_CENTER,
-            format!("-> {}", node.returns),
-            font.clone(),
-            visuals.weak_text_color(),
-        );
-        // The name is centered if it then stays clear of the return type, and
-        // otherwise gets all the room left of it.
-        let mut name = inner(header);
-        name.max.x = returns.left() - 6.0;
         let width = ui
             .painter()
             .layout_no_wrap(node.name.clone(), font.clone(), visuals.text_color())
             .size()
             .x;
+        // Return type, right aligned in the header. Cut off where it would
+        // squeeze out the name, though it always gets some room.
+        let mut job = LayoutJob::simple_singleline(
+            format!("-> {}", node.returns),
+            font.clone(),
+            visuals.weak_text_color(),
+        );
+        let room = (header.width() - 32.0 - width).max(header.width() * 0.35);
+        job.wrap = TextWrapping::truncate_at_width(room);
+        let galley = ui.painter().layout_job(job);
+        let returns = Align2::RIGHT_CENTER.anchor_size(
+            Pos2::new(header.right() - 10.0, header.center().y),
+            galley.size(),
+        );
+        ui.painter()
+            .galley(returns.min, galley, visuals.weak_text_color());
+        // The name is centered if it then stays clear of the return type, and
+        // otherwise gets all the room left of it.
+        let mut name = inner(header);
+        name.max.x = returns.left() - 6.0;
         let margin = header.right() - name.right();
         if header.width() - 2.0 * margin >= width + 8.0 {
             name.min.x = header.left() + margin;

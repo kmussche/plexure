@@ -623,10 +623,19 @@ def _follow(value: object, path: list) -> object:
     return value
 
 
-def _return_check(function):
+def _return_annotation(function) -> object:
+    """The evaluated return annotation, or ``None`` if it cannot be (any more): it
+    could when the node was defined, but the script may have deleted what it
+    names since."""
+    try:
+        return inspect.signature(function, eval_str=True).return_annotation
+    except Exception:
+        return None
+
+
+def _return_check(annotation: object):
     """For return annotations that need the real object to be checked (structured
     types, enums and literals): whether a result matches it. Else ``None``."""
-    annotation = inspect.signature(function, eval_str=True).return_annotation
     origin = typing.get_origin(annotation)
     if origin is typing.Literal:
         values = typing.get_args(annotation)
@@ -694,14 +703,10 @@ class Worker:
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.specs = [node.get("image") for node in graph["nodes"]]
-            self.checks = [_return_check(f) for f in self.functions]
+            annotations = [_return_annotation(f) for f in self.functions]
+            self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
-            self.plots = [
-                _makes_figures(
-                    inspect.signature(f, eval_str=True).return_annotation
-                )
-                for f in self.functions
-            ]
+            self.plots = [_makes_figures(a) for a in annotations]
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
