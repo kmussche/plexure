@@ -138,8 +138,8 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 
 ## Supported data types
 Only `float`, `int`, `bool` and `str` are fully supported, plus these node outputs:
-Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`) and arrays of
-nodes decorated with `image`. The graph view works with any type. In the live
+Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), arrays of
+nodes decorated with `image`, and structured values (see below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
 
@@ -147,6 +147,31 @@ the message "unsupported data type: X".
   work; their errors are shown.
 - A parameter of an unsupported type cannot be filled. Nodes depending on it run only if
   Python has a default for each input bound to it; otherwise they are waiting for input.
+
+## Structured values
+Nodes can return dicts, lists, tuples and subclasses of those (such as named tuples and
+`TypedDict`s), annotated as such (`dict`, `list[int]`, `tuple[int, str]`, ...). They can
+contain each other to any depth. They cannot be parameters. Only the type of the whole is
+checked against the annotation, not those of the elements.
+
+The output table shows a short preview and a "Show value" button, which opens (or closes)
+a window with the value as a tree. Several can be open at once.
+
+- Each entry shows its key (`repr` of a dict key, index, or field name), its type and its
+  value; entries with children show how many there are.
+- Clicking the name or triangle of an entry opens or closes it. Entries up to two levels
+  deep with at most 20 children start out open.
+- Of a large collection the first 100 children are shown, "Show more" adds 100 more.
+- Data frames and images inside have their own "Show table" and "Show image" button,
+  opening the same windows as for outputs. Arrays are only images with the `image`
+  decorator, which then applies to every array inside; if the whole result can be seen as
+  images (such as a list of equally shaped arrays with `dims` having `B`), it is instead.
+- What is open is kept across recomputations.
+
+The tree shows the value as it was returned: changing a dict or list in place downstream
+does not change it (other mutable objects inside are not copied). The data stays in the
+Python worker and only what is open is sent to the UI, so large and self-referencing
+values stay responsive. Deeper than 100 levels, values are shown as text.
 
 ## Data frames
 A node can return a Polars data frame; downstream nodes receive it like any value. It

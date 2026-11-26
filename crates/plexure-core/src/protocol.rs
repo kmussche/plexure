@@ -4,6 +4,7 @@
 use crate::graph::Graph;
 use crate::image::{ImageInfo, ImageQuery, Pixels};
 use crate::table::{PageQuery, Rows, TableInfo};
+use crate::tree::{ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
 
 /// Identifies one execution of a node.
@@ -39,6 +40,8 @@ pub enum Request {
     Page { id: u64, query: PageQuery },
     /// Fetch an image a run returned; answered with [`Event::Image`].
     Image { id: u64, query: ImageQuery },
+    /// Fetch part of a structured result; answered with [`Event::Value`].
+    Value { id: u64, query: ValueQuery },
 }
 
 /// What a successful run returned.
@@ -59,6 +62,9 @@ pub struct Output {
     /// Why a result that should be an image cannot be shown as one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_error: Option<String>,
+    /// The result is structured: it can be seen as a tree (see [`crate::tree`]).
+    #[serde(default)]
+    pub tree: bool,
 }
 
 /// Why a run failed.
@@ -86,5 +92,10 @@ pub enum Event {
     Image {
         id: u64,
         pixels: Result<Pixels, String>,
+    },
+    /// The answer to [`Request::Value`].
+    Value {
+        id: u64,
+        page: Result<ValuePage, String>,
     },
 }

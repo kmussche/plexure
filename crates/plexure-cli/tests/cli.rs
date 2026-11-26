@@ -6,7 +6,9 @@ use http_body_util::BodyExt;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
-use plexure_core::{DirQuery, Listing, NodeState, OpenFile, ParamKey, SetParameter, Snapshot};
+use plexure_core::{
+    DirQuery, Listing, NodeState, OpenFile, ParamKey, SetParameter, Snapshot, ValueData, ValueQuery,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -570,4 +572,27 @@ fn root_must_be_a_directory() {
             .failure();
         assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("not a directory"));
     }
+}
+
+#[tokio::test]
+async fn parts_of_structured_results_can_be_fetched() {
+    let session = session(&script(MATHS));
+    let (text, mismatch) = result(&session, "items");
+    assert_eq!((text.as_str(), mismatch), ("[1, 2]", false));
+    let snapshot = session.snapshot();
+    let NodeState::Done { run, output } = node(&snapshot, "items") else {
+        panic!("{snapshot:#?}");
+    };
+    assert!(output.tree);
+    let router = web::router(session.clone());
+    let query = ValueQuery {
+        run: *run,
+        path: Vec::new(),
+        offset: 0,
+    };
+    let (status, _, body) = send(&router, post_json("/value", &query)).await;
+    assert_eq!(status, StatusCode::OK);
+    let data: ValueData = serde_json::from_slice(&body).unwrap();
+    let children: Vec<_> = data.page.unwrap().children.into_iter().map(|c| c.text).collect();
+    assert_eq!(children, ["1", "2"]);
 }

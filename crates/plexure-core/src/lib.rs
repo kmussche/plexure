@@ -8,6 +8,7 @@ pub mod image;
 pub mod protocol;
 pub mod state;
 pub mod table;
+pub mod tree;
 pub mod value;
 
 pub use engine::{Active, Engine, NodeState, Param, ParamState};
@@ -19,6 +20,7 @@ pub use graph::{
 pub use image::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
 pub use state::{OpenFile, Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
+pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::ValueType;
 
 /// Returns the plexure version.

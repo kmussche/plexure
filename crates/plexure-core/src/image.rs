@@ -4,6 +4,7 @@
 //! of the image it shows (one of a batch) with an [`ImageQuery`].
 
 use crate::protocol::RunId;
+use crate::tree::Path;
 use serde::{Deserialize, Serialize};
 
 /// How a return annotation of a PIL image appears in the graph.
@@ -305,9 +306,12 @@ mod as_base64 {
 }
 
 /// Asks for one image of what a run returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ImageQuery {
     pub run: RunId,
+    /// Where in the result the image is; empty if it is the result.
+    #[serde(default)]
+    pub path: Path,
     /// Which image of a batch; 0 if it is not a batch.
     pub index: u64,
 }

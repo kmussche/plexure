@@ -14,6 +14,7 @@ import os
 import sys
 import threading
 import traceback
+import typing
 from pathlib import Path
 
 import plexure
@@ -290,6 +291,221 @@ def _failure(error: BaseException) -> dict:
     }
 
 
+# Types whose values cannot contain others or be changed.
+ATOMS = frozenset({int, float, complex, str, bytes, bool, type(None)})
+# Deeper than this, structures are shown as text.
+MAX_DEPTH = 100
+# How many children one query returns (as in ``plexure-core/src/tree.rs``).
+VALUE_PAGE = 100
+
+
+class Struct:
+    """A snapshot of a value with children: the result as it was, so that in-place
+    changes downstream do not show up."""
+
+    def __init__(self, value: object) -> None:
+        self.ty = type(value).__qualname__
+        self.original = value
+        # ``None``: the keys are the indices.
+        self.keys: list | None = None
+        # The keys are names of fields.
+        self.field = False
+        self.values: list = []
+        if isinstance(value, dict):
+            self.kind = "dict"
+        elif isinstance(value, tuple) and hasattr(value, "_fields"):
+            self.kind = "record"
+        elif isinstance(value, tuple):
+            self.kind = "tuple"
+        else:
+            self.kind = "list"
+
+    def fill(self) -> None:
+        """Reads the children of the original."""
+        value = self.original
+        if self.kind == "dict":
+            items = list(value.items())
+            self.keys = [key for key, _ in items]
+            self.values = [child for _, child in items]
+        else:
+            if self.kind == "record":
+                self.keys = list(value._fields)
+                self.field = True
+            self.values = list(value)
+
+    def key(self, index: int) -> str:
+        if self.keys is None:
+            return str(index)
+        key = self.keys[index]
+        return _short(_clean(key if self.field else repr(key)))
+
+    def summary(self) -> str:
+        count = len(self.values)
+        return f"{count} item{'' if count == 1 else 's'}"
+
+
+class Picture:
+    """An image inside a structured result, or why it cannot be shown."""
+
+    def __init__(self, value: object, spec: dict | None) -> None:
+        self.ty = type(value).__qualname__
+        self.images = self.error = None
+        try:
+            if spec is not None and not _is_pil_image(value):
+                self.images = ArrayImages(value, spec)
+            else:
+                self.images = PilImage(value)
+        except Exception as error:
+            self.error = _failure(error)["message"]
+            self.text = _short(_text(value))
+
+
+def _is_structured(value: object) -> bool:
+    return isinstance(value, (dict, list, tuple))
+
+
+def _is_array(value: object) -> bool:
+    # Anything like a numpy array, but not a scalar of one.
+    return hasattr(value, "__array__") and bool(getattr(value, "shape", ()))
+
+
+def _snapshot(result: object, spec: dict | None):
+    """The tree of a structured result. Shared and recursive values stay so."""
+    root = Struct(result)
+    structs = {id(result): root}
+    others: dict = {}
+    todo = [(root, 0)]
+
+    def wrap(value: object, depth: int):
+        if type(value) in ATOMS:
+            return value
+        if _is_structured(value) and depth < MAX_DEPTH:
+            struct = structs.get(id(value))
+            if struct is None:
+                struct = structs[id(value)] = Struct(value)
+                todo.append((struct, depth))
+            return struct
+        shown = others.get(id(value))
+        if shown is None:
+            if _is_dataframe(value):
+                shown = Table(value)
+            elif _is_pil_image(value) or (spec is not None and _is_array(value)):
+                shown = Picture(value, spec)
+            else:
+                return value
+            # With the value, so that its id is not used again.
+            others[id(value)] = shown, value
+            return shown
+        return shown[0]
+
+    # Not recursive: structures can be deeper than Python's stack.
+    while todo:
+        struct, depth = todo.pop()
+        struct.fill()
+        # Quick for large collections of plain values.
+        if not set(map(type, struct.values)) <= ATOMS:
+            struct.values = [wrap(child, depth + 1) for child in struct.values]
+    return root
+
+
+def _has_pictures(root: Struct) -> bool:
+    seen = set()
+    todo = [root]
+    while todo:
+        value = todo.pop()
+        if isinstance(value, Picture) and value.images is not None:
+            return True
+        if isinstance(value, Struct) and id(value) not in seen:
+            seen.add(id(value))
+            todo.extend(value.values)
+    return False
+
+
+def _short(text: str, limit: int = 1000) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _leaf_text(value: object) -> str:
+    try:
+        # Quoted, to tell strings apart from other values.
+        text = repr(value) if isinstance(value, (str, bytes)) else str(value)
+    except Exception as error:
+        text = f"<{_failure(error)['message']}>"
+    return _short(_clean(text))
+
+
+def _preview(value: object, depth: int = 0) -> str:
+    """A short one line rendering of a tree, like ``repr``."""
+    if isinstance(value, Table):
+        return f"DataFrame({value.frame.height} × {value.frame.width})"
+    if isinstance(value, Picture):
+        return value.ty
+    if not isinstance(value, Struct):
+        if isinstance(value, (str, bytes)):
+            value = value[:40]
+        # On one line, as e.g. arrays are not.
+        return _short(" ".join(_leaf_text(value).split()), 40)
+    parts = []
+    if depth < 3:
+        for i, child in enumerate(value.values[:6]):
+            text = _preview(child, depth + 1)
+            if value.field:
+                text = f"{value.key(i)}={text}"
+            elif value.kind == "dict":
+                text = f"{_short(value.key(i), 40)}: {text}"
+            parts.append(text)
+    if len(parts) < len(value.values):
+        parts.append("…")
+    body = ", ".join(parts)
+    if value.field:
+        return f"{value.ty}({body})"
+    if value.kind == "dict":
+        return f"{{{body}}}"
+    if value.kind == "tuple":
+        return f"({body},)" if len(value.values) == 1 else f"({body})"
+    return f"[{body}]"
+
+
+def _item(value: object, key: str = "", field: bool = False) -> dict:
+    item = {"key": key, "field": field}
+    if isinstance(value, Struct):
+        return item | {
+            "ty": value.ty,
+            "text": value.summary(),
+            "len": len(value.values),
+        }
+    if isinstance(value, Table):
+        frame = value.frame
+        text = f"{frame.height} rows × {frame.width} columns"
+        return item | {"ty": "DataFrame", "text": text, "table": value.info()}
+    if isinstance(value, Picture):
+        if value.images is None:
+            error = {"image_error": value.error}
+            return item | {"ty": value.ty, "text": value.text} | error
+        info = value.images.info
+        return item | {"ty": value.ty, "text": _image_text(info), "image": info}
+    return item | {"ty": type(value).__qualname__, "text": _leaf_text(value)}
+
+
+def _follow(value: object, path: list) -> object:
+    for index in path:
+        if not isinstance(value, Struct) or index >= len(value.values):
+            raise LookupError("there is no such value")
+        value = value.values[index]
+    return value
+
+
+def _expected_structure(function) -> type | None:
+    """The class a structured return annotation promises."""
+    annotation = inspect.signature(function, eval_str=True).return_annotation
+    cls = typing.get_origin(annotation) or annotation
+    if typing.is_typeddict(cls):
+        return dict
+    if isinstance(cls, type) and issubclass(cls, (dict, list, tuple)):
+        return cls
+    return None
+
+
 class Worker:
     def __init__(self, out) -> None:
         self.out = out
@@ -297,10 +513,13 @@ class Worker:
         self.results: dict[int, object] = {}
         self.tables: dict[int, Table] = {}
         self.images: dict[int, ArrayImages | PilImage] = {}
+        self.trees: dict[int, Struct] = {}
         self.functions: list = []
         self.returns: list[str] = []
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
+        # The class of each node's structured return annotation.
+        self.structures: list[type | None] = []
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -323,6 +542,7 @@ class Worker:
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.specs = [node.get("image") for node in graph["nodes"]]
+            self.structures = [_expected_structure(f) for f in self.functions]
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
@@ -354,7 +574,7 @@ class Worker:
     def call(self, run, node, function, positional, keywords) -> None:
         try:
             result = function(*positional, **keywords)
-            table = images = image_error = None
+            table = images = image_error = tree = None
             spec = self.specs[node]
             if spec is not None or _is_pil_image(result):
                 # Failing to show it is not a failure of the computation.
@@ -367,16 +587,26 @@ class Worker:
                     image_error = _failure(error)["message"]
             elif _is_dataframe(result):
                 table = Table(result)
+            if images is None and _is_structured(result):
+                try:
+                    tree = _snapshot(result, spec)
+                except Exception:
+                    traceback.print_exc()
+                # ``@image`` was for the arrays inside it.
+                if tree is not None and _has_pictures(tree):
+                    image_error = None
             if table is not None:
                 text = f"{result.height} rows × {result.width} columns"
             elif images is not None:
                 text = _image_text(images.info)
+            elif tree is not None:
+                text = _preview(tree)
             else:
                 text = _text(result)
             output = {
                 "text": text,
                 "ty": type(result).__qualname__,
-                "mismatch": _mismatch(result, self.returns[node]),
+                "mismatch": self.mismatch(node, result),
             }
             if table is not None:
                 output["table"] = table.info()
@@ -384,6 +614,8 @@ class Worker:
                 output["image"] = images.info
             if image_error is not None:
                 output["image_error"] = image_error
+            if tree is not None:
+                output["tree"] = True
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
@@ -393,12 +625,57 @@ class Worker:
             self.tables[run] = table
         if images is not None:
             self.images[run] = images
+        if tree is not None:
+            self.trees[run] = tree
         self.send({"event": "done", "run": run, "output": output})
+
+    def mismatch(self, node: int, result: object) -> bool:
+        expected = self.structures[node]
+        if expected is not None:
+            return not isinstance(result, expected)
+        return _mismatch(result, self.returns[node])
 
     def forget(self, run: int) -> None:
         self.results.pop(run, None)
         self.tables.pop(run, None)
         self.images.pop(run, None)
+        self.trees.pop(run, None)
+
+    def find(self, query: dict, direct: dict, kind: type) -> object:
+        """What a query for a table or image is about: the result of its run, or
+        with a path, something inside it."""
+        run, path = query["run"], query.get("path")
+        if not path:
+            found = direct.get(run)
+        else:
+            found = _follow(self.trees.get(run), path)
+            if kind is Picture:
+                found = found.images if isinstance(found, Picture) else None
+            elif not isinstance(found, kind):
+                found = None
+        if found is None:
+            raise LookupError("this result is no longer available")
+        return found
+
+    def value(self, request: dict) -> None:
+        threading.Thread(target=self.send_value, args=(request,), daemon=True).start()
+
+    def send_value(self, request: dict) -> None:
+        query = request["query"]
+        try:
+            tree = self.trees.get(query["run"])
+            if tree is None:
+                raise LookupError("this result is no longer available")
+            value = _follow(tree, query["path"])
+            children = []
+            if isinstance(value, Struct):
+                start = query["offset"]
+                for i, child in enumerate(value.values[start : start + VALUE_PAGE]):
+                    children.append(_item(child, value.key(start + i), value.field))
+            result = {"Ok": {"item": _item(value), "children": children}}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "value", "id": request["id"], "page": result})
 
     def page(self, request: dict) -> None:
         """Answers on a thread: sorting a large data frame takes a while."""
@@ -407,9 +684,7 @@ class Worker:
     def send_page(self, request: dict) -> None:
         query = request["query"]
         try:
-            table = self.tables.get(query["run"])
-            if table is None:
-                raise LookupError("this result is no longer available")
+            table = self.find(query, self.tables, Table)
             rows = table.rows(query["sort"], query["offset"], query["limit"])
             result = {"Ok": rows}
         except BaseException as error:
@@ -423,9 +698,7 @@ class Worker:
     def send_image(self, request: dict) -> None:
         query = request["query"]
         try:
-            images = self.images.get(query["run"])
-            if images is None:
-                raise LookupError("this result is no longer available")
+            images = self.find(query, self.images, Picture)
             result = {"Ok": images.pixels(query["index"])}
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
@@ -455,6 +728,8 @@ def main() -> None:
                 worker.page(request)
             elif request["op"] == "image":
                 worker.image(request)
+            elif request["op"] == "value":
+                worker.value(request)
             else:
                 for run in request["runs"]:
                     worker.forget(run)

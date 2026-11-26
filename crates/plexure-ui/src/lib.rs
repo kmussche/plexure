@@ -13,18 +13,21 @@ mod file_view;
 pub mod layout;
 mod live_view;
 mod table_view;
+mod value_view;
 
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 use layout::Layout;
 use plexure_core::{
-    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeId, Page, PageQuery, ParamKey,
-    Snapshot,
+    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeId, NodeState, Page, PageQuery, ParamKey,
+    Snapshot, ValueData, ValueQuery,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub use image_view::ShownImage;
 pub use table_view::ShownTable;
+pub use value_view::ShownValue;
+use value_view::Target;
 
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
@@ -57,6 +60,11 @@ pub trait Backend {
     fn request_image(&mut self, ctx: &Context, query: ImageQuery);
     /// The answers that arrived since the last call.
     fn poll_images(&mut self, ctx: &Context) -> Vec<ImageData>;
+    /// Asks for part of a structured result; answered like
+    /// [`Backend::request_page`], through [`Backend::poll_values`].
+    fn request_value(&mut self, ctx: &Context, query: ValueQuery);
+    /// The answers that arrived since the last call.
+    fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
     /// Shows the file at this path below the root.
     fn open_file(&mut self, ctx: &Context, file: String);
     /// Asks what a directory below the root contains; answered like
@@ -139,15 +147,21 @@ pub struct PlexureApp {
     input_rects: Vec<(String, Rect)>,
     /// From graph coordinates to the screen, as of last frame.
     graph_to_screen: TSTransform,
-    /// How data frames are viewed, by node name.
-    tables: BTreeMap<String, table_view::TableView>,
-    /// Where the "Show table" buttons were drawn, by node name.
+    /// How data frames are viewed.
+    tables: BTreeMap<Target, table_view::TableView>,
+    /// Where the "Show table" buttons were drawn, by label.
     table_buttons: Vec<(String, Rect)>,
-    /// How images are viewed, by node name.
-    images: BTreeMap<String, image_view::ImageView>,
-    /// Where the "Show image" buttons were drawn, by node name.
+    /// How images are viewed.
+    images: BTreeMap<Target, image_view::ImageView>,
+    /// Where the "Show image" buttons were drawn, by label.
     image_buttons: Vec<(String, Rect)>,
     files: file_view::FileBrowser,
+    /// How structured results are viewed, by node name.
+    trees: BTreeMap<String, value_view::ValueView>,
+    /// Where the "Show value" buttons were drawn, by node name.
+    value_buttons: Vec<(String, Rect)>,
+    /// The parts of structured results fetched.
+    values: value_view::Values,
 }
 
 impl Default for PlexureApp {
@@ -171,6 +185,9 @@ impl Default for PlexureApp {
             images: BTreeMap::new(),
             image_buttons: Vec::new(),
             files: file_view::FileBrowser::default(),
+            trees: BTreeMap::new(),
+            value_buttons: Vec::new(),
+            values: value_view::Values::default(),
         }
     }
 }
@@ -222,9 +239,21 @@ impl PlexureApp {
             self.scene_rect = Rect::ZERO;
             self.tables.clear();
             self.images.clear();
+            self.trees.clear();
+            self.values.clear();
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
         self.snapshot = snapshot;
+        let runs = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                NodeState::Done { run, .. } => Some(*run),
+                _ => None,
+            })
+            .collect();
+        self.values.retain_runs(&runs);
         if new_graph {
             let graph = &self.snapshot.graph;
             self.layout = Layout::new(graph);
@@ -281,7 +310,8 @@ impl PlexureApp {
         &self.input_rects
     }
 
-    /// Where the "Show table" buttons were drawn last frame, by node name.
+    /// Where the "Show table" buttons were drawn last frame, by label: the node
+    /// name, or e.g. `node['a']` inside a tree.
     pub fn table_button_rects(&self) -> &[(String, Rect)] {
         &self.table_buttons
     }
@@ -304,6 +334,19 @@ impl PlexureApp {
         self.images
             .values()
             .filter_map(|i| i.shown().cloned())
+            .collect()
+    }
+
+    /// Where the "Show value" buttons were drawn last frame, by node name.
+    pub fn value_button_rects(&self) -> &[(String, Rect)] {
+        &self.value_buttons
+    }
+
+    /// What the open tree windows showed last frame.
+    pub fn shown_values(&self) -> Vec<ShownValue> {
+        self.trees
+            .values()
+            .filter_map(|t| t.shown().cloned())
             .collect()
     }
 
@@ -347,6 +390,9 @@ impl PlexureApp {
                 backend.reload_if_changed(ctx);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
+        }
+        for value in backend.poll_values(ctx) {
+            self.values.receive(value);
         }
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
@@ -417,8 +463,21 @@ impl PlexureApp {
             });
         }
         file_view::show_window(self, &ui.ctx().clone());
+        // Trees first: their buttons open the windows after them.
+        value_view::show_windows(self, &ui.ctx().clone());
         table_view::show_windows(self, &ui.ctx().clone());
         image_view::show_windows(self, &ui.ctx().clone());
+        self.request_values(ui.ctx());
+    }
+
+    /// Asks for the parts of structured results that were missing while drawing.
+    fn request_values(&mut self, ctx: &Context) {
+        let wanted = self.values.take_wanted();
+        if let Some(backend) = &mut self.backend {
+            for query in wanted {
+                backend.request_value(ctx, query);
+            }
+        }
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui) {

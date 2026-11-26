@@ -5,6 +5,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{Binding, Column, Engine, Input, ParamId, TableInfo};
 use plexure_core::{DirQuery, Entry, Listing};
+use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
@@ -83,6 +84,8 @@ struct MockState {
     /// The directories there are.
     dirs: std::collections::HashMap<String, Vec<Entry>>,
     listings: Vec<Listing>,
+    value_queries: Vec<ValueQuery>,
+    values: Vec<ValueData>,
 }
 
 impl Mock {
@@ -146,7 +149,7 @@ impl Backend for Mock {
     /// when sorted descending.
     fn request_page(&mut self, _: &Context, query: PageQuery) {
         let mut state = self.0.borrow_mut();
-        state.queries.push(query);
+        state.queries.push(query.clone());
         let end = (query.offset + u64::from(query.limit)).min(ROWS);
         let rows = (query.offset..end)
             .map(|i| {
@@ -169,7 +172,7 @@ impl Backend for Mock {
     /// green is the index in the batch.
     fn request_image(&mut self, _: &Context, query: ImageQuery) {
         let mut state = self.0.borrow_mut();
-        state.image_queries.push(query);
+        state.image_queries.push(query.clone());
         let index = query.index as u8;
         let data = (0..8).flat_map(|i| [i * 10, index, 255]).collect();
         state.images.push(ImageData {
@@ -203,6 +206,16 @@ impl Backend for Mock {
     }
     fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
         std::mem::take(&mut self.0.borrow_mut().listings)
+    }
+    /// Answers right away from [`structure`].
+    fn request_value(&mut self, _: &Context, query: ValueQuery) {
+        let mut state = self.0.borrow_mut();
+        state.value_queries.push(query.clone());
+        let page = structure(&query.path, query.offset);
+        state.values.push(ValueData { query, page });
+    }
+    fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
+        std::mem::take(&mut self.0.borrow_mut().values)
     }
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
@@ -595,7 +608,7 @@ fn the_scroll_bar_reaches_the_last_row() {
     harness.drop_at(bar.center_bottom() + egui::vec2(0.0, 50.0));
     steps(&mut harness);
     harness.get_by_label("c0 r9999999");
-    let last = *mock.0.borrow().queries.last().unwrap();
+    let last = mock.0.borrow().queries.last().unwrap().clone();
     assert!(last.offset >= ROWS - 200, "{last:?}");
 }
 
@@ -894,4 +907,212 @@ fn another_file_resets_where_boxes_were_moved_to() {
     app.apply(mock.snapshot());
     assert!(app.moved.is_empty());
     assert_eq!(app.layout.nodes[0].min, at);
+}
+
+/// The tree `{'count': 3, 'frame': <data frame>, 'picture': <image>,
+/// 'inner': {'deeper': {'deepest': [True]}}, 'many': [0, 1, ..., 249]}`.
+fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
+    let item = |key: &str, ty: &str, text: &str, len: Option<u64>| Item {
+        key: key.into(),
+        ty: ty.into(),
+        text: text.into(),
+        len,
+        ..Item::default()
+    };
+    let frame = Item {
+        table: Some(TableInfo {
+            rows: ROWS,
+            columns: vec![
+                Column {
+                    name: "a".into(),
+                    dtype: "String".into(),
+                },
+                Column {
+                    name: "b".into(),
+                    dtype: "String".into(),
+                },
+            ],
+        }),
+        ..item("'frame'", "DataFrame", "1000 rows × 2 columns", None)
+    };
+    let picture = Item {
+        image: Some(Box::new(ImageInfo {
+            dims: None,
+            batch: None,
+            width: 4,
+            height: 2,
+            channels: 3,
+            dtype: "uint8".into(),
+            note: None,
+            vmin: None,
+            vmax: None,
+        })),
+        ..item("'picture'", "Image", "image · 4 × 2 pixels", None)
+    };
+    let (value, children) = match path {
+        [] => (
+            item("", "dict", "5 items", Some(5)),
+            vec![
+                item("'count'", "int", "3", None),
+                frame,
+                picture,
+                item("'inner'", "dict", "1 item", Some(1)),
+                item("'many'", "list", "250 items", Some(250)),
+            ],
+        ),
+        [1] => (frame, Vec::new()),
+        [2] => (picture, Vec::new()),
+        [3] => (
+            item("'inner'", "dict", "1 item", Some(1)),
+            vec![item("'deeper'", "dict", "1 item", Some(1))],
+        ),
+        [3, 0] => (
+            item("'deeper'", "dict", "1 item", Some(1)),
+            vec![item("'deepest'", "list", "1 item", Some(1))],
+        ),
+        [3, 0, 0] => (
+            item("'deepest'", "list", "1 item", Some(1)),
+            vec![item("0", "bool", "True", None)],
+        ),
+        [4] => (
+            item("'many'", "list", "250 items", Some(250)),
+            (offset..250.min(offset + 100))
+                .map(|i| item(&i.to_string(), "int", &i.to_string(), None))
+                .collect(),
+        ),
+        _ => return Err("there is no such value".into()),
+    };
+    Ok(ValuePage {
+        item: value,
+        children,
+    })
+}
+
+/// A node returning [`structure`], with its "Show value" button clicked.
+fn structured() -> (Mock, Harness<'static, PlexureApp>, u64) {
+    let mut g = Graph::new();
+    let node = g.add_node("config", None, vec![], "dict").unwrap();
+    g.set_displayable(node);
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    steps(&mut harness);
+    harness.get_by_label("show value of config").click();
+    steps(&mut harness);
+    (mock, harness, run)
+}
+
+fn finish(mock: &Mock, run: u64, tree: bool) {
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: "{'count': 3, …}".into(),
+                ty: "dict".into(),
+                tree,
+                ..Output::default()
+            },
+        )
+    });
+}
+
+fn paths(mock: &Mock) -> Vec<Vec<u64>> {
+    let state = mock.0.borrow();
+    state.value_queries.iter().map(|q| q.path.clone()).collect()
+}
+
+#[test]
+fn structured_results_are_shown_as_a_tree_fetched_as_it_is_opened() {
+    let (mock, mut harness, _) = structured();
+    harness.get_by_label("dict · 5 items");
+    harness.get_by_label("'count'");
+    // Small values near the result start out open; large ones and deep ones not.
+    assert_eq!(paths(&mock), [vec![], vec![3], vec![3, 0]]);
+    let rows = harness.state().shown_values()[0].rows.clone();
+    assert!(rows.contains(&"config['count']: 3".into()), "{rows:?}");
+    assert!(
+        rows.contains(&"config['inner']['deeper']['deepest']: 1 item".into()),
+        "{rows:?}"
+    );
+    assert!(!has(&harness, "True"));
+
+    harness
+        .get_by_label("toggle config['inner']['deeper']['deepest']")
+        .click();
+    steps(&mut harness);
+    harness.get_by_label("True");
+
+    harness.get_by_label("toggle config['many']").click();
+    steps(&mut harness);
+    assert_eq!(paths(&mock)[4..], [vec![4]]);
+    let more = harness.get_by_label("show more of config['many']");
+    more.scroll_to_me();
+    steps(&mut harness);
+    harness.get_by_label("show more of config['many']").click();
+    steps(&mut harness);
+    let offsets: Vec<u64> = mock.0.borrow().value_queries.iter().map(|q| q.offset).collect();
+    assert_eq!(offsets[5..], [100]);
+    let rows = harness.state().shown_values()[0].rows.clone();
+    assert!(rows.contains(&"config['many'][199]: 199".into()));
+
+    // Closing the tree again.
+    harness.get_by_label("show value of config").click();
+    steps(&mut harness);
+    assert!(harness.state().shown_values().is_empty());
+}
+
+#[test]
+fn data_frames_and_images_in_a_tree_open_windows_of_their_own() {
+    let (mock, mut harness, run) = structured();
+    harness.get_by_label("show table of config['frame']").click();
+    steps(&mut harness);
+    harness.get_by_label("show image of config['picture']").click();
+    steps(&mut harness);
+
+    let state = mock.0.borrow();
+    let table = state.queries.last().unwrap();
+    assert_eq!((table.run, table.path.clone()), (run, vec![1]));
+    let image = state.image_queries.last().unwrap();
+    assert_eq!((image.run, image.path.clone()), (run, vec![2]));
+    drop(state);
+    let tables = harness.state().shown_tables();
+    assert_eq!(tables[0].node, "config['frame']");
+    assert_eq!(tables[0].rows[0], ["c0 r0", "c1 r0"]);
+    assert_eq!(harness.state().shown_images()[0].node, "config['picture']");
+}
+
+#[test]
+fn a_tree_is_fetched_again_for_a_new_result() {
+    let (mock, mut harness, run) = structured();
+    harness.get_by_label("show table of config['frame']").click();
+    steps(&mut harness);
+    // The same node, computed again.
+    mock.update(|s| {
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    steps(&mut harness);
+    harness.get_by_label_contains("Value: config");
+    assert!(harness.state().shown_tables().is_empty());
+    let next = mock.run_of(0);
+    assert_ne!(next, run);
+    mock.0.borrow_mut().value_queries.clear();
+    finish(&mock, next, true);
+    steps(&mut harness);
+    let state = mock.0.borrow();
+    assert!(state.value_queries.iter().all(|q| q.run == next));
+    assert_eq!(state.queries.last().unwrap().run, next);
+    drop(state);
+    harness.get_by_label("'count'");
+
+    // A result that is no longer structured says so instead.
+    mock.update(|s| {
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let last = mock.run_of(0);
+    finish(&mock, last, false);
+    steps(&mut harness);
+    assert!(!has(&harness, "toggle config['inner']"));
+    assert!(has(&harness, "there is no such value in the result"));
 }

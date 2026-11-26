@@ -5,11 +5,13 @@
 //! by `f32` points, which cannot tell millions of rows apart.
 
 use crate::PlexureApp;
+use crate::value_view::{Target, target_item};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
     Align, Context, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
 };
-use plexure_core::{NodeState, Page, PageQuery, Sort, TableInfo};
+use plexure_core::tree::Path;
+use plexure_core::{Page, PageQuery, Sort, TableInfo};
 use std::collections::BTreeSet;
 
 const HEADER_HEIGHT: f32 = 38.0;
@@ -47,7 +49,7 @@ pub struct ShownTable {
 
 impl TableView {
     pub(crate) fn receive(&mut self, page: &Page) {
-        if self.pending == Some(page.query) {
+        if self.pending.as_ref() == Some(&page.query) {
             self.pending = None;
             self.page = Some(page.clone());
         }
@@ -77,7 +79,14 @@ impl TableView {
     }
 
     /// The query to send, if the rows `first..end` are neither there nor on the way.
-    fn missing(&self, run: u64, sort: Option<Sort>, first: u64, end: u64) -> Option<PageQuery> {
+    fn missing(
+        &self,
+        run: u64,
+        path: &Path,
+        sort: Option<Sort>,
+        first: u64,
+        end: u64,
+    ) -> Option<PageQuery> {
         let covers = |q: &PageQuery| {
             q.run == run && q.sort == sort && q.offset <= first && q.offset + u64::from(q.limit) >= end
         };
@@ -87,6 +96,7 @@ impl TableView {
         // One at a time while scrolling; a new order or result does not wait.
         if self
             .pending
+            .as_ref()
             .is_some_and(|q| q.run == run && q.sort == sort)
         {
             return None;
@@ -95,6 +105,7 @@ impl TableView {
         let limit = (end - offset).max(1).div_ceil(BLOCK) * BLOCK;
         Some(PageQuery {
             run,
+            path: path.clone(),
             sort,
             offset,
             limit: u32::try_from(limit)
@@ -107,32 +118,33 @@ impl TableView {
 /// The open data frame windows.
 pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
     let mut tables = std::mem::take(&mut app.tables);
-    for (name, view) in &mut tables {
+    for (target, view) in &mut tables {
         view.shown = None;
-        let Some(node) = app.snapshot.graph.nodes.iter().find(|n| &n.name == name) else {
-            continue;
-        };
-        if !view.open {
+        if !view.open
+            || !app
+                .snapshot
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.name == target.node)
+        {
             continue;
         }
-        let id = node.id;
         let mut open = true;
-        egui::Window::new(format!("Table: {name}"))
-            .id(Id::unique(("table", name)))
+        egui::Window::new(format!("Table: {}", target.label))
+            .id(Id::unique(("table", &target.node, &target.path)))
             .open(&mut open)
-            .default_pos([16.0, 48.0])
+            .default_pos(target.window_pos([16.0, 48.0]))
             .default_size([560.0, 420.0])
             .show(ctx, |ui| {
-                let done = match app.snapshot.nodes.get(id.0) {
-                    Some(NodeState::Done { run, output }) => {
-                        output.table.as_ref().map(|info| (*run, info.clone()))
-                    }
-                    _ => None,
-                };
-                match done {
-                    Some((run, info)) => contents(app, ui, name, view, run, &info),
-                    None => {
-                        ui.weak(crate::live_view::output_text(app, id));
+                let table = target_item(app, target).and_then(|(run, item)| {
+                    let info = item.table.ok_or("this is not a data frame (any more)")?;
+                    Ok((run, info))
+                });
+                match table {
+                    Ok((run, info)) => contents(app, ui, target, view, run, &info),
+                    Err(why) => {
+                        ui.weak(why);
                         ui.allocate_space(ui.available_size());
                     }
                 }
@@ -150,11 +162,12 @@ fn column_width(name: &str, dtype: &str) -> f32 {
 fn contents(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    node: &str,
+    target: &Target,
     view: &mut TableView,
     run: u64,
     info: &TableInfo,
 ) {
+    let node = target.label.as_str();
     ui.horizontal(|ui| {
         ui.label(format!(
             "{} rows × {} columns",
@@ -196,10 +209,10 @@ fn contents(
     let first = view.top.round() as u64;
     let end = (first + in_view).min(info.rows);
     let sort = view.sort_of(info);
-    if let Some(query) = view.missing(run, sort, first, end)
+    if let Some(query) = view.missing(run, &target.path, sort, first, end)
         && let Some(backend) = &mut app.backend
     {
-        view.pending = Some(query);
+        view.pending = Some(query.clone());
         backend.request_page(ui.ctx(), query);
     }
 

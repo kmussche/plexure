@@ -10,7 +10,7 @@ use plexure_core::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
 use std::sync::{Mutex, MutexGuard};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
@@ -89,6 +89,35 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         return Ok(name);
     }
     obj.str()?.extract()
+}
+
+/// Whether results annotated like this are structured, so that they can be seen
+/// as a tree: dicts, lists and tuples (and their subclasses, such as named
+/// tuples).
+fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = annotation.py();
+    // `dict` for `dict[str, int]` and the like.
+    let origin = py
+        .import("typing")?
+        .call_method1("get_origin", (annotation,))?;
+    let class = if origin.is_none() {
+        annotation
+    } else {
+        &origin
+    };
+    let Ok(class) = class.cast::<PyType>() else {
+        return Ok(false);
+    };
+    for base in [
+        py.get_type::<PyDict>(),
+        py.get_type::<PyList>(),
+        py.get_type::<PyTuple>(),
+    ] {
+        if class.is_subclass(&base)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// An explicitly defined parameter, which can be bound to inputs of several nodes.
@@ -407,6 +436,7 @@ fn register(
             "node `{name}` needs a return type annotation"
         )));
     }
+    let displayable = is_structured(&returns)?;
     let returns = annotation_text(&returns)?;
 
     for (bound_name, _) in bindings {
@@ -451,6 +481,9 @@ fn register(
         .map_err(graph_error)?;
     if let Some(image) = image {
         g.graph.set_image(id, image);
+    }
+    if displayable {
+        g.graph.set_displayable(id);
     }
     g.functions.push(func.clone().unbind());
     Ok(Node {

@@ -3,11 +3,13 @@
 //! is fetched (see [`plexure_core::image`]).
 
 use crate::PlexureApp;
+use crate::value_view::{Target, target_item};
 use egui::{
     Color32, Context, Id, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
     Vec2,
 };
-use plexure_core::{ImageData, ImageInfo, ImageQuery, NodeState, Pixels};
+use plexure_core::tree::Path;
+use plexure_core::{ImageData, ImageInfo, ImageQuery, Pixels};
 
 /// Images larger than this (or than the GPU takes) are split into several textures.
 const MAX_TILE: usize = 2048;
@@ -65,14 +67,14 @@ pub struct ShownImage {
 
 impl ImageView {
     pub(crate) fn receive(&mut self, data: &ImageData) {
-        if self.pending == Some(data.query) {
+        if self.pending.as_ref() == Some(&data.query) {
             self.pending = None;
             let pixels = data
                 .pixels
                 .clone()
                 .and_then(|p| p.validate().map(|()| p));
             self.loaded = Some(Loaded {
-                query: data.query,
+                query: data.query.clone(),
                 pixels,
                 textures: Vec::new(),
             });
@@ -91,17 +93,18 @@ impl ImageView {
 
     /// The query to send for the wanted image of `run`, unless it is there or one is
     /// on the way (one at a time while stepping through a batch).
-    fn missing(&mut self, run: u64) -> Option<ImageQuery> {
+    fn missing(&mut self, run: u64, path: &Path) -> Option<ImageQuery> {
         // Images of an earlier result are not shown.
         if self.loaded.as_ref().is_some_and(|l| l.query.run != run) {
             self.loaded = None;
         }
         let query = ImageQuery {
             run,
+            path: path.clone(),
             index: self.index,
         };
         let there = self.loaded.as_ref().is_some_and(|l| l.query == query);
-        let busy = self.pending.is_some_and(|p| p.run == run);
+        let busy = self.pending.as_ref().is_some_and(|p| p.run == run);
         (!there && !busy).then_some(query)
     }
 }
@@ -109,34 +112,34 @@ impl ImageView {
 /// The open image windows.
 pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
     let mut images = std::mem::take(&mut app.images);
-    for (name, view) in &mut images {
+    for (target, view) in &mut images {
         view.shown = None;
-        let Some(node) = app.snapshot.graph.nodes.iter().find(|n| &n.name == name) else {
-            view.unload();
-            continue;
-        };
-        if !view.open {
+        if !view.open
+            || !app
+                .snapshot
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.name == target.node)
+        {
             view.unload();
             continue;
         }
-        let id = node.id;
         let mut open = true;
-        egui::Window::new(format!("Image: {name}"))
-            .id(Id::unique(("image", name)))
+        egui::Window::new(format!("Image: {}", target.label))
+            .id(Id::unique(("image", &target.node, &target.path)))
             .open(&mut open)
-            .default_pos([32.0, 64.0])
+            .default_pos(target.window_pos([32.0, 64.0]))
             .default_size([520.0, 460.0])
             .show(ctx, |ui| {
-                let done = match app.snapshot.nodes.get(id.0) {
-                    Some(NodeState::Done { run, output }) => {
-                        output.image.as_deref().map(|info| (*run, info.clone()))
-                    }
-                    _ => None,
-                };
-                match done {
-                    Some((run, info)) => contents(app, ui, name, view, run, &info),
-                    None => {
-                        ui.weak(crate::live_view::output_text(app, id));
+                let image = target_item(app, target).and_then(|(run, item)| {
+                    let info = item.image.ok_or("this is not an image (any more)")?;
+                    Ok((run, *info))
+                });
+                match image {
+                    Ok((run, info)) => contents(app, ui, target, view, run, &info),
+                    Err(why) => {
+                        ui.weak(why);
                         ui.allocate_space(ui.available_size());
                     }
                 }
@@ -171,20 +174,21 @@ fn summary(info: &ImageInfo, pixels: Option<&Pixels>) -> String {
 fn contents(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    node: &str,
+    target: &Target,
     view: &mut ImageView,
     run: u64,
     info: &ImageInfo,
 ) {
+    let node = target.label.as_str();
     let count = info.batch.unwrap_or(1);
     view.index = view.index.min(count.saturating_sub(1));
     if info.batch.is_some() {
         batch_controls(ui, node, view, count);
     }
-    if let Some(query) = view.missing(run)
+    if let Some(query) = view.missing(run, &target.path)
         && let Some(backend) = &mut app.backend
     {
-        view.pending = Some(query);
+        view.pending = Some(query.clone());
         backend.request_image(ui.ctx(), query);
     }
     let pixels = view.loaded.as_ref().and_then(|l| l.pixels.as_ref().ok());

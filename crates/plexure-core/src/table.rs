@@ -4,6 +4,7 @@
 
 use crate::image::PIL_IMAGE;
 use crate::protocol::RunId;
+use crate::tree::Path;
 use crate::value::ValueType;
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +40,12 @@ pub struct Sort {
 }
 
 /// Asks for rows of the data frame that a run returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PageQuery {
     pub run: RunId,
+    /// Where in the result the data frame is; empty if it is the result.
+    #[serde(default)]
+    pub path: Path,
     /// `None` keeps the order of the data frame. Nulls always sort last.
     pub sort: Option<Sort>,
     /// First row, counted after sorting.

@@ -1,8 +1,12 @@
 //! The live output view (parameter and output tables) and the running computations.
 
+use crate::image_view::ImageView;
+use crate::table_view::TableView;
+use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Selection};
 use egui::{Id, Key, Rect, Response, RichText, Sense, Stroke, Ui};
 use plexure_core::{NodeId, NodeState, ParamKey, ParamState, ValueType};
+use std::collections::BTreeMap;
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -186,6 +190,7 @@ fn text_input(
 fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     app.table_buttons.clear();
     app.image_buttons.clear();
+    app.value_buttons.clear();
     egui::Grid::new("outputs")
         .num_columns(3)
         .striped(true)
@@ -204,7 +209,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
 }
 
 /// The first line of `text`, marked if there is more.
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     let mut lines = text.lines();
     let first: String = lines.next().unwrap_or_default().chars().take(200).collect();
     if first.len() < text.len() {
@@ -223,9 +228,10 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         .graph
         .node(id)
         .is_some_and(|n| n.has_supported_output());
-    // Of which node to offer a "Show table" or "Show image" button.
+    // Of which node to offer a button that shows more.
     let mut table_of = None;
     let mut image_of = None;
+    let mut value_of = None;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => {
             ui.spinner();
@@ -256,6 +262,8 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
                 table_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
             } else if output.image.is_some() {
                 image_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
+            } else if output.tree {
+                value_of = app.snapshot.graph.node(id).map(|n| n.name.clone());
             } else {
                 ui.add(egui::Label::new(short.clone()).truncate())
                     .on_hover_text(text);
@@ -265,12 +273,17 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
             ui.weak(short);
         }
     }
-    let offered = table_of.is_some() || image_of.is_some();
+    let offered = table_of.is_some() || image_of.is_some() || value_of.is_some();
     if let Some(node) = table_of {
-        table_button(app, ui, node);
+        let target = Target::result(&node);
+        table_button(ui, &mut app.tables, &mut app.table_buttons, target);
     }
     if let Some(node) = image_of {
-        image_button(app, ui, node);
+        let target = Target::result(&node);
+        image_button(ui, &mut app.images, &mut app.image_buttons, target);
+    }
+    if let Some(node) = value_of {
+        value_button(app, ui, node);
     }
     if offered {
         let text = output_text(app, id);
@@ -278,34 +291,58 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
 }
 
-/// Opens or closes the window showing a node's data frame.
-fn table_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
-    let open = app.tables.get(&node).is_some_and(|t| t.open);
-    let button = ui.selectable_label(open, "Show table");
+/// A "Show ..." button, pressed while what it shows is open.
+fn show_button(
+    ui: &mut Ui,
+    buttons: &mut Vec<(String, Rect)>,
+    open: bool,
+    what: &str,
+    label: &str,
+) -> bool {
+    let button = ui.selectable_label(open, format!("Show {what}"));
     button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show table of {node}"))
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show {what} of {label}"))
     });
-    app.table_buttons.push((node.clone(), button.rect));
-    if button.clicked() {
-        app.tables.entry(node).or_default().open = !open;
+    buttons.push((label.to_owned(), button.rect));
+    button.clicked()
+}
+
+/// Opens or closes the window showing a data frame.
+pub(crate) fn table_button(
+    ui: &mut Ui,
+    tables: &mut BTreeMap<Target, TableView>,
+    buttons: &mut Vec<(String, Rect)>,
+    target: Target,
+) {
+    let open = tables.get(&target).is_some_and(|t| t.open);
+    if show_button(ui, buttons, open, "table", &target.label) {
+        tables.entry(target).or_default().open = !open;
     }
 }
 
-/// Opens or closes the window showing a node's images.
-fn image_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
-    let open = app.images.get(&node).is_some_and(|i| i.open);
-    let button = ui.selectable_label(open, "Show image");
-    button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show image of {node}"))
-    });
-    app.image_buttons.push((node.clone(), button.rect));
-    if button.clicked() {
-        app.images.entry(node).or_default().open = !open;
+/// Opens or closes the window showing images.
+pub(crate) fn image_button(
+    ui: &mut Ui,
+    images: &mut BTreeMap<Target, ImageView>,
+    buttons: &mut Vec<(String, Rect)>,
+    target: Target,
+) {
+    let open = images.get(&target).is_some_and(|i| i.open);
+    if show_button(ui, buttons, open, "image", &target.label) {
+        images.entry(target).or_default().open = !open;
+    }
+}
+
+/// Opens or closes the window showing a node's structured result.
+fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
+    let open = app.trees.get(&node).is_some_and(|t| t.open);
+    if show_button(ui, &mut app.value_buttons, open, "value", &node) {
+        app.trees.entry(node).or_default().open = !open;
     }
 }
 
 /// A warning triangle (drawn, as egui's fonts have no such glyph).
-fn warning_symbol(ui: &mut Ui) -> Response {
+pub(crate) fn warning_symbol(ui: &mut Ui) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "warning"));
     let color = ui.visuals().warn_fg_color;

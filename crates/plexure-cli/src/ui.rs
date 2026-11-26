@@ -4,7 +4,8 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot,
+    DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot, ValueData,
+    ValueQuery,
 };
 use plexure_ui::{Backend, PlexureApp};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -18,6 +19,8 @@ struct LocalBackend {
     pages: (Sender<Page>, Receiver<Page>),
     /// Likewise for image requests.
     images: (Sender<ImageData>, Receiver<ImageData>),
+    /// Likewise for parts of structured results.
+    values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
 }
@@ -57,6 +60,18 @@ impl Backend for LocalBackend {
 
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
         self.images.1.try_iter().collect()
+    }
+
+    fn request_value(&mut self, ctx: &Context, query: ValueQuery) {
+        let (values, ctx) = (self.values.0.clone(), ctx.clone());
+        self.session.value(query, move |value| {
+            let _ = values.send(value);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
+        self.values.1.try_iter().collect()
     }
 
     fn open_file(&mut self, _: &Context, file: String) {
@@ -101,6 +116,7 @@ pub fn run(source: Source, watch: bool) -> eframe::Result {
                     pages: channel(),
                     images: channel(),
                     listings: Vec::new(),
+                    values: channel(),
                 });
             Ok(Box::new(app))
         }),

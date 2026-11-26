@@ -5,7 +5,7 @@ use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
 use plexure_core::{
     DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Run,
-    Snapshot, files,
+    Snapshot, ValueData, ValueQuery, files,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -57,13 +57,24 @@ struct State {
 enum Query {
     Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
+    Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
 }
 
 impl Query {
     fn request(&self, id: u64) -> Request {
-        match *self {
-            Self::Page(query, _) => Request::Page { id, query },
-            Self::Image(query, _) => Request::Image { id, query },
+        match self {
+            Self::Page(query, _) => Request::Page {
+                id,
+                query: query.clone(),
+            },
+            Self::Image(query, _) => Request::Image {
+                id,
+                query: query.clone(),
+            },
+            Self::Value(query, _) => Request::Value {
+                id,
+                query: query.clone(),
+            },
         }
     }
 
@@ -77,6 +88,10 @@ impl Query {
             Self::Image(query, reply) => reply(ImageData {
                 query,
                 pixels: Err(error.into()),
+            }),
+            Self::Value(query, reply) => reply(ValueData {
+                query,
+                page: Err(error.into()),
             }),
         }
     }
@@ -182,6 +197,11 @@ impl Session {
     /// Fetches an image of a result, like [`Self::page`] does rows.
     pub fn image(&self, query: ImageQuery, reply: impl FnOnce(ImageData) + Send + 'static) {
         self.ask(Query::Image(query, Box::new(reply)));
+    }
+
+    /// Fetches part of a structured result, like [`Self::page`] does rows.
+    pub fn value(&self, query: ValueQuery, reply: impl FnOnce(ValueData) + Send + 'static) {
+        self.ask(Query::Value(query, Box::new(reply)));
     }
 
     fn ask(&self, query: Query) {
@@ -343,6 +363,12 @@ impl Inner {
             Some(Ok(Event::Image { id: image, pixels })) if current => {
                 if let Some(Query::Image(query, reply)) = state.queries.remove(&image) {
                     reply(ImageData { query, pixels });
+                }
+                return;
+            }
+            Some(Ok(Event::Value { id: value, page })) if current => {
+                if let Some(Query::Value(query, reply)) = state.queries.remove(&value) {
+                    reply(ValueData { query, page });
                 }
                 return;
             }

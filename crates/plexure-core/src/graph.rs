@@ -77,12 +77,16 @@ pub struct Node {
     /// Set if the arrays it returns are to be seen as images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageSpec>,
+    /// The live view can show its results, although `returns` alone does not tell
+    /// (as for the name of a class).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub displayable: bool,
 }
 
 impl Node {
     /// Whether the live view can show its results.
     pub fn has_supported_output(&self) -> bool {
-        self.image.is_some() || is_supported_output(&self.returns)
+        self.displayable || self.image.is_some() || is_supported_output(&self.returns)
     }
 
     /// The first non-empty line of the docstring.
@@ -208,6 +212,7 @@ impl Graph {
             inputs,
             returns: returns.into(),
             image: None,
+            displayable: false,
         };
         self.check_node(&node, id.0)?;
         self.nodes.push(node);
@@ -218,6 +223,13 @@ impl Graph {
     pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
+        }
+    }
+
+    /// Marks the results of `node` as ones the live view can show.
+    pub fn set_displayable(&mut self, node: NodeId) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.displayable = true;
         }
     }
 

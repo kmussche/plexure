@@ -82,7 +82,12 @@ def test_runs_nodes_and_passes_results_on(start):
     assert receive(worker) == {
         "event": "done",
         "run": 1,
-        "output": {"text": "[0, 1, 2, 3]", "ty": "list", "mismatch": False},
+        "output": {
+            "text": "[0, 1, 2, 3]",
+            "ty": "list",
+            "mismatch": False,
+            "tree": True,
+        },
     }
     values = {"kind": "result", "name": "values", "run": 1}
     send(worker, op="run", run=2, node=1, args=[values])
@@ -351,3 +356,202 @@ def test_pil_images_are_shown_without_a_decorator(start):
 
     # 30 megapixels are well within the size limit.
     assert run(worker, 4, 5)["image"]["width"] == 6000
+
+
+STRUCTURES = """
+from collections import namedtuple
+from typing import NamedTuple, TypedDict
+from plexure import bind, node
+
+class Point(NamedTuple):
+    x: int
+    y: int
+
+class Config(TypedDict):
+    name: str
+
+@node()
+def nested() -> dict[str, list]:
+    return {"a": [1, "two", {"deep": (None,)}], 2: Point(3, 4), "empty": {}}
+
+@node()
+@bind(d=nested)
+def mutate(d: dict) -> int:
+    d["a"].append(99)
+    d.clear()
+    return 0
+
+@node()
+def recursive() -> list:
+    items = [1]
+    items.append(items)
+    return items
+
+@node()
+def large() -> list:
+    return list(range(250))
+
+@node()
+def deep() -> dict:
+    value = {}
+    for _ in range(5000):
+        value = {"next": value}
+    return value
+
+@node()
+def named() -> Point:
+    return Point(1, 2)
+
+@node()
+def typed() -> Config:
+    return {"name": "x"}
+
+@node()
+def wrong() -> list:
+    return {"not": "a list"}
+
+@node()
+def text() -> str:
+    return ["x"]
+"""
+
+
+def tree(worker, run, path=(), offset=0):
+    query = {"run": run, "path": list(path), "offset": offset}
+    send(worker, op="value", id=3, query=query)
+    event = receive(worker)
+    assert (event["event"], event["id"]) == ("value", 3)
+    return event["page"]
+
+
+def rows(page):
+    return [(c["key"], c["ty"], c["text"], c.get("len")) for c in page["Ok"]["children"]]
+
+
+def test_structured_results_are_fetched_level_by_level(start):
+    worker, loaded = start(STRUCTURES)
+    nodes = loaded["graph"]["nodes"]
+    assert [n.get("displayable", False) for n in nodes] == [
+        True, False, True, True, True, True, True, True, False
+    ]
+
+    output = run(worker, 0, 1)
+    assert output["tree"] and not output["mismatch"]
+    assert output["text"] == (
+        "{'a': [1, 'two', {'deep': (…,)}], 2: Point(x=3, y=4), 'empty': {}}"
+    )
+    # Changing it downstream does not change what is shown.
+    run(worker, 1, 2, [{"kind": "result", "name": "d", "run": 1}])
+
+    top = tree(worker, 1)
+    assert top["Ok"]["item"]["len"] == 3
+    assert rows(top) == [
+        ("'a'", "list", "3 items", 3),
+        ("2", "Point", "2 items", 2),
+        ("'empty'", "dict", "0 items", 0),
+    ]
+    assert rows(tree(worker, 1, [0])) == [
+        ("0", "int", "1", None),
+        ("1", "str", "'two'", None),
+        ("2", "dict", "1 item", 1),
+    ]
+    assert rows(tree(worker, 1, [0, 2, 0])) == [("0", "NoneType", "None", None)]
+    point = tree(worker, 1, [1])["Ok"]
+    assert [(c["key"], c["field"]) for c in point["children"]] == [
+        ("x", True),
+        ("y", True),
+    ]
+    # A leaf has no children.
+    leaf = tree(worker, 1, [0, 0])["Ok"]
+    assert (leaf["item"]["text"], leaf["children"]) == ("1", [])
+    assert "no such value" in tree(worker, 1, [7])["Err"]
+
+    send(worker, op="forget", runs=[1])
+    assert "no longer available" in tree(worker, 1)["Err"]
+
+
+def test_awkward_structures(start):
+    worker, _ = start(STRUCTURES)
+    assert run(worker, 2, 1)["text"] == "[1, [1, [1, […]]]]"
+    assert rows(tree(worker, 1, [1, 1, 1]))[1] == ("1", "list", "2 items", 2)
+
+    assert run(worker, 3, 2)["text"] == "[0, 1, 2, 3, 4, 5, …]"
+    page = tree(worker, 2)["Ok"]
+    assert (page["item"]["len"], len(page["children"])) == (250, 100)
+    assert [c["key"] for c in tree(worker, 2, offset=200)["Ok"]["children"]][::49] == [
+        "200",
+        "249",
+    ]
+
+    assert run(worker, 4, 3)["tree"]
+    assert tree(worker, 3, [0] * 99)["Ok"]["item"]["len"] == 1
+
+    assert not run(worker, 5, 4)["mismatch"]
+    assert not run(worker, 6, 5)["mismatch"]
+    # Not as annotated, but still shown as what it is.
+    wrong = run(worker, 7, 6)
+    assert wrong["mismatch"] and wrong["tree"]
+    text = run(worker, 8, 7)
+    assert text["mismatch"] and text["tree"]
+
+
+NESTED_DATA = """
+import numpy as np
+import polars as pl
+from PIL import Image
+from plexure import image, node
+
+@node()
+def mixed() -> dict:
+    return {
+        "frame": pl.DataFrame({"n": [2, 1]}),
+        "inner": [Image.new("L", (2, 1), 7), np.zeros(3)],
+    }
+
+@node()
+@image(dims="HxW", vmax=9)
+def arrays() -> tuple:
+    return np.full((1, 2), 5, dtype=np.uint8), {"bad": np.zeros(3)}
+
+@node()
+@image(dims="BxHxW")
+def stacked() -> list:
+    return [np.zeros((2, 2)), np.ones((2, 2))]
+"""
+
+
+def test_data_frames_and_images_inside_structures(start):
+    pytest.importorskip("polars")
+    require("numpy")
+    require("PIL")
+    worker, _ = start(NESTED_DATA)
+    output = run(worker, 0, 1)
+    assert output["text"] == "{'frame': DataFrame(2 × 1), 'inner': [Image, [0. 0. 0.]]}"
+
+    frame = tree(worker, 1, [0])["Ok"]["item"]
+    assert frame["table"]["rows"] == 2
+    query = {"run": 1, "path": [0], "sort": {"column": 0, "descending": False}}
+    send(worker, op="page", id=7, query=query | {"offset": 0, "limit": 10})
+    assert receive(worker)["rows"] == {"Ok": [["1"], ["2"]]}
+
+    picture, array_item = tree(worker, 1, [1])["Ok"]["children"]
+    assert (picture["image"]["width"], picture["text"]) == (2, "image · 2 × 1 pixels")
+    # Arrays are only images when asked for.
+    assert "image" not in array_item
+    send(worker, op="image", id=9, query={"run": 1, "path": [1, 0], "index": 0})
+    assert values(receive(worker)["pixels"], "B") == [7, 7]
+    for path in ([1, 1], [0], [5]):
+        send(worker, op="image", id=9, query={"run": 1, "path": path, "index": 0})
+        assert "Err" in receive(worker)["pixels"], path
+
+    # ``@image`` applies to the arrays inside.
+    output = run(worker, 1, 2)
+    assert output["tree"] and "image_error" not in output and "image" not in output
+    first = tree(worker, 2)["Ok"]["children"][0]
+    assert first["image"]["vmax"] == 9.0
+    bad = tree(worker, 2, [1])["Ok"]["children"][0]
+    assert "does not match dims" in bad["image_error"]
+
+    # Unless the whole result can be seen as images.
+    output = run(worker, 2, 3)
+    assert output["image"]["batch"] == 2 and "tree" not in output

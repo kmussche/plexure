@@ -6,7 +6,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use plexure_core::{DirQuery, ImageQuery, OpenFile, PageQuery, SetParameter};
+use plexure_core::{DirQuery, ImageQuery, OpenFile, PageQuery, SetParameter, ValueQuery};
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -60,6 +60,18 @@ async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> R
     Json(session.list_dir(query)).into_response()
 }
 
+/// The part of a structured result a [`ValueQuery`] asks for.
+async fn value(State(session): State<Session>, Json(query): Json<ValueQuery>) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.value(query, move |value| {
+        let _ = sender.send(value);
+    });
+    match receiver.await {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 fn state(session: &Session) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -73,7 +85,8 @@ fn state(session: &Session) -> Response {
 /// permission), `/reload`, or `/check` (reload if the file changed). Each answers
 /// with a snapshot; loading and computing carry on in the background. `POST /table`
 /// answers a page query with rows of a data frame, `POST /image` an image query with
-/// the pixels of an image. `POST /files` lists a directory below the root and
+/// the pixels of an image, `POST /value` a value query with part of a structured
+/// result. `POST /files` lists a directory below the root and
 /// `POST /open` shows another file below it.
 pub fn router(session: Session) -> Router {
     Router::new()
@@ -116,6 +129,7 @@ pub fn router(session: Session) -> Router {
         .route("/files", post(files))
         .route("/table", post(table))
         .route("/image", post(image))
+        .route("/value", post(value))
         .with_state(session)
         .fallback(serve_asset)
 }

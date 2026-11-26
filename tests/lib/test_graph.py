@@ -280,3 +280,39 @@ def test_image_rejects_mistakes():
         image(dims="HxW")(node()(f))
     with pytest.raises(ValueError, match="more than once"):
         image(dims="HxW")(image(dims="HxW")(f))
+
+
+def test_structured_return_annotations_are_marked_displayable():
+    import typing
+    from collections import namedtuple
+
+    class Config(typing.TypedDict):
+        name: str
+
+    Point = namedtuple("Point", "x y")
+
+    annotations = {
+        dict: ("dict", True),
+        list[int]: ("list[int]", True),
+        dict[str, list[int]]: ("dict[str, list[int]]", True),
+        tuple[int, ...]: ("tuple[int, ...]", True),
+        typing.List[str]: ("typing.List[str]", True),
+        Point: ("Point", True),
+        Config: (Config.__qualname__, True),
+        str: ("str", False),
+        bytes: ("bytes", False),
+        object: ("object", False),
+        dict | None: ("dict | None", False),
+    }
+    for i, annotation in enumerate(annotations):
+
+        def f() -> None:
+            pass
+
+        f.__name__ = f"f{i}"
+        f.__annotations__["return"] = annotation
+        node()(f)
+
+    nodes = plexure.graph()["nodes"]
+    found = [(n["returns"], n.get("displayable", False)) for n in nodes]
+    assert found == list(annotations.values())

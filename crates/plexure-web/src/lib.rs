@@ -5,7 +5,7 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         DirQuery, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
-        SetParameter, Snapshot,
+        SetParameter, Snapshot, ValueData, ValueQuery,
     };
     use plexure_ui::{Backend, PlexureApp};
     use std::cell::RefCell;
@@ -76,6 +76,8 @@ mod web {
         pages: Rc<RefCell<Vec<Page>>>,
         /// Image answers not yet handed to the app.
         images: Rc<RefCell<Vec<ImageData>>>,
+        /// Parts of structured results not yet handed to the app.
+        values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
     }
@@ -175,6 +177,17 @@ mod web {
             });
         }
 
+        fn request_value(&mut self, ctx: &Context, q: ValueQuery) {
+            query(ctx, "/value", q, self.values.clone(), |query, error| ValueData {
+                query,
+                page: Err(error),
+            });
+        }
+
+        fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
+            std::mem::take(&mut *self.values.borrow_mut())
+        }
+
         fn open_file(&mut self, ctx: &Context, file: String) {
             let body = serde_json::to_string(&OpenFile { file }).expect("serializable");
             self.request("/open", Some(body), true, ctx);
@@ -225,7 +238,11 @@ mod web {
     /// header centers `headers` and the cell texts of the rows in view, `rows`). For
     /// images likewise: `data-image-buttons`, and `data-images` (JSON, node name to
     /// the `index` shown, its `size` `[width, height]`, where it is on screen
-    /// `rect` `[x, y, width, height]` and the tooltip text `hover`). For choosing
+    /// `rect` `[x, y, width, height]` and the tooltip text `hover`). For structured
+    /// results: the "Show value" buttons as `data-value-buttons` and the open trees
+    /// as `data-values` (JSON, node name to the texts of the `rows` and where to
+    /// click to open or close them, `toggles`, by label). Tables and images inside a
+    /// tree are listed by their label, such as `node['a']`. For choosing
     /// files: the chosen one as `data-file`, the "Files" button as `data-files-pos`
     /// and the rows of the open file browser as `data-files` (JSON, path to
     /// `[x, y]`; directories end in `/`).
@@ -295,6 +312,25 @@ mod web {
                 .collect();
             set("data-files", serde_json::to_string(&files).ok());
             set("data-files-pos", Some(pos(bar.files)));
+            let value_buttons: BTreeMap<_, _> = app
+                .value_button_rects()
+                .iter()
+                .map(|(node, r)| (node, [r.center().x, r.center().y]))
+                .collect();
+            let values: BTreeMap<_, _> = app
+                .shown_values()
+                .into_iter()
+                .map(|v| {
+                    let toggles: BTreeMap<_, _> = v
+                        .toggles
+                        .iter()
+                        .map(|(label, r)| (label.clone(), [r.center().x, r.center().y]))
+                        .collect();
+                    (v.node, serde_json::json!({"rows": v.rows, "toggles": toggles}))
+                })
+                .collect();
+            set("data-value-buttons", serde_json::to_string(&value_buttons).ok());
+            set("data-values", serde_json::to_string(&values).ok());
             set("data-image-buttons", serde_json::to_string(&image_buttons).ok());
             set("data-images", serde_json::to_string(&images).ok());
             set("data-table-buttons", serde_json::to_string(&buttons).ok());

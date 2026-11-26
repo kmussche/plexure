@@ -331,3 +331,52 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         expect(canvas).to_have_attribute("data-file", "sub/inner.py")
         expect(canvas).to_have_attribute("data-nodes", "2")
         assert errors == []
+
+
+# --- Structured results ---------------------------------------------------------
+
+
+STRUCTURES = """
+# numpy before polars: importing them the other way round crashes with nixpkgs.
+import numpy
+import polars as pl
+from plexure import node
+
+@node()
+def config() -> dict:
+    return {"name": "demo", "sizes": [1, 2], "frame": pl.DataFrame({"n": [7]})}
+"""
+
+
+def click_at(page: Page, canvas, attribute: str, *keys: str):
+    """Clicks where the (nested) entry `keys` of a JSON `data-` attribute says,
+    once it is there."""
+    expect(canvas).to_have_attribute(
+        attribute, re.compile(re.escape(json.dumps(keys[-1])))
+    )
+    page.wait_for_timeout(500)  # windows settle into their place
+    value = json.loads(canvas.get_attribute(attribute))
+    for key in keys:
+        value = value[key]
+    canvas.click(position={"x": value[0], "y": value[1]})
+
+
+def test_structured_results_are_shown_as_trees(page: Page, serve_script):
+    _, url = serve_script(STRUCTURES)
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+
+    click_at(page, canvas, "data-value-buttons", "config")
+    items = re.compile(r"config\['sizes'\]\[1\]: 2")
+    expect(canvas).to_have_attribute("data-values", items)
+    rows = json.loads(canvas.get_attribute("data-values"))["config"]["rows"]
+    assert rows[0] == "config['name']: 'demo'"
+
+    # Closing a list hides its items.
+    click_at(page, canvas, "data-values", "config", "toggles", "config['sizes']")
+    expect(canvas).not_to_have_attribute("data-values", items)
+
+    # A data frame inside opens like one that is a result.
+    click_at(page, canvas, "data-table-buttons", "config['frame']")
+    expect(canvas).to_have_attribute("data-tables", re.compile('"7"'))
+    assert errors == []
