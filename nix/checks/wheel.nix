@@ -33,6 +33,8 @@ pkgs.runCommand "wheel-check"
     auditwheel show "$wheel"
     pip install --no-index --no-deps --no-build-isolation --target $TMPDIR/site "$wheel"
     test -f $TMPDIR/site/plexure/py.typed
+    test -f $TMPDIR/site/plexure-*.dist-info/licenses/LICENSE
+    tar -tzf ${wheels}/*.tar.gz | grep -x '[^/]*/LICENSE'
     cp -r ${../../tests/lib} tests
     export PYTHONPATH=$TMPDIR/site
     # A real manylinux system has /lib64/ld-linux-x86-64.so.2; the nix sandbox
