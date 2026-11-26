@@ -7,11 +7,13 @@
 //!
 //! The keys are `global`, `root:<root directory>` and `file:<`[`file_key`]`>`.
 
+use crate::dock::Tab;
 use crate::image_view::ImageView;
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
+use egui_dock::DockState;
 use plexure_core::{Graph, Restore, SavedValue, file_key};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -29,53 +31,6 @@ const SAVE_INTERVAL: f64 = 0.25;
 const GLOBAL: &str = "global";
 const ROOT: &str = "root:";
 const FILE: &str = "file:";
-
-/// Where a window is.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Frame {
-    pos: [f32; 2],
-    /// Of the whole window.
-    size: [f32; 2],
-    collapsed: bool,
-}
-
-impl Frame {
-    /// Puts a window where `frame` says it was, if it does. Egui only does this
-    /// when it has not shown the window yet.
-    pub fn place<'a>(
-        frame: Option<Self>,
-        window: egui::Window<'a>,
-        pos: [f32; 2],
-        size: [f32; 2],
-    ) -> egui::Window<'a> {
-        let window = window
-            .default_pos(frame.map_or(pos, |f| f.pos))
-            .default_size(frame.map_or(size, |f| f.size));
-        match frame {
-            Some(f) if f.collapsed => window.default_open(false),
-            _ => window,
-        }
-    }
-
-    /// Notes where a window was drawn.
-    pub fn note<R>(frame: &mut Option<Self>, shown: &egui::InnerResponse<Option<R>>) {
-        let outer = shown.response.rect;
-        let collapsed = shown.inner.is_none();
-        // A collapsed window keeps the size it returns to.
-        let size = match frame {
-            Some(previous) if collapsed => previous.size,
-            _ => [outer.width(), outer.height()],
-        };
-        let pos = [outer.min.x, outer.min.y];
-        if pos.iter().chain(&size).all(|v| v.is_finite()) {
-            *frame = Some(Self {
-                pos,
-                size,
-                collapsed,
-            });
-        }
-    }
-}
 
 /// Where the window of the native app is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,8 +54,9 @@ struct Global {
     watch: bool,
     upstream: bool,
     downstream: bool,
-    /// Width of the panel with the tables.
-    panel_width: Option<f32>,
+    /// The docking layout last used, without the tabs of documents. For files
+    /// without a layout of their own.
+    layout: Option<DockState<Tab>>,
     window: Option<Window>,
 }
 
@@ -112,7 +68,8 @@ struct Root {
     browser_open: bool,
     /// Which directories of the file browser were opened or closed.
     dirs: BTreeMap<String, bool>,
-    browser_frame: Option<Frame>,
+    /// Whether the file browser was last on the right, and its share of the width.
+    browser_place: Option<(bool, f32)>,
 }
 
 /// Generic so that it is written from references to the views.
@@ -132,6 +89,8 @@ struct File<T, I, V> {
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(String, V)>,
+    /// The docking layout.
+    layout: Option<DockState<Tab>>,
 }
 
 impl<T, I, V> Default for File<T, I, V> {
@@ -144,6 +103,7 @@ impl<T, I, V> Default for File<T, I, V> {
             tables: Vec::new(),
             images: Vec::new(),
             trees: Vec::new(),
+            layout: None,
         }
     }
 }
@@ -205,12 +165,17 @@ impl PlexureApp {
             self.watch = global.watch;
             self.upstream = global.upstream;
             self.downstream = global.downstream;
-            self.panel_width = global.panel_width;
+            if let Some(layout) = global.layout {
+                self.docking.load(layout);
+            }
         }
         if let Some(root) = self.stored_root() {
             self.files.open = root.browser_open;
             self.files.dirs_open = root.dirs;
-            self.files.frame = root.browser_frame;
+            if let Some((right, width)) = root.browser_place {
+                self.docking.files_right = right;
+                self.docking.files_width = width;
+            }
         }
         self.load_file();
         self.relayout();
@@ -267,6 +232,9 @@ impl PlexureApp {
         self.tables = stored.tables.into_iter().collect();
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
+        if let Some(layout) = stored.layout {
+            self.docking.load(layout);
+        }
     }
 
     /// Writes what changed since the last time; whether anything did.
@@ -276,7 +244,7 @@ impl PlexureApp {
             watch: self.watch,
             upstream: self.upstream,
             downstream: self.downstream,
-            panel_width: self.panel_width,
+            layout: Some(self.docking.stored(false)),
             window: self.persistence.window,
         };
         entries.push((GLOBAL.to_owned(), serde_json::to_string(&global)));
@@ -293,7 +261,7 @@ impl PlexureApp {
                 file: chosen.or_else(|| self.stored_root().and_then(|r| r.file)),
                 browser_open: self.files.open,
                 dirs: self.files.dirs_open.clone(),
-                browser_frame: self.files.frame,
+                browser_place: Some((self.docking.files_right, self.docking.files_width)),
             };
             entries.push((key, serde_json::to_string(&root)));
         }
@@ -332,6 +300,7 @@ impl PlexureApp {
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),
+                layout: Some(self.docking.stored(true)),
             };
             entries.push((key, serde_json::to_string(&file)));
         }

@@ -44,7 +44,7 @@ def test_graph_is_drawn_and_pannable(page: Page, base_url: str):
 
     # Dragging the scene pans the graph, which changes what is drawn.
     box = canvas.bounding_box()
-    x, y = box["x"] + 40, box["y"] + box["height"] - 40
+    x, y = box["x"] + 40, box["y"] + box["height"] * 0.7
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 80, y + 40, steps=5)

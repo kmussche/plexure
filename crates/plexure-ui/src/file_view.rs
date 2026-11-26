@@ -1,10 +1,9 @@
-//! The file browser: a window with the tree of directories and Python files below
+//! The file browser: a panel with the tree of directories and Python files below
 //! the root, to choose the file to show. A directory is listed when it is opened.
 
 use crate::PlexureApp;
-use crate::persist::Frame;
 use egui::collapsing_header::CollapsingState;
-use egui::{CollapsingHeader, Context, Rect, RichText, Ui};
+use egui::{CollapsingHeader, Rect, RichText, Ui};
 use plexure_core::{DirQuery, Entry, Listing};
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,8 +12,6 @@ pub(crate) struct FileBrowser {
     pub open: bool,
     /// Which directories were opened or closed.
     pub dirs_open: BTreeMap<String, bool>,
-    /// Of the window.
-    pub frame: Option<Frame>,
     /// The directories asked for, by path; `None` while there is no answer.
     dirs: HashMap<String, Option<Result<Vec<Entry>, String>>>,
     /// Where the rows were drawn last frame.
@@ -22,7 +19,7 @@ pub(crate) struct FileBrowser {
 }
 
 impl FileBrowser {
-    /// Opens or closes the window. Opening lists the directories anew.
+    /// Shows or hides it. Showing lists the directories anew.
     pub(crate) fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
@@ -40,9 +37,14 @@ impl FileBrowser {
     pub(crate) fn rows(&self) -> &[(String, Rect)] {
         &self.rows
     }
+
+    /// Before drawing a frame, in which it may not be drawn.
+    pub(crate) fn forget_rows(&mut self) {
+        self.rows.clear();
+    }
 }
 
-/// What the user did in the window.
+/// What the user did in the browser.
 #[derive(Default)]
 struct Actions {
     /// Directories to list.
@@ -51,49 +53,36 @@ struct Actions {
     file: Option<String>,
 }
 
-pub(crate) fn show_window(app: &mut PlexureApp, ctx: &Context) {
-    app.files.rows.clear();
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     let Some(root) = app.snapshot.root.clone() else {
         return;
     };
-    if !app.files.open {
-        return;
-    }
     let current = app.snapshot.file.clone();
     let browser = &mut app.files;
     let mut actions = Actions::default();
-    let mut open = true;
-    let window = egui::Window::new("Files").open(&mut open);
-    let window = Frame::place(browser.frame, window, [16.0, 48.0], [300.0, 420.0]);
-    let shown = window.show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Refresh").clicked() {
-                    browser.dirs.clear();
-                }
-                ui.add(egui::Label::new(RichText::new(&root).weak()).truncate());
-            });
-            ui.separator();
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                directory(browser, ui, "", current.as_deref(), &mut actions);
-            });
-        });
-    if let Some(shown) = shown {
-        Frame::note(&mut browser.frame, &shown);
-    }
-    browser.open = open;
+    ui.horizontal(|ui| {
+        if ui.button("Refresh").clicked() {
+            browser.dirs.clear();
+        }
+        ui.add(egui::Label::new(RichText::new(&root).weak()).truncate());
+    });
+    ui.separator();
+    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        directory(browser, ui, "", current.as_deref(), &mut actions);
+    });
 
     for dir in actions.list {
         if let Some(backend) = &mut app.backend {
             app.files.dirs.insert(dir.clone(), None);
-            backend.list_dir(ctx, DirQuery { dir });
+            backend.list_dir(ui.ctx(), DirQuery { dir });
         }
     }
     if let Some(file) = actions.file
         && let Some(backend) = &mut app.backend
     {
-        backend.open_file(ctx, file);
+        backend.open_file(ui.ctx(), file);
         app.files.open = false;
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }
 

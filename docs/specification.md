@@ -13,14 +13,15 @@ from a REPL or notebook). There is no other graph input format.
 (default: the current directory). With a file, it is loaded. Without one, nothing is
 loaded and the **file browser** is open.
 
-The file browser is a window with the tree of directories and Python files (`*.py`) below
+The file browser is a panel with the tree of directories and Python files (`*.py`) below
 the root, opened and closed with the "Files" button. Hidden files and directories and
 `__pycache__` are left out. Directories are listed when opened; "Refresh" lists them
-anew. Clicking a file loads it and closes the window. The toolbar names the chosen file.
+anew. Clicking a file loads it and closes the browser. The toolbar names the chosen file.
 
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
-- Each file has its own values, node positions and open windows (see "Keeping state").
+- Each file has its own values, node positions, open tabs and layout (see "Keeping
+  state").
 - Only files below the root can be chosen. A file given on the command line may be
   elsewhere. `--root` does not change how that argument or the working directory of the
   worker are interpreted.
@@ -88,13 +89,15 @@ are shown as `parameter N`, implicit ones as `node.input`.
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
 ## User interface
-Once the graph is loaded a graphical user interface is presented with these parts:
+Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
   editor). Node positions are editable.
-- The **live output view** shows two tables: an input table with per row a parameter
-  input, and an output table with per row a node with its output value.
-- The **running computations** view lists all running computations with the node name
-  and elapsed time. There is no cancel button.
+- The **live output view** consists of two tables: **Inputs** with per row a parameter
+  input, and **Outputs** with per row a node with its output value.
+- The **Running** view lists all running computations with the node name and elapsed
+  time. There is no cancel button.
+- The file browser (see "Choosing files").
+- A tab per opened data frame, image, plot or structured value.
 
 Clicking a node or parameter selects it: its name in the live output view, or its box in
 the graph view (an implicit parameter: its row in the node's box). There is one selection,
@@ -106,6 +109,31 @@ related to it, each in its own color, more subtle than that of the selection:
 - **Highlight downstream** (violet): every node that depends on the selection, directly or
   indirectly.
 
+### Layout
+By default the graph is in the **main** area, Inputs above Outputs in the **right** area,
+Running in the **bottom** area below the graph, and the file browser, when open, in the
+**left** area.
+
+As in other docking interfaces, tabs can be dragged to reorder them, to move them into
+another group, or to split a group in two; dragging the line between two areas resizes
+them. Tabs can also float as a window inside plexure (drag one out, or use "Eject" in its
+context menu). Two tabs are limited:
+- The graph stays in the layout (it cannot be closed or floated): it marks the main area.
+- The file browser is limited to the left and right: it has to be beside the graph, not
+  above or below it, in a group with it, or floating. A drag that would put it elsewhere
+  has no effect.
+
+The file browser returns to the side and width it last had. The other tabs can be closed
+with their cross. The "View" menu shows and hides the file browser, Inputs, Outputs and
+Running (which return to where they are by default), and "Reset layout" restores the
+default layout, keeping what is open.
+
+Data frames, images, plots and values open as tabs of the main area (the group of the
+graph), in front. Their "Show ..." button is pressed while the tab is open. Clicking it
+again closes the tab if it is in view, and brings it to the front if it is hidden behind
+another one. A tab whose node is gone after a reload stays, saying so.
+
+### Toolbar and selection
 The toolbar starts with the name and version of plexure; hovering over the version shows
 the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
 "plexure - " followed by the name of the chosen file (without directories), or just
@@ -133,25 +161,28 @@ Nothing has to be saved by hand.
 
 Kept for plexure as a whole:
 - "Highlight upstream", "Highlight downstream" and "Watch for changes";
-- the width of the panel with the tables, and for the native UI the size, position (where
-  the system lets programs place windows) and maximizing of its window.
+- the docking layout last used (without the tabs of data frames, images, plots and
+  values), for files that have none of their own yet, and for the native UI the size,
+  position (where the system lets programs place windows) and maximizing of its window.
 
 Kept per root directory:
 - the chosen file. It is loaded again if no file is given on the command line, and still
   exists. A file outside the root is not remembered.
-- the file browser: whether it is open, where, and which directories are open.
+- the file browser: whether it is open, on which side and how wide, and which
+  directories are open.
 
 Kept per file (by its full path), also while another file is shown:
 - the values of the parameters, including "unset" and invalid text, matched by name and
   type as on reload. A stored value wins over a Python default, also over a changed one;
 - where boxes were moved to, the visible part of the graph and the selection;
-- which table, image, plot and value windows are open, where they are, their size and
-  whether they are collapsed;
+- the docking layout: where the tabs and floating windows are, their sizes and which
+  tab of each group is in front;
+- which table, image, plot and value tabs are open;
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
 Not kept: results (also not the figures), text typed but not entered, other scroll
-positions, the stacking order of windows and open menus or dropdowns.
+positions, the stacking order of floating windows and open menus or dropdowns.
 
 Nodes with parameters (directly or upstream) only run once the stored values are there,
 so they never run with other values than before. Nodes without run on load. For `web`,
@@ -245,7 +276,7 @@ raises shows its error. Pydantic is an optional dependency (`plexure[pydantic]`)
 objects, dataclasses among them, are shown as text.
 
 The output table shows a short preview and a "Show value" button, which opens (or closes)
-a window with the value as a tree. Several can be open at once.
+a tab with the value as a tree. Several can be open at once.
 
 - Each entry shows its key (`repr` of a dict key, index, or field name), its type and its
   value; entries with children show how many there are.
@@ -253,7 +284,7 @@ a window with the value as a tree. Several can be open at once.
   deep with at most 20 children start out open.
 - Of a large collection the first 100 children are shown, "Show more" adds 100 more.
 - Data frames and images inside have their own "Show table" and "Show image" button,
-  opening the same windows as for outputs. Arrays are only images with the `image`
+  opening the same tabs as for outputs. Arrays are only images with the `image`
   decorator, which then applies to every array inside; if the whole result can be seen as
   images (such as a list of equally shaped arrays with `dims` having `B`), it is instead.
 - What is open is kept across recomputations.
@@ -268,14 +299,14 @@ A node can return a Polars data frame; downstream nodes receive it like any valu
 cannot be a parameter. Polars is an optional dependency (`plexure[polars]`).
 
 The output table shows the size of the data frame and a "Show table" button, which opens
-(or closes) a window with the table. Several can be open at once.
+(or closes) a tab with the table. Several can be open at once.
 
 - Clicking a column header sorts by that column: ascending, then descending, then the
   original order again. Nulls come last. One column at a time.
 - The "Columns" menu hides and unhides columns, one by one or all at once.
 - Cells show the value as text, cut off after 200 characters; nulls show as `null`.
 - Sort order and hidden columns are kept (by column name) when the node is recomputed or
-  the file reloaded. They are per window, so each browser tab has its own.
+  the file reloaded. They are per table tab, so each browser tab has its own.
 
 The UI stays responsive however many rows there are: the data stays in the Python worker,
 which sorts it, and only the rows around those in view are sent to the UI. Sorting a very
@@ -312,12 +343,12 @@ def img() -> np.ndarray:
 PIL images need no decorator, and there is no batch of them. Without a decorator, 8 bit
 values are shown from 0 to 255, 16 bit (and mode `I`) from 0 to 65535 and mode `F` from
 0 to 1. Modes other than gray, RGB(A) and those are converted to gray or RGB(A) first,
-which the window mentions.
+which the image tab mentions.
 
 Neither can be a parameter. numpy and Pillow are optional dependencies
 (`plexure[image]`). One image can be at most 256 MiB.
 
-The output table has a "Show image" button, which opens (or closes) a window with the
+The output table has a "Show image" button, which opens (or closes) a tab with the
 image. Several can be open at once.
 
 - For a batch, "Prev" and "Next" buttons and an index field (counting from 0) choose the
@@ -345,8 +376,8 @@ def plot() -> plt.Figure:
     return fig
 ```
 The figure is drawn as `savefig` would (PNG, at twice the figure's dpi) and the "Show
-plot" button opens it in an image window, which zooms and pans but shows no pixel values.
-It is a picture: matplotlib's own interactivity is not available, and resizing the window
+plot" button opens it in an image tab, which zooms and pans but shows no pixel values.
+It is a picture: matplotlib's own interactivity is not available, and resizing the tab
 scales the picture rather than laying out the plot again. Figures inside structured
 values have their own "Show plot" button.
 

@@ -1,12 +1,11 @@
-//! Windows showing images, which can be zoomed and panned, with the exact values of
+//! Tabs showing images, which can be zoomed and panned, with the exact values of
 //! the pixel under the pointer in a tooltip. Only the image shown (one of a batch)
 //! is fetched (see [`plexure_core::image`]).
 
 use crate::PlexureApp;
-use crate::persist::Frame;
 use crate::value_view::{Target, target_item};
 use egui::{
-    Color32, Context, Id, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
+    Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
     Vec2,
 };
 use plexure_core::tree::Path;
@@ -24,8 +23,6 @@ const MAX_ZOOM: f32 = 128.0;
 #[serde(default)]
 pub(crate) struct ImageView {
     pub open: bool,
-    /// Of its window.
-    frame: Option<Frame>,
     /// It shows a plot.
     pub figure: bool,
     /// Which image of a batch is wanted.
@@ -36,7 +33,7 @@ pub(crate) struct ImageView {
     /// The query that was not answered yet.
     #[serde(skip)]
     pending: Option<ImageQuery>,
-    /// `None` fits the image into the window.
+    /// `None` fits the image into the tab.
     zoom: Option<Zoom>,
     /// Width and height of the image last drawn.
     size: (u32, u32),
@@ -59,7 +56,7 @@ struct Loaded {
     textures: Vec<(Rect, TextureHandle)>,
 }
 
-/// What an image window showed last frame.
+/// What an image tab showed last frame.
 #[derive(Clone, Debug)]
 pub struct ShownImage {
     pub node: String,
@@ -67,7 +64,7 @@ pub struct ShownImage {
     pub index: u64,
     /// Width and height in pixels.
     pub size: [u32; 2],
-    /// Where the window shows images.
+    /// Where the tab shows images.
     pub view: Rect,
     /// Where the whole image is, which may extend beyond [`Self::view`].
     pub image_rect: Rect,
@@ -95,8 +92,13 @@ impl ImageView {
         self.shown.as_ref()
     }
 
+    /// Before drawing a frame, in which it may not be drawn.
+    pub(crate) fn forget_shown(&mut self) {
+        self.shown = None;
+    }
+
     /// Drops the image data, which can be large.
-    fn unload(&mut self) {
+    pub(crate) fn unload(&mut self) {
         self.loaded = None;
         self.pending = None;
     }
@@ -119,52 +121,22 @@ impl ImageView {
     }
 }
 
-/// The open image windows.
-pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
-    let mut images = std::mem::take(&mut app.images);
-    for (target, view) in &mut images {
-        view.shown = None;
-        if !view.open
-            || !app
-                .snapshot
-                .graph
-                .nodes
-                .iter()
-                .any(|n| n.name == target.node)
-        {
-            view.unload();
-            continue;
+/// The tab of an image.
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
+    let Some(mut view) = app.images.remove(target) else {
+        return;
+    };
+    let image = target_item(app, target).and_then(|(run, item)| {
+        let info = item.image.ok_or("this is not an image (any more)")?;
+        Ok((run, *info))
+    });
+    match image {
+        Ok((run, info)) => contents(app, ui, target, &mut view, run, &info),
+        Err(why) => {
+            ui.weak(why);
         }
-        let mut open = true;
-        let (what, size) = if view.figure {
-            ("Plot", [660.0, 560.0])
-        } else {
-            ("Image", [520.0, 460.0])
-        };
-        let file = &app.snapshot.graph_file;
-        let window = egui::Window::new(format!("{what}: {}", target.label))
-            .id(Id::unique(("image", file, &target.node, &target.path)))
-            .open(&mut open);
-        let pos = target.window_pos([32.0, 64.0]);
-        let shown = Frame::place(view.frame, window, pos, size).show(ctx, |ui| {
-                let image = target_item(app, target).and_then(|(run, item)| {
-                    let info = item.image.ok_or("this is not an image (any more)")?;
-                    Ok((run, *info))
-                });
-                match image {
-                    Ok((run, info)) => contents(app, ui, target, view, run, &info),
-                    Err(why) => {
-                        ui.weak(why);
-                        ui.allocate_space(ui.available_size());
-                    }
-                }
-            });
-        if let Some(shown) = shown {
-            Frame::note(&mut view.frame, &shown);
-        }
-        view.open = open;
     }
-    app.images = images;
+    app.images.insert(target.clone(), view);
 }
 
 /// E.g. `64 × 48 pixels · RGB · uint8 · values 0 to 255`.

@@ -105,13 +105,17 @@ plots and structured values shown. Click a parameter or node, by name or in the 
 select it; **Highlight upstream** and **Highlight downstream** also show what it depends on
 and what depends on it. Drag boxes to rearrange the graph.
 
+The UI is a set of dockable tabs: the graph and whatever you open from the outputs in the
+middle, inputs and outputs on the right, running computations below and the file browser
+at the side. Drag tabs to rearrange them; the **View** menu brings closed panels back.
+
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick
 **Watch for changes** to reload automatically whenever it changes. If
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the
-graph layout and the open windows. After a restart only the values are computed again. The
+graph layout, the docking layout and the open tabs. After a restart only the values are computed again. The
 native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/plexure/`),
 the web UI in the browser (per address, so keep the same port). Delete that to start over.
 

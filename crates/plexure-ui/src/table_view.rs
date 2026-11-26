@@ -1,15 +1,14 @@
-//! Windows showing data frames. Only the rows in view are fetched (see
+//! Tabs showing data frames. Only the rows in view are fetched (see
 //! [`plexure_core::table`]) and drawn, so any number of rows stays responsive.
 //!
 //! The rows are scrolled by row number with a scroll bar of our own: egui scrolls
 //! by `f32` points, which cannot tell millions of rows apart.
 
 use crate::PlexureApp;
-use crate::persist::Frame;
 use crate::value_view::{Target, target_item};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
-    Align, Context, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
+    Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
 };
 use plexure_core::tree::Path;
 use plexure_core::{Page, PageQuery, Sort, TableInfo};
@@ -28,8 +27,6 @@ const BLOCK: u64 = 100;
 #[serde(default)]
 pub(crate) struct TableView {
     pub open: bool,
-    /// Of its window.
-    frame: Option<Frame>,
     /// Column name, and whether descending.
     sort: Option<(String, bool)>,
     /// Names of the hidden columns.
@@ -46,7 +43,7 @@ pub(crate) struct TableView {
     shown: Option<ShownTable>,
 }
 
-/// What a data frame window showed last frame.
+/// What a data frame tab showed last frame.
 #[derive(Clone, Debug)]
 pub struct ShownTable {
     pub node: String,
@@ -66,6 +63,11 @@ impl TableView {
 
     pub(crate) fn shown(&self) -> Option<&ShownTable> {
         self.shown.as_ref()
+    }
+
+    /// Before drawing a frame, in which it may not be drawn.
+    pub(crate) fn forget_shown(&mut self) {
+        self.shown = None;
     }
 
     fn sort_of(&self, info: &TableInfo) -> Option<Sort> {
@@ -124,46 +126,22 @@ impl TableView {
     }
 }
 
-/// The open data frame windows.
-pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
-    let mut tables = std::mem::take(&mut app.tables);
-    for (target, view) in &mut tables {
-        view.shown = None;
-        if !view.open
-            || !app
-                .snapshot
-                .graph
-                .nodes
-                .iter()
-                .any(|n| n.name == target.node)
-        {
-            continue;
+/// The tab of a data frame.
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
+    let Some(mut view) = app.tables.remove(target) else {
+        return;
+    };
+    let table = target_item(app, target).and_then(|(run, item)| {
+        let info = item.table.ok_or("this is not a data frame (any more)")?;
+        Ok((run, info))
+    });
+    match table {
+        Ok((run, info)) => contents(app, ui, target, &mut view, run, &info),
+        Err(why) => {
+            ui.weak(why);
         }
-        let mut open = true;
-        let file = &app.snapshot.graph_file;
-        let window = egui::Window::new(format!("Table: {}", target.label))
-            .id(Id::unique(("table", file, &target.node, &target.path)))
-            .open(&mut open);
-        let pos = target.window_pos([16.0, 48.0]);
-        let shown = Frame::place(view.frame, window, pos, [560.0, 420.0]).show(ctx, |ui| {
-                let table = target_item(app, target).and_then(|(run, item)| {
-                    let info = item.table.ok_or("this is not a data frame (any more)")?;
-                    Ok((run, info))
-                });
-                match table {
-                    Ok((run, info)) => contents(app, ui, target, view, run, &info),
-                    Err(why) => {
-                        ui.weak(why);
-                        ui.allocate_space(ui.available_size());
-                    }
-                }
-            });
-        if let Some(shown) = shown {
-            Frame::note(&mut view.frame, &shown);
-        }
-        view.open = open;
     }
-    app.tables = tables;
+    app.tables.insert(target.clone(), view);
 }
 
 fn column_width(name: &str, dtype: &str) -> f32 {

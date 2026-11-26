@@ -330,7 +330,7 @@ mod web {
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
     /// `[x, y]`). For data
     /// frames: the "Show table" buttons as `data-table-buttons` (JSON, node name to
-    /// `[x, y]`) and the open tables as `data-tables` (JSON, node name to the column
+    /// `[x, y]`) and the table tabs in view as `data-tables` (JSON, node name to the column
     /// header centers `headers` and the cell texts of the rows in view, `rows`). For
     /// images likewise: `data-image-buttons`, and `data-images` (JSON, node name to
     /// the `index` shown, its `size` `[width, height]`, where it is on screen

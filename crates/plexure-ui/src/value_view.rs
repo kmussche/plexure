@@ -1,15 +1,15 @@
-//! Windows showing structured results as a tree. The children of a value are only
+//! Tabs showing structured results as a tree. The children of a value are only
 //! fetched when it is opened, a page at a time (see [`plexure_core::tree`]), and
 //! only what is open is drawn, so structures of any size stay responsive.
 //!
-//! Data frames and images in a tree are shown in windows of their own, like those
-//! that are results themselves; a [`Target`] says which one a window is about.
+//! Data frames and images in a tree are shown in tabs of their own, like those
+//! that are results themselves; a [`Target`] says which one a tab is about.
 
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
-use crate::persist::{Frame, pairs};
-use crate::{PlexureApp, image_view, table_view};
+use crate::persist::pairs;
+use crate::{PlexureApp, Request, image_view, table_view};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
-use egui::{Context, Id, Rect, RichText, Ui};
+use egui::{Id, Rect, RichText, Ui};
 use plexure_core::tree::{Path, VALUE_PAGE};
 use plexure_core::protocol::Output;
 use plexure_core::{Item, NodeState, ValueData, ValuePage, ValueQuery};
@@ -21,8 +21,8 @@ use std::rc::Rc;
 const OPEN_DEPTH: usize = 2;
 const OPEN_LEN: u64 = 20;
 
-/// What a window is about: the result of a node, or something inside it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// What a tab is about: the result of a node, or something inside it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct Target {
     pub node: String,
     pub path: Path,
@@ -31,16 +31,6 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    /// Where its window starts out, given where that of a result does.
-    pub fn window_pos(&self, of_result: [f32; 2]) -> [f32; 2] {
-        if self.path.is_empty() {
-            of_result
-        } else {
-            // Beside the tree it is opened from.
-            [of_result[0] + 530.0, of_result[1] + 16.0]
-        }
-    }
-
     /// The result itself.
     pub fn result(node: &str) -> Self {
         Self {
@@ -101,8 +91,6 @@ impl Values {
 #[serde(default)]
 pub(crate) struct ValueView {
     pub open: bool,
-    /// Of its window.
-    frame: Option<Frame>,
     /// How many pages of children are shown, where more than one.
     #[serde(with = "pairs")]
     pages: BTreeMap<Path, u64>,
@@ -117,9 +105,14 @@ impl ValueView {
     pub(crate) fn shown(&self) -> Option<&ShownValue> {
         self.shown.as_ref()
     }
+
+    /// Before drawing a frame, in which it may not be drawn.
+    pub(crate) fn forget_shown(&mut self) {
+        self.shown = None;
+    }
 }
 
-/// What a tree window showed last frame.
+/// What a tree tab showed last frame.
 #[derive(Clone, Debug)]
 pub struct ShownValue {
     pub node: String,
@@ -138,7 +131,7 @@ pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Outp
     }
 }
 
-/// The value a window is about, once it is there: the run it belongs to and, for a
+/// The value a tab is about, once it is there: the run it belongs to and, for a
 /// value inside the result, what the tree says about it. `Err` says why there is
 /// none.
 pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64, Item), String> {
@@ -183,71 +176,56 @@ struct Tree<'a> {
     run: u64,
     values: &'a mut Values,
     view: &'a mut ValueView,
-    tables: &'a mut BTreeMap<Target, table_view::TableView>,
-    images: &'a mut BTreeMap<Target, image_view::ImageView>,
+    tables: &'a BTreeMap<Target, table_view::TableView>,
+    images: &'a BTreeMap<Target, image_view::ImageView>,
+    requests: &'a mut Vec<Request>,
     table_buttons: &'a mut Vec<(String, Rect)>,
     image_buttons: &'a mut Vec<(String, Rect)>,
     shown: ShownValue,
 }
 
-/// The open tree windows.
-pub(crate) fn show_windows(app: &mut PlexureApp, ctx: &Context) {
-    let mut views = std::mem::take(&mut app.trees);
-    for (name, view) in &mut views {
-        view.shown = None;
-        let Some(id) = app
-            .snapshot
-            .graph
-            .nodes
-            .iter()
-            .find(|n| &n.name == name)
-            .map(|n| n.id)
-        else {
-            continue;
-        };
-        if !view.open {
-            continue;
+/// The tab of the tree of a node.
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
+    let Some(mut view) = app.trees.remove(name) else {
+        return;
+    };
+    let id = app
+        .snapshot
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.name == name)
+        .map(|n| n.id);
+    match (done(app, name), id) {
+        (Some((run, output)), _) if output.tree => {
+            let mut tree = Tree {
+                file: app.snapshot.graph_file.clone(),
+                node: name,
+                run,
+                values: &mut app.values,
+                view: &mut view,
+                tables: &app.tables,
+                images: &app.images,
+                requests: &mut app.requests,
+                table_buttons: &mut app.table_buttons,
+                image_buttons: &mut app.image_buttons,
+                shown: ShownValue {
+                    node: name.to_owned(),
+                    rows: Vec::new(),
+                    toggles: Vec::new(),
+                },
+            };
+            contents(&mut tree, ui);
+            tree.view.shown = Some(tree.shown);
         }
-        let mut open = true;
-        let file = app.snapshot.graph_file.clone();
-        let window = egui::Window::new(format!("Value: {name}"))
-            .id(Id::unique(("value", &file, name)))
-            .open(&mut open);
-        let window = Frame::place(view.frame, window, [48.0, 80.0], [480.0, 420.0]);
-        let shown = window.show(ctx, |ui| {
-                let run = match done(app, name) {
-                    Some((run, output)) if output.tree => run,
-                    _ => {
-                        ui.weak(crate::live_view::output_text(app, id));
-                        ui.allocate_space(ui.available_size());
-                        return;
-                    }
-                };
-                let mut tree = Tree {
-                    file,
-                    node: name,
-                    run,
-                    values: &mut app.values,
-                    view,
-                    tables: &mut app.tables,
-                    images: &mut app.images,
-                    table_buttons: &mut app.table_buttons,
-                    image_buttons: &mut app.image_buttons,
-                    shown: ShownValue {
-                        node: name.clone(),
-                        rows: Vec::new(),
-                        toggles: Vec::new(),
-                    },
-                };
-                contents(&mut tree, ui);
-                tree.view.shown = Some(tree.shown);
-            });
-        if let Some(shown) = shown {
-            Frame::note(&mut view.frame, &shown);
+        (_, Some(id)) => {
+            ui.weak(crate::live_view::output_text(app, id));
         }
-        view.open = open;
+        (_, None) => {
+            ui.weak("no such node");
+        }
     }
-    app.trees = views;
+    app.trees.insert(name.to_owned(), view);
 }
 
 fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
@@ -275,10 +253,8 @@ fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
                     let label = tree.node.to_owned();
                     children(tree, ui, &Path::new(), &label, len, 1);
                 });
-            return;
         }
     }
-    ui.allocate_space(ui.available_size());
 }
 
 /// The `len` children of the value at `path`, which are `depth` below the result.
@@ -382,10 +358,13 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
         label: label.to_owned(),
     };
     if item.table.is_some() {
-        table_button(ui, tree.tables, tree.table_buttons, target());
+        let target = target();
+        let open = tree.tables.get(&target).is_some_and(|t| t.open);
+        table_button(ui, open, tree.requests, tree.table_buttons, target);
     } else if let Some(image) = &item.image {
-        let figure = image.figure;
-        image_button(ui, tree.images, tree.image_buttons, target(), figure);
+        let (target, figure) = (target(), image.figure);
+        let open = tree.images.get(&target).is_some_and(|i| i.open);
+        image_button(ui, open, tree.requests, tree.image_buttons, target, figure);
     }
     let short = first_line(&item.text);
     let response = ui.add(egui::Label::new(&short).extend());

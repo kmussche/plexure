@@ -1,13 +1,12 @@
-//! The live output view (parameter and output tables) and the running computations.
+//! The panels of the live view: the parameter table, the output table and the
+//! running computations.
 
+use crate::dock::Tab;
 use crate::highlight::tint;
-use crate::image_view::ImageView;
-use crate::table_view::TableView;
 use crate::value_view::Target;
-use crate::{Highlight, PlexureApp, Relation, Selection};
+use crate::{Highlight, PlexureApp, Relation, Request, Selection};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
 use plexure_core::{Choices, Kind, NodeId, NodeState, ParamKey, ParamState, ValueType};
-use std::collections::BTreeMap;
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -38,17 +37,6 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     }
 }
 
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    ui.strong("Inputs");
-    inputs(app, ui, highlight);
-    ui.separator();
-    ui.strong("Outputs");
-    outputs(app, ui, highlight);
-    ui.separator();
-    ui.strong("Running computations");
-    running(app, ui);
-}
-
 /// A clickable name which toggles the selection of what it names.
 fn name(
     app: &mut PlexureApp,
@@ -73,9 +61,7 @@ fn name(
     }
 }
 
-fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    app.input_rects.clear();
-    app.choice_rects.clear();
+pub(crate) fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     if app.snapshot.params.is_empty() {
         ui.weak("no parameters");
         return;
@@ -321,10 +307,7 @@ fn text_input(
     rect
 }
 
-fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    app.table_buttons.clear();
-    app.image_buttons.clear();
-    app.value_buttons.clear();
+pub(crate) fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     egui::Grid::new("outputs")
         .num_columns(3)
         .striped(true)
@@ -412,11 +395,14 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let offered = table_of.is_some() || image_of.is_some() || value_of.is_some();
     if let Some(node) = table_of {
         let target = Target::result(&node);
-        table_button(ui, &mut app.tables, &mut app.table_buttons, target);
+        let open = app.tables.get(&target).is_some_and(|t| t.open);
+        table_button(ui, open, &mut app.requests, &mut app.table_buttons, target);
     }
     if let Some(node) = image_of {
         let target = Target::result(&node);
-        image_button(ui, &mut app.images, &mut app.image_buttons, target, figure);
+        let open = app.images.get(&target).is_some_and(|i| i.open);
+        let buttons = &mut app.image_buttons;
+        image_button(ui, open, &mut app.requests, buttons, target, figure);
     }
     if let Some(node) = value_of {
         value_button(app, ui, node);
@@ -428,6 +414,7 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
 }
 
 /// A "Show ..." button, pressed while what it shows is open.
+/// Clicking it also brings what is open but hidden to the front.
 fn show_button(
     ui: &mut Ui,
     buttons: &mut Vec<(String, Rect)>,
@@ -443,41 +430,48 @@ fn show_button(
     button.clicked()
 }
 
-/// Opens or closes the window showing a data frame.
+/// Asks for the tab showing a data frame.
 pub(crate) fn table_button(
     ui: &mut Ui,
-    tables: &mut BTreeMap<Target, TableView>,
+    open: bool,
+    requests: &mut Vec<Request>,
     buttons: &mut Vec<(String, Rect)>,
     target: Target,
 ) {
-    let open = tables.get(&target).is_some_and(|t| t.open);
     if show_button(ui, buttons, open, "table", &target.label) {
-        tables.entry(target).or_default().open = !open;
+        requests.push(Request {
+            tab: Tab::Table(target),
+            figure: false,
+        });
     }
 }
 
-/// Opens or closes the window showing images.
+/// Asks for the tab showing images.
 pub(crate) fn image_button(
     ui: &mut Ui,
-    images: &mut BTreeMap<Target, ImageView>,
+    open: bool,
+    requests: &mut Vec<Request>,
     buttons: &mut Vec<(String, Rect)>,
     target: Target,
     figure: bool,
 ) {
-    let open = images.get(&target).is_some_and(|i| i.open);
     let what = if figure { "plot" } else { "image" };
     if show_button(ui, buttons, open, what, &target.label) {
-        let view = images.entry(target).or_default();
-        view.open = !open;
-        view.figure = figure;
+        requests.push(Request {
+            tab: Tab::Image(target),
+            figure,
+        });
     }
 }
 
-/// Opens or closes the window showing a node's structured result.
+/// Asks for the tab showing a node's structured result.
 fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
     let open = app.trees.get(&node).is_some_and(|t| t.open);
     if show_button(ui, &mut app.value_buttons, open, "value", &node) {
-        app.trees.entry(node).or_default().open = !open;
+        app.requests.push(Request {
+            tab: Tab::Value(node),
+            figure: false,
+        });
     }
 }
 
@@ -500,7 +494,7 @@ pub(crate) fn warning_symbol(ui: &mut Ui) -> Response {
     response
 }
 
-fn running(app: &PlexureApp, ui: &mut Ui) {
+pub(crate) fn running(app: &PlexureApp, ui: &mut Ui) {
     if app.snapshot.running.is_empty() {
         ui.weak("none");
         return;

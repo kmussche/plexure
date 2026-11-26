@@ -7,16 +7,18 @@
 //! The app shows a [`Snapshot`] of a session. A frontend installs a [`Backend`],
 //! which delivers new snapshots and takes the user's actions.
 
+mod dock;
+mod file_view;
 mod graph_view;
 mod highlight;
 mod image_view;
-mod file_view;
 pub mod layout;
 mod live_view;
 mod persist;
 mod table_view;
 mod value_view;
 
+use dock::{Docking, PANELS, Tab};
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
@@ -117,6 +119,14 @@ impl Default for ToolbarRects {
     }
 }
 
+/// A "Show ..." button was clicked.
+struct Request {
+    /// The tab of the document it is about.
+    tab: Tab,
+    /// The image is a plot.
+    figure: bool,
+}
+
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (bool, String, String);
 
@@ -164,8 +174,9 @@ pub struct PlexureApp {
     value_buttons: Vec<(String, Rect)>,
     /// The parts of structured results fetched.
     values: value_view::Values,
-    /// Width of the panel with the tables.
-    panel_width: Option<f32>,
+    docking: Docking,
+    /// Buttons clicked while drawing the tabs.
+    requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
     restore_due: bool,
     persistence: Persistence,
@@ -199,7 +210,8 @@ impl Default for PlexureApp {
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
-            panel_width: None,
+            docking: Docking::default(),
+            requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
         }
@@ -361,7 +373,7 @@ impl PlexureApp {
         &self.table_buttons
     }
 
-    /// What the open data frame windows showed last frame.
+    /// What the data frame tabs in view showed last frame.
     pub fn shown_tables(&self) -> Vec<ShownTable> {
         self.tables
             .values()
@@ -374,7 +386,7 @@ impl PlexureApp {
         &self.image_buttons
     }
 
-    /// What the open image windows showed last frame.
+    /// What the image tabs in view showed last frame.
     pub fn shown_images(&self) -> Vec<ShownImage> {
         self.images
             .values()
@@ -387,7 +399,7 @@ impl PlexureApp {
         &self.value_buttons
     }
 
-    /// What the open tree windows showed last frame.
+    /// What the tree tabs in view showed last frame.
     pub fn shown_values(&self) -> Vec<ShownValue> {
         self.trees
             .values()
@@ -395,7 +407,7 @@ impl PlexureApp {
             .collect()
     }
 
-    /// Where the rows of the open file browser were drawn last frame, by path
+    /// Where the rows of the file browser were drawn last frame, by path
     /// below the root; directories end in `/`.
     pub fn file_rows(&self) -> &[(String, Rect)] {
         self.files.rows()
@@ -498,37 +510,100 @@ impl PlexureApp {
                 });
             ui.separator();
         }
-        if !self.snapshot.graph.is_empty() {
-            let highlight = self.highlight();
-            let panel = egui::Panel::right("live-view")
-                .resizable(true)
-                .default_size(self.panel_width.unwrap_or(380.0))
-                .show(ui, |ui| {
-                    egui::ScrollArea::both()
-                        .auto_shrink(false)
-                        .show(ui, |ui| live_view::show(self, ui, &highlight));
-                });
-            self.panel_width = Some(panel.response.rect.width());
-            self.show_graph(ui);
-        } else if self.snapshot.loading {
-            ui.centered_and_justified(|ui| ui.weak("Loading…"));
-        } else if self.snapshot.error.is_none() {
-            let hint = if self.snapshot.root.is_some() && self.snapshot.file.is_none() {
-                "No file loaded: choose a Python file in the file browser (\"Files\")."
-            } else {
-                "No compute graph: define nodes with @plexure.node() in a Python file."
-            };
-            ui.centered_and_justified(|ui| {
-                ui.weak(hint);
-            });
-        }
-        file_view::show_window(self, &ui.ctx().clone());
-        // Trees first: their buttons open the windows after them.
-        value_view::show_windows(self, &ui.ctx().clone());
-        table_view::show_windows(self, &ui.ctx().clone());
-        image_view::show_windows(self, &ui.ctx().clone());
+        self.sync_dock();
+        self.forget_shown();
+        dock::show(self, ui);
+        self.handle_requests(ui.ctx());
         self.request_values(ui.ctx());
         self.autosave(ui.ctx(), new_snapshot);
+    }
+
+    /// Everything noted while drawing, of which only what is in view is drawn.
+    fn forget_shown(&mut self) {
+        self.input_rects.clear();
+        self.choice_rects.clear();
+        self.table_buttons.clear();
+        self.image_buttons.clear();
+        self.value_buttons.clear();
+        self.files.forget_rows();
+        self.tables.values_mut().for_each(|v| v.forget_shown());
+        self.images.values_mut().for_each(|v| v.forget_shown());
+        self.trees.values_mut().for_each(|v| v.forget_shown());
+    }
+
+    /// Makes the tabs match what is open.
+    fn sync_dock(&mut self) {
+        let tables = self.tables.iter().filter(|(_, v)| v.open);
+        let images = self.images.iter().filter(|(_, v)| v.open);
+        let trees = self.trees.iter().filter(|(_, v)| v.open);
+        let documents: Vec<Tab> = trees
+            .map(|(node, _)| Tab::Value(node.clone()))
+            .chain(tables.map(|(target, _)| Tab::Table(target.clone())))
+            .chain(images.map(|(target, _)| Tab::Image(target.clone())))
+            .collect();
+        for image in self.images.values_mut().filter(|v| !v.open) {
+            image.unload();
+        }
+        let files = self.files.open && self.snapshot.root.is_some();
+        self.docking.sync(files, &documents);
+    }
+
+    /// Notes that the tab was closed.
+    fn close(&mut self, tab: &Tab) {
+        match tab {
+            Tab::Files => self.files.open = false,
+            Tab::Table(target) => {
+                if let Some(view) = self.tables.get_mut(target) {
+                    view.open = false;
+                }
+            }
+            Tab::Image(target) => {
+                if let Some(view) = self.images.get_mut(target) {
+                    view.open = false;
+                }
+            }
+            Tab::Value(node) => {
+                if let Some(view) = self.trees.get_mut(node) {
+                    view.open = false;
+                }
+            }
+            Tab::Graph | Tab::Inputs | Tab::Outputs | Tab::Running => {}
+        }
+    }
+
+    /// Opens what was asked for, brings it to the front if it is hidden behind
+    /// another tab, and else closes it.
+    fn handle_requests(&mut self, ctx: &Context) {
+        let requests = std::mem::take(&mut self.requests);
+        if requests.is_empty() {
+            return;
+        }
+        for Request { tab, figure } in requests {
+            let open = match &tab {
+                Tab::Table(target) => &mut self.tables.entry(target.clone()).or_default().open,
+                Tab::Image(target) => {
+                    let view = self.images.entry(target.clone()).or_default();
+                    view.figure = figure;
+                    &mut view.open
+                }
+                Tab::Value(node) => &mut self.trees.entry(node.clone()).or_default().open,
+                _ => continue,
+            };
+            let close = *open && self.docking.visible(&tab);
+            *open = !close;
+            self.sync_dock();
+            self.docking.focus(&tab);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Shows or hides the file browser, or brings it to the front.
+    fn toggle_files(&mut self) {
+        if self.files.open && self.docking.has(&Tab::Files) && !self.docking.visible(&Tab::Files) {
+            self.docking.focus(&Tab::Files);
+        } else {
+            self.files.toggle();
+        }
     }
 
     /// Asks for the parts of structured results that were missing while drawing.
@@ -553,7 +628,8 @@ impl PlexureApp {
             );
             let files_rect = files.rect;
             if files.on_hover_text("Choose the Python file to show").clicked() {
-                self.files.toggle();
+                self.toggle_files();
+                ui.ctx().request_repaint();
             }
             if let Some(file) = &self.snapshot.file {
                 // Bounded, so that a long path does not push the buttons away.
@@ -564,6 +640,7 @@ impl PlexureApp {
                 });
             }
             ui.separator();
+            self.view_menu(ui);
             if ui.button("Reset view").clicked() {
                 self.scene_rect = Rect::ZERO;
             }
@@ -609,6 +686,33 @@ impl PlexureApp {
         });
     }
 
+    /// Which panels are shown, and the way back to the default layout.
+    fn view_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("View", |ui| {
+            if self.snapshot.root.is_some() {
+                let mut shown = self.files.open;
+                if ui.checkbox(&mut shown, "File browser").changed() {
+                    self.files.toggle();
+                }
+            }
+            for (tab, name) in PANELS {
+                let mut shown = self.docking.has(&tab);
+                if ui.checkbox(&mut shown, name).changed() {
+                    if shown {
+                        self.docking.add_panel(tab);
+                    } else {
+                        self.docking.remove(&tab);
+                    }
+                }
+            }
+            ui.separator();
+            if ui.button("Reset layout").clicked() {
+                self.docking.reset();
+                ui.close();
+            }
+        });
+    }
+
     fn summary(&self) -> String {
         let graph = &self.snapshot.graph;
         let nodes = graph.nodes.len();
@@ -618,6 +722,23 @@ impl PlexureApp {
         format!(
             "{nodes} nodes · {edges} edges · {explicit} explicit and {implicit} implicit parameters"
         )
+    }
+
+    fn show_graph_tab(&mut self, ui: &mut Ui) {
+        if !self.snapshot.graph.is_empty() {
+            self.show_graph(ui);
+        } else if self.snapshot.loading {
+            ui.centered_and_justified(|ui| ui.weak("Loading…"));
+        } else if self.snapshot.error.is_none() {
+            let hint = if self.snapshot.root.is_some() && self.snapshot.file.is_none() {
+                "No file loaded: choose a Python file in the file browser (\"Files\")."
+            } else {
+                "No compute graph: define nodes with @plexure.node() in a Python file."
+            };
+            ui.centered_and_justified(|ui| {
+                ui.weak(hint);
+            });
+        }
     }
 
     fn show_graph(&mut self, ui: &mut Ui) {
