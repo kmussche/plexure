@@ -4,7 +4,8 @@
 mod web {
     use eframe::egui::Context;
     use plexure_core::{
-        ImageData, ImageQuery, Page, PageQuery, ParamKey, SetParameter, Snapshot,
+        DirQuery, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
+        SetParameter, Snapshot,
     };
     use plexure_ui::{Backend, PlexureApp};
     use std::cell::RefCell;
@@ -75,6 +76,8 @@ mod web {
         pages: Rc<RefCell<Vec<Page>>>,
         /// Image answers not yet handed to the app.
         images: Rc<RefCell<Vec<ImageData>>>,
+        /// Directory listings not yet handed to the app.
+        listings: Rc<RefCell<Vec<Listing>>>,
     }
 
     /// Posts `query` and puts the answer, or what `failed` makes of an error, into
@@ -86,12 +89,13 @@ mod web {
         answers: Rc<RefCell<Vec<A>>>,
         failed: fn(Q, String) -> A,
     ) where
-        Q: serde::Serialize + Copy + 'static,
+        Q: serde::Serialize + Clone + 'static,
         A: serde::de::DeserializeOwned + 'static,
     {
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let body = serde_json::to_string(&query).expect("serializable");
+            let query = query.clone();
             let answer = fetch_text(path, Some(body), true)
                 .await
                 .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
@@ -171,6 +175,22 @@ mod web {
             });
         }
 
+        fn open_file(&mut self, ctx: &Context, file: String) {
+            let body = serde_json::to_string(&OpenFile { file }).expect("serializable");
+            self.request("/open", Some(body), true, ctx);
+        }
+
+        fn list_dir(&mut self, ctx: &Context, q: DirQuery) {
+            query(ctx, "/files", q, self.listings.clone(), |query, error| Listing {
+                query,
+                entries: Err(error),
+            });
+        }
+
+        fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
+            std::mem::take(&mut *self.listings.borrow_mut())
+        }
+
         fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
             std::mem::take(&mut *self.images.borrow_mut())
         }
@@ -205,7 +225,10 @@ mod web {
     /// header centers `headers` and the cell texts of the rows in view, `rows`). For
     /// images likewise: `data-image-buttons`, and `data-images` (JSON, node name to
     /// the `index` shown, its `size` `[width, height]`, where it is on screen
-    /// `rect` `[x, y, width, height]` and the tooltip text `hover`).
+    /// `rect` `[x, y, width, height]` and the tooltip text `hover`). For choosing
+    /// files: the chosen one as `data-file`, the "Files" button as `data-files-pos`
+    /// and the rows of the open file browser as `data-files` (JSON, path to
+    /// `[x, y]`; directories end in `/`).
     struct WebApp {
         app: PlexureApp,
         canvas: HtmlCanvasElement,
@@ -264,6 +287,14 @@ mod web {
                     (i.node, value)
                 })
                 .collect();
+            set("data-file", app.snapshot().file.clone());
+            let files: BTreeMap<_, _> = app
+                .file_rows()
+                .iter()
+                .map(|(path, r)| (path, [r.center().x, r.center().y]))
+                .collect();
+            set("data-files", serde_json::to_string(&files).ok());
+            set("data-files-pos", Some(pos(bar.files)));
             set("data-image-buttons", serde_json::to_string(&image_buttons).ok());
             set("data-images", serde_json::to_string(&images).ok());
             set("data-table-buttons", serde_json::to_string(&buttons).ok());

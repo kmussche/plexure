@@ -8,8 +8,12 @@ use std::process::ExitCode;
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Ui { script, watch } => {
-            let source = Source::new(script);
+        Command::Ui {
+            script,
+            watch,
+            root,
+        } => {
+            let source = Source::new(script).with_root(root);
             match source.check() {
                 Ok(()) => ui::run(source, watch).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
@@ -20,8 +24,9 @@ async fn main() -> ExitCode {
             port,
             script,
             watch,
+            root,
         } => {
-            let source = Source::new(script);
+            let source = Source::new(script).with_root(root);
             match source.check() {
                 Ok(()) => {
                     let session = Session::new(source, watch);

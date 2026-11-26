@@ -103,6 +103,16 @@ impl Engine {
         std::mem::take(&mut self.requests)
     }
 
+    /// Forgets the graph and the values of its parameters, before switching to an
+    /// unrelated graph. Run ids stay unique.
+    pub fn forget_values(&mut self) {
+        self.graph = Graph::new();
+        self.params.clear();
+        self.nodes.clear();
+        self.active.clear();
+        self.requests.clear();
+    }
+
     /// Switches to a (re)loaded graph with a fresh worker: values are kept for
     /// parameters with the same label and type, and everything is recomputed.
     pub fn set_graph(&mut self, graph: Graph) {
@@ -552,6 +562,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(engine(g).node_states(), [NodeState::Waiting]);
+    }
+
+    #[test]
+    fn forgotten_values_are_not_carried_over_and_run_ids_stay_unique() {
+        let mut e = engine(sample());
+        e.set_parameter(P, Some("5".into()));
+        let before = runs(&mut e);
+        e.forget_values();
+        e.set_graph(sample());
+        assert_eq!(e.params()[0].state.text, None);
+        let after = runs(&mut e);
+        assert!(after[0].0 > before.last().unwrap().0);
     }
 
     #[test]

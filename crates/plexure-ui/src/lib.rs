@@ -9,6 +9,7 @@
 
 mod graph_view;
 mod image_view;
+mod file_view;
 pub mod layout;
 mod live_view;
 mod table_view;
@@ -18,7 +19,8 @@ use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 use layout::Layout;
 use plexure_core::{
-    Graph, ImageData, ImageQuery, NodeId, Page, PageQuery, ParamKey, Snapshot,
+    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeId, Page, PageQuery, ParamKey,
+    Snapshot,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub use image_view::ShownImage;
@@ -55,6 +57,13 @@ pub trait Backend {
     fn request_image(&mut self, ctx: &Context, query: ImageQuery);
     /// The answers that arrived since the last call.
     fn poll_images(&mut self, ctx: &Context) -> Vec<ImageData>;
+    /// Shows the file at this path below the root.
+    fn open_file(&mut self, ctx: &Context, file: String);
+    /// Asks what a directory below the root contains; answered like
+    /// [`Backend::request_page`], through [`Backend::poll_listings`].
+    fn list_dir(&mut self, ctx: &Context, query: DirQuery);
+    /// The answers that arrived since the last call.
+    fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
 }
 
 /// What the user clicked to highlight its parameter or downstream set.
@@ -91,6 +100,7 @@ impl Highlight {
 /// web), relative to the top left of the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarRects {
+    pub files: Rect,
     pub reload: Rect,
     pub watch: Rect,
 }
@@ -98,6 +108,7 @@ pub struct ToolbarRects {
 impl Default for ToolbarRects {
     fn default() -> Self {
         Self {
+            files: Rect::ZERO,
             reload: Rect::ZERO,
             watch: Rect::ZERO,
         }
@@ -136,6 +147,7 @@ pub struct PlexureApp {
     images: BTreeMap<String, image_view::ImageView>,
     /// Where the "Show image" buttons were drawn, by node name.
     image_buttons: Vec<(String, Rect)>,
+    files: file_view::FileBrowser,
 }
 
 impl Default for PlexureApp {
@@ -158,6 +170,7 @@ impl Default for PlexureApp {
             table_buttons: Vec::new(),
             images: BTreeMap::new(),
             image_buttons: Vec::new(),
+            files: file_view::FileBrowser::default(),
         }
     }
 }
@@ -182,12 +195,14 @@ fn parameter_identity(graph: &Graph, i: usize) -> BoxIdentity {
 }
 
 impl PlexureApp {
-    /// Starts from a snapshot, including whether to start out watching.
+    /// Starts from a snapshot, including whether to start out watching. Without a
+    /// file, the file browser starts out open.
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         let mut app = Self {
             watch: snapshot.watch,
             ..Self::default()
         };
+        app.files.open = snapshot.root.is_some() && snapshot.file.is_none();
         app.apply(snapshot);
         app
     }
@@ -198,9 +213,17 @@ impl PlexureApp {
         self
     }
 
-    /// Shows a new snapshot. The view and where boxes were moved to are kept.
+    /// Shows a new snapshot. The view and where boxes were moved to are kept,
+    /// unless the graph comes from another file.
     pub fn apply(&mut self, snapshot: Snapshot) {
-        let new_graph = snapshot.graph != self.snapshot.graph;
+        let new_file = snapshot.graph_file != self.snapshot.graph_file;
+        if new_file {
+            self.moved.clear();
+            self.scene_rect = Rect::ZERO;
+            self.tables.clear();
+            self.images.clear();
+        }
+        let new_graph = new_file || snapshot.graph != self.snapshot.graph;
         self.snapshot = snapshot;
         if new_graph {
             let graph = &self.snapshot.graph;
@@ -284,6 +307,12 @@ impl PlexureApp {
             .collect()
     }
 
+    /// Where the rows of the open file browser were drawn last frame, by path
+    /// below the root; directories end in `/`.
+    pub fn file_rows(&self) -> &[(String, Rect)] {
+        self.files.rows()
+    }
+
     /// What the output table says, by node name.
     pub fn output_texts(&self) -> Vec<(String, String)> {
         self.snapshot
@@ -318,6 +347,9 @@ impl PlexureApp {
                 backend.reload_if_changed(ctx);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
+        }
+        for listing in backend.poll_listings(ctx) {
+            self.files.receive(listing);
         }
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
@@ -375,10 +407,16 @@ impl PlexureApp {
         } else if self.snapshot.loading {
             ui.centered_and_justified(|ui| ui.weak("Loading…"));
         } else if self.snapshot.error.is_none() {
+            let hint = if self.snapshot.root.is_some() && self.snapshot.file.is_none() {
+                "No file loaded: choose a Python file in the file browser (\"Files\")."
+            } else {
+                "No compute graph: define nodes with @plexure.node() in a Python file."
+            };
             ui.centered_and_justified(|ui| {
-                ui.weak("No compute graph: define nodes with @plexure.node() in a Python file.");
+                ui.weak(hint);
             });
         }
+        file_view::show_window(self, &ui.ctx().clone());
         table_view::show_windows(self, &ui.ctx().clone());
         image_view::show_windows(self, &ui.ctx().clone());
     }
@@ -388,7 +426,22 @@ impl PlexureApp {
             ui.heading(APP_TITLE);
             ui.weak(format!("v{}", plexure_core::version()));
             ui.separator();
-            ui.label(self.summary());
+            let files = ui.add_enabled(
+                self.backend.is_some() && self.snapshot.root.is_some(),
+                egui::Button::new("Files").selected(self.files.open),
+            );
+            let files_rect = files.rect;
+            if files.on_hover_text("Choose the Python file to show").clicked() {
+                self.files.toggle();
+            }
+            if let Some(file) = &self.snapshot.file {
+                // Bounded, so that a long path does not push the buttons away.
+                ui.scope(|ui| {
+                    ui.set_max_width(260.0);
+                    ui.add(egui::Label::new(egui::RichText::new(file).strong()).truncate())
+                        .on_hover_text(file);
+                });
+            }
             ui.separator();
             if ui.button("Reset view").clicked() {
                 self.scene_rect = Rect::ZERO;
@@ -406,12 +459,16 @@ impl PlexureApp {
                 egui::Checkbox::new(&mut self.watch, "Watch for changes"),
             );
             self.toolbar = ToolbarRects {
+                files: files_rect,
                 reload: reload.rect,
                 watch: watch.rect,
             };
             if self.snapshot.loading {
                 ui.spinner();
             }
+            ui.separator();
+            // Last, as it is what can best be cut off in a narrow window.
+            ui.add(egui::Label::new(self.summary()).truncate());
         });
     }
 

@@ -60,8 +60,9 @@ A complete example is in `examples/basic.py`; the full behaviour is described in
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
 must stay acyclic.
 
-`plexure ui` and `plexure web` take a Python file, e.g. `plexure web examples/basic.py`.
-It is imported by a worker process running `$PLEXURE_PYTHON` (default `python3`), which
+`plexure ui` and `plexure web` take an optional Python file, e.g.
+`plexure web examples/basic.py`. Without one, pick it in the file browser, which shows the
+Python files below the current directory (or `--root DIRECTORY`). The file is imported by a worker process running `$PLEXURE_PYTHON` (default `python3`), which
 must be able to `import plexure`; the nix package sets it to an interpreter that can (so
 `nix run . -- web examples/basic.py` just works). `plexure.show()` does the same with the
 running script, so it does not work from a REPL or notebook.
@@ -94,5 +95,5 @@ The file is loaded once at startup. Use the **Reload** button to load it again, 
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
-The web UI runs your code on request. It only listens on localhost unless `--host` says
-otherwise.
+The web UI runs your code on request, including any Python file below the root. It only
+listens on localhost unless `--host` says otherwise.

@@ -6,7 +6,7 @@ use http_body_util::BodyExt;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
-use plexure_core::{NodeState, ParamKey, SetParameter, Snapshot};
+use plexure_core::{DirQuery, Listing, NodeState, OpenFile, ParamKey, SetParameter, Snapshot};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -452,5 +452,122 @@ fn watch_flag_is_accepted() {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("--watch"));
+    }
+}
+
+/// A root with `a.py` (the maths script) and `sub/b.py` (the sample).
+fn project() -> PathBuf {
+    let root = tempdir();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("a.py"), MATHS).unwrap();
+    std::fs::write(root.join("sub/b.py"), SAMPLE).unwrap();
+    root
+}
+
+#[test]
+fn files_below_the_root_can_be_opened() {
+    let root = project();
+    // As `source`, but without a file to start with.
+    let source = source(root.join("a.py")).with_root(&root);
+    let session = Session::new(source, false);
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.file.as_deref(), Some("a.py"));
+    assert_eq!(snapshot.graph_file.as_deref(), Some("a.py"));
+    assert_eq!(snapshot.root, Some(root.display().to_string()));
+    set(&session, "double.x", "2");
+    assert_eq!(result(&session, "double").0, "4.0");
+
+    session.open("sub/b.py");
+    session.wait_loaded();
+    assert_eq!(result(&session, "compute").0, "42");
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.graph_file.as_deref(), Some("sub/b.py"));
+    assert_eq!(names(&snapshot), ["compute"]);
+
+    // Values are not carried over between files.
+    session.open("a.py");
+    session.wait_loaded();
+    assert!(session.snapshot().params.iter().all(|p| p.state.text.is_none() || p.state.text.as_deref() == Some("3")));
+}
+
+#[test]
+fn a_chosen_file_that_fails_keeps_the_graph_and_is_the_one_reloaded() {
+    let root = project();
+    std::fs::write(root.join("bad.py"), "raise RuntimeError('boom')\n").unwrap();
+    let session = Session::new(source(root.join("sub/b.py")).with_root(&root), false);
+    session.wait_loaded();
+
+    session.open("bad.py");
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert!(snapshot.error.clone().unwrap().contains("boom"));
+    assert_eq!(snapshot.file.as_deref(), Some("bad.py"));
+    assert_eq!(snapshot.graph_file.as_deref(), Some("sub/b.py"));
+    assert_eq!(names(&snapshot), ["compute"]);
+
+    std::fs::write(root.join("bad.py"), SAMPLE).unwrap();
+    session.reload();
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.error, None);
+    assert_eq!(snapshot.graph_file.as_deref(), Some("bad.py"));
+}
+
+#[test]
+fn nothing_outside_the_root_can_be_opened() {
+    let root = project();
+    let session = Session::new(Source::new(None).with_root(root.join("sub")), false);
+    for bad in ["../a.py", "/etc/passwd", "b.txt"] {
+        session.open(bad);
+        let snapshot = session.snapshot();
+        assert!(snapshot.error.is_some(), "{bad}");
+        assert_eq!(snapshot.file, None);
+        assert!(!snapshot.loading);
+    }
+    let listing = session.list_dir(DirQuery { dir: "..".into() });
+    assert!(listing.entries.is_err());
+}
+
+fn post_json(path: &str, body: &impl serde::Serialize) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_string(body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_web_lists_and_opens_files() {
+    let session = Session::new(source("unused.py".into()).with_root(project()), false);
+    session.wait_loaded();
+    let router = web::router(session.clone());
+
+    let query = DirQuery { dir: String::new() };
+    let (status, _, body) = send(&router, post_json("/files", &query)).await;
+    assert_eq!(status, StatusCode::OK);
+    let listing: Listing = serde_json::from_slice(&body).unwrap();
+    let found: Vec<_> = listing.entries.unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(found, ["sub", "a.py"]);
+
+    let open = OpenFile {
+        file: "sub/b.py".into(),
+    };
+    let snapshot = snapshot_of(send(&router, post_json("/open", &open)).await);
+    assert_eq!(snapshot.file.as_deref(), Some("sub/b.py"));
+    session.wait_loaded();
+    assert_eq!(names(&session.snapshot()), ["compute"]);
+}
+
+#[test]
+fn root_must_be_a_directory() {
+    for sub in ["ui", "web"] {
+        let out = Command::cargo_bin("plexure")
+            .unwrap()
+            .args([sub, "--root", "/does/not/exist"])
+            .assert()
+            .failure();
+        assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("not a directory"));
     }
 }

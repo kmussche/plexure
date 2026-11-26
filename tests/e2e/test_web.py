@@ -1,6 +1,8 @@
 import json
 import re
 
+from conftest import serve
+
 from playwright.sync_api import Page, expect
 
 
@@ -293,3 +295,39 @@ def test_images_are_shown_with_exact_values_on_hover(page: Page, serve_script):
     page.mouse.move(left + width / 2, top + height / 2)
     expect(canvas).to_have_attribute("data-images", re.compile("R: 200   G: 0   B: 0"))
     assert errors == []
+
+
+# --- Choosing files ---------------------------------------------------------------
+
+
+def click_row(page: Page, canvas, path: str):
+    """Clicks a row of the file browser, found through `data-files`."""
+    expect(canvas).to_have_attribute("data-files", re.compile(re.escape(f'"{path}"')))
+    page.wait_for_timeout(500)  # the window settles into its place
+    x, y = json.loads(canvas.get_attribute("data-files"))[path]
+    canvas.click(position={"x": x, "y": y})
+
+
+def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
+    (tmp_path / "project" / "sub").mkdir(parents=True)
+    (tmp_path / "project" / "top.py").write_text(nodebook("one"))
+    (tmp_path / "project" / "sub" / "inner.py").write_text(nodebook("two", "three"))
+    with serve("--root", tmp_path / "project") as url:
+        errors = open_app(page, url)
+        canvas = page.locator("canvas#plexure_canvas")
+        # No file is loaded at first.
+        expect(canvas).to_have_attribute("data-nodes", "0")
+        assert canvas.get_attribute("data-file") is None
+
+        click_row(page, canvas, "top.py")
+        expect(canvas).to_have_attribute("data-file", "top.py")
+        expect(canvas).to_have_attribute("data-nodes", "1")
+        # Choosing closed the browser.
+        expect(canvas).to_have_attribute("data-files", "{}")
+
+        click(page, canvas, "files")
+        click_row(page, canvas, "sub/")
+        click_row(page, canvas, "sub/inner.py")
+        expect(canvas).to_have_attribute("data-file", "sub/inner.py")
+        expect(canvas).to_have_attribute("data-nodes", "2")
+        assert errors == []

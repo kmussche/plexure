@@ -6,7 +6,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use plexure_core::{ImageQuery, PageQuery, SetParameter};
+use plexure_core::{DirQuery, ImageQuery, OpenFile, PageQuery, SetParameter};
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -55,6 +55,11 @@ async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) ->
     }
 }
 
+/// What a directory below the root contains.
+async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> Response {
+    Json(session.list_dir(query)).into_response()
+}
+
 fn state(session: &Session) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -68,7 +73,8 @@ fn state(session: &Session) -> Response {
 /// permission), `/reload`, or `/check` (reload if the file changed). Each answers
 /// with a snapshot; loading and computing carry on in the background. `POST /table`
 /// answers a page query with rows of a data frame, `POST /image` an image query with
-/// the pixels of an image.
+/// the pixels of an image. `POST /files` lists a directory below the root and
+/// `POST /open` shows another file below it.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -98,6 +104,16 @@ pub fn router(session: Session) -> Router {
                 state(&s)
             }),
         )
+        .route(
+            "/open",
+            post(
+                |State(s): State<Session>, Json(body): Json<OpenFile>| async move {
+                    s.open(&body.file);
+                    state(&s)
+                },
+            ),
+        )
+        .route("/files", post(files))
         .route("/table", post(table))
         .route("/image", post(image))
         .with_state(session)

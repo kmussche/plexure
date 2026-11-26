@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{Binding, Column, Engine, Input, ParamId, TableInfo};
+use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
@@ -75,6 +76,13 @@ struct MockState {
     pages: Vec<Page>,
     image_queries: Vec<ImageQuery>,
     images: Vec<ImageData>,
+    /// As in snapshots.
+    root: Option<String>,
+    file: Option<String>,
+    graph_file: Option<String>,
+    /// The directories there are.
+    dirs: std::collections::HashMap<String, Vec<Entry>>,
+    listings: Vec<Listing>,
 }
 
 impl Mock {
@@ -91,6 +99,9 @@ impl Mock {
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             error: state.error.clone(),
+            root: state.root.clone(),
+            file: state.file.clone(),
+            graph_file: state.graph_file.clone(),
             running: state
                 .engine
                 .active()
@@ -174,6 +185,24 @@ impl Backend for Mock {
     }
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
         std::mem::take(&mut self.0.borrow_mut().images)
+    }
+    fn open_file(&mut self, _: &Context, file: String) {
+        self.update(|s| {
+            s.calls.push(format!("open {file}"));
+            s.file = Some(file);
+        });
+    }
+    fn list_dir(&mut self, _: &Context, query: DirQuery) {
+        let mut state = self.0.borrow_mut();
+        state.calls.push(format!("list {:?}", query.dir));
+        let entries = state.dirs.get(&query.dir).cloned();
+        state.listings.push(Listing {
+            query,
+            entries: entries.ok_or_else(|| "no such directory".into()),
+        });
+    }
+    fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
+        std::mem::take(&mut self.0.borrow_mut().listings)
     }
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
@@ -772,4 +801,97 @@ fn arrays_that_cannot_be_shown_as_images_say_why() {
     harness.get_by_label("[1 2 3]");
     harness.get_by_label("warning");
     assert!(harness.query_by_label("show image of img").is_none());
+}
+
+/// A session without a file, offering `top.py` and `sub/inner.py`.
+fn browsing() -> (Mock, Harness<'static, PlexureApp>) {
+    let mock = Mock::new(Graph::new());
+    let entry = |name: &str, is_dir| Entry {
+        name: name.into(),
+        is_dir,
+    };
+    mock.update(|s| {
+        s.root = Some("/project".into());
+        s.dirs.insert(
+            String::new(),
+            vec![entry("sub", true), entry("top.py", false)],
+        );
+        s.dirs.insert("sub".into(), vec![entry("inner.py", false)]);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    (mock, harness(app))
+}
+
+#[test]
+fn without_a_file_the_browser_is_open_and_a_file_can_be_chosen() {
+    let (mock, mut harness) = browsing();
+    steps(&mut harness);
+    assert!(has(&harness, "No file loaded"));
+    harness.get_by_label("/project");
+    // Only the root is listed so far.
+    assert_eq!(mock.calls(), ["list \"\""]);
+    assert!(!has(&harness, "open sub/inner.py"));
+
+    harness.get_by_label("sub/").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls()[1], "list \"sub\"");
+    harness.get_by_label("open sub/inner.py").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls()[2], "open sub/inner.py");
+    // Choosing closes the window; the toolbar names the file.
+    assert!(!has(&harness, "open top.py"));
+    harness.get_by_label("sub/inner.py");
+
+    // Reopening lists anew, with the way to the file opened.
+    harness.get_by_label("Files").click();
+    steps(&mut harness);
+    harness.get_by_label("open sub/inner.py");
+    harness.get_by_label("open top.py");
+    assert_eq!(mock.calls()[3..], ["list \"\"", "list \"sub\""]);
+}
+
+#[test]
+fn with_a_file_the_browser_starts_closed() {
+    let mock = Mock::new(sample());
+    mock.update(|s| {
+        s.root = Some("/project".into());
+        s.file = Some("top.py".into());
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness.get_by_label("Files");
+    assert!(!has(&harness, "Refresh"));
+    assert!(mock.calls().is_empty());
+}
+
+#[test]
+fn a_listing_that_fails_is_shown() {
+    let (mock, mut harness) = browsing();
+    mock.update(|s| s.dirs.clear());
+    harness.get_by_label("Refresh").click();
+    steps(&mut harness);
+    harness.get_by_label("no such directory");
+    mock.update(|s| {
+        s.dirs.insert(String::new(), Vec::new());
+    });
+    harness.get_by_label("Refresh").click();
+    steps(&mut harness);
+    harness.get_by_label("no Python files");
+}
+
+#[test]
+fn another_file_resets_where_boxes_were_moved_to() {
+    let mock = Mock::new(sample());
+    mock.update(|s| s.graph_file = Some("a.py".into()));
+    let mut app = PlexureApp::from_snapshot(mock.snapshot());
+    let at = app.layout.nodes[0].min;
+    app.moved
+        .insert(node_identity(&app.snapshot.graph, 0), at + egui::vec2(50.0, 0.0));
+    app.apply(mock.snapshot());
+    assert_eq!(app.moved.len(), 1);
+    mock.update(|s| s.graph_file = Some("b.py".into()));
+    app.apply(mock.snapshot());
+    assert!(app.moved.is_empty());
+    assert_eq!(app.layout.nodes[0].min, at);
 }

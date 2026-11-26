@@ -1,14 +1,17 @@
 //! The Python file the graph comes from, and how to run a worker for it.
 
+use plexure_core::files;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-/// A Python file defining nodes, or nothing (an empty graph).
+/// A Python file defining nodes, or nothing (an empty graph), and the directory
+/// other files can be chosen from.
 #[derive(Clone, Debug, Default)]
 pub struct Source {
     path: Option<PathBuf>,
+    root: PathBuf,
     /// Interpreter that runs the worker.
     python: OsString,
     /// Extra environment of the worker.
@@ -20,13 +23,20 @@ pub type Fingerprint = Option<(SystemTime, u64)>;
 
 impl Source {
     /// Files are imported with `$PLEXURE_PYTHON`, default `python3`, which must be
-    /// able to `import plexure`.
+    /// able to `import plexure`. The root is the current directory.
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             path,
+            root: ".".into(),
             python: std::env::var_os("PLEXURE_PYTHON").unwrap_or_else(|| "python3".into()),
             env: Vec::new(),
         }
+    }
+
+    /// Offers the files below this directory instead.
+    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.root = root.into();
+        self
     }
 
     /// Uses this interpreter instead.
@@ -41,10 +51,14 @@ impl Source {
         self
     }
 
-    /// Fails if the argument is not an existing Python file, so typos are reported
-    /// right away (later on, a missing file just shows up as a load error in the UI,
-    /// as editors may briefly remove a file when saving it).
+    /// Fails if the file is not an existing Python file or the root not a
+    /// directory, so typos are reported right away (later on, a missing file just
+    /// shows up as a load error in the UI, as editors may briefly remove a file
+    /// when saving it).
     pub fn check(&self) -> Result<(), String> {
+        if !self.root.is_dir() {
+            return Err(format!("{} is not a directory", self.root.display()));
+        }
         match &self.path {
             Some(p) if p.extension().is_none_or(|e| e != "py") => {
                 Err(format!("{} is not a Python file (*.py)", p.display()))
@@ -52,6 +66,39 @@ impl Source {
             Some(p) if !p.exists() => Err(format!("cannot read {}: no such file", p.display())),
             _ => Ok(()),
         }
+    }
+
+    /// The same with the file at `relative` below the root.
+    pub fn open(&self, relative: &str) -> Result<Self, String> {
+        let path = files::resolve(&self.root, relative)?;
+        if path.extension().is_none_or(|e| e != "py") {
+            return Err(format!("`{relative}` is not a Python file (*.py)"));
+        }
+        Ok(Self {
+            path: Some(path),
+            ..self.clone()
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The root, as shown to the user.
+    pub fn root_name(&self) -> String {
+        let root = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        // `components` drops what `.` leaves at the end.
+        let root: PathBuf = root.components().collect();
+        root.display().to_string()
+    }
+
+    /// The file, as shown to the user: relative to the root if it is below it.
+    pub fn file_name(&self) -> Option<String> {
+        let path = self.path.as_ref()?;
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+        let full = absolute(path);
+        let shown = full.strip_prefix(absolute(&self.root)).unwrap_or(&full);
+        Some(shown.display().to_string())
     }
 
     /// Changes whenever the source file is modified.

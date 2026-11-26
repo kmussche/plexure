@@ -4,7 +4,8 @@
 use crate::source::{Fingerprint, Source};
 use plexure_core::protocol::{Event, Failure, Request};
 use plexure_core::{
-    Engine, Graph, ImageData, ImageQuery, Page, PageQuery, ParamKey, Run, Snapshot,
+    DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Run,
+    Snapshot, files,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,6 +31,10 @@ impl Drop for Worker {
 
 #[derive(Default)]
 struct State {
+    /// The chosen file.
+    source: Source,
+    /// The file the graph came from.
+    graph_file: Option<String>,
     engine: Engine,
     /// The worker of the graph shown.
     worker: Option<Worker>,
@@ -87,7 +92,6 @@ impl State {
 }
 
 struct Inner {
-    source: Source,
     watch: bool,
     state: Mutex<State>,
     changed: Condvar,
@@ -104,9 +108,11 @@ impl Session {
     pub fn new(source: Source, watch: bool) -> Self {
         let session = Self {
             inner: Arc::new(Inner {
-                source,
                 watch,
-                state: Mutex::default(),
+                state: Mutex::new(State {
+                    source,
+                    ..State::default()
+                }),
                 changed: Condvar::new(),
             }),
         };
@@ -126,10 +132,36 @@ impl Session {
         self.start_loading(&mut state);
     }
 
+    /// Shows the file at `relative` below the root instead, abandoning a load
+    /// that is in progress. Like with reloading, the current graph stays if it
+    /// cannot be imported.
+    pub fn open(&self, relative: &str) {
+        let mut state = self.lock();
+        match state.source.open(relative) {
+            Ok(source) => {
+                state.source = source;
+                state.loading = None;
+                state.error = None;
+                self.start_loading(&mut state);
+            }
+            Err(error) => {
+                state.error = Some(error);
+                self.inner.publish(&mut state);
+            }
+        }
+    }
+
+    /// The directories and Python files of a directory below the root.
+    pub fn list_dir(&self, query: DirQuery) -> Listing {
+        let root = self.lock().source.root().to_owned();
+        let entries = files::list(&root, &query.dir);
+        Listing { query, entries }
+    }
+
     /// Reloads if the script changed since the last load.
     pub fn reload_if_changed(&self) {
         let mut state = self.lock();
-        if self.inner.source.fingerprint() != state.loaded {
+        if state.source.fingerprint() != state.loaded {
             self.start_loading(&mut state);
         }
     }
@@ -185,6 +217,9 @@ impl Session {
             revision: state.revision,
             graph_version: state.graph_version,
             graph: state.engine.graph().clone(),
+            root: Some(state.source.root_name()),
+            file: state.source.file_name(),
+            graph_file: state.graph_file.clone(),
             error: state.error.clone(),
             loading: state.loading.is_some(),
             watch: self.inner.watch,
@@ -215,13 +250,14 @@ impl Session {
             return;
         }
         // Taken before loading, so changes made while loading trigger another load.
-        state.loaded = self.inner.source.fingerprint();
+        state.loaded = state.source.fingerprint();
         state.next_worker += 1;
         // Without a file there is nothing to import: the graph stays empty.
-        if let Some(command) = self.inner.source.command() {
+        if let Some(command) = state.source.command() {
             match spawn(&self.inner, command, state.next_worker) {
                 Ok(worker) => state.loading = Some(worker),
                 Err(error) => {
+                    let error = format!("cannot run {}: {error}", state.source.python());
                     eprintln!("error: {error}");
                     state.error = Some(error);
                 }
@@ -260,6 +296,12 @@ impl Inner {
         state.error = None;
         state.graph_version += 1;
         state.started.clear();
+        let file = state.source.file_name();
+        // Another file's values and highlighting mean nothing here.
+        if state.graph_file != file {
+            state.engine.forget_values();
+            state.graph_file = file;
+        }
         state.engine.set_graph(graph);
     }
 
@@ -357,13 +399,12 @@ fn forward(mut from: ChildStderr) -> Receiver<String> {
 }
 
 /// Starts a worker and the threads talking to it.
-fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> Result<Worker, String> {
+fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> std::io::Result<Worker> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", inner.source.python()))?;
+        .spawn()?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = forward(child.stderr.take().expect("stderr is piped"));

@@ -22,6 +22,12 @@ pub struct SetParameter {
     pub text: Option<String>,
 }
 
+/// Shows another file, given relative to the root: the body of `POST /open`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenFile {
+    pub file: String,
+}
+
 /// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
@@ -33,6 +39,17 @@ pub struct Snapshot {
     /// Increases whenever another graph was loaded.
     pub graph_version: u64,
     pub graph: Graph,
+    /// The directory files can be chosen from; `None` if there is no choosing.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The chosen file (relative to the root if it is below it), which reloading
+    /// loads.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The file `graph` came from. Differs from `file` while that is loading, or
+    /// if it failed to.
+    #[serde(default)]
+    pub graph_file: Option<String>,
     /// Why the latest load failed, e.g. a complete Python traceback.
     pub error: Option<String>,
     /// Whether the file is being loaded right now.

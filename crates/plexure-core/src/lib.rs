@@ -2,6 +2,7 @@
 //! (Python, CLI, native or web UI) lives here.
 
 pub mod engine;
+pub mod files;
 pub mod graph;
 pub mod image;
 pub mod protocol;
@@ -10,12 +11,13 @@ pub mod table;
 pub mod value;
 
 pub use engine::{Active, Engine, NodeState, Param, ParamState};
+pub use files::{DirQuery, Entry, Listing};
 pub use graph::{
     Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter,
 };
 pub use image::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
-pub use state::{Run, SetParameter, Snapshot};
+pub use state::{OpenFile, Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use value::ValueType;
 

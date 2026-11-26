@@ -5,8 +5,25 @@ Plexure allows you to structure Python code as a parameterized compute graph, ru
 computations and visualize the results.
 
 Plexure works on Python files: the graph is determined by importing them
-(`plexure ui|web FILE.py`, or `plexure.show()` in the script itself, which does not work
+(`plexure ui|web [FILE.py]`, or `plexure.show()` in the script itself, which does not work
 from a REPL or notebook). There is no other graph input format.
+
+## Choosing files
+`plexure ui` and `plexure web` take an optional Python file and `--root DIRECTORY`
+(default: the current directory). With a file, it is loaded. Without one, nothing is
+loaded and the **file browser** is open.
+
+The file browser is a window with the tree of directories and Python files (`*.py`) below
+the root, opened and closed with the "Files" button. Hidden files and directories and
+`__pycache__` are left out. Directories are listed when opened; "Refresh" lists them
+anew. Clicking a file loads it and closes the window. The toolbar names the chosen file.
+
+- Reloading and watching apply to the chosen file.
+- If it cannot be imported, the error is shown and the previous graph keeps working.
+- Values, node positions and open windows are not carried over to another file.
+- Only files below the root can be chosen. A file given on the command line may be
+  elsewhere. `--root` does not change how that argument or the working directory of the
+  worker are interpreted.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges
@@ -89,7 +106,8 @@ recomputes everything. A file that fails to import leaves the previous graph wor
 
 In the web UI all browser tabs share one session: they see the same inputs and results.
 The web UI runs your code on request; it only listens on localhost unless `--host` says
-otherwise, in which case anyone who can reach it can trigger computations.
+otherwise, in which case anyone who can reach it can trigger computations and run any
+Python file below the root.
 
 ## Computation
 Functions run in a long-running Python worker process, which is replaced on reload.
