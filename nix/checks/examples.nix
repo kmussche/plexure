@@ -1,4 +1,5 @@
-# Runs every example script through `plexure web`, the way `nix run . -- web examples/x.py` does.
+# Runs every example script through `plexure web`, the way `nix run . -- web examples/x.py`
+# does, and checks that what can be computed without input succeeds.
 { flake, pkgs, ... }:
 let
   inherit (pkgs.stdenv.hostPlatform) system;
@@ -18,10 +19,21 @@ pkgs.runCommand "examples"
       for _ in $(seq 50); do grep -q 'http://' out.txt && break; sleep 0.2; done
       url=$(grep -o 'http://[^ ]*' out.txt)
       python3 - "$url" <<'PY'
-    import json, sys, urllib.request
-    state = json.load(urllib.request.urlopen(sys.argv[1] + "/state.json"))
+    import json, sys, time, urllib.request
+    # Nodes with all their inputs (e.g. from defaults) are computed right away.
+    for _ in range(600):
+        state = json.load(urllib.request.urlopen(sys.argv[1] + "/state.json"))
+        if not state["running"]:
+            break
+        time.sleep(0.1)
     assert state["error"] is None, state["error"]
     assert state["graph"]["nodes"], "example defines no nodes"
+    assert not state["running"], "the computations did not finish"
+    for node, result in zip(state["graph"]["nodes"], state["nodes"]):
+        assert result["state"] in ("done", "waiting"), (node["name"], result)
+        output = result.get("output", {})
+        assert not output.get("mismatch"), (node["name"], output)
+        assert "image_error" not in output, (node["name"], output)
     PY
       kill $pid
       rm out.txt

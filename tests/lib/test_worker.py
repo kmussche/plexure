@@ -555,3 +555,81 @@ def test_data_frames_and_images_inside_structures(start):
     # Unless the whole result can be seen as images.
     output = run(worker, 2, 3)
     assert output["image"]["batch"] == 2 and "tree" not in output
+
+
+MODELS = """
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, computed_field
+from plexure import bind, node
+
+class Point(BaseModel):
+    x: int
+    y: int = 0
+
+class Shape(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    name: str
+    points: list[Point]
+    password: SecretStr = SecretStr("hunter2")
+    internal: int = Field(5, repr=False)
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        return len(self.points)
+
+    @computed_field
+    @property
+    def broken(self) -> int:
+        raise ValueError("no value")
+
+@node()
+def shape() -> Shape:
+    return Shape(name="line", points=[Point(x=1), Point(x=2, y=3)], extra=True)
+
+@node()
+@bind(s=shape)
+def first(s: Shape) -> Point:
+    return s.points[0]
+
+@node()
+def shapes() -> list[Point]:
+    return [Point(x=1)]
+
+@node()
+def wrong() -> Point:
+    return {"x": 1}
+"""
+
+
+def test_pydantic_models_are_shown_field_by_field(start):
+    require("pydantic")
+    worker, loaded = start(MODELS)
+    nodes = loaded["graph"]["nodes"]
+    assert [n["returns"] for n in nodes] == ["Shape", "Point", "list[Point]", "Point"]
+    assert all(n["displayable"] for n in nodes)
+
+    # A model whose ``str`` would raise is still shown.
+    output = run(worker, 0, 1)
+    assert output["tree"] and not output["mismatch"]
+    assert output["text"].startswith("Shape(name='line', points=[Point(x=1, y=0), ")
+
+    page = tree(worker, 1)["Ok"]
+    assert page["item"]["text"] == "6 fields"
+    children = {c["key"]: c for c in page["children"]}
+    assert list(children) == ["name", "points", "password", "size", "broken", "extra"]
+    assert all(c["field"] for c in children.values())
+    assert children["password"]["text"] == "**********"
+    assert children["size"]["text"] == "2"
+    assert "no value" in children["broken"]["text"]
+    assert rows(tree(worker, 1, [1, 1])) == [
+        ("x", "int", "2", None),
+        ("y", "int", "3", None),
+    ]
+
+    # Downstream nodes get the model itself.
+    s = {"kind": "result", "name": "s", "run": 1}
+    output = run(worker, 1, 2, [s])
+    assert (output["text"], output["mismatch"]) == ("Point(x=1, y=0)", False)
+
+    assert run(worker, 2, 3)["text"] == "[Point(x=1, y=0)]"
+    assert run(worker, 3, 4)["mismatch"]

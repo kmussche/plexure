@@ -150,9 +150,14 @@ the message "unsupported data type: X".
 
 ## Structured values
 Nodes can return dicts, lists, tuples and subclasses of those (such as named tuples and
-`TypedDict`s), annotated as such (`dict`, `list[int]`, `tuple[int, str]`, ...). They can
-contain each other to any depth. They cannot be parameters. Only the type of the whole is
+`TypedDict`s) and pydantic models, annotated as such (`dict`, `list[int]`,
+`tuple[int, str]`, `MyModel`, ...). They can contain each other to any depth. They cannot be parameters. Only the type of the whole is
 checked against the annotation, not those of the elements.
+
+A pydantic (version 2) model is shown with the fields its `repr` shows: its fields and
+computed fields, without those with `repr=False`, and extra fields. A computed field that
+raises shows its error. Pydantic is an optional dependency (`plexure[pydantic]`). Other
+objects, dataclasses among them, are shown as text.
 
 The output table shows a short preview and a "Show value" button, which opens (or closes)
 a window with the value as a tree. Several can be open at once.

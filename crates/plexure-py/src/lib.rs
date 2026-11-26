@@ -88,12 +88,14 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         }
         return Ok(name);
     }
-    obj.str()?.extract()
+    let text: String = obj.str()?.extract()?;
+    // As in `list[Model]`: the name the worker imports the script as is noise.
+    Ok(text.replace("__plexure__.", ""))
 }
 
 /// Whether results annotated like this are structured, so that they can be seen
 /// as a tree: dicts, lists and tuples (and their subclasses, such as named
-/// tuples).
+/// tuples), and pydantic models.
 fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = annotation.py();
     // `dict` for `dict[str, int]` and the like.
@@ -117,7 +119,13 @@ fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    // Pydantic is optional: without it having been imported there are no models.
+    let modules = py.import("sys")?.getattr("modules")?;
+    let pydantic = modules.call_method1("get", ("pydantic",))?;
+    if pydantic.is_none() {
+        return Ok(false);
+    }
+    class.is_subclass(&pydantic.getattr("BaseModel")?)
 }
 
 /// An explicitly defined parameter, which can be bound to inputs of several nodes.

@@ -73,7 +73,7 @@ A node annotated to return a `polars.DataFrame` can be viewed as a table, with s
 hideable columns; only the rows in view are transferred, so large data frames are fine.
 Install Polars yourself or with `plexure[polars]` (the nix package includes it).
 
-Nodes can return dicts, lists and tuples, nested as deep as you like. "Show value" opens
+Nodes can return dicts, lists, tuples and pydantic models, nested as deep as you like. "Show value" opens
 them as a tree, in which data frames and images can be opened too. See
 `examples/structured.py`.
 

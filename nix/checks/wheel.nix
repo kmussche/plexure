@@ -10,6 +10,7 @@ let
     ps.polars
     ps.numpy
     ps.pillow
+    ps.pydantic
   ]);
 in
 pkgs.runCommand "wheel-check"

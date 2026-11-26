@@ -13,6 +13,7 @@ let
     ps.polars
     ps.numpy
     ps.pillow
+    ps.pydantic
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''

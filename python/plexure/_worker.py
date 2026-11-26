@@ -299,6 +299,39 @@ MAX_DEPTH = 100
 VALUE_PAGE = 100
 
 
+def _model_class() -> type | None:
+    # Like polars, pydantic is optional.
+    pydantic = sys.modules.get("pydantic")
+    return None if pydantic is None else pydantic.BaseModel
+
+
+def _is_model(value: object) -> bool:
+    model = _model_class()
+    return model is not None and isinstance(value, model)
+
+
+class Unreadable:
+    """A field that could not be read, and why."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.text = _failure(error)["message"]
+
+
+def _model_fields(value) -> tuple[list[str], list]:
+    """The names and values of what the ``repr`` of a pydantic model shows."""
+    cls = type(value)
+    declared = {**cls.model_fields, **cls.model_computed_fields}
+    names = [name for name, field in declared.items() if field.repr]
+    names += list(value.model_extra or {})
+    values = []
+    for name in names:
+        try:
+            values.append(getattr(value, name))
+        except Exception as error:
+            values.append(Unreadable(error))
+    return names, values
+
+
 class Struct:
     """A snapshot of a value with children: the result as it was, so that in-place
     changes downstream do not show up."""
@@ -311,7 +344,9 @@ class Struct:
         # The keys are names of fields.
         self.field = False
         self.values: list = []
-        if isinstance(value, dict):
+        if _is_model(value):
+            self.kind = "model"
+        elif isinstance(value, dict):
             self.kind = "dict"
         elif isinstance(value, tuple) and hasattr(value, "_fields"):
             self.kind = "record"
@@ -323,7 +358,10 @@ class Struct:
     def fill(self) -> None:
         """Reads the children of the original."""
         value = self.original
-        if self.kind == "dict":
+        if self.kind == "model":
+            self.keys, self.values = _model_fields(value)
+            self.field = True
+        elif self.kind == "dict":
             items = list(value.items())
             self.keys = [key for key, _ in items]
             self.values = [child for _, child in items]
@@ -341,7 +379,8 @@ class Struct:
 
     def summary(self) -> str:
         count = len(self.values)
-        return f"{count} item{'' if count == 1 else 's'}"
+        what = "field" if self.kind == "model" else "item"
+        return f"{count} {what}{'' if count == 1 else 's'}"
 
 
 class Picture:
@@ -361,7 +400,7 @@ class Picture:
 
 
 def _is_structured(value: object) -> bool:
-    return isinstance(value, (dict, list, tuple))
+    return isinstance(value, (dict, list, tuple)) or _is_model(value)
 
 
 def _is_array(value: object) -> bool:
@@ -440,6 +479,8 @@ def _preview(value: object, depth: int = 0) -> str:
         return f"DataFrame({value.frame.height} × {value.frame.width})"
     if isinstance(value, Picture):
         return value.ty
+    if isinstance(value, Unreadable):
+        return "<error>"
     if not isinstance(value, Struct):
         if isinstance(value, (str, bytes)):
             value = value[:40]
@@ -484,6 +525,8 @@ def _item(value: object, key: str = "", field: bool = False) -> dict:
             return item | {"ty": value.ty, "text": value.text} | error
         info = value.images.info
         return item | {"ty": value.ty, "text": _image_text(info), "image": info}
+    if isinstance(value, Unreadable):
+        return item | {"ty": "error", "text": _short(value.text)}
     return item | {"ty": type(value).__qualname__, "text": _leaf_text(value)}
 
 
@@ -501,7 +544,8 @@ def _expected_structure(function) -> type | None:
     cls = typing.get_origin(annotation) or annotation
     if typing.is_typeddict(cls):
         return dict
-    if isinstance(cls, type) and issubclass(cls, (dict, list, tuple)):
+    structures = (dict, list, tuple, _model_class() or dict)
+    if isinstance(cls, type) and issubclass(cls, structures):
         return cls
     return None
 

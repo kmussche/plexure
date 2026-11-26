@@ -10,6 +10,7 @@ from typing import NamedTuple
 # numpy before polars: importing them the other way round crashes with nixpkgs.
 import numpy as np
 import polars as pl
+from pydantic import BaseModel, computed_field
 
 import plexure
 from plexure import bind, image, node
@@ -44,6 +45,33 @@ def report(values: list, stats: Statistics) -> dict:
         "frame": frame,
         "most common": frame["value"].value_counts(sort=True).head(3).to_dicts(),
     }
+
+
+class Bucket(BaseModel):
+    low: int
+    count: int
+
+
+class Histogram(BaseModel):
+    width: int
+    buckets: list[Bucket]
+
+    @computed_field
+    @property
+    def total(self) -> int:
+        return sum(bucket.count for bucket in self.buckets)
+
+
+@node()
+@bind(values=samples)
+def histogram(values: list, width: int = 4) -> Histogram:
+    "Pydantic models are shown field by field, computed fields included"
+    counts = {}
+    for value in values:
+        low = value - value % width
+        counts[low] = counts.get(low, 0) + 1
+    buckets = [Bucket(low=low, count=n) for low, n in sorted(counts.items())]
+    return Histogram(width=width, buckets=buckets)
 
 
 @node()

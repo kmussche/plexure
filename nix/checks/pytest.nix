@@ -6,6 +6,7 @@ let
     ps.polars
     ps.numpy
     ps.pillow
+    ps.pydantic
     flake.packages.${pkgs.stdenv.hostPlatform.system}.plexure-py
   ]);
 in
