@@ -1,4 +1,11 @@
-"""plexure: structure Python code as a parameterized compute graph."""
+"""plexure: structure Python code as a parameterized compute graph.
+
+Decorate functions with :func:`node`, connect them with :func:`bind` and show arrays
+with :func:`image`, then run ``plexure ui FILE.py`` or ``plexure web FILE.py``.
+
+The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
+prints it, and the UI has it under Help.
+"""
 
 import json as _json
 import os as _os

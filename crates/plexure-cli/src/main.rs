@@ -2,12 +2,18 @@ use clap::Parser;
 use plexure_cli::session::Session;
 use plexure_cli::source::Source;
 use plexure_cli::{Cli, Command, ui, web};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
+        Command::Docs => {
+            // Not `print!`, which panics when e.g. `head` stops reading.
+            let _ = std::io::stdout().write_all(plexure_ui::GUIDE.as_bytes());
+            Ok(())
+        }
         Command::Ui { script, root } => {
             let source = Source::new(script).with_root(root);
             match source.check() {

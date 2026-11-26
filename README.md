@@ -37,6 +37,9 @@ Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads bot
 PyPI (needs the `PYPI_TOKEN` secret). Only x86_64 Linux wheels are built for now.
 
 ## Compute graphs
+The user documentation comes with plexure: `plexure docs`, or **Help → Documentation** in
+the UI (source: [`python/plexure/guide.md`](python/plexure/guide.md)).
+
 ```python
 from plexure import node, bind, Parameter
 

@@ -275,7 +275,10 @@ def test_images_are_shown_with_exact_values_on_hover(page: Page, serve_script):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     canvas = canvas_of(page, url)
-    expect_output(canvas, "batch", "batch of 3 images · 4000 × 3000 pixels")
+    # A lot of data to compute on a busy machine.
+    expect_output(
+        canvas, "batch", "batch of 3 images · 4000 × 3000 pixels", timeout=30_000
+    )
 
     expect(canvas).to_have_attribute("data-image-buttons", re.compile("batch"))
     x, y = json.loads(canvas.get_attribute("data-image-buttons"))["batch"]
@@ -454,20 +457,23 @@ def free_port() -> int:
 def wait_saved(page: Page, text: str):
     """Waits until the browser has stored an entry with ``text`` in it: how long
     that takes depends on how busy the machine is."""
-    page.wait_for_function(
-        """text => new Promise(resolve => {
-            const request = indexedDB.open("plexure");
-            request.onsuccess = () => {
-                const db = request.result;
-                const all = db.transaction("entries").objectStore("entries").getAll();
-                all.onsuccess = () => {
-                    db.close();
-                    resolve(all.result.some(value => value.includes(text)));
-                };
+    stored = """text => new Promise(resolve => {
+        const request = indexedDB.open("plexure");
+        request.onsuccess = () => {
+            const db = request.result;
+            const all = db.transaction("entries").objectStore("entries").getAll();
+            all.onsuccess = () => {
+                db.close();
+                resolve(all.result.some(value => value.includes(text)));
             };
-        })""",
-        arg=text,
-    )
+        };
+    })"""
+    # Polled here: ``wait_for_function`` does not wait for what a promise says.
+    for _ in range(300):
+        if page.evaluate(stored, text):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"nothing stored with {text}")
 
 
 STATEFUL = """

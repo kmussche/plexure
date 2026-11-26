@@ -1,0 +1,204 @@
+# plexure reference
+
+Plexure turns a Python file into a compute graph: functions are nodes, and inputs that
+are not bound to a node become parameters you fill in. Nodes run as soon as their inputs
+are there.
+
+## Running
+
+- `plexure ui FILE.py` opens the native UI, `plexure web FILE.py` serves the web UI
+  (`--port 8080`, `--host 0.0.0.0`). Without a file, choose one in the file browser;
+  `--root DIRECTORY` says what it shows.
+- `plexure docs` prints this text.
+- Plexure imports your file with `$PLEXURE_PYTHON` (default `python3`), which must be
+  able to `import plexure`: activate your virtual environment first.
+- From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.
+  Put it under `if __name__ == "__main__":`.
+- "Reload" imports the file again, "Watch for changes" does so on every change. A file
+  that fails to import leaves the previous graph working.
+- The web UI runs your code on request. With `--host`, anyone who can reach it can run
+  any Python file below the root.
+
+Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
+`plexure[pydantic]`, `plexure[plot]` (matplotlib).
+
+## Decorators
+
+### @node()
+
+Makes a function a node. Write the parentheses. Every parameter and the return value need
+a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
+docstring is shown in the graph. The result can still be called like the function.
+
+```python
+from plexure import node
+
+@node()
+def greeting(name: str = "world", times: int = 2) -> str:
+    "Inputs that are not bound are parameters; defaults prefill them"
+    return " ".join([f"hello {name}"] * times)
+```
+
+### @bind(input=source, ...)
+
+Connects inputs to other nodes or to explicit parameters. It goes below `@node()`.
+Several can be stacked, each input bound once. Only things defined earlier can be bound,
+so there are no cycles. Types are not checked between nodes.
+
+```python
+from plexure import Parameter, bind, node
+
+scale = Parameter(float, name="scale")
+
+@node()
+def values(count: int = 5) -> list:
+    return list(range(count))
+
+@node()
+@bind(items=values, factor=scale)
+def scaled(items: list, factor: float) -> list:
+    return [factor * item for item in items]
+
+@node()
+@bind(items=scaled, factor=scale)
+def total(items: list, factor: float, offset: float = 0.0) -> float:
+    return sum(items) / factor + offset
+```
+
+`Parameter(type, name=None)` has one value, shared by all inputs bound to it. Above,
+`scale` has no value until you enter one, and `offset` is a parameter of `total` alone.
+
+### @image(dims, vmin=None, vmax=None)
+
+Shows the arrays a node returns as images. It goes below `@node()`.
+
+- `dims` names the axes, separated by `x`: `H` and `W`, optionally `B` (batch) and the
+  number of channels `1`, `3` or `4`. Examples: `HxW`, `HxWx3`, `Bx1xHxW`, `Bx3xHxW`.
+- `vmin` is black, `vmax` full intensity. By default the limits of integer types, and 0
+  and 1 for booleans and floats.
+- Anything `numpy.asarray` takes works. Move torch tensors to the CPU and detach them.
+- It also applies to every array inside a returned dict, list, tuple or model.
+
+```python
+import numpy as np
+from plexure import image, node
+
+@node()
+@image(dims="HxWx3")
+def gradient(width: int = 128, height: int = 64) -> np.ndarray:
+    y, x = np.mgrid[0:height, 0:width]
+    channels = [x * 255 // width, y * 255 // height, 0 * x]
+    return np.stack(channels, axis=-1).astype(np.uint8)
+
+@node()
+@image(dims="BxHxW", vmin=-1, vmax=1)
+def waves(count: int = 4) -> np.ndarray:
+    x = np.linspace(0, 2 * np.pi, 64)
+    return np.stack([np.outer(np.sin(i * x), np.cos(x)) for i in range(1, count + 1)])
+```
+
+## Types
+
+Parameters can be:
+
+- `float`, `int`, `bool` and `str`;
+- `enum.Enum` and its subclasses, chosen from a dropdown;
+- `enum.Flag`, where any number of members can be ticked;
+- `typing.Literal[...]`.
+
+Other types cannot be entered: such an input is only usable if it has a default. `Optional`
+and other unions are not supported.
+
+```python
+import enum
+from typing import Literal
+from plexure import node
+
+class Colour(enum.Enum):
+    RED = 1
+    GREEN = 2
+
+class Access(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+
+@node()
+def describe(
+    colour: Colour = Colour.RED,
+    access: Access = Access.READ,
+    case: Literal["lower", "upper"] = "lower",
+) -> str:
+    text = f"{colour.name} {access.name}"
+    return text.lower() if case == "lower" else text
+```
+
+Outputs can be any type, and any value is passed to downstream nodes. Besides the types
+above, these are shown:
+
+- `polars.DataFrame`: "Show table", sortable, with hideable columns;
+- `PIL.Image.Image`, and arrays with `@image`: "Show image", with zoom and pixel values;
+- `matplotlib.figure.Figure` (`plt.Figure`): "Show plot";
+- `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value", a tree in
+  which data frames, images and figures can be opened too.
+
+The annotation decides this. Large data stays in the Python process, so size is no
+problem.
+
+```python
+from typing import NamedTuple
+
+import matplotlib.pyplot as plt
+import polars as pl
+from plexure import bind, node
+
+class Summary(NamedTuple):
+    mean: float
+    maximum: int
+
+@node()
+def table(rows: int = 1000) -> pl.DataFrame:
+    return pl.DataFrame({"n": range(rows)}).with_columns(square=pl.col("n") ** 2)
+
+@node()
+@bind(frame=table)
+def summary(frame: pl.DataFrame) -> Summary:
+    return Summary(frame["n"].mean(), frame["square"].max())
+
+@node()
+@bind(frame=table)
+def plot(frame: pl.DataFrame) -> plt.Figure:
+    fig, axes = plt.subplots()
+    axes.plot(frame["n"], frame["square"])
+    return fig
+```
+
+Nodes annotated to return figures run one at a time, so they can use `pyplot`; other
+nodes should not. In dark mode figures use matplotlib's `dark_background` colours on top
+of your settings, and switching runs them again.
+
+## Other functions
+
+- `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).
+- `plexure.clear_graph()`: removes all nodes and parameters.
+
+## Computation
+
+- A node runs when all its inputs have values; without parameters, right after loading.
+- Independent nodes run in parallel threads.
+- Enter or leaving a field commits a value. Every parameter can also be unset.
+- Changing a value reruns what depends on it. A run already underway cannot be stopped:
+  it is listed as stale and its result is dropped.
+- An exception is shown in place of the output (traceback on hover); downstream nodes do
+  not run.
+- A result not matching the return annotation gets a warning symbol.
+- `print` goes to the terminal plexure was started from.
+
+## User interface
+
+- Click a node or parameter to select it; "Highlight upstream" and "Highlight downstream"
+  show what it depends on and what depends on it. Drag boxes to rearrange the graph.
+- Drag tabs to dock them elsewhere. "View" brings back closed panels and resets the
+  layout. The file browser stays left or right.
+- Values, node positions, the layout and open tabs are remembered per file, the theme
+  for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
+  for the web UI in the browser, per address. Results are computed again.

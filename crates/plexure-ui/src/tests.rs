@@ -353,6 +353,31 @@ fn the_help_menu_shows_the_licenses() {
 }
 
 #[test]
+fn the_help_menu_opens_the_documentation_as_a_tab() {
+    let (_, mut harness) = connected(sample());
+    for _ in 0..2 {
+        harness.get_by_label("Help").click();
+        steps(&mut harness);
+        // The menu entry: the tab has the same name.
+        harness
+            .get_by_role_and_label(Role::Button, "Documentation")
+            .click();
+        steps(&mut harness);
+    }
+    // Once, in front of the graph.
+    assert_eq!(
+        harness
+            .query_all_by_role_and_label(Role::Tab, "Documentation")
+            .count(),
+        1
+    );
+    harness.get_by_label("plexure reference");
+    harness.get_by_label("@node()");
+    click_tab(&mut harness, "Graph");
+    assert!(harness.query_by_label("plexure reference").is_none());
+}
+
+#[test]
 fn empty_graph_shows_hint() {
     let harness = harness(PlexureApp::default());
     harness.get_by_label_contains("No compute graph");

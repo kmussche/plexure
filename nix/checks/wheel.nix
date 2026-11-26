@@ -46,6 +46,7 @@ pkgs.runCommand "wheel-check"
     # The bundled executable runs through the installed console script.
     $TMPDIR/site/bin/plexure --version
     $TMPDIR/site/bin/plexure web --help > /dev/null
+    $TMPDIR/site/bin/plexure docs | cmp - $TMPDIR/site/plexure/guide.md
     pytest tests -p no:cacheprovider
     touch $out
   ''

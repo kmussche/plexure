@@ -9,6 +9,7 @@
 
 mod about;
 mod dock;
+mod docs_view;
 mod file_view;
 mod graph_view;
 mod highlight;
@@ -25,6 +26,7 @@ use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 use highlight::{DOWNSTREAM_COLOR, UPSTREAM_COLOR, tint};
 pub use highlight::{Highlight, Relation, Selection};
+pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
     DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey, Restore,
@@ -645,7 +647,7 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Graph | Tab::Inputs | Tab::Outputs | Tab::Running => {}
+            Tab::Graph | Tab::Inputs | Tab::Outputs | Tab::Running | Tab::Docs => {}
         }
     }
 
@@ -804,6 +806,10 @@ impl PlexureApp {
 
     fn help_menu(&mut self, ui: &mut Ui) {
         ui.menu_button("Help", |ui| {
+            if ui.button("Documentation").clicked() {
+                self.docking.open_in_main(Tab::Docs);
+                ui.close();
+            }
             if ui.button("About plexure").clicked() {
                 self.about = Some(about::About::default());
                 ui.close();

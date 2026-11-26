@@ -1,0 +1,72 @@
+"""The examples of the user documentation that ships with plexure run as written."""
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import plexure
+import pytest
+
+GUIDE = Path(plexure.__file__).with_name("guide.md").read_text()
+EXAMPLES = re.findall(r"^```python\n(.*?)^```$", GUIDE, re.MULTILINE | re.DOTALL)
+# What the examples may need, which plexure itself does not.
+OPTIONAL = {
+    "numpy": "numpy",
+    "polars": "polars",
+    "matplotlib": "matplotlib",
+}
+
+
+def test_every_example_is_tested():
+    assert len(EXAMPLES) == GUIDE.count("```python") >= 5
+
+
+@pytest.mark.parametrize("source", EXAMPLES)
+def test_the_example_computes_every_node(source, tmp_path):
+    for module in OPTIONAL.values():
+        # Not imported here: only the worker does (see test_worker.require).
+        if f"import {module}" in source and importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    script = tmp_path / "example.py"
+    script.write_text(source)
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "plexure._worker", str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        loaded = json.loads(worker.stdout.readline())
+        assert loaded["event"] == "loaded", loaded
+        graph = loaded["graph"]
+        assert graph["nodes"]
+        for run, node in enumerate(graph["nodes"]):
+            args = []
+            for input in node["inputs"]:
+                binding = input["binding"]
+                if binding["kind"] == "node":
+                    # Run ids are the node ids here.
+                    args.append(
+                        {"kind": "result", "name": input["name"], "run": binding["node"]}
+                    )
+                elif input.get("default") is None:
+                    # A parameter to fill in: here only floats.
+                    args.append(
+                        {"kind": "value", "name": input["name"], "ty": "float", "text": "2"}
+                    )
+            request = {"op": "run", "run": run, "node": node["id"], "args": args}
+            worker.stdin.write(json.dumps(request) + "\n")
+            worker.stdin.flush()
+            event = json.loads(worker.stdout.readline())
+            assert event["event"] == "done", (node["name"], event)
+            assert not event["output"]["mismatch"], (node["name"], event)
+            assert "image_error" not in event["output"], (node["name"], event)
+    finally:
+        worker.kill()
+        worker.wait()

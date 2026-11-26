@@ -20,6 +20,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Print the user documentation: decorators, types and examples.
+    Docs,
     /// Open the native desktop UI.
     Ui {
         /// Python file defining the nodes, imported and run with `$PLEXURE_PYTHON`

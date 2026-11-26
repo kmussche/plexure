@@ -4,8 +4,13 @@ import re
 import subprocess
 
 import pytest
+from playwright.sync_api import expect
 
 PLEXURE_BIN = os.environ.get("PLEXURE_BIN", "plexure")
+
+# The checks build and run in parallel, so everything can be several times slower than
+# usual: the default of 5 seconds is then too little.
+expect.set_options(timeout=30_000)
 
 
 NODEBOOK = """

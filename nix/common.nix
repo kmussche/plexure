@@ -25,6 +25,7 @@ rec {
       (root + "/crates/plexure-web/index.html")
       (root + "/crates/plexure-web/src/db.js")
       (root + "/LICENSE")
+      (root + "/python/plexure/guide.md")
     ];
   };
 

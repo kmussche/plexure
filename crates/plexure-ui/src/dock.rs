@@ -10,7 +10,7 @@
 //! not above or below it, in a tab group with it, or floating.
 
 use crate::value_view::Target;
-use crate::{PlexureApp, file_view, image_view, live_view, table_view, value_view};
+use crate::{PlexureApp, docs_view, file_view, image_view, live_view, table_view, value_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
@@ -27,6 +27,8 @@ pub(crate) enum Tab {
     Inputs,
     Outputs,
     Running,
+    /// The user documentation.
+    Docs,
     Table(Target),
     /// An image or plot.
     Image(Target),
@@ -213,8 +215,17 @@ impl Docking {
         }
     }
 
+    /// Brings a tab to the front, adding it to the main area if it is not there.
+    pub fn open_in_main(&mut self, tab: Tab) {
+        if self.has(&tab) {
+            self.focus(&tab);
+        } else {
+            self.add_to_main(tab);
+        }
+    }
+
     /// Adds a tab to the main area, in front.
-    fn add_document(&mut self, tab: Tab) {
+    fn add_to_main(&mut self, tab: Tab) {
         let Some(graph) = self.state.find_tab(&Tab::Graph) else {
             return;
         };
@@ -246,7 +257,7 @@ impl Docking {
         }
         for tab in documents {
             if !self.has(tab) {
-                self.add_document(tab.clone());
+                self.add_to_main(tab.clone());
             }
         }
     }
@@ -359,6 +370,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Inputs => "Inputs".into(),
             Tab::Outputs => "Outputs".into(),
             Tab::Running => "Running".into(),
+            Tab::Docs => "Documentation".into(),
             Tab::Table(target) => format!("Table: {}", target.label).into(),
             Tab::Image(target) => {
                 let figure = self.app.images.get(target).is_some_and(|i| i.figure);
@@ -377,6 +389,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Inputs => live_view::inputs(app, ui, &app.highlight()),
             Tab::Outputs => live_view::outputs(app, ui, &app.highlight()),
             Tab::Running => live_view::running(app, ui),
+            Tab::Docs => docs_view::show(ui),
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
@@ -402,9 +415,13 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
-        // The others scroll themselves.
-        let scroll = matches!(tab, Tab::Inputs | Tab::Outputs | Tab::Running);
-        [scroll, scroll]
+        match tab {
+            Tab::Inputs | Tab::Outputs | Tab::Running => [true, true],
+            // Its text wraps.
+            Tab::Docs => [false, true],
+            // The others scroll themselves.
+            _ => [false, false],
+        }
     }
 }
 
@@ -498,7 +515,7 @@ mod tests {
         }
         // Not in a group with the graph.
         let mut docking = Docking::default();
-        docking.add_document(Tab::Files);
+        docking.open_in_main(Tab::Files);
         assert!(!files_allowed(&docking.state));
         // Nor floating.
         let mut docking = Docking::default();

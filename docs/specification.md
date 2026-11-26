@@ -133,8 +133,14 @@ graph), in front. Their "Show ..." button is pressed while the tab is open. Clic
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
 
-### Help and licenses
-The toolbar's "Help" menu has "About plexure": a window with the version and commit,
+### Help, documentation and licenses
+The toolbar's "Help" menu has "Documentation", which opens the user documentation as a tab
+of the main area: how to run plexure, the decorators, the supported types and examples
+that need no other files. The examples can be copied. It is the file `plexure/guide.md`
+of the Python package, so the wheel is all one needs; `plexure docs` prints it. Keep it
+up to date with this specification: it is a concise reference for users, not a tutorial.
+
+The menu also has "About plexure": a window with the version and commit,
 plexure's license and the license notices of everything it includes. The notices are
 generated from the dependencies when plexure is built; the wheel also has them as
 `plexure/THIRD_PARTY_LICENSES.txt`, the nix package in `share/doc/plexure`.
