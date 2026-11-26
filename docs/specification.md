@@ -133,6 +133,12 @@ graph), in front. Their "Show ..." button is pressed while the tab is open. Clic
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
 
+### Help and licenses
+The toolbar's "Help" menu has "About plexure": a window with the version and commit,
+plexure's license and the license notices of everything it includes. The notices are
+generated from the dependencies when plexure is built; the wheel also has them as
+`plexure/THIRD_PARTY_LICENSES.txt`, the nix package in `share/doc/plexure`.
+
 ### Toolbar and selection
 The toolbar starts with the name and version of plexure; hovering over the version shows
 the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is

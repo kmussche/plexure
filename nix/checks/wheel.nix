@@ -33,6 +33,8 @@ pkgs.runCommand "wheel-check"
     auditwheel show "$wheel"
     pip install --no-index --no-deps --no-build-isolation --target $TMPDIR/site "$wheel"
     test -f $TMPDIR/site/plexure/py.typed
+    grep -q egui_dock $TMPDIR/site/plexure/THIRD_PARTY_LICENSES.txt
+    grep -q 'The Hack font' $TMPDIR/site/plexure/THIRD_PARTY_LICENSES.txt
     test -f $TMPDIR/site/plexure-*.dist-info/licenses/LICENSE
     tar -tzf ${wheels}/*.tar.gz | grep -x '[^/]*/LICENSE'
     cp -r ${../../tests/lib} tests

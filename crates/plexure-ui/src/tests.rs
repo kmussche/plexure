@@ -324,6 +324,23 @@ fn the_window_is_given_the_title() {
 }
 
 #[test]
+fn the_help_menu_shows_the_licenses() {
+    let mut harness = harness(PlexureApp::default());
+    harness.get_by_label("Help").click();
+    steps(&mut harness);
+    harness.get_by_label("About plexure").click();
+    steps(&mut harness);
+    harness.get_by_label(&format!("plexure {}", plexure_core::version()));
+    harness.get_by_label("MIT License");
+    harness.get_by_label("Third-party licenses").click();
+    steps(&mut harness);
+    harness.get_by_label("Third-party software in plexure");
+    harness.get_by_label("Close").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("Third-party licenses").is_none());
+}
+
+#[test]
 fn empty_graph_shows_hint() {
     let harness = harness(PlexureApp::default());
     harness.get_by_label_contains("No compute graph");

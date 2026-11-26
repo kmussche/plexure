@@ -1,0 +1,21 @@
+Third-party software in plexure
+===============================
+
+plexure includes SQLite (public domain), the Rust standard library (MIT or
+Apache-2.0), the fonts of egui, and the crates listed below.
+
+{{#each overview}}
+{{{name}}}: {{count}}
+{{/each}}
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} <{{{crate.repository}}}>{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

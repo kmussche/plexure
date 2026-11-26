@@ -30,6 +30,10 @@ let
       target/wasm32-unknown-unknown/release/plexure_web.wasm
     cp crates/plexure-web/index.html target/web-dist/
   '';
+  # Writes the license notices into target/ (embedded in the UI).
+  build-licenses = pkgs.writeShellScriptBin "build-licenses" ''
+    exec bash scripts/third-party-licenses.sh target/third-party-licenses.txt
+  '';
   # Builds the Python module into python/plexure, for the plexure worker and tests.
   build-py = pkgs.writeShellScriptBin "build-py" ''
     set -euo pipefail
@@ -54,6 +58,9 @@ craneLib.devShell {
     interactive-check
     build-web
     build-py
+    build-licenses
+    cargo-about
+    jq
     e2e
     rust-analyzer
     maturin

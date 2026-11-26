@@ -1,0 +1,23 @@
+# cargo-about, which collects the license notices of the dependencies
+# (see scripts/third-party-licenses.sh).
+
+# A dependency under another license fails the build, to be looked at first.
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "ISC",
+  "MPL-2.0",
+  "Zlib",
+  "Unicode-3.0",
+  # The fonts of egui.
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+]
+# What the executables and the module run on.
+targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+# plexure itself.
+private = { ignore = true }

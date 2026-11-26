@@ -15,5 +15,6 @@ __pycache__
 *.so
 .venv
 
-# Bundled native executable, staged by the nix wheel build
+# Bundled native executable and license notices, staged by the nix wheel build
 python/plexure/bin
+python/plexure/THIRD_PARTY_LICENSES.txt

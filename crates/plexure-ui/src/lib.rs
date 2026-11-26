@@ -7,6 +7,7 @@
 //! The app shows a [`Snapshot`] of a session. A frontend installs a [`Backend`],
 //! which delivers new snapshots and takes the user's actions.
 
+mod about;
 mod dock;
 mod file_view;
 mod graph_view;
@@ -175,6 +176,8 @@ pub struct PlexureApp {
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
+    /// The "About" window, while open.
+    about: Option<about::About>,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
@@ -211,6 +214,7 @@ impl Default for PlexureApp {
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
             docking: Docking::default(),
+            about: None,
             requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
@@ -514,6 +518,12 @@ impl PlexureApp {
         self.forget_shown();
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
+        if let Some(window) = &mut self.about
+            && !about::show(window, ui.ctx())
+        {
+            self.about = None;
+            ui.ctx().request_repaint();
+        }
         self.request_values(ui.ctx());
         self.autosave(ui.ctx(), new_snapshot);
     }
@@ -641,6 +651,7 @@ impl PlexureApp {
             }
             ui.separator();
             self.view_menu(ui);
+            self.help_menu(ui);
             if ui.button("Reset view").clicked() {
                 self.scene_rect = Rect::ZERO;
             }
@@ -708,6 +719,15 @@ impl PlexureApp {
             ui.separator();
             if ui.button("Reset layout").clicked() {
                 self.docking.reset();
+                ui.close();
+            }
+        });
+    }
+
+    fn help_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Help", |ui| {
+            if ui.button("About plexure").clicked() {
+                self.about = Some(about::About::default());
                 ui.close();
             }
         });

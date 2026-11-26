@@ -22,6 +22,11 @@ A Python library written in Rust ([PyO3](https://pyo3.rs) + [maturin](https://ww
 - `nix/modules/`: NixOS modules.
 - `nix/checks/`: clippy, cargo test, pytest and VM integration tests.
 
+## Licenses
+plexure is MIT licensed. The notices of what it includes are generated with `cargo-about`
+at build time; see **Help → About plexure** in the UI, or
+`plexure/THIRD_PARTY_LICENSES.txt` in the installed wheel.
+
 ## Python package (PyPI)
 `nix build .#plexure-wheel` builds a manylinux `abi3` wheel (`cp311-abi3`, works on
 every Python >= 3.11, no compiler needed on install) and an sdist into `result/`.

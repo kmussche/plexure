@@ -40,13 +40,14 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 - `plexure-web`: wasm entry point + `index.html`; only compiles real code on `wasm32`.
 - `plexure-cli`: the `plexure` binary (`ui`, `web` subcommands, more to come). `plexure web` serves the wasm bundle embedded at compile time (`build.rs` picks `$PLEXURE_WEB_DIST`, else `target/web-dist`, else a placeholder page).
 - `tests/lib/`: pytest tests of the Python library. `tests/e2e/`: Playwright browser tests against `plexure web`.
-- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py` (module for nix users), `plexure-wheel` (manylinux wheel + sdist for PyPI, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, examples (runs `examples/*.py` through `plexure web`), wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
+- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-py` (module for nix users), `plexure-licenses` (third-party license notices), `plexure-wheel` (manylinux wheel + sdist for PyPI, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, examples (runs `examples/*.py` through `plexure web`), wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
 - `just`: list the recipes in the `justfile`; `just run` serves the web UI on the examples.
 - `cargo build` / `cargo test --workspace` (always `--workspace`: single packages do not build): compile and run Rust tests (UI tests are headless).
 - `build-py`: build the Python module into `python/plexure/`; the Rust session tests and `pytest` find it there on their own, for `cargo run` use `PYTHONPATH=python cargo run -- web examples/basic.py`. Never export `PYTHONPATH=python` for the whole dev shell: it shadows the packaged module and breaks `nix run`.
+- `build-licenses`: write the license notices (`cargo-about`, `about.toml`, `about.hbs`) into `target/`, to be embedded in the "About" window of dev builds; nix builds do this themselves (`nix/packages/plexure-licenses.nix`). A dependency under a license not listed in `about.toml` fails the build: check it before accepting it there.
 - `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it).
 - `e2e`: build everything and run the Playwright tests locally.
 - `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.

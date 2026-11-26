@@ -6,6 +6,7 @@
 }:
 let
   common = import ../common.nix { inherit inputs pkgs; };
+  licenses = import ./plexure-licenses.nix { inherit inputs pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
   # Polars, numpy, Pillow, pydantic and matplotlib, for scripts with data frames,
   # images, models and plots (optional for plexure itself).
@@ -29,9 +30,12 @@ common.craneLib.buildPackage (
     nativeBuildInputs = common.commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
     env = common.commonArgs.env // {
       PLEXURE_COMMIT = common.commit;
+      PLEXURE_LICENSES = licenses;
       PLEXURE_WEB_DIST = import ./plexure-web.nix { inherit inputs pkgs; };
     };
     postInstall = ''
+      install -Dm644 ${../../LICENSE} $out/share/doc/plexure/LICENSE
+      install -Dm644 ${licenses} $out/share/doc/plexure/THIRD_PARTY_LICENSES.txt
       wrapProgram $out/bin/plexure \
         --set-default PLEXURE_PYTHON ${python}/bin/python3 \
         --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath common.runtimeLibs}
