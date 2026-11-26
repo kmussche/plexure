@@ -5,7 +5,7 @@ use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
     DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot, ValueData,
-    Restore, ValueQuery,
+    Restore, Stats, ValueQuery,
 };
 use crate::state_db::StateDb;
 use plexure_ui::{Backend, PlexureApp, Window};
@@ -25,6 +25,8 @@ struct LocalBackend {
     values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
+    /// Memory use not yet handed to the app.
+    stats: Option<Stats>,
 }
 
 impl Backend for LocalBackend {
@@ -78,6 +80,14 @@ impl Backend for LocalBackend {
 
     fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
         self.values.1.try_iter().collect()
+    }
+
+    fn request_stats(&mut self, _: &Context) {
+        self.stats = Some(self.session.stats());
+    }
+
+    fn poll_stats(&mut self, _: &Context) -> Option<Stats> {
+        self.stats.take()
     }
 
     fn set_theme(&mut self, _: &Context, dark: bool) {
@@ -157,6 +167,7 @@ pub fn run(source: Source) -> eframe::Result {
                 pages: channel(),
                 images: channel(),
                 listings: Vec::new(),
+                stats: None,
                 values: channel(),
             });
             if let Some((db, entries)) = state {

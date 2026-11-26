@@ -155,7 +155,22 @@ is used, plexure follows the preference of the system or browser. The theme belo
 the session: all browser tabs show the same one. It is also used for matplotlib figures
 (see "Plots").
 
-### Toolbar and selection
+### Framerate and memory
+The right end of the toolbar shows the memory used and the framerate.
+- The **framerate** counts the frames drawn in the last second. The UI only draws when
+  needed, so it is low while nothing happens.
+- The **memory** is the RAM of the parts below together; hovering over it shows them, and
+  they are updated every second:
+  - plexure itself (Rust): the native app, or for the web UI the server;
+  - the Python session: the worker process (and during a reload also the one replacing
+    it), without processes the script starts;
+  - Python VRAM, which is not part of the RAM total: only with an NVIDIA GPU whose
+    `nvidia-smi` lists the worker;
+  - in the web UI, the browser page. Browsers that can tell (Chromium, for a page from
+    `localhost` or HTTPS) give the memory of the page, which can take a while to appear
+    or update; elsewhere only its WebAssembly memory is shown, and labelled as such. The
+    server marks its responses as cross-origin isolated for this.
+
 The toolbar starts with the name and version of plexure; hovering over the version shows
 the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
 "plexure - " followed by the name of the chosen file (without directories), or just

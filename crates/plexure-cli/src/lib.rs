@@ -3,6 +3,7 @@
 pub mod session;
 pub mod source;
 pub mod state_db;
+pub mod stats;
 pub mod ui;
 pub mod web;
 

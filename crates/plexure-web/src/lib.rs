@@ -5,7 +5,7 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         COMMIT, COMMIT_HEADER, DirQuery, PageAction, page_action, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
-        Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, ValueData, ValueQuery,
+        BrowserMemory, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats, ValueData, ValueQuery,
     };
     use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
@@ -24,6 +24,28 @@ mod web {
         async fn load(version: u32) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
         fn save(keys: Vec<String>, values: Vec<String>) -> Result<(), JsValue>;
+    }
+
+    /// How much memory the page uses, see `memory.js`.
+    #[wasm_bindgen(module = "/src/memory.js")]
+    extern "C" {
+        #[wasm_bindgen(js_name = pageMemory)]
+        fn page_memory() -> Option<f64>;
+    }
+
+    /// What the browser says the page uses, or at least the WebAssembly memory.
+    fn browser_memory() -> BrowserMemory {
+        match page_memory() {
+            Some(bytes) => BrowserMemory {
+                bytes: bytes as u64,
+                wasm_only: false,
+            },
+            None => BrowserMemory {
+                // In pages of 64 KiB.
+                bytes: core::arch::wasm32::memory_size(0) as u64 * 65536,
+                wasm_only: true,
+            },
+        }
     }
 
     struct BrowserStore;
@@ -158,6 +180,8 @@ mod web {
         values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
+        /// The server's latest answer about memory, not yet handed to the app.
+        stats: Rc<RefCell<Option<Stats>>>,
     }
 
     /// Posts `query` and puts the answer, or what `failed` makes of an error, into
@@ -280,6 +304,27 @@ mod web {
             std::mem::take(&mut *self.values.borrow_mut())
         }
 
+        fn request_stats(&mut self, ctx: &Context) {
+            let (stats, ctx) = (self.stats.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                // Failures show as the server's part being unknown.
+                let server = fetch_text("/stats", None, false)
+                    .await
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Stats>(&t).ok())
+                    .unwrap_or_default();
+                *stats.borrow_mut() = Some(Stats {
+                    browser: Some(browser_memory()),
+                    ..server
+                });
+                ctx.request_repaint();
+            });
+        }
+
+        fn poll_stats(&mut self, _: &Context) -> Option<Stats> {
+            self.stats.borrow_mut().take()
+        }
+
         fn set_theme(&mut self, ctx: &Context, dark: bool) {
             let body = serde_json::to_string(&SetTheme { dark }).expect("serializable");
             self.request("/theme", Some(body), true, ctx);
@@ -327,7 +372,8 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise (used by the browser tests):
     /// `data-nodes`, `data-error`, `data-watch`, `data-upstream`, `data-downstream`,
-    /// `data-dark`, the "Dark mode" button as `data-dark-pos`,
+    /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
+    /// memory tooltip as `data-memory`,
     /// `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` /
@@ -442,6 +488,7 @@ mod web {
             set("data-images", serde_json::to_string(&images).ok());
             set("data-table-buttons", serde_json::to_string(&buttons).ok());
             set("data-tables", serde_json::to_string(&tables).ok());
+            set("data-memory", Some(app.memory_lines().join("\n")));
             set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
             set("data-error", app.error().map(str::to_owned));
             set("data-watch", Some(app.watching().to_string()));

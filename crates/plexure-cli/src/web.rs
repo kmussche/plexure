@@ -91,6 +91,16 @@ async fn add_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(COMMIT_HEADER, HeaderValue::from_static(COMMIT));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // Cross-origin isolation, without which a browser does not say how much memory
+    // the page uses. Everything the page loads comes from here.
+    headers.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        "cross-origin-embedder-policy",
+        HeaderValue::from_static("require-corp"),
+    );
     response
 }
 
@@ -100,7 +110,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// with a snapshot; loading and computing carry on in the background. `POST /table`
 /// answers a page query with rows of a data frame, `POST /image` an image query with
 /// the pixels of an image, `POST /value` a value query with part of a structured
-/// result. `POST /files` lists a directory below the root and
+/// result. `GET /stats` says how much memory is used. `POST /files` lists a directory below the root and
 /// `POST /open` shows another file below it. `POST /theme` chooses the dark or light
 /// theme, which figures are drawn for. `POST /restore` is how a browser
 /// hands a new server what it stored of an earlier one.
@@ -159,6 +169,10 @@ pub fn router(session: Session) -> Router {
                     state(&s)
                 },
             ),
+        )
+        .route(
+            "/stats",
+            get(|State(s): State<Session>| async move { Json(s.stats()) }),
         )
         .route("/files", post(files))
         .route("/table", post(table))

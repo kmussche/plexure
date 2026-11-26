@@ -17,6 +17,7 @@ mod image_view;
 pub mod layout;
 mod live_view;
 mod persist;
+mod status;
 mod table_view;
 mod value_view;
 
@@ -30,7 +31,7 @@ pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
     DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey, Restore,
-    Snapshot, ValueData, ValueQuery,
+    Snapshot, Stats, ValueData, ValueQuery,
 };
 use persist::Persistence;
 pub use persist::{Store, Window};
@@ -91,6 +92,11 @@ pub trait Backend {
     fn request_value(&mut self, ctx: &Context, query: ValueQuery);
     /// The answers that arrived since the last call.
     fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
+    /// Asks how much memory is used; the answer comes through
+    /// [`Backend::poll_stats`], if at all.
+    fn request_stats(&mut self, ctx: &Context);
+    /// The latest answer not yet handed to the app.
+    fn poll_stats(&mut self, ctx: &Context) -> Option<Stats>;
     /// Chooses the dark or light theme, which figures are drawn for.
     fn set_theme(&mut self, ctx: &Context, dark: bool);
     /// Shows the file at this path below the root.
@@ -181,6 +187,7 @@ pub struct PlexureApp {
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
+    status: status::Status,
     /// The theme chosen: `Some(true)` for dark, `None` to follow the system.
     theme: Option<bool>,
     /// Whether the last frame was dark.
@@ -225,6 +232,7 @@ impl Default for PlexureApp {
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
             docking: Docking::default(),
+            status: status::Status::default(),
             theme: None,
             dark: None,
             told_theme: None,
@@ -352,6 +360,13 @@ impl PlexureApp {
     /// Whether the UI was dark last frame.
     pub fn dark(&self) -> Option<bool> {
         self.dark
+    }
+
+    /// The lines of the memory tooltip, once the memory used is known.
+    pub fn memory_lines(&self) -> Vec<String> {
+        let web = cfg!(target_arch = "wasm32");
+        let stats = self.status.stats.as_ref();
+        stats.map_or_else(Vec::new, |s| status::breakdown(s, web))
     }
 
     /// Whether upstream and downstream highlighting are on.
@@ -500,6 +515,12 @@ impl PlexureApp {
         }
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
+        }
+        if self.status.due(now) {
+            backend.request_stats(ctx);
+        }
+        if let Some(stats) = backend.poll_stats(ctx) {
+            self.status.stats = Some(stats);
         }
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
@@ -686,6 +707,18 @@ impl PlexureApp {
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui) {
+        status::keep_up(ui.ctx());
+        let mut status = std::mem::take(&mut self.status);
+        // The status at the right is laid out first, so that it always has room.
+        egui::Sides::new().height(24.0).shrink_left().truncate().show(
+            ui,
+            |ui| self.show_toolbar_items(ui),
+            |ui| status::show(&mut status, ui),
+        );
+        self.status = status;
+    }
+
+    fn show_toolbar_items(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading(APP_TITLE);
             ui.weak(format!("v{}", plexure_core::version()))
@@ -694,7 +727,7 @@ impl PlexureApp {
             if let Some(file) = &self.snapshot.file {
                 // Bounded, so that a long path does not push the buttons away.
                 ui.scope(|ui| {
-                    ui.set_max_width(260.0);
+                    ui.set_max_width(180.0);
                     ui.add(egui::Label::new(egui::RichText::new(file).strong()).truncate())
                         .on_hover_text(file);
                 });

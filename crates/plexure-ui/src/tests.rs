@@ -78,6 +78,10 @@ struct MockState {
     dark: Option<bool>,
     /// The themes chosen.
     themes: Vec<bool>,
+    /// The answer to asking about memory, and how often that was done.
+    stats: plexure_core::Stats,
+    stats_asked: usize,
+    stats_due: bool,
     calls: Vec<String>,
     changed: bool,
     error: Option<String>,
@@ -201,6 +205,15 @@ impl Backend for Mock {
     }
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
         std::mem::take(&mut self.0.borrow_mut().images)
+    }
+    fn request_stats(&mut self, _: &Context) {
+        let mut state = self.0.borrow_mut();
+        state.stats_asked += 1;
+        state.stats_due = true;
+    }
+    fn poll_stats(&mut self, _: &Context) -> Option<plexure_core::Stats> {
+        let mut state = self.0.borrow_mut();
+        std::mem::take(&mut state.stats_due).then_some(state.stats)
     }
     fn set_theme(&mut self, _: &Context, dark: bool) {
         self.update(|s| {
@@ -375,6 +388,41 @@ fn the_help_menu_opens_the_documentation_as_a_tab() {
     harness.get_by_label("@node()");
     click_tab(&mut harness, "Graph");
     assert!(harness.query_by_label("plexure reference").is_none());
+}
+
+#[test]
+fn the_toolbar_shows_frame_rate_and_memory() {
+    let mock = Mock::new(sample());
+    mock.0.borrow_mut().stats = plexure_core::Stats {
+        app: Some(100 << 20),
+        python: Some(2 << 30),
+        vram: Some(512 << 20),
+        browser: None,
+    };
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    assert!(has(&harness, " fps"));
+    // Right of everything else.
+    let fps = harness.get_by_label_contains(" fps").rect();
+    let total = harness.get_by_label("2.1 GB");
+    assert!(total.rect().right() <= fps.left());
+    assert!(fps.right() > 1180.0, "{fps:?}");
+
+    total.hover();
+    harness.run_steps(40);
+    for line in [
+        "plexure (Rust): 100 MB",
+        "Python session: 2.0 GB",
+        "Python VRAM: 512 MB",
+    ] {
+        harness.get_by_label(line);
+    }
+    // Asked about once a second, not every frame.
+    let before = mock.0.borrow().stats_asked;
+    harness.run_steps(120);
+    let asked = mock.0.borrow().stats_asked - before;
+    assert!((1..=40).contains(&asked), "{asked}");
 }
 
 #[test]

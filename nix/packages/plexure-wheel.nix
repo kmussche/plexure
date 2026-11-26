@@ -14,6 +14,7 @@ let
       (craneLib.fileset.commonCargoSources common.root)
       (common.root + "/pyproject.toml")
       (common.root + "/crates/plexure-web/src/db.js")
+      (common.root + "/crates/plexure-web/src/memory.js")
       (common.root + "/LICENSE")
       (common.root + "/README.md")
       (common.root + "/python")

@@ -573,6 +573,26 @@ def test_the_theme_is_kept_and_plots_follow_it(page: Page, serve_script):
     expect(canvas).to_have_attribute("data-dark", "true")
 
 
+# --- Memory -----------------------------------------------------------------------
+
+
+def test_the_memory_used_is_broken_down(page: Page, base_url: str):
+    headers = page.request.get(base_url).headers
+    assert headers["cross-origin-opener-policy"] == "same-origin"
+    assert headers["cross-origin-embedder-policy"] == "require-corp"
+    errors = open_app(page, base_url)
+    assert page.evaluate("crossOriginIsolated")
+    canvas = page.locator("canvas#plexure_canvas")
+    for line in [
+        r"plexure server \(Rust\): \d",
+        r"Python session: \d",
+        # All the browser says, or only the WebAssembly memory.
+        r"Browser page.*: \d",
+    ]:
+        expect(canvas).to_have_attribute("data-memory", re.compile(line))
+    assert errors == []
+
+
 # --- Page and server of different builds ------------------------------------------
 
 

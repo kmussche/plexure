@@ -674,3 +674,19 @@ async fn parts_of_structured_results_can_be_fetched() {
     let children: Vec<_> = data.page.unwrap().children.into_iter().map(|c| c.text).collect();
     assert_eq!(children, ["1", "2"]);
 }
+
+#[test]
+fn the_memory_of_plexure_and_its_worker_is_measured() {
+    let root = defaulted();
+    let session = Session::new(with_python_path(Source::new(None).with_root(&root)));
+    let stats = session.stats();
+    assert!(stats.app.unwrap() > 0);
+    // Without a file there is no worker.
+    assert_eq!((stats.python, stats.vram), (None, None));
+
+    session.open("a.py");
+    session.wait_loaded();
+    assert!(session.snapshot().error.is_none());
+    assert!(session.stats().python.unwrap() > 1 << 20);
+}
+

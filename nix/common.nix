@@ -24,6 +24,7 @@ rec {
       (craneLib.fileset.commonCargoSources root)
       (root + "/crates/plexure-web/index.html")
       (root + "/crates/plexure-web/src/db.js")
+      (root + "/crates/plexure-web/src/memory.js")
       (root + "/LICENSE")
       (root + "/python/plexure/guide.md")
     ];

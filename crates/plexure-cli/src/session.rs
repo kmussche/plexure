@@ -2,10 +2,11 @@
 //! computes. Shared by the native app and the web server.
 
 use crate::source::{Fingerprint, Source};
+use crate::stats::{self, Gpu};
 use plexure_core::protocol::{Event, Failure, Request};
 use plexure_core::{
     DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Restore,
-    Run, SavedValue, Snapshot, ValueData, ValueQuery, file_key, files,
+    Run, SavedValue, Snapshot, Stats, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -142,6 +143,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Inner>,
+    gpu: Gpu,
 }
 
 impl Session {
@@ -169,6 +171,7 @@ impl Session {
 
     fn start(state: State) -> Self {
         let session = Self {
+            gpu: Gpu::default(),
             inner: Arc::new(Inner {
                 state: Mutex::new(state),
                 changed: Condvar::new(),
@@ -295,6 +298,25 @@ impl Session {
                 state.queries.insert(id, query);
             }
             _ => query.fail("the Python worker is not running"),
+        }
+    }
+
+    /// The memory plexure and its Python workers use now.
+    pub fn stats(&self) -> Stats {
+        // The worker of the graph shown, and one importing to replace it.
+        let pids: Vec<u32> = {
+            let state = self.lock();
+            let workers = state.worker.iter().chain(&state.loading);
+            workers.map(|w| w.child.id()).collect()
+        };
+        Stats {
+            app: stats::ram("self"),
+            python: pids
+                .iter()
+                .filter_map(|pid| stats::ram(&pid.to_string()))
+                .reduce(|a, b| a + b),
+            vram: self.gpu.used(&pids),
+            browser: None,
         }
     }
 
