@@ -283,6 +283,45 @@ fn has(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
 }
 
 #[test]
+fn hovering_the_version_shows_the_commit() {
+    let mut harness = harness(PlexureApp::default());
+    let commit = format!("commit {}", plexure_core::COMMIT);
+    assert!(!has(&harness, &commit));
+    harness
+        .get_by_label(&format!("v{}", plexure_core::version()))
+        .hover();
+    steps(&mut harness);
+    assert!(has(&harness, &commit));
+}
+
+#[test]
+fn the_title_names_the_file() {
+    let mut snapshot = Snapshot::default();
+    assert_eq!(window_title(&snapshot), "plexure");
+    for file in ["model.py", "examples/model.py", "/elsewhere/model.py"] {
+        snapshot.file = Some(file.into());
+        assert_eq!(window_title(&snapshot), "plexure - model.py");
+    }
+}
+
+#[test]
+fn the_window_is_given_the_title() {
+    let mut harness = harness(PlexureApp::default());
+    let commands = |harness: &Harness<'_, PlexureApp>| {
+        harness.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    };
+    let title = egui::ViewportCommand::Title("plexure - model.py".into());
+    harness.state_mut().snapshot.file = Some("examples/model.py".into());
+    harness.step();
+    assert!(commands(&harness).contains(&title));
+    // Only when it changes.
+    harness.step();
+    assert!(!commands(&harness).contains(&title));
+}
+
+#[test]
 fn empty_graph_shows_hint() {
     let harness = harness(PlexureApp::default());
     harness.get_by_label_contains("No compute graph");

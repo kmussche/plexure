@@ -20,7 +20,7 @@ def open_app(page: Page, base_url: str) -> list[str]:
 
 def test_app_starts(page: Page, base_url: str):
     errors = open_app(page, base_url)
-    expect(page).to_have_title("plexure")
+    expect(page).to_have_title("plexure - nodebook.py")
     expect(page.locator("canvas#plexure_canvas")).to_be_visible()
     assert errors == []
 
@@ -314,6 +314,7 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         # No file is loaded at first.
         expect(canvas).to_have_attribute("data-nodes", "0")
         assert canvas.get_attribute("data-file") is None
+        expect(page).to_have_title("plexure")
 
         click_row(page, canvas, "top.py")
         expect(canvas).to_have_attribute("data-file", "top.py")
@@ -326,6 +327,7 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         click_row(page, canvas, "sub/inner.py")
         expect(canvas).to_have_attribute("data-file", "sub/inner.py")
         expect(canvas).to_have_attribute("data-nodes", "2")
+        expect(page).to_have_title("plexure - inner.py")
         assert errors == []
 
 

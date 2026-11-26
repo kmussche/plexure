@@ -106,6 +106,11 @@ related to it, each in its own color, more subtle than that of the selection:
 - **Highlight downstream** (violet): every node that depends on the selection, directly or
   indirectly.
 
+The toolbar starts with the name and version of plexure; hovering over the version shows
+the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
+"plexure - " followed by the name of the chosen file (without directories), or just
+"plexure" without one.
+
 The toolbar has a "Reload" button, which loads the file again, and a "Watch for changes"
 checkbox, off at first, which reloads it whenever it changes (there is no command line
 option for this). The button is disabled while watching.

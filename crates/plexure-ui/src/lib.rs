@@ -38,6 +38,18 @@ use value_view::Target;
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
 
+/// The title of the window or page showing `snapshot`: [`APP_TITLE`], with the name of the
+/// chosen file if there is one.
+pub fn window_title(snapshot: &Snapshot) -> String {
+    match &snapshot.file {
+        Some(file) => {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            format!("{APP_TITLE} - {name}")
+        }
+        None => APP_TITLE.to_owned(),
+    }
+}
+
 /// Seconds between checks for changes while watching.
 pub const WATCH_INTERVAL: f64 = 0.25;
 
@@ -129,6 +141,8 @@ pub struct PlexureApp {
     /// Egui time of the last check for changes while watching.
     last_check: f64,
     toolbar: ToolbarRects,
+    /// The window title last asked for.
+    title: String,
     /// Where the parameter fields were drawn, by parameter label.
     input_rects: Vec<(String, Rect)>,
     /// Where the entries of the open dropdown were drawn, as `label: option`.
@@ -173,6 +187,7 @@ impl Default for PlexureApp {
             watch: false,
             last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
+            title: String::new(),
             input_rects: Vec::new(),
             choice_rects: Vec::new(),
             graph_to_screen: TSTransform::IDENTITY,
@@ -457,6 +472,12 @@ impl PlexureApp {
     pub fn show(&mut self, ui: &mut Ui) {
         let new_snapshot = self.drive_backend(&ui.ctx().clone());
         self.show_toolbar(ui);
+        let title = window_title(&self.snapshot);
+        if title != self.title {
+            self.title.clone_from(&title);
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         ui.separator();
 
         if let Some(error) = &self.snapshot.error {
@@ -523,7 +544,8 @@ impl PlexureApp {
     fn show_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading(APP_TITLE);
-            ui.weak(format!("v{}", plexure_core::version()));
+            ui.weak(format!("v{}", plexure_core::version()))
+                .on_hover_text(format!("commit {}", plexure_core::COMMIT));
             ui.separator();
             let files = ui.add_enabled(
                 self.backend.is_some() && self.snapshot.root.is_some(),

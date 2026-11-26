@@ -7,7 +7,7 @@ mod web {
         COMMIT, COMMIT_HEADER, DirQuery, PageAction, page_action, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
         Restore, SCHEMA_VERSION, SetParameter, Snapshot, ValueData, ValueQuery,
     };
-    use plexure_ui::{Backend, PlexureApp, Store};
+    use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -456,6 +456,12 @@ mod web {
         fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
             self.app.ui(ui, frame);
             self.mirror();
+            if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+                let title = window_title(self.app.snapshot());
+                if document.title() != title {
+                    document.set_title(&title);
+                }
+            }
         }
     }
 

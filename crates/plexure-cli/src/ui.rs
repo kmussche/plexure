@@ -135,6 +135,10 @@ pub fn run(source: Source) -> eframe::Result {
         options.viewport = viewport.with_maximized(window.maximized);
     }
     let session = Session::awaiting_restore(source);
+    // The app keeps it up to date; this is what the window opens with.
+    options.viewport = options
+        .viewport
+        .with_title(plexure_ui::window_title(&session.snapshot()));
     eframe::run_native(
         plexure_ui::APP_TITLE,
         options,
