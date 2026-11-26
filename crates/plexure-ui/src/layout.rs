@@ -83,6 +83,7 @@ mod tests {
             ty: "int".into(),
             binding,
             default: None,
+            choices: None,
         };
         g.add_node(
             "c",

@@ -633,3 +633,112 @@ def test_pydantic_models_are_shown_field_by_field(start):
 
     assert run(worker, 2, 3)["text"] == "[Point(x=1, y=0)]"
     assert run(worker, 3, 4)["mismatch"]
+
+
+ENUMS = """
+import enum
+from typing import Literal
+from plexure import Parameter, bind, node
+
+class Colour(enum.Enum):
+    RED = 1
+    GREEN = 2
+
+class Mode(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+
+class Size(enum.IntEnum):
+    SMALL = 1
+
+class Name(str, enum.Enum):
+    BOB = "bob"
+
+shared = Parameter(Colour)
+
+@node()
+@bind(c=shared)
+def types(
+    c: str, mode: Mode, case: Literal["x", "y"], mixed: Literal[1, None]
+) -> str:
+    return repr((c, mode, case, mixed))
+
+@node()
+def colour() -> Colour:
+    return Colour.GREEN
+
+@node()
+def mode() -> Mode:
+    return Mode.READ | Mode.WRITE
+
+@node()
+def nothing() -> Mode:
+    return Mode(0)
+
+@node()
+def literal() -> Literal["x", 1]:
+    return "x"
+
+@node()
+def not_literal() -> Literal["x", 1]:
+    return True
+
+@node()
+def not_colour() -> Colour:
+    return 2
+
+@node()
+def nested() -> dict:
+    return {Colour.RED: [Size.SMALL, Name.BOB, Mode(0)]}
+"""
+
+
+def test_choices_are_passed_as_the_values_themselves(start):
+    worker, _ = start(ENUMS)
+
+    def choice(name, indices, multiple=False):
+        return {
+            "kind": "choice",
+            "name": name,
+            "indices": indices,
+            "multiple": multiple,
+        }
+
+    args = [
+        choice("c", [1]),
+        choice("mode", [0, 1], multiple=True),
+        choice("case", [1]),
+        choice("mixed", [1]),
+    ]
+    assert run(worker, 0, 1, args)["text"] == (
+        "(<Colour.GREEN: 2>, <Mode.READ|WRITE: 3>, 'y', None)"
+    )
+    args[1] = choice("mode", [], multiple=True)
+    assert "<Mode: 0>" in run(worker, 0, 2, args)["text"]
+
+
+def test_enum_outputs(start):
+    worker, loaded = start(ENUMS)
+    assert all(n["displayable"] for n in loaded["graph"]["nodes"][1:])
+    expected = [
+        ("Colour.GREEN", False),
+        ("Mode.READ|WRITE", False),
+        ("Mode(0)", False),
+        ("x", False),
+        ("True", True),
+        ("2", True),
+    ]
+    for node_id, (text, mismatch) in enumerate(expected, start=1):
+        output = run(worker, node_id, node_id)
+        assert (output["text"], output["mismatch"]) == (text, mismatch)
+        assert "tree" not in output
+
+    assert run(worker, 7, 7)["text"] == (
+        "{Colour.RED: [Size.SMALL, Name.BOB, Mode(0)]}"
+    )
+    assert tree(worker, 7)["Ok"]["children"][0]["key"] == "Colour.RED"
+    assert [row[2] for row in rows(tree(worker, 7, [0]))] == [
+        "Size.SMALL",
+        "Name.BOB",
+        "Mode(0)",
+    ]

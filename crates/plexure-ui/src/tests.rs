@@ -17,6 +17,7 @@ fn input(name: &str, ty: &str, binding: Binding) -> Input {
         ty: ty.into(),
         binding,
         default: None,
+        choices: None,
     }
 }
 
@@ -1115,4 +1116,76 @@ fn a_tree_is_fetched_again_for_a_new_result() {
     steps(&mut harness);
     assert!(!has(&harness, "toggle config['inner']"));
     assert!(has(&harness, "there is no such value in the result"));
+}
+
+/// A node with a `Colour` input and a `Mode` (flags) input.
+fn choosing() -> (Mock, Harness<'static, PlexureApp>) {
+    let choices = |options: &[&str], multiple| {
+        Some(plexure_core::Choices {
+            options: options.iter().map(|&o| o.to_owned()).collect(),
+            multiple,
+        })
+    };
+    let mut g = Graph::new();
+    let mut colour = input("colour", "Colour", Binding::Implicit);
+    colour.choices = choices(&["RED", "GREEN"], false);
+    let mut mode = input("mode", "Mode", Binding::Implicit);
+    mode.choices = choices(&["READ", "WRITE"], true);
+    let node = g.add_node("n", None, vec![colour, mode], "Colour").unwrap();
+    g.set_displayable(node);
+    connected(g)
+}
+
+#[test]
+fn choices_are_made_in_a_dropdown() {
+    let (mock, mut harness) = choosing();
+    assert!(!has(&harness, "unsupported"));
+    harness.get_by_label("value of n.colour").click();
+    steps(&mut harness);
+    harness.get_by_label("n.colour: GREEN").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["set n.colour Some(\"GREEN\")"]);
+    // Choosing closed the dropdown.
+    assert!(!has(&harness, "n.colour: RED"));
+    assert!(harness.state().choice_rects().is_empty());
+
+    harness.get_by_label("value of n.colour").click();
+    steps(&mut harness);
+    harness.get_by_label("n.colour: unset").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls()[1], "set n.colour None");
+}
+
+#[test]
+fn any_number_of_flags_can_be_ticked() {
+    let (mock, mut harness) = choosing();
+    harness.get_by_label("value of n.mode").click();
+    steps(&mut harness);
+    // The dropdown stays open while ticking.
+    for flag in ["WRITE", "READ", "WRITE", "READ"] {
+        harness.get_by_label(&format!("n.mode: {flag}")).click();
+        steps(&mut harness);
+    }
+    assert_eq!(
+        mock.calls(),
+        [
+            "set n.mode Some(\"WRITE\")",
+            "set n.mode Some(\"READ|WRITE\")",
+            "set n.mode Some(\"READ\")",
+            // Nothing ticked is a value too: no flags.
+            "set n.mode Some(\"\")",
+        ]
+    );
+    harness.get_by_label("n.mode: unset").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls()[4], "set n.mode None");
+}
+
+#[test]
+fn long_type_names_are_shortened() {
+    let ty = "Literal['alpha', 'beta', 'gamma', 'delta']";
+    let mut g = Graph::new();
+    g.add_node("n", None, vec![], ty).unwrap();
+    let (_, harness) = connected(g);
+    assert!(has(&harness, "Literal['alpha', '…"));
 }

@@ -232,7 +232,9 @@ mod web {
     /// `data-nodes`, `data-error`, `data-watch`, `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` (`x,y`)
-    /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`). For data
+    /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
+    /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
+    /// `[x, y]`). For data
     /// frames: the "Show table" buttons as `data-table-buttons` (JSON, node name to
     /// `[x, y]`) and the open tables as `data-tables` (JSON, node name to the column
     /// header centers `headers` and the cell texts of the rows in view, `rows`). For
@@ -268,6 +270,12 @@ mod web {
                 .iter()
                 .map(|(label, r)| (label, [r.center().x, r.center().y]))
                 .collect();
+            let choices: BTreeMap<_, _> = app
+                .choice_rects()
+                .iter()
+                .map(|(entry, r)| (entry, [r.center().x, r.center().y]))
+                .collect();
+            set("data-choices", serde_json::to_string(&choices).ok());
             let buttons: BTreeMap<_, _> = app
                 .table_button_rects()
                 .iter()

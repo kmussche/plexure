@@ -145,6 +145,8 @@ pub struct PlexureApp {
     toolbar: ToolbarRects,
     /// Where the parameter fields were drawn, by parameter label.
     input_rects: Vec<(String, Rect)>,
+    /// Where the entries of the open dropdown were drawn, as `label: option`.
+    choice_rects: Vec<(String, Rect)>,
     /// From graph coordinates to the screen, as of last frame.
     graph_to_screen: TSTransform,
     /// How data frames are viewed.
@@ -179,6 +181,7 @@ impl Default for PlexureApp {
             last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
             input_rects: Vec::new(),
+            choice_rects: Vec::new(),
             graph_to_screen: TSTransform::IDENTITY,
             tables: BTreeMap::new(),
             table_buttons: Vec::new(),
@@ -308,6 +311,12 @@ impl PlexureApp {
     /// Where the fields of the parameters were drawn last frame, by label.
     pub fn input_rects(&self) -> &[(String, Rect)] {
         &self.input_rects
+    }
+
+    /// Where the entries of the open dropdown of a parameter were drawn last
+    /// frame, as `label: option`.
+    pub fn choice_rects(&self) -> &[(String, Rect)] {
+        &self.choice_rects
     }
 
     /// Where the "Show table" buttons were drawn last frame, by label: the node
@@ -443,7 +452,7 @@ impl PlexureApp {
             let highlight = self.highlight();
             egui::Panel::right("live-view")
                 .resizable(true)
-                .default_size(360.0)
+                .default_size(380.0)
                 .show(ui, |ui| {
                     egui::ScrollArea::both()
                         .auto_shrink(false)

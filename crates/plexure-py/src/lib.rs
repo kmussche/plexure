@@ -5,12 +5,13 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, DefaultValue, Graph, GraphError, ImageSpec, Input, NodeId, PIL_IMAGE, ParamId,
-    ValueType,
+    Binding, Choices, DefaultValue, Graph, GraphError, ImageSpec, Input, NodeId, PIL_IMAGE,
+    ParamId, ValueType,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
@@ -19,6 +20,11 @@ struct Global {
     graph: Graph,
     /// The node functions, indexed like the graph's nodes.
     functions: Vec<Py<PyAny>>,
+    /// The values of explicit parameters with choices, indexed like the graph's
+    /// parameters.
+    parameter_values: Vec<Option<Vec<Py<PyAny>>>>,
+    /// The same of every input of every node.
+    input_values: Vec<Vec<Option<Vec<Py<PyAny>>>>>,
     epoch: u64,
 }
 
@@ -28,6 +34,8 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
         parameters: Vec::new(),
     },
     functions: Vec::new(),
+    parameter_values: Vec::new(),
+    input_values: Vec::new(),
     epoch: 0,
 });
 
@@ -51,6 +59,112 @@ fn version() -> &'static str {
 #[pyfunction]
 fn add(a: i64, b: i64) -> i64 {
     plexure_core::add(a, b)
+}
+
+/// A type with a fixed set of values: what to choose from, and the values.
+struct Choice {
+    choices: Choices,
+    values: Vec<Py<PyAny>>,
+}
+
+impl Choice {
+    /// The choices of an `enum.Enum`, `enum.Flag` or `typing.Literal` annotation.
+    fn of(annotation: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
+        let py = annotation.py();
+        let typing = py.import("typing")?;
+        let origin = typing.call_method1("get_origin", (annotation,))?;
+        if origin.is(&typing.getattr("Literal")?) {
+            return Self::literal(annotation).map(Some);
+        }
+        let Ok(class) = annotation.cast::<PyType>() else {
+            return Ok(None);
+        };
+        let enum_module = py.import("enum")?;
+        if !class.is_subclass(&enum_module.getattr("Enum")?)? {
+            return Ok(None);
+        }
+        let multiple = class.is_subclass(&enum_module.getattr("Flag")?)?;
+        // Without aliases, and for flags without combinations.
+        let mut options = Vec::new();
+        let mut values = Vec::new();
+        for member in class.try_iter()? {
+            let member = member?;
+            options.push(member.getattr("name")?.extract()?);
+            values.push(member.unbind());
+        }
+        Ok(Some(Self {
+            choices: Choices { options, multiple },
+            values,
+        }))
+    }
+
+    fn literal(annotation: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = annotation.py();
+        let args = py
+            .import("typing")?
+            .call_method1("get_args", (annotation,))?;
+        let enum_class = py.import("enum")?.getattr("Enum")?;
+        let values: Vec<Bound<'_, PyAny>> = args.try_iter()?.collect::<PyResult<_>>()?;
+        let repr = |v: &Bound<'_, PyAny>| -> PyResult<String> { v.repr()?.extract() };
+        let mut options = Vec::new();
+        for value in &values {
+            // As plain as can be: `x` rather than `'x'`.
+            options.push(if value.is_instance(&enum_class)? {
+                value.getattr("name")?.extract()?
+            } else {
+                match value.extract::<String>() {
+                    Ok(text) if !text.is_empty() => text,
+                    _ => repr(value)?,
+                }
+            });
+        }
+        // Such as `Literal["1", 1]`.
+        if options.iter().collect::<HashSet<_>>().len() != options.len() {
+            options = values.iter().map(repr).collect::<PyResult<_>>()?;
+        }
+        Ok(Self {
+            choices: Choices {
+                options,
+                multiple: false,
+            },
+            values: values.into_iter().map(Bound::unbind).collect(),
+        })
+    }
+
+    /// The text standing for a default value; `None` if it is not one of these.
+    fn default_text(&self, default: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+        let py = default.py();
+        // Told apart by type too: `True` is not the choice `1`.
+        let same = |value: &Py<PyAny>| -> PyResult<bool> {
+            let value = value.bind(py);
+            Ok(value.get_type().is(default.get_type()) && value.eq(default)?)
+        };
+        if !self.choices.multiple {
+            for (i, value) in self.values.iter().enumerate() {
+                if same(value)? {
+                    return Ok(Some(self.choices.options[i].clone()));
+                }
+            }
+            return Ok(None);
+        }
+        let Some(first) = self.values.first() else {
+            return Ok(None);
+        };
+        let class = first.bind(py).get_type();
+        if !default.get_type().is(&class) {
+            return Ok(None);
+        }
+        let mut indices = Vec::new();
+        let mut combined = class.call1((0,))?;
+        for (i, value) in (0..).zip(&self.values) {
+            let value = value.bind(py);
+            if default.call_method1("__and__", (value,))?.eq(value)? {
+                combined = combined.call_method1("__or__", (value,))?;
+                indices.push(i);
+            }
+        }
+        Ok(combined.eq(default)?.then(|| self.choices.text(&indices)))
+    }
 }
 
 /// The default value of an input of type `ty`, as it would be typed into the UI.
@@ -88,7 +202,10 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         }
         return Ok(name);
     }
-    let text: String = obj.str()?.extract()?;
+    let mut text: String = obj.str()?.extract()?;
+    if text.starts_with("typing.Literal[") {
+        text = text.split_off("typing.".len());
+    }
     // As in `list[Model]`: the name the worker imports the script as is noise.
     Ok(text.replace("__plexure__.", ""))
 }
@@ -144,9 +261,15 @@ impl Parameter {
     #[new]
     #[pyo3(signature = (ty, name=None))]
     fn new(ty: &Bound<'_, PyAny>, name: Option<String>) -> PyResult<Self> {
+        let choice = Choice::of(ty)?;
         let ty = annotation_text(ty)?;
         let mut g = global();
         let id = g.graph.add_parameter(ty.clone(), name.clone());
+        let values = choice.map(|choice| {
+            g.graph.set_parameter_choices(id, choice.choices);
+            choice.values
+        });
+        g.parameter_values.push(values);
         Ok(Self {
             id,
             epoch: g.epoch,
@@ -432,11 +555,26 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        let default = param.getattr("default")?;
-        let default = (!default.is(&empty)).then(|| DefaultValue {
-            text: default_text(&ty, &default),
+        // Of an explicit parameter, its type says what can be chosen.
+        let parameter = bindings.iter().find_map(|(n, source)| match source {
+            Source::Parameter(p) if *n == pname => Some(p.get()),
+            _ => None,
         });
-        inputs.push((pname, ty, default));
+        let choice = match parameter {
+            Some(p) => parameter_choice(py, p),
+            None => Choice::of(&annotation)?,
+        };
+        let default = param.getattr("default")?;
+        let default = match (!default.is(&empty), &choice) {
+            (false, _) => None,
+            (true, Some(choice)) => Some(DefaultValue {
+                text: choice.default_text(&default)?,
+            }),
+            (true, None) => Some(DefaultValue {
+                text: default_text(&ty, &default),
+            }),
+        };
+        inputs.push((pname, ty, default, choice));
     }
     let returns = signature.getattr("return_annotation")?;
     if returns.is(&inspect.getattr("Signature")?.getattr("empty")?) {
@@ -444,11 +582,11 @@ fn register(
             "node `{name}` needs a return type annotation"
         )));
     }
-    let displayable = is_structured(&returns)?;
+    let displayable = Choice::of(&returns)?.is_some() || is_structured(&returns)?;
     let returns = annotation_text(&returns)?;
 
     for (bound_name, _) in bindings {
-        if !inputs.iter().any(|(n, _, _)| n == bound_name) {
+        if !inputs.iter().any(|(n, ..)| n == bound_name) {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}` has no parameter `{bound_name}` to bind"
             )));
@@ -458,7 +596,10 @@ fn register(
     let mut g = global();
     let epoch = g.epoch;
     let mut graph_inputs = Vec::new();
-    for (iname, ty, default) in inputs {
+    let mut input_values = Vec::new();
+    for (iname, ty, default, choice) in inputs {
+        let (choices, values) = choice.map(|c| (c.choices, c.values)).unzip();
+        input_values.push(values);
         let binding = match bindings.iter().find(|(n, _)| *n == iname) {
             None => Binding::Implicit,
             Some((_, Source::Node(n))) => {
@@ -481,6 +622,7 @@ fn register(
             ty,
             binding,
             default,
+            choices,
         });
     }
     let id = g
@@ -494,11 +636,27 @@ fn register(
         g.graph.set_displayable(id);
     }
     g.functions.push(func.clone().unbind());
+    g.input_values.push(input_values);
     Ok(Node {
         id,
         epoch,
         func: func.clone().unbind(),
         name,
+    })
+}
+
+/// What can be chosen for a parameter, if it is one with choices.
+fn parameter_choice(py: Python<'_>, parameter: &Parameter) -> Option<Choice> {
+    let g = global();
+    // From before `clear_graph`: reported when binding to it.
+    if parameter.epoch != g.epoch {
+        return None;
+    }
+    let choices = g.graph.parameter(parameter.id)?.choices.clone()?;
+    let values = g.parameter_values.get(parameter.id.0)?.as_ref()?;
+    Some(Choice {
+        choices,
+        values: values.iter().map(|v| v.clone_ref(py)).collect(),
     })
 }
 
@@ -523,20 +681,46 @@ fn graph_json() -> String {
 /// Removes all nodes and parameters from the global compute graph.
 #[pyfunction]
 fn clear_graph() {
-    let functions = {
+    let held = {
         let mut g = global();
         g.graph = Graph::new();
         g.epoch += 1;
-        std::mem::take(&mut g.functions)
+        (
+            std::mem::take(&mut g.functions),
+            std::mem::take(&mut g.parameter_values),
+            std::mem::take(&mut g.input_values),
+        )
     };
     // Dropped without the lock: finalizers may call back into plexure.
-    drop(functions);
+    drop(held);
 }
 
 /// The node functions of the global graph, for the worker.
 #[pyfunction]
 fn node_functions(py: Python<'_>) -> Vec<Py<PyAny>> {
     global().functions.iter().map(|f| f.clone_ref(py)).collect()
+}
+
+/// For every node, the values of its inputs with choices, by input name (used by
+/// the worker).
+#[pyfunction]
+fn node_choices(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
+    let g = global();
+    g.graph
+        .nodes
+        .iter()
+        .zip(&g.input_values)
+        .map(|(node, values)| {
+            let choices = PyDict::new(py);
+            for (input, values) in node.inputs.iter().zip(values) {
+                if let Some(values) = values {
+                    let values = values.iter().map(|v| v.clone_ref(py));
+                    choices.set_item(&input.name, PyList::new(py, values)?)?;
+                }
+            }
+            Ok(choices)
+        })
+        .collect()
 }
 
 #[pymodule]
@@ -549,6 +733,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;
+    m.add_function(wrap_pyfunction!(node_choices, m)?)?;
     m.add_class::<Node>()?;
     m.add_class::<Parameter>()?;
     Ok(())

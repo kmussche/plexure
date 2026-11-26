@@ -66,3 +66,6 @@ def clear_graph() -> None:
 
 def node_functions() -> list[Callable[..., Any]]:
     """The node functions of the global graph, in node order (used by the worker)."""
+
+def node_choices() -> list[dict[str, list[Any]]]:
+    """For every node, the values of its inputs with choices (used by the worker)."""

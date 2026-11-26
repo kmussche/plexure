@@ -7,6 +7,7 @@ Every run happens on its own thread. It exits when stdin is closed.
 
 import array
 import base64
+import enum
 import importlib.util
 import inspect
 import json
@@ -18,7 +19,7 @@ import typing
 from pathlib import Path
 
 import plexure
-from plexure._plexure import node_functions
+from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
@@ -54,8 +55,20 @@ def _clean(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _enum_text(value: enum.Enum) -> str:
+    """E.g. ``Color.RED``, ``Mode.READ|WRITE`` or ``Mode(0)``, whatever the enum
+    says of itself."""
+    name = value.name
+    cls = type(value).__qualname__
+    return f"{cls}({value.value!r})" if name is None else f"{cls}.{name}"
+
+
+def _str(value: object) -> str:
+    return _enum_text(value) if isinstance(value, enum.Enum) else str(value)
+
+
 def _text(value: object) -> str:
-    text = _clean(str(value))
+    text = _clean(_str(value))
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
 
 
@@ -375,7 +388,9 @@ class Struct:
         if self.keys is None:
             return str(index)
         key = self.keys[index]
-        return _short(_clean(key if self.field else repr(key)))
+        if self.field:
+            return _short(_clean(key))
+        return _leaf_text(key) if isinstance(key, enum.Enum) else _short(_clean(repr(key)))
 
     def summary(self) -> str:
         count = len(self.values)
@@ -400,6 +415,9 @@ class Picture:
 
 
 def _is_structured(value: object) -> bool:
+    # Enums can be tuples, but are single values.
+    if isinstance(value, enum.Enum):
+        return False
     return isinstance(value, (dict, list, tuple)) or _is_model(value)
 
 
@@ -467,7 +485,8 @@ def _short(text: str, limit: int = 1000) -> str:
 def _leaf_text(value: object) -> str:
     try:
         # Quoted, to tell strings apart from other values.
-        text = repr(value) if isinstance(value, (str, bytes)) else str(value)
+        quoted = isinstance(value, (str, bytes)) and not isinstance(value, enum.Enum)
+        text = repr(value) if quoted else _str(value)
     except Exception as error:
         text = f"<{_failure(error)['message']}>"
     return _short(_clean(text))
@@ -482,7 +501,7 @@ def _preview(value: object, depth: int = 0) -> str:
     if isinstance(value, Unreadable):
         return "<error>"
     if not isinstance(value, Struct):
-        if isinstance(value, (str, bytes)):
+        if isinstance(value, (str, bytes)) and not isinstance(value, enum.Enum):
             value = value[:40]
         # On one line, as e.g. arrays are not.
         return _short(" ".join(_leaf_text(value).split()), 40)
@@ -538,16 +557,34 @@ def _follow(value: object, path: list) -> object:
     return value
 
 
-def _expected_structure(function) -> type | None:
-    """The class a structured return annotation promises."""
+def _return_check(function):
+    """For return annotations that need the real object to be checked (structured
+    types, enums and literals): whether a result matches it. Else ``None``."""
     annotation = inspect.signature(function, eval_str=True).return_annotation
-    cls = typing.get_origin(annotation) or annotation
+    origin = typing.get_origin(annotation)
+    if origin is typing.Literal:
+        values = typing.get_args(annotation)
+        # By type too: ``True`` is not the literal ``1``.
+        return lambda result: any(
+            type(result) is type(value) and result == value for value in values
+        )
+    cls = origin or annotation
     if typing.is_typeddict(cls):
-        return dict
-    structures = (dict, list, tuple, _model_class() or dict)
+        cls = dict
+    structures = (dict, list, tuple, enum.Enum, _model_class() or dict)
     if isinstance(cls, type) and issubclass(cls, structures):
-        return cls
+        return lambda result: isinstance(result, cls)
     return None
+
+
+def _combine(values: list, indices: list, multiple: bool) -> object:
+    """The argument for what was chosen from ``values``."""
+    if not multiple:
+        return values[indices[0]]
+    combined = type(values[0])(0)
+    for index in indices:
+        combined |= values[index]
+    return combined
 
 
 class Worker:
@@ -562,8 +599,11 @@ class Worker:
         self.returns: list[str] = []
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
-        # The class of each node's structured return annotation.
-        self.structures: list[type | None] = []
+        # How to check each node's return annotation, where that takes more than
+        # its text.
+        self.checks: list = []
+        # The values of each node's inputs with choices.
+        self.choices: list[dict[str, list]] = []
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -586,7 +626,8 @@ class Worker:
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.specs = [node.get("image") for node in graph["nodes"]]
-            self.structures = [_expected_structure(f) for f in self.functions]
+            self.checks = [_return_check(f) for f in self.functions]
+            self.choices = node_choices()
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
@@ -602,6 +643,11 @@ class Worker:
             for arg in request["args"]:
                 if arg["kind"] == "result":
                     values[arg["name"]] = self.results[arg["run"]]
+                elif arg["kind"] == "choice":
+                    options = self.choices[node][arg["name"]]
+                    values[arg["name"]] = _combine(
+                        options, arg["indices"], arg["multiple"]
+                    )
                 else:
                     values[arg["name"]] = CONVERT[arg["ty"]](arg["text"])
             positional = []
@@ -674,9 +720,9 @@ class Worker:
         self.send({"event": "done", "run": run, "output": output})
 
     def mismatch(self, node: int, result: object) -> bool:
-        expected = self.structures[node]
-        if expected is not None:
-            return not isinstance(result, expected)
+        check = self.checks[node]
+        if check is not None:
+            return not check(result)
         return _mismatch(result, self.returns[node])
 
     def forget(self, run: int) -> None:

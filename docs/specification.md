@@ -137,7 +137,8 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Supported data types
-Only `float`, `int`, `bool` and `str` are fully supported, plus these node outputs:
+Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
+supported, plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), arrays of
 nodes decorated with `image`, and structured values (see below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
@@ -147,6 +148,30 @@ the message "unsupported data type: X".
   work; their errors are shown.
 - A parameter of an unsupported type cannot be filled. Nodes depending on it run only if
   Python has a default for each input bound to it; otherwise they are waiting for input.
+
+## Choices: enums, flags and literals
+Subclasses of `enum.Enum` (also `IntEnum`, `StrEnum`, ...), of `enum.Flag` (also
+`IntFlag`) and `typing.Literal[...]` annotations can be parameters and node outputs.
+
+As a parameter the value is chosen from a dropdown, which also has "unset". Functions
+receive the enum member or literal value itself.
+
+- Enums are listed by member name, without aliases, in the order of definition.
+- A literal is listed as the string itself, an enum member by name and anything else (and
+  the empty string) as its `repr`. If that makes two look the same, all are shown as
+  `repr`.
+- For flags any number of members can be ticked, and the dropdown stays open until
+  clicked outside. None ticked is the value with no flags, which differs from unset.
+  Members combining others are not listed.
+- A Python default prefills the dropdown, if it is one of the choices. For an explicit
+  parameter the choices are those of its type, whatever the inputs are annotated.
+- A chosen value is kept on reload if the choice still exists, else the default applies.
+
+As an output, an enum member is shown as `Colour.RED`, flags as `Mode.READ|WRITE` (none
+as `Mode(0)`), and the same inside structured values. An output that is not a member of
+the annotated enum, or not one of the annotated literal values, gets the type warning.
+
+`Optional[...]` or other unions of these are not supported.
 
 ## Structured values
 Nodes can return dicts, lists, tuples and subclasses of those (such as named tuples and

@@ -5,7 +5,7 @@
 
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, Request, RunId};
-use crate::value::ValueType;
+use crate::value::{Kind, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -127,6 +127,11 @@ impl Engine {
             .map(|key| {
                 let state = old
                     .remove(&identity(&graph, key))
+                    // The choices may have changed.
+                    .filter(|s| match (graph.parameter_kind(key), &s.text) {
+                        (Some(kind @ Kind::Choice(_)), Some(text)) => kind.parse(text).is_ok(),
+                        _ => true,
+                    })
                     .unwrap_or_else(|| prefill(&graph, key));
                 (key, state)
             })
@@ -141,13 +146,13 @@ impl Engine {
 
     /// Gives a parameter a value (`None` unsets it) and recomputes what it affects.
     pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>) {
-        let Some(ty) = ValueType::from_annotation(self.graph.parameter_type(key)) else {
+        let Some(kind) = self.graph.parameter_kind(key) else {
             return;
         };
         let Some(old) = self.params.get(&key) else {
             return;
         };
-        let new = checked(ty, text);
+        let new = checked(kind, text);
         if *old == new {
             return;
         }
@@ -253,7 +258,7 @@ impl Engine {
                 continue;
             };
             let ty = self.graph.parameter_type(key);
-            if ValueType::from_annotation(ty).is_none() {
+            let Some(kind) = self.graph.parameter_kind(key) else {
                 // It cannot be filled; Python's defaults may still do.
                 let all_default = self
                     .graph
@@ -261,14 +266,26 @@ impl Engine {
                     .all(|(n, i)| self.graph.nodes[n.0].inputs[i].default.is_some());
                 waiting |= !all_default;
                 continue;
-            }
-            match self.params.get(&key).and_then(usable) {
-                Some(text) => args.push(Arg::Value {
-                    name: input.name.clone(),
+            };
+            let Some(text) = self.params.get(&key).and_then(usable) else {
+                waiting = true;
+                continue;
+            };
+            let name = input.name.clone();
+            match kind {
+                Kind::Value(_) => args.push(Arg::Value {
+                    name,
                     ty: ty.to_owned(),
                     text,
                 }),
-                None => waiting = true,
+                Kind::Choice(choices) => match choices.indices(&text) {
+                    Some(indices) => args.push(Arg::Choice {
+                        name,
+                        indices,
+                        multiple: choices.multiple,
+                    }),
+                    None => waiting = true,
+                },
             }
         }
         // A missing value comes first: filling it in is up to the user.
@@ -312,10 +329,13 @@ fn identity(graph: &Graph, key: ParamKey) -> (String, String) {
 }
 
 /// The state for entered text.
-fn checked(ty: ValueType, text: Option<String>) -> ParamState {
-    // An empty field is unset, except for strings where it is a value.
-    let text = text.filter(|t| ty == ValueType::Str || !t.trim().is_empty());
-    let error = text.as_deref().and_then(|t| ty.parse(t).err());
+fn checked(kind: Kind<'_>, text: Option<String>) -> ParamState {
+    // An empty field is unset, except where the empty text is a value.
+    let text = text.filter(|t| match kind {
+        Kind::Value(ty) => ty == ValueType::Str || !t.trim().is_empty(),
+        Kind::Choice(_) => true,
+    });
+    let error = text.as_deref().and_then(|t| kind.parse(t).err());
     ParamState { text, error }
 }
 
@@ -326,7 +346,7 @@ fn usable(state: &ParamState) -> Option<String> {
 
 /// The initial state: the Python default, if all inputs with one agree.
 fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
-    let Some(ty) = ValueType::from_annotation(graph.parameter_type(key)) else {
+    let Some(kind) = graph.parameter_kind(key) else {
         return ParamState::default();
     };
     let mut defaults = graph
@@ -336,8 +356,8 @@ fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
     let Some(Some(first)) = defaults.next() else {
         return ParamState::default();
     };
-    if defaults.all(|d| d == Some(first)) && ty.parse(first).is_ok() {
-        checked(ty, Some(first.to_owned()))
+    if defaults.all(|d| d == Some(first)) && kind.parse(first).is_ok() {
+        checked(kind, Some(first.to_owned()))
     } else {
         ParamState::default()
     }
@@ -347,6 +367,7 @@ fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
 mod tests {
     use super::*;
     use crate::graph::{DefaultValue, Input, ParamId};
+    use crate::value::Choices;
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
@@ -354,6 +375,7 @@ mod tests {
             ty: ty.into(),
             binding,
             default: None,
+            choices: None,
         }
     }
 
@@ -562,6 +584,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(engine(g).node_states(), [NodeState::Waiting]);
+    }
+
+    fn with_choices(options: &[&str], multiple: bool) -> Graph {
+        let mut g = Graph::new();
+        let p = g.add_parameter("Color", Some("p".into()));
+        g.set_parameter_choices(
+            p,
+            Choices {
+                options: options.iter().map(|&o| o.to_owned()).collect(),
+                multiple,
+            },
+        );
+        let x = input("x", "Color", Binding::Parameter { parameter: p });
+        g.add_node("n", None, vec![x], "int").unwrap();
+        g
+    }
+
+    #[test]
+    fn choices_are_sent_as_indices() {
+        let mut e = engine(with_choices(&["R", "G", "B"], false));
+        assert!(runs(&mut e).is_empty());
+        e.set_parameter(P, Some("G".into()));
+        let choice = |indices: &[u32], multiple| Request::Run {
+            run: 0,
+            node: 0,
+            args: vec![Arg::Choice {
+                name: "x".into(),
+                indices: indices.to_vec(),
+                multiple,
+            }],
+        };
+        assert_eq!(e.take_requests(), [choice(&[1], false)]);
+        e.set_parameter(P, Some("X".into()));
+        assert!(e.params()[0].state.error.is_some());
+
+        // For flags, choosing none is a value.
+        let mut e = engine(with_choices(&["R", "W"], true));
+        e.set_parameter(P, Some("".into()));
+        assert_eq!(e.take_requests(), [choice(&[], true)]);
+        e.set_parameter(P, None);
+        assert_eq!(e.node_states(), [NodeState::Waiting]);
+    }
+
+    #[test]
+    fn reload_drops_choices_that_are_gone() {
+        let mut e = engine(with_choices(&["R", "G"], false));
+        e.set_parameter(P, Some("G".into()));
+        e.set_graph(with_choices(&["G", "B"], false));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("G"));
+        e.set_graph(with_choices(&["B"], false));
+        assert_eq!(e.params()[0].state, ParamState::default());
     }
 
     #[test]

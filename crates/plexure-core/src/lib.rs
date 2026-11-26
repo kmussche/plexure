@@ -21,7 +21,7 @@ pub use image::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, P
 pub use state::{OpenFile, Run, SetParameter, Snapshot};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
-pub use value::ValueType;
+pub use value::{Choices, Kind, ValueType};
 
 /// Returns the plexure version.
 pub fn version() -> &'static str {

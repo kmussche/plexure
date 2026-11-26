@@ -1,4 +1,6 @@
+import enum
 import json
+from typing import Literal
 
 import pytest
 
@@ -316,3 +318,74 @@ def test_structured_return_annotations_are_marked_displayable():
     nodes = plexure.graph()["nodes"]
     found = [(n["returns"], n.get("displayable", False)) for n in nodes]
     assert found == list(annotations.values())
+
+
+class Colour(enum.Enum):
+    RED = 1
+    GREEN = 2
+    CRIMSON = 1  # an alias of RED
+
+
+class Mode(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+    BOTH = READ | WRITE
+
+
+def test_enums_flags_and_literals_have_choices():
+    @node()
+    def f(
+        colour: Colour = Colour.CRIMSON,
+        mode: Mode = Mode.BOTH,
+        none: Mode = Mode(0),
+        case: Literal["x", "y"] = "y",
+        mixed: Literal["1", 1, True, None, Colour.GREEN] = 1,
+        number: Literal[1, 2] = True,
+        plain: int = 1,
+    ) -> Colour:
+        return colour
+
+    (n,) = plexure.graph()["nodes"]
+    assert n["returns"] == "Colour" and n["displayable"]
+    inputs = {i["name"]: i for i in n["inputs"]}
+    assert inputs["colour"]["choices"] == {
+        "options": ["RED", "GREEN"],
+        "multiple": False,
+    }
+    assert inputs["colour"]["default"] == {"text": "RED"}
+    assert inputs["mode"]["choices"] == {
+        "options": ["READ", "WRITE"],
+        "multiple": True,
+    }
+    assert inputs["mode"]["default"] == {"text": "READ|WRITE"}
+    assert inputs["none"]["default"] == {"text": ""}
+    assert inputs["case"]["ty"] == "Literal['x', 'y']"
+    assert inputs["case"]["choices"]["options"] == ["x", "y"]
+    assert inputs["case"]["default"] == {"text": "y"}
+    # Told apart where the plain names would be the same.
+    assert inputs["mixed"]["choices"]["options"] == [
+        "'1'",
+        "1",
+        "True",
+        "None",
+        "<Colour.GREEN: 2>",
+    ]
+    assert inputs["mixed"]["default"] == {"text": "1"}
+    # ``True`` is not the choice ``1``.
+    assert inputs["number"]["default"] == {"text": None}
+    assert "choices" not in inputs["plain"]
+
+
+def test_explicit_parameters_have_the_choices_of_their_type():
+    param = Parameter(Literal["a", "b"])
+
+    @node()
+    @bind(x=param)
+    def f(x: str = "b") -> str:
+        return x
+
+    g = plexure.graph()
+    assert g["parameters"][0]["choices"]["options"] == ["a", "b"]
+    (x,) = g["nodes"][0]["inputs"]
+    assert x["choices"]["options"] == ["a", "b"]
+    assert x["default"] == {"text": "b"}

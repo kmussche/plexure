@@ -4,8 +4,8 @@ use crate::image_view::ImageView;
 use crate::table_view::TableView;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Selection};
-use egui::{Id, Key, Rect, Response, RichText, Sense, Stroke, Ui};
-use plexure_core::{NodeId, NodeState, ParamKey, ParamState, ValueType};
+use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
+use plexure_core::{Choices, Kind, NodeId, NodeState, ParamKey, ParamState, ValueType};
 use std::collections::BTreeMap;
 
 /// Text typed into a parameter field that has focus.
@@ -61,6 +61,7 @@ fn name(app: &mut PlexureApp, ui: &mut Ui, text: &str, on: bool, weak: bool, wha
 
 fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     app.input_rects.clear();
+    app.choice_rects.clear();
     if app.snapshot.params.is_empty() {
         ui.weak("no parameters");
         return;
@@ -73,7 +74,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 let key = param.key;
                 let label = app.snapshot.graph.parameter_label(key);
                 let ty = app.snapshot.graph.parameter_type(key).to_owned();
-                let supported = ValueType::from_annotation(&ty);
+                let supported = app.snapshot.graph.parameter_kind(key).map(Supported::from);
                 let on = highlight.params.contains(&key);
                 name(
                     app,
@@ -83,16 +84,20 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
-                ui.weak(&ty);
+                type_name(ui, &ty);
                 match supported {
                     None => {
                         ui.weak(format!("unsupported data type: {ty}"));
                     }
-                    Some(ValueType::Bool) => {
+                    Some(Supported::Choices(choices)) => {
+                        let rect = choice_input(app, ui, key, &label, &choices, &param.state);
+                        app.input_rects.push((label, rect));
+                    }
+                    Some(Supported::Value(ValueType::Bool)) => {
                         let rect = bool_input(app, ui, key, &param.state);
                         app.input_rects.push((label, rect));
                     }
-                    Some(ty) => {
+                    Some(Supported::Value(ty)) => {
                         let rect = text_input(app, ui, key, &label, ty, &param.state);
                         app.input_rects.push((label, rect));
                     }
@@ -100,6 +105,121 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 ui.end_row();
             }
         });
+}
+
+/// [`Kind`], owned.
+enum Supported {
+    Value(ValueType),
+    Choices(Choices),
+}
+
+impl From<Kind<'_>> for Supported {
+    fn from(kind: Kind<'_>) -> Self {
+        match kind {
+            Kind::Value(ty) => Self::Value(ty),
+            Kind::Choice(choices) => Self::Choices(choices.clone()),
+        }
+    }
+}
+
+/// A type annotation, shortened if long (as `Literal`s can be).
+fn type_name(ui: &mut Ui, ty: &str) {
+    const MAX: usize = 18;
+    if ty.chars().count() <= MAX {
+        ui.weak(ty);
+    } else {
+        let short: String = ty.chars().take(MAX).collect();
+        ui.weak(format!("{short}…")).on_hover_text(ty);
+    }
+}
+
+/// A dropdown to choose from, or for flags to tick any number of. Returns where
+/// it is.
+fn choice_input(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    key: ParamKey,
+    label: &str,
+    choices: &Choices,
+    state: &ParamState,
+) -> Rect {
+    let selected = match state.text.as_deref() {
+        None => "unset".to_owned(),
+        Some("") if choices.multiple => "none".to_owned(),
+        Some(text) if choices.multiple => text.replace('|', " | "),
+        Some(text) => text.to_owned(),
+    };
+    // What the user picked; the outer `None` for nothing.
+    let mut picked: Option<Option<String>> = None;
+    let close = if choices.multiple {
+        PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        PopupCloseBehavior::CloseOnClick
+    };
+    let mut entries = Vec::new();
+    let combo = egui::ComboBox::from_id_salt(("parameter-choice", key))
+        .width(120.0)
+        .truncate()
+        .close_behavior(close)
+        .selected_text(&selected)
+        .show_ui(ui, |ui| {
+            let named = |ui: &mut Ui, response: &Response, name: &str, on: bool| {
+                let name = format!("{label}: {name}");
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &name)
+                });
+            };
+            let unset = ui.selectable_label(state.text.is_none(), "unset");
+            named(ui, &unset, "unset", state.text.is_none());
+            entries.push(("unset".to_owned(), unset.rect));
+            if unset.clicked() {
+                picked = Some(None);
+            }
+            let current = state.text.as_deref().and_then(|t| choices.indices(t));
+            for (i, option) in (0..).zip(&choices.options) {
+                let on = current.as_ref().is_some_and(|c| c.contains(&i));
+                let response = if choices.multiple {
+                    let mut ticked = on;
+                    ui.checkbox(&mut ticked, option)
+                } else {
+                    ui.selectable_label(on, option)
+                };
+                named(ui, &response, option, on);
+                entries.push((option.clone(), response.rect));
+                if !response.clicked() {
+                    continue;
+                }
+                let mut indices = if choices.multiple {
+                    current.clone().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if choices.multiple && on {
+                    indices.retain(|&c| c != i);
+                } else {
+                    indices.push(i);
+                    indices.sort_unstable();
+                }
+                picked = Some(Some(choices.text(&indices)));
+            }
+        });
+    combo.response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("value of {label}"));
+        info.current_text_value = Some(selected.clone());
+        info
+    });
+    app.choice_rects.extend(
+        entries
+            .into_iter()
+            .map(|(name, rect)| (format!("{label}: {name}"), rect)),
+    );
+    if let Some(value) = picked
+        && value != state.text
+    {
+        app.set_parameter(ui.ctx(), key, value);
+    }
+    combo.response.rect
 }
 
 /// Three choices; returns where "true" is.
@@ -201,7 +321,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 let supported = node.has_supported_output();
                 let on = highlight.nodes.contains(&id);
                 name(app, ui, &label, on, !supported, Selection::Node(id));
-                ui.weak(&returns);
+                type_name(ui, &returns);
                 ui.horizontal(|ui| output(app, ui, id));
                 ui.end_row();
             }

@@ -380,3 +380,36 @@ def test_structured_results_are_shown_as_trees(page: Page, serve_script):
     click_at(page, canvas, "data-table-buttons", "config['frame']")
     expect(canvas).to_have_attribute("data-tables", re.compile('"7"'))
     assert errors == []
+
+
+# --- Choices ----------------------------------------------------------------------
+
+
+CHOICES = """
+import enum
+from typing import Literal
+from plexure import node
+
+class Mode(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+
+@node()
+def pick(case: Literal["lower", "upper"], mode: Mode) -> str:
+    return f"{case} {mode.value}"
+"""
+
+
+def test_choices_are_made_in_dropdowns(page: Page, serve_script):
+    _, url = serve_script(CHOICES)
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+
+    click_at(page, canvas, "data-inputs", "pick.case")
+    click_at(page, canvas, "data-choices", "pick.case: upper")
+    click_at(page, canvas, "data-inputs", "pick.mode")
+    click_at(page, canvas, "data-choices", "pick.mode: WRITE")
+    expect(canvas).to_have_attribute("data-outputs", re.compile('"upper 2"'))
+    click_at(page, canvas, "data-choices", "pick.mode: READ")
+    expect(canvas).to_have_attribute("data-outputs", re.compile('"upper 3"'))
+    assert errors == []

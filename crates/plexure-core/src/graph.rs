@@ -10,6 +10,7 @@
 
 use crate::image::ImageSpec;
 use crate::table::is_supported_output;
+use crate::value::{Choices, Kind, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -46,6 +47,9 @@ pub struct Input {
     /// The Python default value of the input, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<DefaultValue>,
+    /// Set if the annotation has a fixed set of values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Choices>,
 }
 
 /// A Python default value.
@@ -107,6 +111,9 @@ pub struct Parameter {
     /// The type annotation, as text.
     pub ty: String,
     pub name: Option<String>,
+    /// Set if the type has a fixed set of values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Choices>,
 }
 
 impl Parameter {
@@ -191,6 +198,7 @@ impl Graph {
             id,
             ty: ty.into(),
             name,
+            choices: None,
         });
         id
     }
@@ -223,6 +231,27 @@ impl Graph {
     pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
+        }
+    }
+
+    /// Gives the type of an explicit parameter a fixed set of values.
+    pub fn set_parameter_choices(&mut self, parameter: ParamId, choices: Choices) {
+        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
+            parameter.choices = Some(choices);
+        }
+    }
+
+    /// How the user gives a parameter a value; `None` if they cannot.
+    pub fn parameter_kind(&self, key: ParamKey) -> Option<Kind<'_>> {
+        let choices = match key {
+            ParamKey::Explicit { parameter } => self.parameter(parameter)?.choices.as_ref(),
+            ParamKey::Implicit { node, input } => {
+                self.node(node)?.inputs.get(input)?.choices.as_ref()
+            }
+        };
+        match choices {
+            Some(choices) => Some(Kind::Choice(choices)),
+            None => ValueType::from_annotation(self.parameter_type(key)).map(Kind::Value),
         }
     }
 
@@ -459,6 +488,7 @@ mod tests {
             ty: "float".into(),
             binding,
             default: None,
+            choices: None,
         }
     }
 

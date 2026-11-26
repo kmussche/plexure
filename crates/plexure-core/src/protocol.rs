@@ -20,6 +20,14 @@ pub enum Arg {
         ty: String,
         text: String,
     },
+    /// Chosen from the fixed set of values of the input.
+    Choice {
+        name: String,
+        /// Which values, by their position.
+        indices: Vec<u32>,
+        /// Combine them (flags) instead of passing the single one.
+        multiple: bool,
+    },
     /// The result of an earlier run.
     Result { name: String, run: RunId },
 }
