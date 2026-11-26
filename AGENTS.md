@@ -39,6 +39,7 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
+- `just`: list the recipes in the `justfile`; `just run` serves the web UI on the examples.
 - `cargo build` / `cargo test --workspace` (always `--workspace`: single packages do not build): compile and run Rust tests (UI tests are headless).
 - `build-py`: build the Python module into `python/plexure/`; the Rust session tests and `pytest` find it there on their own, for `cargo run` use `PYTHONPATH=python cargo run -- web examples/basic.py`. Never export `PYTHONPATH=python` for the whole dev shell: it shadows the packaged module and breaks `nix run`.
 - `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it).

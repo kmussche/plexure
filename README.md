@@ -3,7 +3,9 @@
 A Python library written in Rust ([PyO3](https://pyo3.rs) + [maturin](https://www.maturin.rs)), built with Nix ([Blueprint](https://github.com/numtide/blueprint) and [Crane](https://github.com/ipetkov/crane)).
 
 ## Usage
-- `nix develop`: Enter the development shell (Rust 1.100, Python, maturin, uv).
+- `nix develop`: Enter the development shell (Rust 1.100, Python, maturin, uv, just).
+- `just`: List the recipes of the `justfile`.
+- `just run`: Serve the web UI, with the file browser showing the examples.
 - `nix build`: Build the Python module (`result/lib/python*/site-packages/plexure.abi3.so`).
 - `nix fmt`: Automatically format all files.
 - `jj fix`: Automatically format modified files (when using Jujutsu).

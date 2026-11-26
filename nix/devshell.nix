@@ -48,6 +48,7 @@ craneLib.devShell {
     nixd
     cargo-edit
     cargo-release
+    just
     interactive-check
     build-web
     build-py
