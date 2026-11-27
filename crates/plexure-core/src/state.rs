@@ -34,6 +34,12 @@ pub struct OpenFile {
     pub file: String,
 }
 
+/// Makes another directory the root: the body of `POST /root`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRoot {
+    pub root: String,
+}
+
 /// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
@@ -52,6 +58,9 @@ pub struct Snapshot {
     /// The directory files can be chosen from; `None` if there is no choosing.
     #[serde(default)]
     pub root: Option<String>,
+    /// Whether the UI may make another directory the root.
+    #[serde(default)]
+    pub can_change_root: bool,
     /// The chosen file (relative to the root if it is below it), which reloading
     /// loads.
     #[serde(default)]

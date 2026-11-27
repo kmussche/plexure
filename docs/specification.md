@@ -27,6 +27,29 @@ file.
   elsewhere. `--root` does not change how that argument or the working directory of the
   worker are interpreted.
 
+### Changing the root
+The file browser's "📂" button ("Change root folder") opens a window choosing another
+root:
+- a field with the path, listed on Enter. It may start with `~`, or be relative to the
+  current root;
+- "⬆ Up" and the folders in it (hidden ones left out), to browse;
+- "Use this folder";
+- "Recent": the roots there were before, the latest first and at most 9, each of which
+  is chosen by clicking it and removed from the history with its "✖".
+
+The file shown stays, with its values and results, even if it is outside the new root.
+The root is not kept across restarts: `--root` (or the current directory) decides where
+plexure starts; the history is kept (see "Keeping state").
+
+Since only files below the root can be run, being able to change it means being able to
+run any Python file of the machine. The native UI always can. The web server allows it:
+- when listening on a loopback address (the default), and only for requests whose
+  `Host` is `localhost` or a loopback address, so that neither a web page nor a proxy
+  makes it reachable from elsewhere;
+- else, or for other hosts, only with `--allow-root-change`.
+
+Otherwise the web UI has no button. All browser tabs share the root.
+
 ## Skills for AI agents
 `plexure agent setup claude|pi` installs the user documentation (see "Help,
 documentation and licenses") as a skill of a project, so that an AI coding agent working
@@ -344,7 +367,7 @@ trying. Each tab keeps a connection open for this, and over plain HTTP browsers 
 about six to one server: with that many tabs of it, they stop responding.
 The web UI runs your code on request; it only listens on localhost unless `--host` says
 otherwise, in which case anyone who can reach it can trigger computations and run any
-Python file below the root.
+Python file below the root (see "Changing the root").
 
 The server sends the web UI itself gzipped (to browsers which take that), and a browser
 which has it from an earlier visit only downloads it again if it changed.
@@ -358,6 +381,7 @@ After a restart everything is as it was left, except that values are computed ag
 Nothing has to be saved by hand.
 
 Kept for plexure as a whole:
+- the history of root folders;
 - the filters of the Logging view;
 - "Highlight upstream", "Highlight downstream", "Watch for changes", "Keep a spare
   Pyodide worker" and the theme, if one was chosen;

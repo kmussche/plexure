@@ -59,6 +59,8 @@ struct Global {
     downstream: bool,
     /// What the log panel shows.
     log: LogFilter,
+    /// The roots there were, the latest first.
+    recent_roots: Vec<String>,
     /// Whether the dark theme was chosen; `None` follows the system.
     dark: Option<bool>,
     /// The docking layout last used, without the tabs of documents. For files
@@ -174,6 +176,8 @@ impl PlexureApp {
             self.upstream = global.upstream;
             self.downstream = global.downstream;
             self.log.filter = global.log;
+            self.recent_roots = global.recent_roots;
+            self.note_root();
             // A session that has a theme already knows better.
             self.theme = self.theme.or(global.dark);
             if let Some(layout) = global.layout {
@@ -206,6 +210,12 @@ impl PlexureApp {
 
     fn stored_root(&self) -> Option<Root> {
         parse(&self.persistence.entries, &self.root_key()?)
+    }
+
+    /// Views the file browser of another root as it was last time. It stays open.
+    pub(crate) fn load_root(&mut self) {
+        let stored = self.stored_root().unwrap_or_default();
+        self.files.reset(stored.dirs);
     }
 
     /// What a new session is to restore.
@@ -259,6 +269,7 @@ impl PlexureApp {
             upstream: self.upstream,
             downstream: self.downstream,
             log: self.log.filter.clone(),
+            recent_roots: self.recent_roots.clone(),
             dark: self.theme,
             layout: Some(self.docking.stored(false)),
             window: self.persistence.window,

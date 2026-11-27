@@ -38,6 +38,65 @@ pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Asks what directories there are in one, to choose another root. Unlike a
+/// [`DirQuery`] it is not limited to the root.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FolderQuery {
+    /// Absolute, relative to the root, or starting with `~`.
+    pub path: String,
+}
+
+/// The answer to a [`FolderQuery`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folders {
+    pub query: FolderQuery,
+    /// The directory asked about, as an absolute path.
+    pub path: String,
+    /// The one it is in.
+    pub parent: Option<String>,
+    /// The directories in it, with their paths; or why they cannot be listed.
+    pub entries: Result<Vec<(String, String)>, String>,
+}
+
+/// The directory `path` stands for: below `home` if it starts with `~`, else below
+/// `root` if it is relative.
+pub fn folder_path(root: &Path, home: Option<&Path>, path: &str) -> PathBuf {
+    let path = path.trim();
+    let expanded = match (path.strip_prefix('~'), home) {
+        (Some(""), Some(home)) => home.to_owned(),
+        (Some(rest), Some(home)) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => root.join(path),
+    };
+    // Without `..`, which names would keep.
+    expanded.canonicalize().unwrap_or(expanded)
+}
+
+/// The directories in [`folder_path`], ordered by name. Hidden ones are left out.
+pub fn folders(root: &Path, home: Option<&Path>, query: FolderQuery) -> Folders {
+    let dir = folder_path(root, home, &query.path);
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot list {}: {e}", dir.display()))
+        .map(|read| {
+            let mut entries: Vec<(String, String)> = read
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let path = entry.path();
+                    let shown = path.is_dir() && listed(&name, true);
+                    shown.then(|| Some((name, path.to_str()?.to_owned())))?
+                })
+                .collect();
+            entries.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.clone()));
+            entries
+        });
+    Folders {
+        query,
+        path: dir.display().to_string(),
+        parent: dir.parent().map(|p| p.display().to_string()),
+        entries,
+    }
+}
+
 /// Whether the browser shows the file or directory called `name`.
 fn listed(name: &str, is_dir: bool) -> bool {
     if name.starts_with('.') || name == "__pycache__" {
@@ -77,6 +136,29 @@ mod tests {
         for bad in ["..", "a/../../b.py", "/etc/passwd", "./a.py"] {
             assert!(resolve(root, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn lists_folders_anywhere() {
+        let top = std::env::temp_dir().join(format!("plexure-folders-{}", std::process::id()));
+        for dir in ["root/b", "root/A", "root/.hidden", "home/x"] {
+            std::fs::create_dir_all(top.join(dir)).unwrap();
+        }
+        std::fs::write(top.join("root/file.py"), "").unwrap();
+        let top = top.canonicalize().unwrap();
+        let (root, home) = (top.join("root"), top.join("home"));
+        let ask = |path: &str| folders(&root, Some(&home), FolderQuery { path: path.into() });
+        let names = |found: Folders| -> Vec<String> {
+            found.entries.unwrap().into_iter().map(|(n, _)| n).collect()
+        };
+        assert_eq!(names(ask("")), ["A", "b"]);
+        assert_eq!(ask("..").path, top.display().to_string());
+        assert_eq!(names(ask("~")), ["x"]);
+        assert_eq!(ask("~/x").path, home.join("x").display().to_string());
+        assert_eq!(ask("b").parent, Some(root.display().to_string()));
+        assert!(ask("file.py").entries.is_err());
+        assert!(ask("/nowhere/at/all").entries.is_err());
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     #[test]

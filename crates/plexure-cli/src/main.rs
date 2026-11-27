@@ -1,5 +1,5 @@
 use clap::Parser;
-use plexure_cli::session::Session;
+use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
 use plexure_cli::source::Source;
 use plexure_cli::{AgentCommand, Cli, Command, ui, web};
@@ -32,11 +32,17 @@ async fn main() -> ExitCode {
             port,
             script,
             root,
+            allow_root_change,
         } => {
             let source = Source::new(script).with_root(root);
             match source.check() {
                 Ok(()) => {
                     let session = Session::for_web(source);
+                    if allow_root_change {
+                        session.set_root_access(RootAccess::Anyone);
+                    } else if host.is_loopback() {
+                        session.set_root_access(RootAccess::Local);
+                    }
                     // Serve only once the script has been imported. A browser then says
                     // what to restore.
                     session.wait_loaded();

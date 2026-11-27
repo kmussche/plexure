@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, ImageData, ImageQuery, Listing, LogCursor, Page, PageQuery, ParamKey, Snapshot,
+    DirQuery, FolderQuery, Folders, ImageData, ImageQuery, Listing, LogCursor, Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, Stats, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
@@ -25,6 +25,8 @@ struct LocalBackend {
     values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
+    /// Likewise for directories to choose a root from.
+    folders: Vec<Folders>,
     /// Memory use not yet handed to the app.
     stats: Option<Stats>,
     /// How much of the log the app was handed.
@@ -109,6 +111,21 @@ impl Backend for LocalBackend {
         std::mem::take(&mut self.listings)
     }
 
+    fn list_folders(&mut self, ctx: &Context, query: FolderQuery) {
+        self.folders.push(self.session.folders(query));
+        ctx.request_repaint();
+    }
+
+    fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
+        std::mem::take(&mut self.folders)
+    }
+
+    fn change_root(&mut self, _: &Context, root: String) {
+        if let Err(error) = self.session.set_root(&root) {
+            eprintln!("error: {error}");
+        }
+    }
+
     fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
         let mut batch = self.session.logs(self.logged.after);
         // Another log is read from its start.
@@ -186,6 +203,7 @@ pub fn run(source: Source) -> eframe::Result {
                 pages: channel(),
                 images: channel(),
                 listings: Vec::new(),
+                folders: Vec::new(),
                 stats: None,
                 values: channel(),
                 logged: LogCursor::default(),

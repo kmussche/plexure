@@ -1,6 +1,6 @@
 //! Static file server for the embedded web bundle.
 
-use crate::session::Session;
+use crate::session::{RootAccess, Session};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use flate2::read::GzDecoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, LOG_EVENT, LogCursor,
-    OpenFile, PageQuery, Restore, SetParameter, SetTheme, ValueQuery,
+    COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
+    Folders, ImageQuery, LOG_EVENT, LogCursor, OpenFile, PageQuery, Restore, SetParameter, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
 use std::convert::Infallible;
@@ -190,6 +190,67 @@ async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> R
     Json(session.list_dir(query)).into_response()
 }
 
+/// Whether a request with this `Host` header is for this machine, rather than for
+/// a name which some other machine or web page made point here.
+fn is_local_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Why a request with these headers may not choose the root, if it may not.
+fn refusal(session: &Session, headers: &HeaderMap) -> Option<&'static str> {
+    let local = || {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        host.is_some_and(is_local_host)
+    };
+    match session.root_access() {
+        RootAccess::Anyone => None,
+        RootAccess::Local if local() => None,
+        RootAccess::Local => Some(
+            "the root can only be changed from this machine (see \
+             `plexure web --allow-root-change`)",
+        ),
+        RootAccess::Nobody => Some("this server does not allow changing the root"),
+    }
+}
+
+async fn folders(
+    State(session): State<Session>,
+    headers: HeaderMap,
+    Json(query): Json<FolderQuery>,
+) -> Json<Folders> {
+    Json(match refusal(&session, &headers) {
+        None => session.folders(query),
+        Some(why) => Folders {
+            path: query.path.clone(),
+            query,
+            parent: None,
+            entries: Err(why.into()),
+        },
+    })
+}
+
+async fn root(
+    State(session): State<Session>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeRoot>,
+) -> Response {
+    if let Some(why) = refusal(&session, &headers) {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    // One which cannot be used changes nothing, as the snapshot says.
+    if let Err(error) = session.set_root(&body.root) {
+        eprintln!("error: {error}");
+    }
+    state(&session)
+}
+
 /// The part of a structured result a [`ValueQuery`] asks for.
 async fn value(State(session): State<Session>, Json(query): Json<ValueQuery>) -> Response {
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -304,7 +365,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
-/// another file below it. `POST /theme` chooses the dark or light theme, which
+/// another file below it. Where allowed, `POST /folders` lists the directories of
+/// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
 /// it stored of an earlier one. For computing pyodide nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
@@ -384,6 +446,8 @@ pub fn router(session: Session) -> Router {
         .route("/data", post(data))
         .route("/pyodide/{file}", get(pyodide))
         .route("/files", post(files))
+        .route("/folders", post(folders))
+        .route("/root", post(root))
         .route("/table", post(table))
         .route("/image", post(image))
         .route("/value", post(value))

@@ -4,7 +4,8 @@
 mod web {
     use eframe::egui::Context;
     use plexure_core::{
-        Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, Connection,
+        Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
+        Connection, FolderQuery, Folders,
         DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
         PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
@@ -545,6 +546,8 @@ mod web {
         values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
+        /// Directories to choose a root from, not yet handed to the app.
+        folders: Rc<RefCell<Vec<Folders>>>,
         /// The server's latest answer about memory, not yet handed to the app.
         stats: Rc<RefCell<Option<Stats>>>,
     }
@@ -776,6 +779,24 @@ mod web {
             let mut pages = std::mem::take(&mut *self.pages.borrow_mut());
             pages.extend(self.browser.follower.take_pages());
             pages
+        }
+
+        fn list_folders(&mut self, ctx: &Context, q: FolderQuery) {
+            query(ctx, "/folders", q, self.folders.clone(), |query, error| Folders {
+                path: query.path.clone(),
+                query,
+                parent: None,
+                entries: Err(error),
+            });
+        }
+
+        fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
+            std::mem::take(&mut *self.folders.borrow_mut())
+        }
+
+        fn change_root(&mut self, ctx: &Context, root: String) {
+            let body = serde_json::to_string(&ChangeRoot { root }).expect("serializable");
+            self.request("/root", Some(body), ctx);
         }
 
         fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {

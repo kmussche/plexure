@@ -97,6 +97,9 @@ struct MockState {
     root: Option<String>,
     file: Option<String>,
     graph_file: Option<String>,
+    folders: Vec<plexure_core::Folders>,
+    /// As in snapshots.
+    can_change_root: bool,
     /// Not yet handed to the app.
     logs: Vec<LogUpdate>,
     /// The directories there are.
@@ -121,6 +124,7 @@ impl Mock {
             nodes: state.engine.node_states().to_vec(),
             error: state.error.clone(),
             root: state.root.clone(),
+            can_change_root: state.can_change_root,
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
             awaiting_restore: state.awaiting_restore,
@@ -261,6 +265,26 @@ impl Backend for Mock {
         state.listings.push(Listing {
             query,
             entries: entries.ok_or_else(|| "no such directory".into()),
+        });
+    }
+    /// Every folder has the folders `a` and `b`.
+    fn list_folders(&mut self, _: &Context, query: plexure_core::FolderQuery) {
+        let path = query.path.clone();
+        let inside = |name: &str| (name.to_owned(), format!("{path}/{name}"));
+        self.0.borrow_mut().folders.push(plexure_core::Folders {
+            parent: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+            entries: Ok(vec![inside("a"), inside("b")]),
+            path,
+            query,
+        });
+    }
+    fn poll_folders(&mut self, _: &Context) -> Vec<plexure_core::Folders> {
+        std::mem::take(&mut self.0.borrow_mut().folders)
+    }
+    fn change_root(&mut self, _: &Context, root: String) {
+        self.update(|s| {
+            s.calls.push(format!("root {root}"));
+            s.root = Some(root);
         });
     }
     fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
@@ -1349,6 +1373,62 @@ fn without_a_file_the_browser_is_open_and_a_file_can_be_chosen() {
     harness.get_by_label("open sub/inner.py");
     harness.get_by_label("open top.py");
     assert_eq!(mock.calls()[3..], ["list \"\"", "list \"sub\""]);
+}
+
+#[test]
+fn the_root_can_be_changed_and_is_remembered() {
+    let memory = Memory::default();
+    let (mock, _) = browsing();
+    mock.update(|s| s.can_change_root = true);
+    let mut harness = started(&mock, &memory);
+    let change = |harness: &mut Harness<'static, PlexureApp>| {
+        harness.get_by_label("Change root folder").click();
+        steps(harness);
+    };
+    change(&mut harness);
+    // Browsing to a folder in it.
+    harness.get_by_label("a/").click();
+    steps(&mut harness);
+    harness.get_by_label("Use this folder").click();
+    steps(&mut harness);
+    assert!(mock.calls().contains(&"root /project/a".to_owned()));
+    assert!(!has(&harness, "Use this folder"));
+    // The browser shows it, listed anew.
+    harness.get_by_label("/project/a");
+    assert_eq!(harness.state().recent_roots(), ["/project/a", "/project"]);
+    drop(harness);
+
+    // After a restart the history is still there.
+    let mut harness = started(&mock, &memory);
+    change(&mut harness);
+    harness.get_by_label("Recent");
+    harness
+        .get_by_label("remove /project from the history")
+        .click();
+    steps(&mut harness);
+    assert_eq!(harness.state().recent_roots(), ["/project/a"]);
+    assert!(!has(&harness, "Recent"));
+}
+
+#[test]
+fn the_history_of_roots_leads_back() {
+    let (mock, _) = browsing();
+    mock.update(|s| s.can_change_root = true);
+    let mut harness = started(&mock, &Memory::default());
+    mock.update(|s| s.root = Some("/other".into()));
+    steps(&mut harness);
+    harness.get_by_label("Change root folder").click();
+    steps(&mut harness);
+    harness.get_by_label("/project").click();
+    steps(&mut harness);
+    assert!(mock.calls().contains(&"root /project".to_owned()));
+}
+
+#[test]
+fn the_root_cannot_always_be_changed() {
+    let (_, mut harness) = browsing();
+    steps(&mut harness);
+    assert!(!has(&harness, "Change root folder"));
 }
 
 #[test]

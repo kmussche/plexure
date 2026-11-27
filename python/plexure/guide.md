@@ -8,7 +8,7 @@ are there.
 
 - `plexure ui FILE.py` opens the native UI, `plexure web FILE.py` serves the web UI
   (`--port 8080`, `--host 0.0.0.0`). Without a file, choose one in the file browser;
-  `--root DIRECTORY` says what it shows.
+  `--root DIRECTORY` says what it shows, and its 📂 button chooses another folder.
 - `plexure docs` prints this text.
 - `plexure agent setup claude` (or `pi`) installs it as a skill for that AI coding agent
   in the current project (`--dir DIRECTORY` for another one), as
@@ -22,7 +22,9 @@ are there.
   to it, does so on every change. A file that fails to import leaves the previous graph
   working.
 - The web UI runs your code on request. With `--host`, anyone who can reach it can run
-  any Python file below the root.
+  any Python file below the root. Changing the root there is only possible on the same
+  machine and when listening there, unless `--allow-root-change` is given, with which
+  anyone who can reach the server can run any Python file of its machine.
 
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
 `plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`,

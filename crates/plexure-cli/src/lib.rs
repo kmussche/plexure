@@ -53,6 +53,12 @@ pub enum Command {
         /// run any Python file below it.
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         root: PathBuf,
+        /// Let the web UI choose another root even for requests from other
+        /// machines, with which anyone who can reach the server can run any
+        /// Python file on this one. Without it, only on this machine and only
+        /// when listening there.
+        #[arg(long)]
+        allow_root_change: bool,
     },
 }
 

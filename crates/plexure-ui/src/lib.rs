@@ -11,6 +11,7 @@ mod about;
 mod dock;
 mod docs_view;
 mod file_view;
+mod folder_dialog;
 mod graph_view;
 mod highlight;
 mod icons;
@@ -35,8 +36,8 @@ pub use highlight::{Highlight, Relation, Selection};
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
-    DirQuery, Graph, ImageData, ImageQuery, Listing, NodeState, Page, PageQuery, ParamKey, Restore,
-    Snapshot, Stats, ValueData, ValueQuery,
+    DirQuery, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, NodeState, Page,
+    PageQuery, ParamKey, Restore, Snapshot, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
 pub use persist::{Store, Window};
@@ -116,6 +117,15 @@ pub trait Backend {
     fn list_dir(&mut self, ctx: &Context, query: DirQuery);
     /// The answers that arrived since the last call.
     fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
+    /// Asks what directories there are in one, to choose another root; answered
+    /// through [`Backend::poll_folders`].
+    fn list_folders(&mut self, _ctx: &Context, _query: FolderQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_folders(&mut self, _ctx: &Context) -> Vec<Folders> {
+        Vec::new()
+    }
+    /// Makes another directory the root, see [`Snapshot::can_change_root`].
+    fn change_root(&mut self, _ctx: &Context, _root: String) {}
     /// What was logged since the last call. Like [`Backend::poll`], an
     /// implementation has to get a repaint requested.
     fn poll_logs(&mut self, _ctx: &Context) -> Vec<LogUpdate> {
@@ -218,6 +228,10 @@ pub struct PlexureApp {
     /// Where the "Show image" buttons were drawn, by label.
     image_buttons: Vec<(String, Rect)>,
     files: file_view::FileBrowser,
+    /// The window choosing another root, while open.
+    folder_dialog: Option<folder_dialog::FolderDialog>,
+    /// The roots there were, the latest first.
+    recent_roots: Vec<String>,
     log: log_view::Log,
     /// How structured results are viewed, by node name.
     trees: BTreeMap<String, value_view::ValueView>,
@@ -280,6 +294,8 @@ impl Default for PlexureApp {
             images: BTreeMap::new(),
             image_buttons: Vec::new(),
             files: file_view::FileBrowser::default(),
+            folder_dialog: None,
+            recent_roots: Vec::new(),
             log: log_view::Log::default(),
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
@@ -339,12 +355,19 @@ impl PlexureApp {
     /// unless the graph comes from another file, which is viewed as it was last
     /// time.
     pub fn apply(&mut self, snapshot: Snapshot) {
-        let new_file = snapshot.graph_file != self.snapshot.graph_file;
+        // Told by where it is, as its name depends on the root.
+        let identity = |s: &Snapshot| {
+            let file = s.graph_file.as_deref()?;
+            Some(file_key(s.root.as_deref(), file))
+        };
+        let new_file = identity(&snapshot) != identity(&self.snapshot);
+        let new_root = snapshot.root != self.snapshot.root;
+        let had_root = self.snapshot.root.is_some();
+        // How what is being left is viewed.
+        if (new_file && self.snapshot.graph_file.is_some()) || (new_root && had_root) {
+            self.save();
+        }
         if new_file {
-            // How the file being left is viewed.
-            if self.snapshot.graph_file.is_some() {
-                self.save();
-            }
             self.moved.clear();
             self.scene_rect = Rect::ZERO;
             self.tables.clear();
@@ -365,6 +388,12 @@ impl PlexureApp {
             }
         }
         self.snapshot = snapshot;
+        if new_root {
+            if had_root {
+                self.load_root();
+            }
+            self.note_root();
+        }
         let drawn = self.trees.values().filter(|t| t.open).filter_map(|t| t.run);
         let runs = self
             .snapshot
@@ -387,6 +416,21 @@ impl PlexureApp {
             }
             self.relayout();
         }
+    }
+
+    /// Puts the root first in the history of roots.
+    fn note_root(&mut self) {
+        const MOST: usize = 10;
+        if let Some(root) = &self.snapshot.root {
+            self.recent_roots.retain(|r| r != root);
+            self.recent_roots.insert(0, root.clone());
+            self.recent_roots.truncate(MOST);
+        }
+    }
+
+    /// The roots there were, the latest (the current one) first.
+    pub fn recent_roots(&self) -> &[String] {
+        &self.recent_roots
     }
 
     /// Lays out the graph, with boxes where the user moved them to.
@@ -618,6 +662,11 @@ impl PlexureApp {
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
         }
+        for folders in backend.poll_folders(ctx) {
+            if let Some(dialog) = &mut self.folder_dialog {
+                dialog.receive(folders);
+            }
+        }
         if self.status.due(now) {
             backend.request_stats(ctx);
         }
@@ -717,6 +766,7 @@ impl PlexureApp {
         self.handle_requests(ui.ctx());
         image_view::settings_window(self, ui.ctx());
         reload_settings::show(self, ui.ctx());
+        folder_dialog::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {

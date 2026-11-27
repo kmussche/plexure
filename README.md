@@ -140,4 +140,5 @@ native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/
 the web UI in the browser (per address, so keep the same port). Delete that to start over.
 
 The web UI runs your code on request, including any Python file below the root. It only
-listens on localhost unless `--host` says otherwise.
+listens on localhost unless `--host` says otherwise. The root can be changed from the UI,
+in the web UI only from the same machine (unless `--allow-root-change` is given).

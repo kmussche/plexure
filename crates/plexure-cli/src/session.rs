@@ -5,7 +5,7 @@ use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    Bundle, DataReply, DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, LogBatch,
+    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
     LogBuffer, NodeState, Page, PageQuery, ParamKey, Place, Restore, Run, SavedValue, Snapshot,
     Stats, ValueData, ValueQuery, file_key, files,
 };
@@ -67,6 +67,18 @@ struct State {
     browser: Option<Box<BrowserSources>>,
     /// What the workers logged.
     logs: LogBuffer,
+    /// Who may change the root.
+    root_access: RootAccess,
+}
+
+/// Who may make another directory the root of a session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootAccess {
+    #[default]
+    Nobody,
+    /// Only requests to the web server which are for this machine.
+    Local,
+    Anyone,
 }
 
 /// A request for data of a result, with what receives the answer.
@@ -167,6 +179,7 @@ impl Session {
     pub fn new(source: Source) -> Self {
         Self::start(State {
             source,
+            root_access: RootAccess::Anyone,
             ..State::default()
         })
     }
@@ -194,6 +207,7 @@ impl Session {
             source,
             engine,
             awaiting_restore: true,
+            root_access: RootAccess::Anyone,
             ..State::default()
         })
     }
@@ -303,6 +317,41 @@ impl Session {
                 self.inner.publish(&mut state);
             }
         }
+    }
+
+    /// Decides who may change the root; nobody at first for [`Self::for_web`].
+    pub fn set_root_access(&self, access: RootAccess) {
+        let mut state = self.lock();
+        state.root_access = access;
+        self.inner.publish(&mut state);
+    }
+
+    pub fn root_access(&self) -> RootAccess {
+        self.lock().root_access
+    }
+
+    /// Makes `directory` the root, keeping the file shown. Whether the caller may
+    /// is for them to check (see [`Self::root_access`]).
+    pub fn set_root(&self, directory: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let old = state.source.root_name();
+        state.source.set_root(directory)?;
+        let root = state.source.root_name();
+        // The file of the graph is named relative to the root.
+        if let Some(file) = &state.graph_file {
+            let full = PathBuf::from(file_key(Some(&old), file));
+            let name = full.strip_prefix(&root).unwrap_or(&full);
+            state.graph_file = Some(name.display().to_string());
+        }
+        self.inner.publish(&mut state);
+        Ok(())
+    }
+
+    /// What directories there are in one, wherever it is.
+    pub fn folders(&self, query: FolderQuery) -> Folders {
+        let root = self.lock().source.root().to_owned();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        files::folders(&root, home.as_deref(), query)
     }
 
     /// The directories and Python files of a directory below the root.
@@ -459,6 +508,7 @@ impl Session {
             graph_version: state.graph_version,
             graph: state.engine.graph().clone(),
             root: Some(state.source.root_name()),
+            can_change_root: state.root_access != RootAccess::Nobody,
             file: state.source.file_name(),
             graph_file: state.graph_file.clone(),
             error: state.error.clone(),

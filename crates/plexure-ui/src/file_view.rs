@@ -2,7 +2,7 @@
 //! the root, to choose the file to show. A directory is listed when it is opened.
 
 use crate::spinner::spinner;
-use crate::PlexureApp;
+use crate::{PlexureApp, folder_dialog};
 use egui::collapsing_header::CollapsingState;
 use egui::{CollapsingHeader, Rect, RichText, Ui};
 use plexure_core::{DirQuery, Entry, Listing};
@@ -35,6 +35,13 @@ impl FileBrowser {
         }
     }
 
+    /// Forgets what was listed, for another root with these directories opened or
+    /// closed.
+    pub(crate) fn reset(&mut self, dirs_open: BTreeMap<String, bool>) {
+        self.dirs.clear();
+        self.dirs_open = dirs_open;
+    }
+
     pub(crate) fn rows(&self) -> &[(String, Rect)] {
         &self.rows
     }
@@ -59,6 +66,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         return;
     };
     let current = app.snapshot.file.clone();
+    let can_change_root = app.snapshot.can_change_root;
+    let mut change_root = false;
     let browser = &mut app.files;
     let mut actions = Actions::default();
     ui.horizontal(|ui| {
@@ -69,6 +78,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         if refresh.clicked() {
             browser.dirs.clear();
         }
+        if can_change_root {
+            let change = ui.button("📂").on_hover_text("Change the root folder");
+            change.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Change root folder")
+            });
+            change_root = change.clicked();
+        }
         ui.add(egui::Label::new(RichText::new(&root).weak()).truncate());
     });
     ui.separator();
@@ -76,6 +92,10 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         directory(browser, ui, "", current.as_deref(), &mut actions);
     });
 
+    if change_root {
+        app.folder_dialog = Some(folder_dialog::FolderDialog::new(&root));
+        ui.ctx().request_repaint();
+    }
     for dir in actions.list {
         if let Some(backend) = &mut app.backend {
             app.files.dirs.insert(dir.clone(), None);

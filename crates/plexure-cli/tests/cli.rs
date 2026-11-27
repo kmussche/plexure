@@ -8,7 +8,7 @@ use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
 use std::os::unix::fs::PermissionsExt;
@@ -734,6 +734,46 @@ async fn the_web_lists_and_opens_files() {
     assert_eq!(snapshot.file.as_deref(), Some("sub/b.py"));
     session.wait_loaded();
     assert_eq!(names(&session.snapshot()), ["compute"]);
+}
+
+#[tokio::test]
+async fn the_root_is_only_changed_by_whom_it_is_allowed() {
+    use plexure_cli::session::RootAccess;
+    let root = project();
+    let other = project();
+    let session = Session::for_web(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let router = web::router(session.clone());
+    let change = ChangeRoot {
+        root: other.display().to_string(),
+    };
+    let from = |host: &str| {
+        let mut request = post_json("/root", &change);
+        request.headers_mut().insert(header::HOST, host.parse().unwrap());
+        request
+    };
+    let status = |request| async { send(&router, request).await.0 };
+    assert!(!session.snapshot().can_change_root);
+    assert_eq!(status(from("localhost:8080")).await, StatusCode::FORBIDDEN);
+
+    session.set_root_access(RootAccess::Local);
+    assert!(session.snapshot().can_change_root);
+    for host in ["example.com", "192.168.1.2:8080", "localhost.example.com"] {
+        assert_eq!(status(from(host)).await, StatusCode::FORBIDDEN, "{host}");
+    }
+    assert_eq!(session.snapshot().root, Some(root.display().to_string()));
+    for host in ["127.0.0.1:80", "[::1]:8080"] {
+        assert_eq!(status(from(host)).await, StatusCode::OK, "{host}");
+    }
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.root, Some(other.display().to_string()));
+    // The file stays, now outside the root.
+    let full = root.join("a.py").display().to_string();
+    assert_eq!(snapshot.file, Some(full.clone()));
+    assert_eq!(snapshot.graph_file, Some(full));
+
+    session.set_root_access(RootAccess::Anyone);
+    assert_eq!(status(from("example.com")).await, StatusCode::OK);
 }
 
 #[test]

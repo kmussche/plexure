@@ -80,6 +80,17 @@ impl Source {
         })
     }
 
+    /// Offers the files below `directory` from now on; the chosen file stays.
+    pub fn set_root(&mut self, directory: &str) -> Result<(), String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let path = files::folder_path(&self.root, home.as_deref(), directory);
+        if !path.is_dir() {
+            return Err(format!("{} is not a directory", path.display()));
+        }
+        self.root = path;
+        Ok(())
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
