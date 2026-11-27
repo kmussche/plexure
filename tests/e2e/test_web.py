@@ -90,8 +90,8 @@ def click(page: Page, canvas, widget: str):
 
 
 def toggle_setting(page: Page, canvas, name: str):
-    """Clicks "watch" or "spare" in the reload settings, which it opens and closes
-    again."""
+    """Clicks "watch" or "pyodide-off", "-one" or "-two" in the reload settings,
+    which it opens and closes again."""
     click(page, canvas, "settings")
     expect(canvas).to_have_attribute(f"data-{name}-pos", re.compile(","))
     page.wait_for_timeout(500)  # the window settles
@@ -907,14 +907,14 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
     canvas = canvas_of(page, url)
     expect_output(canvas, "greet", "one", timeout=120_000)
     # There is no spare unless asked for.
-    expect(canvas).to_have_attribute("data-spare", "false")
+    expect(canvas).to_have_attribute("data-pyodide", "one")
     page.wait_for_timeout(1000)
     (used,) = web_workers(page, 1)
     memory_lines(canvas, r"^(of which )?Pyodide worker .*: \d+ MB$")
     assert "pare Pyodide" not in canvas.get_attribute("data-memory")
 
     with page.expect_worker():
-        toggle_setting(page, canvas, "spare")
+        toggle_setting(page, canvas, "pyodide-two")
     used, spare = web_workers(page, 2)
     memory_lines(canvas, r"^(of which s|S)pare Pyodide worker .*: \d+ MB$")
 
@@ -929,7 +929,14 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
         used, spare = workers
 
     # The choice is kept, and giving up the spare drops it.
-    wait_saved(page, '"spare":true')
-    toggle_setting(page, canvas, "spare")
+    wait_saved(page, '"pyodide":"two"')
+    toggle_setting(page, canvas, "pyodide-one")
     assert web_workers(page, 1) == [used]
     expect(canvas).not_to_have_attribute("data-memory", re.compile("pare Pyodide"))
+
+    # Switched off, the server computes the node.
+    toggle_setting(page, canvas, "pyodide-off")
+    web_workers(page, 0)
+    expect_output(canvas, "greet", "three", timeout=60_000)
+    state = page.request.get(f"{url}/state.json").json()
+    assert all(node["state"] == "done" for node in state["nodes"])

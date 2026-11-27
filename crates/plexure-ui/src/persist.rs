@@ -15,7 +15,7 @@ use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
-use plexure_core::{Graph, Restore, SavedValue, file_key};
+use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,8 +53,8 @@ impl Window {
 #[serde(default)]
 struct Global {
     watch: bool,
-    /// Keep a spare Pyodide worker.
-    spare: bool,
+    /// What was chosen for pyodide nodes in the browser.
+    pyodide: PyodideMode,
     upstream: bool,
     downstream: bool,
     /// What the log panel shows.
@@ -172,7 +172,10 @@ impl PlexureApp {
         };
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
             self.watch = global.watch;
-            self.spare = global.spare;
+            // As does what it says about pyodide nodes.
+            if self.snapshot.pyodide.is_none() {
+                self.pyodide_mode = global.pyodide;
+            }
             self.upstream = global.upstream;
             self.downstream = global.downstream;
             self.log.filter = global.log;
@@ -230,6 +233,12 @@ impl PlexureApp {
             values: values.collect(),
             // How the app looks, also when that follows the system.
             dark: self.theme.or(self.dark),
+            // Only of interest where browsers compute.
+            pyodide: self
+                .backend
+                .as_ref()
+                .is_some_and(|b| b.computes_in_browser())
+                .then_some(self.pyodide_mode),
         }
     }
 
@@ -265,7 +274,7 @@ impl PlexureApp {
         let mut entries = Vec::new();
         let global = Global {
             watch: self.watch,
-            spare: self.spare,
+            pyodide: self.pyodide_mode,
             upstream: self.upstream,
             downstream: self.downstream,
             log: self.log.filter.clone(),

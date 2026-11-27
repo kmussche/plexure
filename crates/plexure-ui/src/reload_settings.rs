@@ -2,6 +2,7 @@
 
 use crate::PlexureApp;
 use egui::{Context, Pos2, Rect};
+use plexure_core::PyodideMode;
 
 /// The window while it is open.
 #[derive(Debug)]
@@ -20,13 +21,13 @@ impl ReloadSettings {
 
 pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     app.toolbar.watch = Rect::ZERO;
-    app.toolbar.spare = Rect::ZERO;
+    app.toolbar.pyodide = [Rect::ZERO; 3];
     let Some(window) = &app.reload_settings else {
         return;
     };
     let connected = app.backend.is_some();
-    // Only where there are browser workers to keep one of.
-    let workers = app.backend.as_ref().is_some_and(|b| b.can_keep_spare());
+    // Only where pyodide nodes are computed in the browser.
+    let browser = app.backend.as_ref().is_some_and(|b| b.computes_in_browser());
     let mut open = true;
     egui::Window::new("Reload settings")
         .collapsible(false)
@@ -40,14 +41,20 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 .add_enabled(connected, watch)
                 .on_hover_text("Reload whenever the file changes")
                 .rect;
-            if workers {
+            if browser {
                 ui.separator();
-                app.toolbar.spare = ui
-                    .checkbox(&mut app.spare, "Keep a spare Pyodide worker")
-                    .rect;
+                ui.label("Pyodide nodes");
+                let choices = [
+                    (PyodideMode::Off, "Off: compute on the server"),
+                    (PyodideMode::One, "One worker in the browser"),
+                    (PyodideMode::Two, "Two workers: one spare"),
+                ];
+                for (rect, (mode, text)) in app.toolbar.pyodide.iter_mut().zip(choices) {
+                    *rect = ui.radio_value(&mut app.pyodide_mode, mode, text).rect;
+                }
                 ui.weak(
-                    "Makes reloading nodes computed in the browser quick, for a few \
-                     hundred MB more memory in each browser tab.",
+                    "For all browser tabs. A spare makes reloading quick, for a few \
+                     hundred MB more memory in each tab.",
                 );
             }
         });

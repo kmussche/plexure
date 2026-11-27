@@ -6,7 +6,7 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
-    LogBuffer, NodeState, Page, PageQuery, ParamKey, Place, Restore, Run, SavedValue, Snapshot,
+    LogBuffer, NodeState, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run, SavedValue, Snapshot,
     Stats, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -59,6 +59,8 @@ struct State {
     awaiting_restore: bool,
     /// Whether the dark theme was chosen.
     dark: Option<bool>,
+    /// What was chosen for pyodide nodes.
+    pyodide: Option<PyodideMode>,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
@@ -243,6 +245,10 @@ impl Session {
             state.dark = Some(dark);
             state.engine.set_dark(dark);
         }
+        if let (None, Some(mode)) = (state.pyodide, restore.pyodide) {
+            state.pyodide = Some(mode);
+            state.engine.set_without_browsers(mode == PyodideMode::Off);
+        }
         let file = restore.file.filter(|_| state.source.file_name().is_none());
         let source = file.and_then(|f| state.source.open(&f).ok());
         // A file that is gone by now is not worth an error.
@@ -387,6 +393,17 @@ impl Session {
         }
     }
 
+    /// Chooses how browsers compute pyodide nodes; if they are not to, the
+    /// session of the web server computes them itself.
+    pub fn set_pyodide(&self, mode: PyodideMode) {
+        let mut state = self.lock();
+        if state.pyodide != Some(mode) {
+            state.pyodide = Some(mode);
+            state.engine.set_without_browsers(mode == PyodideMode::Off);
+            self.inner.publish(&mut state);
+        }
+    }
+
     /// Fetches rows of a data frame; `reply` gets them later, from another thread.
     /// It must not call back into the session.
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
@@ -515,6 +532,7 @@ impl Session {
             loading: state.loading.is_some(),
             awaiting_restore: state.awaiting_restore,
             dark: state.dark,
+            pyodide: state.pyodide,
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             running: state

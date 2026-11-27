@@ -156,7 +156,17 @@ same version, installed by `plexure[pyodide]` for the Python that runs the files
 copy of its distribution. Everything is served by `plexure web`, so no internet access is
 needed. Without it, pyodide nodes fail saying what to install; the others work.
 
-**What the browser runs.** Each browser tab starts its own Python (in a web worker, only
+**Whether the browser computes.** The reload settings of the web UI choose, for pyodide
+nodes:
+- **Off**: the server computes them like any other node, in the Python worker. Their
+  restrictions on bindings still apply;
+- **One worker** (default): each browser tab computes them in a web worker;
+- **Two workers**: like one, and each tab also keeps a spare (see "Reloading" below).
+
+It is chosen for the session, like the theme: all browser tabs follow, and it is kept
+(see "Keeping state"). Switching computes the pyodide nodes anew in the other place.
+
+**What the browser runs.** Each browser tab that computes them starts its own Python (in a web worker, only
 for graphs with pyodide nodes), which imports the **whole file** and the modules it
 imported from its directory (and below), as they were when the server loaded it. So:
 - everything imported at the top level has to be there in the browser too. Import what
@@ -179,15 +189,14 @@ and delays the next one; runs that became stale before starting are skipped. A t
 background may only carry on once it is shown again.
 
 **Reloading** the file replaces each tab's Python, which takes some seconds. To make this
-quick, "Keep a spare Pyodide worker" in the reload settings has tabs keep a **spare** one
-ready: once its Python has imported the file (right away, if it already has), a tab starts
+quick, with **two workers** tabs keep a **spare** one ready: once its Python has imported the file (right away, if it already has), a tab starts
 another which also imports, ahead of time, the libraries the sources name (also inside functions), but not
 the file or its modules. That one imports the file on the next reload (or when another
 file with pyodide nodes is chosen), and a new spare is started. The first load, and a
 reload before the spare is ready, take as long as starting Python does. The spare costs
 memory: a few hundred MB with NumPy, Polars and matplotlib. Since libraries are already
 imported in it, setting environment variables for them in the file has no effect after a
-reload. It is dropped when the setting is turned off or a file without pyodide nodes is
+reload. It is dropped when fewer workers are chosen or a file without pyodide nodes is
 shown. The server itself
 (`/state.json`) gives pyodide nodes the state `browser`.
 
@@ -353,8 +362,8 @@ The toolbar has a "⟳ Reload" button, which loads the file again, and next to i
 button, "Reload settings", which opens (or closes) a small window with:
 - "Watch for changes", off at first, which reloads the file whenever it changes (there is
   no command line option for this). The "⟳ Reload" button is disabled while watching.
-- In the web UI, "Keep a spare Pyodide worker", off at first (see "Nodes in the
-  browser").
+- In the web UI, "Pyodide nodes": off, one worker (at first) or two workers (see "Nodes
+  in the browser").
 
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything. A file that fails to import leaves the previous graph working.
@@ -383,8 +392,8 @@ Nothing has to be saved by hand.
 Kept for plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
-- "Highlight upstream", "Highlight downstream", "Watch for changes", "Keep a spare
-  Pyodide worker" and the theme, if one was chosen;
+- "Highlight upstream", "Highlight downstream", "Watch for changes", the choice for
+  pyodide nodes and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
   position (where the system lets programs place windows) and maximizing of its window.

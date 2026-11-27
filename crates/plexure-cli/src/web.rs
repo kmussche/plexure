@@ -12,7 +12,7 @@ use flate2::read::GzDecoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, OpenFile, PageQuery, Restore, SetParameter, SetTheme, ValueQuery,
+    Folders, ImageQuery, LOG_EVENT, LogCursor, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
 use std::convert::Infallible;
@@ -367,7 +367,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
-/// figures are drawn for. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
+/// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
+/// pyodide nodes. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
 /// it stored of an earlier one. For computing pyodide nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
 /// compute with, and `GET /pyodide/FILE` the files of Pyodide.
@@ -413,6 +414,15 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<SetTheme>| async move {
                     s.set_theme(body.dark);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/pyodide-mode",
+            post(
+                |State(s): State<Session>, Json(body): Json<SetPyodide>| async move {
+                    s.set_pyodide(body.mode);
                     state(&s)
                 },
             ),

@@ -93,6 +93,9 @@ pub struct Engine {
     held: bool,
     /// Figures are drawn in dark colors.
     dark: bool,
+    /// A [`Place::Server`] engine computes the pyodide nodes too, as browsers are
+    /// not to.
+    without_browsers: bool,
 }
 
 impl Engine {
@@ -165,7 +168,7 @@ impl Engine {
         let pyodide = self.graph.node(node).is_some_and(|n| n.pyodide);
         match self.place {
             Place::All => true,
-            Place::Server => !pyodide,
+            Place::Server => self.without_browsers || !pyodide,
             Place::Browser => pyodide,
         }
     }
@@ -317,6 +320,32 @@ impl Engine {
             }
         }
         self.invalidate(nodes);
+        self.schedule();
+    }
+
+    /// Has a [`Place::Server`] engine compute the pyodide nodes itself from now
+    /// on, or leave them to browsers (as at first).
+    pub fn set_without_browsers(&mut self, without: bool) {
+        if self.place != Place::Server || self.without_browsers == without {
+            return;
+        }
+        let pyodide: BTreeSet<NodeId> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.pyodide)
+            .map(|n| n.id)
+            .collect();
+        if without {
+            self.without_browsers = true;
+            for node in &pyodide {
+                self.nodes[node.0] = NodeState::Waiting;
+            }
+        } else {
+            // While they are still owned: results are forgotten, runs are stale.
+            self.invalidate(pyodide);
+            self.without_browsers = false;
+        }
         self.schedule();
     }
 
@@ -1084,5 +1113,40 @@ mod tests {
         e.set_parameter(P, Some("1".into()));
         e.done(1, output("2"));
         e
+    }
+
+    #[test]
+    fn a_server_computes_pyodide_nodes_only_without_browsers() {
+        let mut graph = Graph::new();
+        let data = graph.add_node("data", None, vec![], "int").unwrap();
+        let input = crate::graph::Input {
+            name: "data".into(),
+            ty: "int".into(),
+            binding: Binding::Node { node: data },
+            default: None,
+            choices: None,
+        };
+        let show = graph.add_node("show", None, vec![input], "int").unwrap();
+        graph.set_pyodide(show).unwrap();
+        let mut engine = Engine::new(Place::Server);
+        engine.set_graph(graph);
+        engine.done(0, Output::default());
+        engine.take_requests();
+        assert_eq!(engine.node_states()[1], NodeState::Browser);
+
+        engine.set_without_browsers(true);
+        let run = match engine.node_states()[1] {
+            NodeState::Running { run } => run,
+            ref other => panic!("{other:?}"),
+        };
+        assert!(matches!(engine.take_requests()[..], [Request::Run { .. }]));
+        engine.done(run, Output::default());
+        assert!(matches!(engine.node_states()[1], NodeState::Done { .. }));
+
+        // Back to the browsers: the server forgets its result.
+        engine.set_without_browsers(false);
+        assert_eq!(engine.node_states()[1], NodeState::Browser);
+        assert_eq!(engine.take_requests(), [Request::Forget { runs: vec![run] }]);
+        assert!(matches!(engine.node_states()[0], NodeState::Done { .. }));
     }
 }

@@ -8,7 +8,8 @@ mod web {
         Connection, FolderQuery, Folders,
         DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
-        PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
+        PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
+        SetTheme, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
     use js_sys::Uint8Array;
@@ -627,14 +628,13 @@ mod web {
     }
 
     impl Backend for ServerBackend {
-        fn can_keep_spare(&self) -> bool {
+        fn computes_in_browser(&self) -> bool {
             true
         }
 
-        fn keep_spare(&mut self, ctx: &Context, keep: bool) {
-            self.browser.follower.keep_spare(keep);
-            // Acted on when polled.
-            ctx.request_repaint();
+        fn set_pyodide(&mut self, ctx: &Context, mode: PyodideMode) {
+            let body = serde_json::to_string(&SetPyodide { mode }).expect("serializable");
+            self.request("/pyodide-mode", Some(body), ctx);
         }
 
         fn reload(&mut self, ctx: &Context) {
@@ -838,14 +838,15 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise, for the browser tests (only if the
     /// page's address asks for it, see [`wants_mirror`]):
-    /// `data-nodes`, `data-error`, `data-watch`, `data-spare`, `data-upstream`,
+    /// `data-nodes`, `data-error`, `data-watch`, `data-pyodide`, `data-upstream`,
     /// `data-downstream`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
     /// `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
-    /// while the reload settings are open, `data-watch-pos` / `data-spare-pos`) /
+    /// while the reload settings are open, `data-watch-pos` / `data-pyodide-off-pos`,
+    /// `-one-pos` and `-two-pos`) /
     /// `data-upstream-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
@@ -988,8 +989,11 @@ mod web {
             let shown = |r: eframe::egui::Rect| (r != eframe::egui::Rect::ZERO).then(|| pos(r));
             set("data-settings-pos", Some(pos(bar.settings)));
             set("data-watch-pos", shown(bar.watch));
-            set("data-spare-pos", shown(bar.spare));
-            set("data-spare", Some(app.keeping_spare().to_string()));
+            set("data-pyodide-off-pos", shown(bar.pyodide[0]));
+            set("data-pyodide-one-pos", shown(bar.pyodide[1]));
+            set("data-pyodide-two-pos", shown(bar.pyodide[2]));
+            let mode = serde_json::to_value(app.pyodide_mode()).ok();
+            set("data-pyodide", mode.and_then(|m| m.as_str().map(str::to_owned)));
             let toggles = app.highlight_button_rects();
             let upstream_pos = toggles.iter().find(|(name, _)| name == "graph upstream");
             set("data-upstream-pos", upstream_pos.map(|&(_, rect)| pos(rect)));

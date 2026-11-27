@@ -12,7 +12,7 @@ use crate::graph::NodeId;
 use crate::image::{ImageData, ImageQuery};
 use crate::logs::LogRecord;
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
-use crate::state::{Run, Snapshot};
+use crate::state::{PyodideMode, Run, Snapshot};
 use crate::table::{Page, PageQuery};
 use crate::tree::{ValueData, ValueQuery};
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,7 @@ pub enum Action {
     /// Have a spare worker ready for the next [`Action::Start`], as starting
     /// Python and importing libraries takes long: unless there is one already, a
     /// new one which does that for what the current sources import. Only wanted
-    /// after [`Follower::keep_spare`].
+    /// with [`PyodideMode::Two`].
     Prepare,
     /// Drop the spare worker, if there is one.
     DropSpare,
@@ -118,8 +118,8 @@ pub struct Follower {
     server: Snapshot,
     /// When it arrived, in seconds.
     received: f64,
-    /// The session and graph `following` is of.
-    key: Option<(u64, u64)>,
+    /// The session and graph `following` is of, and whether browsers compute.
+    key: Option<(u64, u64, bool)>,
     following: Option<Following>,
     /// Numbers workers.
     generation: u64,
@@ -144,7 +144,9 @@ const GONE: &str = "this result is no longer available";
 impl Follower {
     /// Takes in what the server says, at `now` seconds.
     pub fn follow(&mut self, snapshot: Snapshot, now: f64) {
-        let key = (snapshot.session, snapshot.graph_version);
+        let mode = snapshot.pyodide.unwrap_or_default();
+        let off = mode == PyodideMode::Off;
+        let key = (snapshot.session, snapshot.graph_version, off);
         let newer = snapshot.revision != self.server.revision;
         self.server = snapshot;
         self.received = now;
@@ -153,6 +155,7 @@ impl Follower {
             self.key = Some(key);
             self.restart();
         }
+        self.keep_spare(mode == PyodideMode::Two);
         let server = &self.server;
         let Some(following) = &mut self.following else {
             return;
@@ -168,8 +171,9 @@ impl Follower {
         );
     }
 
-    /// Keeps a spare worker ready from now on, or not (as at first).
-    pub fn keep_spare(&mut self, keep: bool) {
+    /// Keeps a spare worker ready from now on, or not (as at first), as the
+    /// server's snapshots say.
+    fn keep_spare(&mut self, keep: bool) {
         if std::mem::replace(&mut self.keep_spare, keep) == keep {
             return;
         }
@@ -186,7 +190,8 @@ impl Follower {
         self.drop_queries();
         self.generation += 1;
         let had = self.following.take().is_some();
-        if !self.server.graph.has_pyodide() {
+        let off = self.server.pyodide == Some(PyodideMode::Off);
+        if off || !self.server.graph.has_pyodide() {
             if had {
                 self.actions.push(Action::Stop);
             }
@@ -579,6 +584,7 @@ mod tests {
         engine: Engine,
         revision: u64,
         graph_version: u64,
+        pyodide: Option<PyodideMode>,
     }
 
     impl Server {
@@ -589,6 +595,7 @@ mod tests {
                 engine,
                 revision: 1,
                 graph_version: 1,
+                pyodide: None,
             }
         }
 
@@ -609,6 +616,7 @@ mod tests {
                 graph: self.engine.graph().clone(),
                 params: self.engine.params(),
                 nodes: self.engine.node_states().to_vec(),
+                pyodide: self.pyodide,
                 ..Snapshot::default()
             }
         }
@@ -771,7 +779,7 @@ mod tests {
     fn a_spare_is_prepared_once_a_worker_has_imported() {
         let mut server = Server::new();
         let mut follower = Follower::default();
-        follower.keep_spare(true);
+        server.pyodide = Some(PyodideMode::Two);
         follower.follow(server.snapshot(), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["start 1"]);
         // Also when the sources are wrong: they are likely to be edited.
@@ -823,6 +831,25 @@ mod tests {
         assert!(follower.take_actions(0.0).is_empty());
         follower.event(2, Ok(loaded()));
         assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
+    }
+
+    #[test]
+    fn switched_off_there_is_no_worker() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        server.compute("1");
+        server.pyodide = Some(PyodideMode::Off);
+        follower.follow(server.snapshot(), 0.0);
+        assert!(follower.take_actions(0.0).is_empty());
+        // What the server says is shown as it is.
+        assert_eq!(follower.snapshot(0.0).nodes[1], NodeState::Browser);
+
+        server.pyodide = Some(PyodideMode::One);
+        follower.follow(server.snapshot(), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0))[0], "start 2");
+        server.pyodide = Some(PyodideMode::Off);
+        follower.follow(server.snapshot(), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop"]);
     }
 
     #[test]

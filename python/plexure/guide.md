@@ -136,8 +136,10 @@ def large(values: list, least: int = 100) -> int:
 - Each browser tab computes these nodes itself, one at a time. `print` goes to the
   browser console.
 - The graph marks them with the Pyodide logo.
-- Reloading restarts Python in the browser. "Keep a spare Pyodide worker" in the reload
-  settings (⚙) makes that quick, for a few hundred MB more memory per browser tab.
+- The reload settings (⚙) choose for all tabs: Pyodide off (the server computes these
+  nodes like any other), one worker (default) or two. Reloading restarts Python in the
+  browser; the second, spare worker makes that quick, for a few hundred MB more memory
+  per browser tab.
 - In the browser, Polars cannot export filtered or sorted string columns with
   `compat_level=pl.CompatLevel.oldest()`.
 

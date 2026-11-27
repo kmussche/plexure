@@ -40,6 +40,7 @@ use plexure_core::{
     PageQuery, ParamKey, Restore, Snapshot, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
+use plexure_core::PyodideMode;
 pub use persist::{Store, Window};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -133,13 +134,13 @@ pub trait Backend {
     }
     /// Forgets what was logged so far.
     fn clear_logs(&mut self, _ctx: &Context) {}
-    /// Whether it computes pyodide nodes in workers of its own, of which a spare
-    /// can be kept for reloading.
-    fn can_keep_spare(&self) -> bool {
+    /// Whether it computes pyodide nodes in workers of its own, so that there is
+    /// something to choose about that.
+    fn computes_in_browser(&self) -> bool {
         false
     }
-    /// Keeps such a spare from now on, or not (as at first).
-    fn keep_spare(&mut self, _ctx: &Context, _keep: bool) {}
+    /// Chooses that for the session, see [`PyodideMode`].
+    fn set_pyodide(&mut self, _ctx: &Context, _mode: PyodideMode) {}
 }
 
 /// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
@@ -149,10 +150,10 @@ pub struct ToolbarRects {
     pub reload: Rect,
     /// "Reload settings" (⚙).
     pub settings: Rect,
-    /// "Watch for changes" and "Keep a spare Pyodide worker", while the reload
-    /// settings are open; else zero.
+    /// "Watch for changes" and the choices for Pyodide (off, one and two
+    /// workers), while the reload settings are open; else zero.
     pub watch: Rect,
-    pub spare: Rect,
+    pub pyodide: [Rect; 3],
     /// "Dark mode".
     pub dark: Rect,
 }
@@ -163,7 +164,7 @@ impl Default for ToolbarRects {
             reload: Rect::ZERO,
             settings: Rect::ZERO,
             watch: Rect::ZERO,
-            spare: Rect::ZERO,
+            pyodide: [Rect::ZERO; 3],
             dark: Rect::ZERO,
         }
     }
@@ -203,10 +204,10 @@ pub struct PlexureApp {
     downstream: bool,
     backend: Option<Box<dyn Backend>>,
     watch: bool,
-    /// Keep a spare Pyodide worker, see [`Backend::keep_spare`].
-    spare: bool,
-    /// What the backend was told about that.
-    told_spare: bool,
+    /// What was chosen for pyodide nodes in the browser.
+    pyodide_mode: PyodideMode,
+    /// What the session was told about that, until it says otherwise.
+    told_pyodide: Option<PyodideMode>,
     reload_settings: Option<reload_settings::ReloadSettings>,
     /// Egui time of the last check for changes while watching.
     last_check: f64,
@@ -280,8 +281,8 @@ impl Default for PlexureApp {
             downstream: false,
             backend: None,
             watch: false,
-            spare: false,
-            told_spare: false,
+            pyodide_mode: PyodideMode::default(),
+            told_pyodide: None,
             reload_settings: None,
             last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
@@ -385,6 +386,13 @@ impl PlexureApp {
                 && self.dark != Some(dark)
             {
                 self.theme = Some(dark);
+            }
+        }
+        // Likewise what was chosen for pyodide nodes.
+        if snapshot.pyodide != self.snapshot.pyodide {
+            self.told_pyodide = None;
+            if let Some(mode) = snapshot.pyodide {
+                self.pyodide_mode = mode;
             }
         }
         self.snapshot = snapshot;
@@ -518,9 +526,9 @@ impl PlexureApp {
         self.graph_to_screen
     }
 
-    /// Whether a spare Pyodide worker is to be kept.
-    pub fn keeping_spare(&self) -> bool {
-        self.spare
+    /// What is chosen for pyodide nodes in the browser.
+    pub fn pyodide_mode(&self) -> PyodideMode {
+        self.pyodide_mode
     }
 
     /// Where the toolbar widgets were drawn last frame.
@@ -634,6 +642,10 @@ impl PlexureApp {
                 && self.snapshot.dark != Some(dark)
                 && self.told_theme != Some(dark)
         });
+        let mode = self.pyodide_mode;
+        let tell_mode = !self.snapshot.awaiting_restore
+            && self.snapshot.pyodide.unwrap_or_default() != mode
+            && self.told_pyodide != Some(mode);
         let Some(backend) = &mut self.backend else {
             return false;
         };
@@ -644,9 +656,9 @@ impl PlexureApp {
             self.told_theme = Some(dark);
             backend.set_theme(ctx, dark);
         }
-        if self.spare != self.told_spare {
-            self.told_spare = self.spare;
-            backend.keep_spare(ctx, self.spare);
+        if tell_mode && backend.computes_in_browser() {
+            self.told_pyodide = Some(mode);
+            backend.set_pyodide(ctx, mode);
         }
         let now = ctx.input(|i| i.time);
         if self.watch {

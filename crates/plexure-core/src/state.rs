@@ -40,6 +40,26 @@ pub struct ChangeRoot {
     pub root: String,
 }
 
+/// Chooses a [`PyodideMode`]: the body of `POST /pyodide-mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPyodide {
+    pub mode: PyodideMode,
+}
+
+/// Whether the web UI computes pyodide nodes in the browser, and with how many web
+/// workers. Chosen for the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PyodideMode {
+    /// Not at all: the server computes them like any other node.
+    Off,
+    /// With one worker in each browser tab.
+    #[default]
+    One,
+    /// With a second one, kept ready to take over on the next reload.
+    Two,
+}
+
 /// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
@@ -81,6 +101,10 @@ pub struct Snapshot {
     /// no UI has said yet.
     #[serde(default)]
     pub dark: Option<bool>,
+    /// What was chosen for pyodide nodes; `None` if no UI has said yet, which is
+    /// [`PyodideMode::default`].
+    #[serde(default)]
+    pub pyodide: Option<PyodideMode>,
     /// All parameters of the graph.
     pub params: Vec<Param>,
     /// The state of every node, indexed like the graph.

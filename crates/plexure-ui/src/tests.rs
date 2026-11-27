@@ -8,7 +8,7 @@ use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, Tab
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
-use plexure_core::{PlotBackend, PlotRender, PlotSettings, RenderSize};
+use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -100,6 +100,10 @@ struct MockState {
     folders: Vec<plexure_core::Folders>,
     /// As in snapshots.
     can_change_root: bool,
+    /// As in snapshots.
+    pyodide: Option<PyodideMode>,
+    /// Whether it is a web UI.
+    in_browser: bool,
     /// Not yet handed to the app.
     logs: Vec<LogUpdate>,
     /// The directories there are.
@@ -125,6 +129,7 @@ impl Mock {
             error: state.error.clone(),
             root: state.root.clone(),
             can_change_root: state.can_change_root,
+            pyodide: state.pyodide,
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
             awaiting_restore: state.awaiting_restore,
@@ -169,11 +174,12 @@ impl Mock {
 }
 
 impl Backend for Mock {
-    fn can_keep_spare(&self) -> bool {
-        true
+    fn computes_in_browser(&self) -> bool {
+        self.0.borrow().in_browser
     }
-    fn keep_spare(&mut self, _: &Context, keep: bool) {
-        self.0.borrow_mut().calls.push(format!("keep spare {keep}"));
+    fn set_pyodide(&mut self, _: &Context, mode: PyodideMode) {
+        self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));
+        self.update(|s| s.pyodide = Some(mode));
     }
     fn restore(&mut self, _: &Context, restore: Restore) {
         self.0.borrow_mut().restores.push(restore);
@@ -923,17 +929,39 @@ fn the_reload_settings_open_and_close_with_their_button() {
     assert!(harness.query_by_label("Watch for changes").is_none());
     open_reload_settings(&mut harness);
     harness.get_by_label("Watch for changes");
-    // No spare unless asked for.
-    assert!(!harness.state().keeping_spare());
+    // The native UI has no browser to compute in.
+    assert!(!has(&harness, "Pyodide nodes"));
     assert!(mock.calls().is_empty());
-    for keep in [true, false] {
-        harness.get_by_label("Keep a spare Pyodide worker").click();
-        harness.run_steps(4);
-        assert_eq!(harness.state().keeping_spare(), keep);
-        assert_eq!(mock.calls().last(), Some(&format!("keep spare {keep}")));
-    }
     open_reload_settings(&mut harness);
     assert!(harness.query_by_label("Watch for changes").is_none());
+}
+
+#[test]
+fn how_browsers_compute_pyodide_nodes_is_chosen_for_the_session() {
+    let mock = Mock::new(Graph::new());
+    mock.0.borrow_mut().in_browser = true;
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    open_reload_settings(&mut harness);
+    // One worker unless chosen otherwise, which needs no telling.
+    assert_eq!(harness.state().pyodide_mode(), PyodideMode::One);
+    assert!(mock.calls().is_empty());
+    for (label, mode) in [
+        ("Off: compute on the server", PyodideMode::Off),
+        ("Two workers: one spare", PyodideMode::Two),
+        ("One worker in the browser", PyodideMode::One),
+    ] {
+        harness.get_by_label(label).click();
+        harness.run_steps(4);
+        assert_eq!(harness.state().pyodide_mode(), mode);
+        assert_eq!(mock.calls().last(), Some(&format!("pyodide {mode:?}")));
+    }
+    assert_eq!(mock.calls().len(), 3);
+    // Another tab chose.
+    mock.update(|s| s.pyodide = Some(PyodideMode::Off));
+    steps(&mut harness);
+    assert_eq!(harness.state().pyodide_mode(), PyodideMode::Off);
+    assert_eq!(mock.calls().len(), 3);
 }
 
 #[test]
@@ -960,8 +988,8 @@ fn watching_checks_for_changes_and_disables_reload() {
 fn without_a_backend_reloading_is_disabled() {
     let mut harness = harness(PlexureApp::default());
     open_reload_settings(&mut harness);
-    // Nor are there browser workers.
-    assert!(harness.query_by_label("Keep a spare Pyodide worker").is_none());
+    // Nor is there a browser to compute in.
+    assert!(harness.query_by_label("Pyodide nodes").is_none());
     for label in ["Reload", "Watch for changes"] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
@@ -2123,11 +2151,12 @@ fn of_file(graph: Graph) -> Mock {
 fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let memory = Memory::default();
     let mock = of_file(sample());
+    mock.0.borrow_mut().in_browser = true;
     let mut harness = started(&mock, &memory);
     open_reload_settings(&mut harness);
     for label in [
         "Watch for changes",
-        "Keep a spare Pyodide worker",
+        "Two workers: one spare",
         "Highlight upstream",
         "Highlight downstream",
     ] {
@@ -2147,12 +2176,16 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
 
     // A new session knows nothing, and awaits what to restore.
     let mock = of_file(sample());
+    mock.0.borrow_mut().in_browser = true;
     mock.update(|s| s.awaiting_restore = true);
     let harness = started(&mock, &memory);
     let app = harness.state();
     assert!(app.watching());
-    assert!(app.keeping_spare());
-    assert!(mock.calls().contains(&"keep spare true".to_owned()));
+    assert_eq!(app.pyodide_mode(), PyodideMode::Two);
+    assert_eq!(
+        mock.0.borrow().restores[0].pyodide,
+        Some(PyodideMode::Two)
+    );
     assert_eq!(app.highlighting(), (true, true));
     assert_eq!(app.highlight(), before);
     assert_eq!(app.layout().nodes[0].min, egui::pos2(-40.0, 300.0));

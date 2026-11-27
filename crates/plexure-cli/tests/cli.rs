@@ -605,6 +605,7 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         file: Some(file.into()),
         values: [(key, vec![value])].into(),
         dark: None,
+        pyodide: None,
     }
 }
 
@@ -908,4 +909,26 @@ def compute() -> int:
     session.clear_logs();
     let cleared = session.logs(0);
     assert_eq!((cleared.first, cleared.entries.len()), (3, 0));
+}
+
+#[test]
+fn without_browsers_the_server_computes_pyodide_nodes() {
+    use plexure_core::PyodideMode;
+    let path = script(
+        "
+import plexure
+
+@plexure.node(pyodide=True)
+def compute() -> int:
+    return 7
+",
+    );
+    let session = Session::for_web(source(path));
+    session.wait_loaded();
+    assert_eq!(session.snapshot().nodes[0], NodeState::Browser);
+    session.set_pyodide(PyodideMode::Off);
+    assert_eq!(result(&session, "compute").0, "7");
+    session.set_pyodide(PyodideMode::Two);
+    assert_eq!(session.snapshot().nodes[0], NodeState::Browser);
+    assert_eq!(session.snapshot().pyodide, Some(PyodideMode::Two));
 }
