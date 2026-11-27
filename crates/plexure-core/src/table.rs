@@ -7,6 +7,7 @@ use crate::protocol::RunId;
 use crate::tree::Path;
 use crate::value::ValueType;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// How a return annotation of a Polars data frame appears in the graph.
 pub const DATAFRAME: &str = "polars.DataFrame";
@@ -31,7 +32,8 @@ pub struct Column {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableInfo {
     pub rows: u64,
-    pub columns: Vec<Column>,
+    /// Shared, as a UI clones this while drawing and there can be very many.
+    pub columns: Arc<[Column]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -910,7 +910,7 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
                 mismatch: false,
                 table: Some(TableInfo {
                     rows: ROWS,
-                    columns: vec![column("a"), column("b")],
+                    columns: [column("a"), column("b")].into(),
                 }),
                 ..Output::default()
             },
@@ -1313,7 +1313,7 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
     let frame = Item {
         table: Some(TableInfo {
             rows: ROWS,
-            columns: vec![
+            columns: [
                 Column {
                     name: "a".into(),
                     dtype: "String".into(),
@@ -1322,7 +1322,8 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
                     name: "b".into(),
                     dtype: "String".into(),
                 },
-            ],
+            ]
+            .into(),
         }),
         ..item("'frame'", "DataFrame", "1000 rows × 2 columns", None)
     };
@@ -1813,10 +1814,11 @@ fn rows_stay_until_the_new_ones_are_there() {
             Output {
                 table: Some(TableInfo {
                     rows: 3,
-                    columns: vec![Column {
+                    columns: [Column {
                         name: "a".into(),
                         dtype: "Int64".into(),
-                    }],
+                    }]
+                    .into(),
                 }),
                 ..Output::default()
             },
@@ -2021,7 +2023,7 @@ fn frame_of_file() -> Mock {
                 ty: "DataFrame".into(),
                 table: Some(TableInfo {
                     rows: 1000,
-                    columns: vec![column],
+                    columns: [column].into(),
                 }),
                 ..Output::default()
             },
