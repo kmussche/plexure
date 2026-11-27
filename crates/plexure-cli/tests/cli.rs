@@ -3,6 +3,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use std::io::Read;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
@@ -359,6 +360,52 @@ async fn serves_index() {
     assert_eq!(status, StatusCode::OK);
     assert!(ctype.unwrap().starts_with("text/html"));
     assert!(String::from_utf8(body).unwrap().contains("plexure"));
+}
+
+#[tokio::test]
+async fn the_bundle_is_gzipped_for_who_takes_that_and_not_sent_twice() {
+    let router = web::router(Session::new(Source::default()));
+    let get = |headers: &[(header::HeaderName, &str)]| {
+        let mut request = Request::builder().uri("/");
+        for (name, value) in headers {
+            request = request.header(name, *value);
+        }
+        let router = router.clone();
+        async move {
+            let response = router.oneshot(request.body(Body::empty()).unwrap());
+            let response = response.await.unwrap();
+            let (parts, body) = response.into_parts();
+            (parts, body.collect().await.unwrap().to_bytes().to_vec())
+        }
+    };
+
+    let (plain, page) = get(&[]).await;
+    assert!(!plain.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(plain.headers[header::VARY], "accept-encoding");
+    let (refused, body) = get(&[(header::ACCEPT_ENCODING, "br, gzip;q=0")]).await;
+    assert!(!refused.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(body, page);
+
+    let accept = (header::ACCEPT_ENCODING, "br, gzip;q=0.8");
+    let (gzipped, body) = get(std::slice::from_ref(&accept)).await;
+    assert_eq!(gzipped.headers[header::CONTENT_ENCODING], "gzip");
+    assert!(gzipped.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    let mut decompressed = Vec::new();
+    flate2::read::GzDecoder::new(&*body)
+        .read_to_end(&mut decompressed)
+        .unwrap();
+    assert_eq!(decompressed, page);
+
+    let tag = gzipped.headers[header::ETAG].to_str().unwrap().to_owned();
+    assert_ne!(plain.headers[header::ETAG], *tag);
+    let (again, body) = get(&[accept, (header::IF_NONE_MATCH, &tag)]).await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    // What was cached uncompressed is not what is there for gzip.
+    let tag = plain.headers[header::ETAG].to_str().unwrap().to_owned();
+    let accept = (header::ACCEPT_ENCODING, "gzip");
+    let (other, _) = get(&[accept, (header::IF_NONE_MATCH, &tag)]).await;
+    assert_eq!(other.status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -2720,6 +2720,7 @@ dependencies = [
  "axum",
  "clap",
  "eframe",
+ "flate2",
  "http-body-util",
  "plexure-core",
  "plexure-ui",

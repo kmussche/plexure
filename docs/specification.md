@@ -298,6 +298,9 @@ The web UI runs your code on request; it only listens on localhost unless `--hos
 otherwise, in which case anyone who can reach it can trigger computations and run any
 Python file below the root.
 
+The server sends the web UI itself gzipped (to browsers which take that), and a browser
+which has it from an earlier visit only downloads it again if it changed.
+
 A web page and the server it talks to must be built from the same commit. A page left open
 while the server is replaced by another build reloads itself completely. If it still does
 not match after that, it keeps working but shows an error, instead of reloading again.

@@ -7,34 +7,79 @@ use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use flate2::read::GzDecoder;
 use plexure_core::{
     COMMIT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, OpenFile, PageQuery, Restore,
     SetParameter, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 use tokio::net::TcpListener;
 
-/// The wasm bundle, embedded at compile time.
+/// The wasm bundle, embedded at compile time, every file gzipped (see `build.rs`).
 #[derive(Embed)]
-#[folder = "$PLEXURE_WEB_DIST"]
+#[folder = "$PLEXURE_WEB_ASSETS"]
 struct Assets;
 
-async fn serve_asset(uri: Uri) -> Response {
+/// Whether a request with these headers may be answered with gzipped content.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            let name = parts.next().unwrap_or_default();
+            // `q=0` means: not this one.
+            let refused = parts
+                .filter_map(|p| p.strip_prefix("q="))
+                .any(|q| q.parse() == Ok(0.0_f32));
+            name.eq_ignore_ascii_case("gzip") && !refused
+        })
+}
+
+/// A file of the bundle, gzipped if the browser takes that. A browser which has it
+/// is only told that it is unchanged.
+async fn serve_asset(uri: Uri, headers: HeaderMap) -> Response {
     let path = match uri.path().trim_start_matches('/') {
         "" => "index.html",
         path => path,
     };
-    match Assets::get(path) {
-        Some(file) => (
-            [(header::CONTENT_TYPE, file.metadata.mimetype().to_owned())],
-            file.data.into_owned(),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(file) = Assets::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let gzip = accepts_gzip(&headers);
+    let hash: String = file.metadata.sha256_hash()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // The two representations are told apart.
+    let tag = format!("\"{hash}{}\"", if gzip { "-gzip" } else { "" });
+    let cached = [
+        (header::ETAG, tag.clone()),
+        (header::VARY, header::ACCEPT_ENCODING.to_string()),
+    ];
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v.as_bytes() == tag.as_bytes())
+    {
+        return (StatusCode::NOT_MODIFIED, cached).into_response();
+    }
+    let kind = [(header::CONTENT_TYPE, file.metadata.mimetype().to_owned())];
+    if gzip {
+        let encoding = [(header::CONTENT_ENCODING, "gzip")];
+        return (cached, kind, encoding, file.data.into_owned()).into_response();
+    }
+    // Hardly any client: decompressed as needed.
+    let mut content = Vec::new();
+    match GzDecoder::new(&*file.data).read_to_end(&mut content) {
+        Ok(_) => (cached, kind, content).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
