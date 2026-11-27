@@ -1,18 +1,21 @@
 //! Static file server for the embedded web bundle.
 
 use crate::session::Session;
-use axum::extract::State;
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use plexure_core::{
-    COMMIT, COMMIT_HEADER, DirQuery, ImageQuery, OpenFile, PageQuery, Restore, SetParameter,
-    SetTheme, ValueQuery,
+    COMMIT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, OpenFile, PageQuery, Restore,
+    SetParameter, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 use tokio::net::TcpListener;
 
 /// The wasm bundle, embedded at compile time.
@@ -56,6 +59,76 @@ async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) ->
     match receiver.await {
         Ok(image) => Json(image).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The result of a run, encoded for a browser to compute with.
+async fn data(State(session): State<Session>, Json(query): Json<ExportQuery>) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.export(query.run, move |data| {
+        let _ = sender.send(data);
+    });
+    match receiver.await {
+        Ok(data) => Json(data).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The media type of a file of the Pyodide distribution.
+fn pyodide_type(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("mjs" | "js") => "text/javascript",
+        Some("wasm") => "application/wasm",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A file of the Pyodide distribution, which is not part of plexure itself. They
+/// are large, so a browser which has them is only told that they are unchanged.
+async fn pyodide(
+    State(session): State<Session>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    // The distribution has no subdirectories.
+    let plain = !name.starts_with('.') && !name.contains(['/', '\\']);
+    let Some(path) = session
+        .pyodide_dist()
+        .filter(|_| plain)
+        .map(|dir| dir.join(&name))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        // Resolved, as another installation may have the same size and time.
+        let path: PathBuf = path.canonicalize().ok()?;
+        let meta = path.metadata().ok().filter(|m| m.is_file())?;
+        let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let mut hasher = DefaultHasher::new();
+        (&path, meta.len(), time).hash(&mut hasher);
+        Some((path, format!("\"{:x}\"", hasher.finish())))
+    })
+    .await;
+    let Ok(Some((path, tag))) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v.as_bytes() == tag.as_bytes())
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response();
+    }
+    match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+        Ok(Ok(content)) => (
+            [
+                (header::CONTENT_TYPE, pyodide_type(&name).to_owned()),
+                (header::ETAG, tag),
+            ],
+            content,
+        )
+            .into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -113,7 +186,10 @@ async fn add_headers(mut response: Response) -> Response {
 /// result. `GET /stats` says how much memory is used. `POST /files` lists a directory below the root and
 /// `POST /open` shows another file below it. `POST /theme` chooses the dark or light
 /// theme, which figures are drawn for. `POST /restore` is how a browser
-/// hands a new server what it stored of an earlier one.
+/// hands a new server what it stored of an earlier one. For computing pyodide
+/// nodes in the browser: `GET /browser` has the sources to import, `POST /data`
+/// the result of a run to compute with, and `GET /pyodide/FILE` the files of
+/// Pyodide.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -174,6 +250,12 @@ pub fn router(session: Session) -> Router {
             "/stats",
             get(|State(s): State<Session>| async move { Json(s.stats()) }),
         )
+        .route(
+            "/browser",
+            get(|State(s): State<Session>| async move { Json(s.bundle()) }),
+        )
+        .route("/data", post(data))
+        .route("/pyodide/{file}", get(pyodide))
         .route("/files", post(files))
         .route("/table", post(table))
         .route("/image", post(image))

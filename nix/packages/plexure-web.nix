@@ -19,7 +19,7 @@ common.craneLib.buildPackage (
       wasm-bindgen --target web --no-typescript \
         --out-dir $out --out-name plexure_web \
         target/wasm32-unknown-unknown/release/plexure_web.wasm
-      cp crates/plexure-web/index.html $out/
+      cp crates/plexure-web/index.html crates/plexure-web/pyodide_worker.js $out/
     '';
   }
 )

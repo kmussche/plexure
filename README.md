@@ -33,7 +33,10 @@ every Python >= 3.11, no compiler needed on install) and an sdist into `result/`
 The wheel also bundles the `plexure` executable (CLI, `plexure ui`, `plexure web`) and
 installs a `plexure` console script that launches it; the sdist contains only the library.
 `nix flake check` installs that wheel offline and runs the Python tests against it.
-Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads both to
+`nix build .#plexure-pyodide-wheel` builds `plexure-pyodide`, which `plexure[pyodide]`
+installs for running nodes in the browser: Pyodide, the packages usable there and plexure
+built for it. It is separate to keep the plexure wheel small.
+Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads them to
 PyPI (needs the `PYPI_TOKEN` secret). Only x86_64 Linux wheels are built for now.
 
 ## Compute graphs

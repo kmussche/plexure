@@ -85,6 +85,10 @@ pub struct Node {
     /// (as for the name of a class).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub displayable: bool,
+    /// The web UI computes it in the browser, with Pyodide (see
+    /// [`crate::browser`]). Only such nodes can be bound to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pyodide: bool,
 }
 
 impl Node {
@@ -136,6 +140,11 @@ pub enum GraphError {
         input: String,
     },
     UnknownNode(NodeId),
+    /// A node that does not run in the browser is bound to one that does.
+    BrowserInput {
+        node: String,
+        from: String,
+    },
     UnknownParameter(ParamId),
     Cycle,
     Json(String),
@@ -149,6 +158,11 @@ impl fmt::Display for GraphError {
                 write!(f, "node `{node}` has more than one input named `{input}`")
             }
             Self::UnknownNode(id) => write!(f, "reference to unknown node {}", id.0),
+            Self::BrowserInput { node, from } => write!(
+                f,
+                "node `{node}` cannot be bound to `{from}`: a pyodide node can only be \
+                 bound to pyodide nodes"
+            ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
             Self::Cycle => write!(f, "the compute graph contains a cycle"),
             Self::Json(e) => write!(f, "invalid graph JSON: {e}"),
@@ -221,6 +235,7 @@ impl Graph {
             returns: returns.into(),
             image: None,
             displayable: false,
+            pyodide: false,
         };
         self.check_node(&node, id.0)?;
         self.nodes.push(node);
@@ -232,6 +247,58 @@ impl Graph {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
         }
+    }
+
+    /// Has `node` computed in the browser by the web UI. Fails if a node that is
+    /// not is bound to it.
+    pub fn set_pyodide(&mut self, node: NodeId) -> Result<(), GraphError> {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.pyodide = true;
+        }
+        self.nodes.iter().try_for_each(|n| self.check_browser(n))
+    }
+
+    /// That only pyodide nodes are bound to pyodide nodes. For a pyodide node
+    /// that is still to be added, use [`Self::browser_input`].
+    fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
+        if node.pyodide {
+            return Ok(());
+        }
+        match self.browser_input(node.inputs.iter().map(|i| i.binding)) {
+            Some(from) => Err(GraphError::BrowserInput {
+                node: node.name.clone(),
+                from: from.name.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The first pyodide node these bindings are bound to.
+    pub fn browser_input(&self, bindings: impl IntoIterator<Item = Binding>) -> Option<&Node> {
+        bindings.into_iter().find_map(|binding| match binding {
+            Binding::Node { node } => self.node(node).filter(|n| n.pyodide),
+            _ => None,
+        })
+    }
+
+    pub fn has_pyodide(&self) -> bool {
+        self.nodes.iter().any(|n| n.pyodide)
+    }
+
+    /// Whether the same arguments can be given to the same nodes of `other`: types
+    /// and documentation may be written differently, as by another version of
+    /// Python.
+    pub fn same_shape(&self, other: &Graph) -> bool {
+        self.parameters.len() == other.parameters.len()
+            && self.nodes.len() == other.nodes.len()
+            && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
+                a.name == b.name
+                    && a.pyodide == b.pyodide
+                    && a.inputs.len() == b.inputs.len()
+                    && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
+                        a.name == b.name && a.binding == b.binding && a.choices == b.choices
+                    })
+            })
     }
 
     /// Gives the type of an explicit parameter a fixed set of values.
@@ -298,6 +365,7 @@ impl Graph {
                 return Err(GraphError::BadId(format!("node {i}")));
             }
             self.check_node(n, self.nodes.len())?;
+            self.check_browser(n)?;
         }
         self.topological_order().map(|_| ())
     }
@@ -675,5 +743,38 @@ mod tests {
     #[test]
     fn malformed_json_is_an_error() {
         assert!(matches!(Graph::from_json("{"), Err(GraphError::Json(_))));
+    }
+
+    #[test]
+    fn only_pyodide_nodes_are_bound_to_pyodide_nodes() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", None, vec![], "int").unwrap();
+        let bound = |node| Input {
+            name: "x".into(),
+            ty: "int".into(),
+            binding: Binding::Node { node },
+            default: None,
+            choices: None,
+        };
+        let b = g.add_node("b", None, vec![bound(a)], "int").unwrap();
+        g.set_pyodide(b).unwrap();
+        assert!(g.validate().is_ok());
+        assert!(g.has_pyodide());
+
+        let c = g.add_node("c", None, vec![bound(b)], "int").unwrap();
+        let error = GraphError::BrowserInput {
+            node: "c".into(),
+            from: "b".into(),
+        };
+        assert_eq!(g.validate(), Err(error));
+        g.set_pyodide(c).unwrap();
+        assert!(g.validate().is_ok());
+
+        // How types are written does not matter, how nodes are connected does.
+        let mut other = g.clone();
+        other.nodes[0].returns = "builtins.int".into();
+        assert!(g.same_shape(&other));
+        other.nodes[1].inputs[0].binding = Binding::Implicit;
+        assert!(!g.same_shape(&other));
     }
 }

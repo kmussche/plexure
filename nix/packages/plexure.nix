@@ -7,6 +7,8 @@
 let
   common = import ../common.nix { inherit inputs pkgs; };
   licenses = import ./plexure-licenses.nix { inherit inputs pkgs; };
+  # For nodes run in the browser by `plexure web`.
+  pyodide = import ./plexure-pyodide.nix { inherit inputs pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
   # Polars, numpy, Pillow, pydantic, matplotlib and plotnine, for scripts with data frames,
   # images, models and plots (optional for plexure itself).
@@ -39,6 +41,7 @@ common.craneLib.buildPackage (
       install -Dm644 ${licenses} $out/share/doc/plexure/THIRD_PARTY_LICENSES.txt
       wrapProgram $out/bin/plexure \
         --set-default PLEXURE_PYTHON ${python}/bin/python3 \
+        --set-default PLEXURE_PYODIDE ${pyodide} \
         --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath common.runtimeLibs}
     '';
     meta.mainProgram = "plexure";

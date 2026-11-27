@@ -1,6 +1,7 @@
 import json
 import re
 import socket
+from pathlib import Path
 
 from conftest import serve
 
@@ -652,3 +653,183 @@ def test_page_does_not_keep_reloading(page: Page, base_url: str):
     page.wait_for_timeout(2000)
     assert len(loads) == 2
     expect(canvas).to_have_attribute("data-nodes", "2")
+
+
+PYODIDE = """
+import sys
+
+import matplotlib.pyplot as plt
+import polars as pl
+from plexure import Parameter, bind, node
+
+from helpers import Colour, Row, shout
+
+count = Parameter(int, name="count")
+
+@node()
+@bind(n=count)
+def data(n: int) -> pl.DataFrame:
+    return pl.DataFrame({"n": range(n), "name": [f"row {i}" for i in range(n)]})
+
+@node()
+def mixed() -> dict:
+    return {"colour": Colour.RED, "rows": [Row(1, (2.5, b"x"))]}
+
+@node(pyodide=True)
+@bind(frame=data)
+def kept(frame: pl.DataFrame, least: int = 1) -> pl.DataFrame:
+    return frame.filter(pl.col("n") >= least)
+
+@node(pyodide=True)
+@bind(frame=kept)
+def where(frame: pl.DataFrame) -> str:
+    return f"{sys.platform}: {frame['n'].sum()} {shout(frame['name'][-1])}"
+
+@node(pyodide=True)
+@bind(value=mixed)
+def received(value: dict) -> str:
+    return f"{value['colour']} {value['rows'][0]}"
+
+@node(pyodide=True)
+@bind(frame=kept)
+def info(frame: pl.DataFrame) -> dict:
+    return {"names": frame["name"].to_list()}
+
+@node(pyodide=True)
+@bind(frame=kept)
+def plot(frame: pl.DataFrame) -> plt.Figure:
+    figure, axes = plt.subplots()
+    axes.plot(frame["n"])
+    return figure
+"""
+
+HELPERS = """
+import enum
+from typing import NamedTuple
+
+class Colour(enum.Enum):
+    RED = 1
+
+class Row(NamedTuple):
+    id: int
+    data: tuple
+
+def shout(text):
+    return text.upper()
+"""
+
+
+def test_pyodide_nodes_are_computed_in_the_browser(page: Page, serve_script, tmp_path):
+    (tmp_path / "helpers.py").write_text(HELPERS)
+    _, url = serve_script(PYODIDE)
+    canvas = canvas_of(page, url)
+    # The server does not compute them.
+    state = page.request.get(f"{url}/state.json").json()
+    assert [n["state"] for n in state["nodes"]][2:] == ["browser"] * 5
+
+    enter(page, canvas, "count", "4")
+    expect_output(canvas, "where", "emscripten: 6 ROW 3", timeout=120_000)
+    expect_output(canvas, "received", "Colour.RED Row(id=1, data=(2.5, b'x'))")
+    expect_output(canvas, "kept", "3 rows × 2 columns")
+
+    # Its table and plot stay in the browser.
+    click_at(page, canvas, "data-table-buttons", "kept")
+    expect(canvas).to_have_attribute("data-tables", re.compile('"row 3"'))
+    # Sorted by the worker in the browser: two clicks for descending.
+    for first in ["1", "3"]:
+        page.wait_for_timeout(500)  # the window settles
+        headers = json.loads(canvas.get_attribute("data-tables"))["kept"]["headers"]
+        x, y = headers["n"]
+        canvas.click(position={"x": x, "y": y})
+        expect(canvas).to_have_attribute(
+            "data-tables", re.compile(rf'"rows":\[\["{first}",')
+        )
+    click_at(page, canvas, "data-value-buttons", "info")
+    expect(canvas).to_have_attribute("data-values", re.compile(r"info\['names'\]"))
+    click_at(page, canvas, "data-image-buttons", "plot")
+    expect(canvas).to_have_attribute("data-images", re.compile(r'"size":\[\d+,\d+\]'))
+
+    # A parameter of a pyodide node, and one upstream of it on the server.
+    enter(page, canvas, "kept.least", "2")
+    expect_output(canvas, "where", "emscripten: 5 ROW 3")
+    enter(page, canvas, "count", "6")
+    expect_output(canvas, "where", "emscripten: 14 ROW 5")
+
+
+def test_errors_of_pyodide_nodes_are_shown(page: Page, serve_script):
+    source = """
+import sys
+from plexure import bind, node
+
+@node()
+def thing() -> object:
+    return object()
+
+@node(pyodide=True)
+@bind(value=thing)
+def cannot(value: object) -> str:
+    return "unreachable"
+
+@node(pyodide=True)
+def boom() -> str:
+    raise ValueError(f"boom in {sys.platform}")
+"""
+    _, url = serve_script(source)
+    canvas = canvas_of(page, url)
+    expect_output(
+        canvas,
+        "cannot",
+        "input `value`: TypeError: values of type object cannot be sent to the browser",
+        timeout=120_000,
+    )
+    expect_output(canvas, "boom", "ValueError: boom in emscripten")
+
+
+def test_pyodide_is_not_served_outside_its_directory(page: Page, base_url: str):
+    for path in ("pyodide/..%2Fplexure", "pyodide/.hidden"):
+        assert page.request.get(f"{base_url}/{path}").status == 404
+
+
+def pyodide_nodebook(text):
+    return f"""
+from plexure import node
+
+@node(pyodide=True)
+def greet() -> str:
+    return "{text}"
+"""
+
+
+def test_pyodide_nodes_are_computed_again_after_reload(page: Page, serve_script):
+    script, url = serve_script(pyodide_nodebook("one"))
+    canvas = canvas_of(page, url)
+    expect_output(canvas, "greet", "one", timeout=120_000)
+    script.write_text(pyodide_nodebook("two"))
+    click(page, canvas, "reload")
+    expect_output(canvas, "greet", "two", timeout=120_000)
+
+
+def test_says_when_pyodide_is_not_installed(page: Page, serve_script, monkeypatch):
+    monkeypatch.setenv("PLEXURE_PYODIDE", "")
+    _, url = serve_script(pyodide_nodebook("one"))
+    canvas = canvas_of(page, url)
+    expect_output(
+        canvas,
+        "greet",
+        "cannot compute in the browser: Pyodide is not installed: install "
+        "`plexure[pyodide]` for the Python running your files, or set PLEXURE_PYODIDE",
+    )
+
+
+def test_the_pyodide_example_runs(page: Page):
+    # Next to the tests in the nix check, else at the root of the repository.
+    parents = Path(__file__).parents
+    examples = next(p for p in (parents[1], parents[2]) if (p / "examples").is_dir())
+    with serve(examples / "examples" / "pyodide.py") as url:
+        canvas = canvas_of(page, url)
+        shown = re.compile(r'"selected":"\d+ rows × 2 columns"')
+        expect(canvas).to_have_attribute("data-outputs", shown, timeout=120_000)
+        click_at(page, canvas, "data-image-buttons", "scatter")
+        expect(canvas).to_have_attribute(
+            "data-images", re.compile(r'"size":\[\d+,\d+\]'), timeout=60_000
+        )

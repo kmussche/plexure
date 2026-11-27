@@ -24,7 +24,8 @@ are there.
   any Python file below the root.
 
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
-`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`.
+`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`,
+`plexure[pyodide]` (running nodes in the browser).
 
 ## Decorators
 
@@ -32,7 +33,8 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
 
 Makes a function a node. Write the parentheses. Every parameter and the return value need
 a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
-docstring is shown in the graph. The result can still be called like the function.
+docstring is shown in the graph. The result can still be called like the function. The only
+option is `pyodide=True` (see "Nodes in the browser").
 
 ```python
 from plexure import node
@@ -100,6 +102,38 @@ def waves(count: int = 4) -> np.ndarray:
     x = np.linspace(0, 2 * np.pi, 64)
     return np.stack([np.outer(np.sin(i * x), np.cos(x)) for i in range(1, count + 1)])
 ```
+
+## Nodes in the browser
+
+With `@node(pyodide=True)` the web UI computes the node in the browser, with Pyodide:
+for quick filtering and plotting of what the server computed. The native UI ignores it.
+Install `plexure[pyodide]`; it works offline.
+
+```python
+from plexure import bind, node
+
+@node()
+def squares(count: int = 1000) -> list:
+    return [n * n for n in range(count)]
+
+@node(pyodide=True)
+@bind(values=squares)
+def large(values: list, least: int = 100) -> int:
+    return sum(value >= least for value in values)
+```
+
+- Only pyodide nodes can be bound to a pyodide node.
+- The browser imports the whole file, and the modules it imported from its directory, so
+  anyone who can open the page can read them. Import what only the server has (such as
+  torch) inside the functions using it. There are no data files in the browser.
+- Available there: NumPy, Pillow, Polars 1.33, pydantic and matplotlib; not plotnine.
+- Inputs from other nodes can be: `None`, numbers, `bool`, `str`, `bytes`, lists, tuples,
+  dicts, enums, named tuples, pydantic models, NumPy arrays, Polars data frames and PIL
+  images, up to 256 MiB.
+- Each browser tab computes these nodes itself, one at a time. `print` goes to the
+  browser console.
+- In the browser, Polars cannot export filtered or sorted string columns with
+  `compat_level=pl.CompatLevel.oldest()`.
 
 ## Types
 

@@ -36,7 +36,7 @@ async fn main() -> ExitCode {
             let source = Source::new(script).with_root(root);
             match source.check() {
                 Ok(()) => {
-                    let session = Session::awaiting_restore(source);
+                    let session = Session::for_web(source);
                     // Serve only once the script has been imported. A browser then says
                     // what to restore.
                     session.wait_loaded();

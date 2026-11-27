@@ -24,6 +24,8 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
+        // The web UI says what it computed instead.
+        Some(NodeState::Browser) => "computed in the browser".into(),
         Some(NodeState::Failed { failure }) => failure.message.clone(),
         Some(NodeState::UpstreamFailed { node }) => format!(
             "upstream failed: {}",

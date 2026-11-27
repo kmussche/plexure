@@ -6,6 +6,7 @@ use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::table::{PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Identifies one execution of a node.
 pub type RunId = u64;
@@ -46,6 +47,12 @@ pub enum Request {
     },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
+    /// Encode the result of a run, to be computed with in a browser; answered with
+    /// [`Event::Export`].
+    Export { id: u64, run: RunId },
+    /// Sent to a worker in a browser: what an exported result of another one
+    /// encodes, to be used as the result of `run`.
+    Import { run: RunId, data: String },
     /// Fetch rows of the data frame a run returned; answered with [`Event::Page`].
     Page { id: u64, query: PageQuery },
     /// Fetch an image a run returned; answered with [`Event::Image`].
@@ -89,16 +96,41 @@ pub struct Failure {
     pub details: String,
 }
 
+/// The Python sources a browser imports to compute pyodide nodes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSources {
+    /// The name of the chosen file, in `files`.
+    pub script: String,
+    /// It and the modules it imported from its directory, by their paths relative
+    /// to that directory.
+    pub files: BTreeMap<String, String>,
+    /// Where the Pyodide distribution of the `plexure-pyodide` package is, if that
+    /// is installed.
+    #[serde(default)]
+    pub pyodide: Option<String>,
+}
+
 /// Received from the worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The file was imported; sent first.
-    Loaded { graph: Graph },
+    Loaded {
+        graph: Graph,
+        /// What browsers need to compute the pyodide nodes, if there are any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser: Option<Box<BrowserSources>>,
+    },
     /// Importing failed; sent first, after which the worker exits.
     LoadError { error: String },
     Done { run: RunId, output: Output },
     Failed { run: RunId, failure: Failure },
+    /// The answer to [`Request::Export`]: the encoded result (see
+    /// `plexure/_codec.py`), or why it cannot be sent.
+    Export {
+        id: u64,
+        data: Result<String, String>,
+    },
     /// The answer to [`Request::Page`].
     Page { id: u64, rows: Result<Rows, String> },
     /// The answer to [`Request::Image`].

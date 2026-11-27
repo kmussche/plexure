@@ -18,11 +18,13 @@ import os
 import pickle
 import sys
 import threading
+import tokenize
 import traceback
 import typing
 from pathlib import Path
 
 import plexure
+from plexure import _codec
 from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -877,6 +879,48 @@ def _combine(values: list, indices: list, multiple: bool) -> object:
     return combined
 
 
+def _local_sources(script: Path) -> dict:
+    """The script and the modules it imported from its directory, by their paths
+    relative to that directory."""
+    root = script.parent
+    paths = [script]
+    for name, module in list(sys.modules.items()):
+        file = getattr(module, "__file__", None)
+        if file and file.endswith(".py") and name.split(".")[0] != "plexure":
+            paths.append(Path(file).resolve())
+    files = {}
+    for path in paths:
+        if not path.is_relative_to(root):
+            continue
+        relative = path.relative_to(root)
+        # Not what is installed, as in a virtual environment next to the script.
+        if any(
+            part.startswith(".") or part in ("site-packages", "dist-packages")
+            for part in relative.parts
+        ):
+            continue
+        with tokenize.open(path) as file:
+            files[relative.as_posix()] = file.read()
+    return files
+
+
+def _pyodide_dist() -> str | None:
+    """Where the Pyodide distribution of ``plexure-pyodide`` is, if installed."""
+    try:
+        import plexure_pyodide
+    except ImportError:
+        return None
+    return str(plexure_pyodide.DIST)
+
+
+def _browser_sources(script: Path) -> dict:
+    return {
+        "script": script.name,
+        "files": _local_sources(script),
+        "pyodide": _pyodide_dist(),
+    }
+
+
 class Worker:
     def __init__(self, out) -> None:
         self.out = out
@@ -897,6 +941,52 @@ class Worker:
         # Whether each node's return annotation mentions figures.
         self.plots: list[bool] = []
         self.theme = Theme()
+        # Why imported values could not be decoded, by run.
+        self.unimported: dict[int, BaseException] = {}
+
+    def spawn(self, target, *args) -> None:
+        """Calls ``target`` without waiting for it, so that requests go on being
+        read."""
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    def handle(self, request: dict) -> None:
+        op = request["op"]
+        if op == "run":
+            self.start(request)
+        elif op == "page":
+            self.page(request)
+        elif op == "image":
+            self.image(request)
+        elif op == "value":
+            self.value(request)
+        elif op == "export":
+            self.export(request)
+        elif op == "import":
+            self.import_result(request["run"], request["data"])
+        else:
+            for run in request["runs"]:
+                self.forget(run)
+
+    def export(self, request: dict) -> None:
+        """Answers on a thread: encoding a large value takes a while."""
+        self.spawn(self.send_export, request)
+
+    def send_export(self, request: dict) -> None:
+        try:
+            run = request["run"]
+            if run not in self.results:
+                raise LookupError("this result is no longer available")
+            result = {"Ok": _codec.encode(self.results[run])}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "export", "id": request["id"], "data": result})
+
+    def import_result(self, run: int, data: str) -> None:
+        try:
+            self.results[run] = _codec.decode(data)
+        except BaseException as error:
+            # Reported by the runs which need it.
+            self.unimported[run] = error
 
     def send(self, event: dict) -> None:
         line = json.dumps(event)
@@ -923,10 +1013,13 @@ class Worker:
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
             self.plots = [_makes_figures(a) for a in annotations]
+            loaded = {"event": "loaded", "graph": graph}
+            if any(node.get("pyodide") for node in graph["nodes"]):
+                loaded["browser"] = _browser_sources(script)
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})
             return False
-        self.send({"event": "loaded", "graph": graph})
+        self.send(loaded)
         return True
 
     def start(self, request: dict) -> None:
@@ -938,6 +1031,11 @@ class Worker:
             values = {}
             for arg in request["args"]:
                 if arg["kind"] == "result":
+                    if arg["run"] in self.unimported:
+                        raise TypeError(
+                            f"input `{arg['name']}` could not be received from the "
+                            "server"
+                        ) from self.unimported[arg["run"]]
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "choice":
                     options = self.choices[node][arg["name"]]
@@ -953,9 +1051,7 @@ class Worker:
         except Exception as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
-        threading.Thread(
-            target=self.call, args=(run, node, function, positional, values), daemon=True
-        ).start()
+        self.spawn(self.call, run, node, function, positional, values)
 
     def call(self, run, node, function, positional, keywords) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
@@ -1038,6 +1134,7 @@ class Worker:
         self.tables.pop(run, None)
         self.images.pop(run, None)
         self.trees.pop(run, None)
+        self.unimported.pop(run, None)
 
     def find(self, query: dict, direct: dict, kind: type) -> object:
         """What a query for a table or image is about: the result of its run, or
@@ -1056,7 +1153,7 @@ class Worker:
         return found
 
     def value(self, request: dict) -> None:
-        threading.Thread(target=self.send_value, args=(request,), daemon=True).start()
+        self.spawn(self.send_value, request)
 
     def send_value(self, request: dict) -> None:
         query = request["query"]
@@ -1077,7 +1174,7 @@ class Worker:
 
     def page(self, request: dict) -> None:
         """Answers on a thread: sorting a large data frame takes a while."""
-        threading.Thread(target=self.send_page, args=(request,), daemon=True).start()
+        self.spawn(self.send_page, request)
 
     def send_page(self, request: dict) -> None:
         query = request["query"]
@@ -1091,7 +1188,7 @@ class Worker:
 
     def image(self, request: dict) -> None:
         """Answers on a thread: encoding a large image takes a while."""
-        threading.Thread(target=self.send_image, args=(request,), daemon=True).start()
+        self.spawn(self.send_image, request)
 
     def send_image(self, request: dict) -> None:
         query = request["query"]
@@ -1126,18 +1223,7 @@ def main() -> None:
     worker = Worker(events)
     if worker.load(script):
         for line in requests:
-            request = json.loads(line)
-            if request["op"] == "run":
-                worker.start(request)
-            elif request["op"] == "page":
-                worker.page(request)
-            elif request["op"] == "image":
-                worker.image(request)
-            elif request["op"] == "value":
-                worker.value(request)
-            else:
-                for run in request["runs"]:
-                    worker.forget(run)
+            worker.handle(json.loads(line))
     sys.stderr.flush()
     # Do not wait for computations that are still running.
     os._exit(0)

@@ -23,6 +23,8 @@ image = [ "numpy>=1.24", "pillow>=10.1" ]
 pydantic = [ "pydantic>=2" ]
 plot = [ "matplotlib>=3.8" ]
 plotnine = [ "plotnine>=0.15" ]
+# Running nodes in the browser; the version is that of plexure.
+pyodide = [ "plexure-pyodide==0.1.0" ]
 
 [project.scripts]
 plexure = "plexure._cli:main"

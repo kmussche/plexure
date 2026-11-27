@@ -23,6 +23,7 @@ rec {
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
       (root + "/crates/plexure-web/index.html")
+      (root + "/crates/plexure-web/pyodide_worker.js")
       (root + "/crates/plexure-web/src/db.js")
       (root + "/crates/plexure-web/src/memory.js")
       (root + "/LICENSE")

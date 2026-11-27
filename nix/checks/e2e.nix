@@ -22,6 +22,7 @@ pkgs.runCommand "e2e"
   ''
     export HOME=$TMPDIR
     cp -r ${../../tests/e2e} tests
+    cp -r ${../../examples} examples
     pytest tests -p no:cacheprovider
     touch $out
   ''

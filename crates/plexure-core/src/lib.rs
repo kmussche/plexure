@@ -2,6 +2,7 @@
 //! (Python, CLI, native or web UI) lives here.
 
 pub mod agent;
+pub mod browser;
 pub mod commit;
 pub mod engine;
 pub mod files;
@@ -15,8 +16,11 @@ pub mod table;
 pub mod tree;
 pub mod value;
 
+pub use browser::{
+    Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
+};
 pub use commit::{COMMIT, COMMIT_HEADER, PageAction, page_action};
-pub use engine::{Active, Engine, NodeState, Param, ParamState};
+pub use engine::{Active, Engine, NodeState, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, Listing};
 pub use graph::{
     Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
@@ -27,6 +31,7 @@ pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOTNINE,
     Pixels, PlotBackend, PlotRender, RenderSize,
 };
+pub use protocol::{BrowserSources, Event, Request};
 pub use state::{OpenFile, Run, SetParameter, SetTheme, Snapshot};
 pub use stats::{BrowserMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

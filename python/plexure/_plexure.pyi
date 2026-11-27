@@ -35,8 +35,12 @@ class _Bind:
 class _NodeDecorator:
     def __call__(self, target: Callable[P, R]) -> Node[P, R]: ...
 
-def node() -> _NodeDecorator:
-    """Turn a function into a node of the global compute graph."""
+def node(*, pyodide: bool = False) -> _NodeDecorator:
+    """Turn a function into a node of the global compute graph.
+
+    With ``pyodide=True`` the web UI computes it in the browser. Only other pyodide
+    nodes can be bound to it. It has no effect on the native UI.
+    """
 
 def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:
     """Bind inputs of a function to other nodes or explicit parameters.

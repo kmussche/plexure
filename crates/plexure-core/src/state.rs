@@ -40,6 +40,10 @@ pub struct OpenFile {
 /// never was one) and `error` says what went wrong.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Identifies the session: another one, as after a restart of the server,
+    /// numbers revisions, graphs and runs from the start.
+    #[serde(default)]
+    pub session: u64,
     /// Increases with every change.
     pub revision: u64,
     /// Increases whenever another graph was loaded.
@@ -105,6 +109,7 @@ mod tests {
         let mut engine = Engine::default();
         engine.set_graph(graph.clone());
         let snapshot = Snapshot {
+            session: 7,
             revision: 3,
             graph_version: 1,
             graph,

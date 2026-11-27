@@ -106,6 +106,75 @@ are shown as `parameter N`, implicit ones as `node.input`.
 
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
+## Nodes in the browser (Pyodide)
+`@node(pyodide=True)` (keyword only, default `False`) makes the web UI compute a node in
+the browser, with [Pyodide](https://pyodide.org). It is meant for quick interactive post
+processing, such as filtering data and drawing plots, of what the server computed. The
+native UI ignores it and computes all nodes itself.
+```python
+import polars as pl
+from plexure import bind, node
+
+@node()
+def measurements() -> pl.DataFrame: ...
+
+@node(pyodide=True)
+@bind(frame=measurements)
+def selected(frame: pl.DataFrame, low: float = 0.0) -> pl.DataFrame:
+    return frame.filter(pl.col("x") >= low)
+```
+
+Only pyodide nodes can be bound to pyodide nodes; binding another node to one is an error
+when the file is imported. Pyodide nodes can be bound to any node and parameter.
+
+**Installing.** Pyodide is not part of the plexure wheel but of `plexure-pyodide`, of the
+same version, installed by `plexure[pyodide]` for the Python that runs the files
+(`$PLEXURE_PYTHON`). The nix package includes it. `PLEXURE_PYODIDE=DIRECTORY` uses another
+copy of its distribution. Everything is served by `plexure web`, so no internet access is
+needed. Without it, pyodide nodes fail saying what to install; the others work.
+
+**What the browser runs.** Each browser tab starts its own Python (in a web worker, only
+for graphs with pyodide nodes), which imports the **whole file** and the modules it
+imported from its directory (and below), as they were when the server loaded it. So:
+- everything imported at the top level has to be there in the browser too. Import what
+  only the server has inside the functions that need it;
+- module level code runs in the browser as well, where there are no other files, such as
+  data files next to the script;
+- modules of the directory only imported inside functions are not there;
+- **those sources can be read by anyone who can open the page.**
+
+The browser has Python 3.14 and, if imported, NumPy, Pillow, Polars (1.33), pydantic and
+matplotlib, in the versions of that Pyodide. Other packages, plotnine among them, are not
+available. The nodes have to be the same as on the server, which they might not be if the
+file defines them depending on the platform. `print` goes to the browser console.
+
+**Results are per tab.** Parameter values are shared by all tabs as usual, but each tab
+computes the pyodide nodes itself, and their results, tables, images, plots and values
+never leave it. Pyodide has no threads, so a tab computes one pyodide node at a time, and
+while it does, its browser tables and images do not load more. A stale run is not stopped
+and delays the next one; runs that became stale before starting are skipped. A tab in the
+background may only carry on once it is shown again. Reloading the file starts a new
+Python in each tab, which takes some seconds. The server itself
+(`/state.json`) gives pyodide nodes the state `browser`.
+
+**Sending inputs.** Results of other nodes that pyodide nodes need are sent to each tab
+that computes them, once per result, as large as they are (at most 256 MiB each). Only
+these can be sent, also nested in each other:
+- `None`, `bool`, `int`, `float`, `str`, `bytes`;
+- `list`, `tuple`, `dict` (not subclasses of them);
+- enums and flags, named tuples and pydantic models, rebuilt from the classes the browser
+  imported, which have to be defined at the top level of a module. Models are not
+  validated again;
+- NumPy arrays and scalars (not of objects, and not subclasses such as masked arrays);
+- Polars data frames;
+- PIL images.
+
+Anything else (such as torch tensors, figures or other objects) makes the pyodide node
+fail, saying what could not be sent. A value used in several places arrives as copies.
+
+In the browser, Polars 1.33 fails to export filtered, sorted or sliced string columns to
+the oldest Arrow layout (`compat_level=pl.CompatLevel.oldest()`).
+
 ## User interface
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
@@ -187,7 +256,8 @@ The right end of the toolbar shows the memory used and the framerate.
     `nvidia-smi` lists the worker;
   - in the web UI, the browser page. Browsers that can tell (Chromium, for a page from
     `localhost` or HTTPS) give the memory of the page, which can take a while to appear
-    or update; elsewhere only its WebAssembly memory is shown, and labelled as such. The
+    or update; elsewhere only its WebAssembly memory is shown (without that of Pyodide), and labelled
+    as such. The
     server marks its responses as cross-origin isolated for this.
 
 The toolbar starts with the symbol of plexure (∑, also the icon of the web page), its name
@@ -203,7 +273,8 @@ option for this). The button is disabled while watching.
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything. A file that fails to import leaves the previous graph working.
 
-In the web UI all browser tabs share one session: they see the same inputs and results.
+In the web UI all browser tabs share one session: they see the same inputs and results
+(but compute pyodide nodes each for themselves).
 The web UI runs your code on request; it only listens on localhost unless `--host` says
 otherwise, in which case anyone who can reach it can trigger computations and run any
 Python file below the root.
@@ -278,7 +349,7 @@ keep showing the previous one, with a spinner on top, until the new one is there
 drawn. Nothing more is fetched of the previous result meanwhile (rows or parts of a tree
 not fetched yet show as "…"). The previous result goes away if the computation fails or
 cannot run, such as when an input is unset.
-Independent nodes run in parallel threads. If an input changes during a run, that run
+Independent nodes run in parallel threads (pyodide nodes in the web UI one at a time). If an input changes during a run, that run
 cannot be stopped: it stays listed as *stale* until it finishes, its result is
 discarded and nothing downstream of it is started.
 

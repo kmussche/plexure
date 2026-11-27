@@ -50,6 +50,20 @@ pub enum NodeState {
     UpstreamFailed {
         node: NodeId,
     },
+    /// Computed by every browser on its own (see [`Place::Server`]).
+    Browser,
+}
+
+/// Which nodes an [`Engine`] computes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// All of them.
+    #[default]
+    All,
+    /// All but the pyodide nodes, which browsers compute.
+    Server,
+    /// The pyodide nodes; what the others do it is told by [`Engine::follow`].
+    Browser,
 }
 
 /// A run that has not finished yet.
@@ -65,6 +79,7 @@ pub struct Active {
 
 #[derive(Debug, Default)]
 pub struct Engine {
+    place: Place,
     graph: Graph,
     params: BTreeMap<ParamKey, ParamState>,
     nodes: Vec<NodeState>,
@@ -81,6 +96,80 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// An engine for a graph that does not run anything yet.
+    pub fn new(place: Place) -> Self {
+        Self {
+            place,
+            ..Self::default()
+        }
+    }
+
+    /// The [`Place::Browser`] engine of `graph`, which runs nothing before it is
+    /// told to [`Self::follow`]. Its runs are numbered from `first_run`.
+    pub fn follower(graph: Graph, first_run: RunId) -> Self {
+        Self {
+            place: Place::Browser,
+            nodes: vec![NodeState::Waiting; graph.nodes.len()],
+            graph,
+            next_run: first_run,
+            ..Self::default()
+        }
+    }
+
+    /// Takes over what the server says about the parameters and the nodes it
+    /// computes, and runs what that makes possible. `held` as long as the server
+    /// holds nodes back itself.
+    pub fn follow(&mut self, params: &[Param], states: &[NodeState], held: bool, dark: bool) {
+        if states.len() != self.nodes.len() {
+            return;
+        }
+        let mut changed = BTreeSet::new();
+        for param in params {
+            let old = self.params.get(&param.key).and_then(usable);
+            if old != usable(&param.state) {
+                changed.extend(self.graph.downstream_set(param.key));
+            }
+        }
+        self.params = params.iter().map(|p| (p.key, p.state.clone())).collect();
+        for (i, state) in states.iter().enumerate() {
+            if !self.owns(NodeId(i)) && self.nodes[i] != *state {
+                changed.extend(self.graph.downstream_nodes(NodeId(i)));
+                self.nodes[i] = state.clone();
+            }
+        }
+        self.held = held;
+        self.invalidate(changed);
+        self.set_dark(dark);
+        self.schedule();
+    }
+
+    /// The next run id that has not been used.
+    pub fn next_run(&self) -> RunId {
+        self.next_run
+    }
+
+    /// Whether the result of an unfinished run will be discarded.
+    pub fn is_stale(&self, run: RunId) -> bool {
+        self.active.get(&run).is_none_or(|a| a.stale)
+    }
+
+    /// Forgets a stale run which was requested but never started.
+    pub fn abandon(&mut self, run: RunId) {
+        if self.is_stale(run) {
+            self.active.remove(&run);
+        }
+    }
+
+    /// Whether this engine computes `node`.
+    pub fn owns(&self, node: NodeId) -> bool {
+        let pyodide = self.graph.node(node).is_some_and(|n| n.pyodide);
+        match self.place {
+            Place::All => true,
+            Place::Server => !pyodide,
+            Place::Browser => pyodide,
+        }
+    }
+
     pub fn graph(&self) -> &Graph {
         &self.graph
     }
@@ -220,7 +309,9 @@ impl Engine {
         }
         let mut nodes = BTreeSet::new();
         for (i, state) in self.nodes.iter().enumerate() {
-            if matches!(state, NodeState::Done { output, .. } if output.figures) {
+            if self.owns(NodeId(i))
+                && matches!(state, NodeState::Done { output, .. } if output.figures)
+            {
                 nodes.insert(NodeId(i));
                 nodes.extend(self.graph.downstream_nodes(NodeId(i)));
             }
@@ -233,6 +324,9 @@ impl Engine {
     fn invalidate(&mut self, nodes: BTreeSet<NodeId>) {
         let mut forget = Vec::new();
         for node in nodes {
+            if !self.owns(node) {
+                continue;
+            }
             match std::mem::take(&mut self.nodes[node.0]) {
                 NodeState::Running { run } => {
                     if let Some(active) = self.active.get_mut(&run) {
@@ -277,8 +371,10 @@ impl Engine {
     pub fn worker_lost(&mut self, failure: Failure) {
         self.active.clear();
         self.requests.clear();
-        for state in &mut self.nodes {
-            if matches!(state, NodeState::Running { .. }) {
+        for i in 0..self.nodes.len() {
+            let owned = self.owns(NodeId(i));
+            let state = &mut self.nodes[i];
+            if owned && matches!(state, NodeState::Running { .. }) {
                 *state = NodeState::Failed {
                     failure: failure.clone(),
                 };
@@ -301,6 +397,12 @@ impl Engine {
             return;
         };
         for id in order {
+            if !self.owns(id) {
+                if self.place == Place::Server {
+                    self.nodes[id.0] = NodeState::Browser;
+                }
+                continue;
+            }
             if matches!(
                 self.nodes[id.0],
                 NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
@@ -328,6 +430,8 @@ impl Engine {
                     NodeState::Pending | NodeState::Running { .. } => pending = true,
                     NodeState::Failed { .. } => failed = Some(from),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
+                    // A server node cannot be bound to a pyodide node.
+                    NodeState::Browser => waiting = true,
                 }
                 continue;
             }
@@ -878,5 +982,107 @@ mod tests {
                 }
             ]
         ));
+    }
+
+    /// compute; bar(p); and in the browser: show(bar, p); more(show); free()
+    fn browser_sample() -> Graph {
+        let mut g = Graph::new();
+        let p = g.add_parameter("float", None);
+        let bound = Binding::Parameter { parameter: p };
+        g.add_node("compute", None, vec![], "int").unwrap();
+        let bar = g
+            .add_node("bar", None, vec![input("x", "float", bound)], "float")
+            .unwrap();
+        let show = g
+            .add_node(
+                "show",
+                None,
+                vec![
+                    input("a", "float", Binding::Node { node: bar }),
+                    input("b", "float", bound),
+                ],
+                "float",
+            )
+            .unwrap();
+        g.set_pyodide(show).unwrap();
+        let more = input("v", "float", Binding::Node { node: show });
+        let more = g.add_node("more", None, vec![more], "float");
+        g.set_pyodide(more.unwrap()).unwrap();
+        let free = g.add_node("free", None, vec![], "float").unwrap();
+        g.set_pyodide(free).unwrap();
+        g
+    }
+
+    #[test]
+    fn the_server_leaves_pyodide_nodes_to_browsers() {
+        let mut e = Engine::new(Place::Server);
+        e.set_graph(browser_sample());
+        assert_eq!(runs(&mut e), [(0, 0)]);
+        assert_eq!(e.node_states()[2..], [const { NodeState::Browser }; 3]);
+        e.set_parameter(P, Some("1".into()));
+        assert_eq!(runs(&mut e), [(1, 1)]);
+        e.done(1, output("1"));
+        assert!(runs(&mut e).is_empty());
+        e.worker_lost(failure());
+        assert_eq!(e.node_states()[2], NodeState::Browser);
+
+        // Without browsers, as in the native UI, all run in one place.
+        let mut e = engine(browser_sample());
+        assert_eq!(runs(&mut e), [(0, 4), (1, 0)]);
+    }
+
+    #[test]
+    fn a_browser_computes_pyodide_nodes_from_what_the_server_says() {
+        let mut server = Engine::new(Place::Server);
+        server.set_graph(browser_sample());
+        let mut e = Engine::follower(browser_sample(), 100);
+        assert!(runs(&mut e).is_empty());
+        let follow = |e: &mut Engine, server: &Engine, held| {
+            e.follow(&server.params(), server.node_states(), held, false);
+        };
+
+        follow(&mut e, &server, false);
+        assert_eq!(runs(&mut e), [(100, 4)]); // without inputs
+        assert_eq!(e.node_states()[2], NodeState::Waiting);
+
+        server.set_parameter(P, Some("1".into()));
+        follow(&mut e, &server, false);
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        assert!(runs(&mut e).is_empty());
+        server.done(1, output("2"));
+        follow(&mut e, &server, false);
+        let requests = e.take_requests();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::Run { run: 101, node: 2, args, .. }]
+                if matches!(args[0], Arg::Result { run: 1, .. })
+        ));
+        e.done(101, output("3"));
+        assert_eq!(runs(&mut e), [(102, 3)]);
+        // Nothing changed.
+        follow(&mut e, &server, false);
+        assert!(e.take_requests().is_empty());
+
+        // A new value: what depends on it is dropped, and stale runs can be too.
+        server.set_parameter(P, Some("5".into()));
+        follow(&mut e, &server, false);
+        assert_eq!(e.take_requests(), [Request::Forget { runs: vec![101] }]);
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        assert!(e.is_stale(102) && !e.is_stale(100));
+        e.abandon(102);
+        assert_eq!(e.active().count(), 1);
+
+        // Held back as long as the server is.
+        let mut held = Engine::follower(browser_sample(), 0);
+        follow(&mut held, &engine_with_value(), true);
+        assert_eq!(runs(&mut held), [(0, 4)]);
+    }
+
+    fn engine_with_value() -> Engine {
+        let mut e = Engine::new(Place::Server);
+        e.set_graph(browser_sample());
+        e.set_parameter(P, Some("1".into()));
+        e.done(1, output("2"));
+        e
     }
 }

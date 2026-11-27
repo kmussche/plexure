@@ -3,17 +3,19 @@
 
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
-use plexure_core::protocol::{Event, Failure, Request};
+use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Restore,
-    Run, SavedValue, Snapshot, Stats, ValueData, ValueQuery, file_key, files,
+    Bundle, DataReply, DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, NodeState, Page,
+    PageQuery, ParamKey, Place, Restore, Run, SavedValue, Snapshot, Stats, ValueData, ValueQuery,
+    file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -58,6 +60,10 @@ struct State {
     dark: Option<bool>,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
+    /// Tells this session apart from others, see [`Snapshot::session`].
+    id: u64,
+    /// What browsers need to compute the pyodide nodes of the graph.
+    browser: Option<Box<BrowserSources>>,
 }
 
 /// A request for data of a result, with what receives the answer.
@@ -65,6 +71,7 @@ enum Query {
     Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
+    Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
 }
 
 impl Query {
@@ -82,6 +89,7 @@ impl Query {
                 id,
                 query: query.clone(),
             },
+            Self::Export(run, _) => Request::Export { id, run: *run },
         }
     }
 
@@ -100,6 +108,7 @@ impl Query {
                 query,
                 page: Err(error.into()),
             }),
+            Self::Export(_, reply) => reply(DataReply::Gone),
         }
     }
 }
@@ -155,6 +164,19 @@ impl Session {
         })
     }
 
+    /// The session of the web server: like [`Self::awaiting_restore`], with the
+    /// pyodide nodes left to the browsers.
+    pub fn for_web(source: Source) -> Self {
+        let mut engine = Engine::new(Place::Server);
+        engine.hold();
+        Self::start(State {
+            source,
+            engine,
+            awaiting_restore: true,
+            ..State::default()
+        })
+    }
+
     /// Like [`Self::new`], for a UI that stores state: nodes with parameters do not
     /// run before it has called [`Self::restore`] (or the user did something), so
     /// they do not run with other values than they had.
@@ -169,7 +191,11 @@ impl Session {
         })
     }
 
-    fn start(state: State) -> Self {
+    fn start(mut state: State) -> Self {
+        state.id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            // Exact in a browser's numbers too.
+            .map_or(0, |t| t.as_micros() as u64 % (1 << 53));
         let session = Self {
             gpu: Gpu::default(),
             inner: Arc::new(Inner {
@@ -289,6 +315,55 @@ impl Session {
         self.ask(Query::Value(query, Box::new(reply)));
     }
 
+    /// The encoded result of a run, for a browser to compute with.
+    pub fn export(&self, run: RunId, reply: impl FnOnce(DataReply) + Send + 'static) {
+        // Only what is current: anything else is about to be replaced.
+        let current = self.lock().engine.node_states().iter().any(
+            |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
+        );
+        if current {
+            self.ask(Query::Export(run, Box::new(reply)));
+        } else {
+            reply(DataReply::Gone);
+        }
+    }
+
+    /// What a browser needs to compute the pyodide nodes of the graph shown.
+    pub fn bundle(&self) -> Bundle {
+        let state = self.lock();
+        let sources = match &state.browser {
+            None => Err("there are no pyodide nodes".into()),
+            Some(_) if self.dist(&state).is_none() => {
+                Err("Pyodide is not installed: install `plexure[pyodide]` for the \
+                     Python running your files, or set PLEXURE_PYODIDE"
+                    .into())
+            }
+            Some(sources) => Ok(BrowserSources {
+                // A path of this machine, which browsers have no use for.
+                pyodide: None,
+                ..(**sources).clone()
+            }),
+        };
+        Bundle {
+            graph_version: state.graph_version,
+            version: plexure_core::version().into(),
+            sources,
+        }
+    }
+
+    /// The directory of the Pyodide distribution: `$PLEXURE_PYODIDE`, or that of
+    /// the `plexure-pyodide` package the worker found.
+    pub fn pyodide_dist(&self) -> Option<PathBuf> {
+        self.dist(&self.lock())
+    }
+
+    fn dist(&self, state: &State) -> Option<PathBuf> {
+        std::env::var_os("PLEXURE_PYODIDE")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| state.browser.as_ref()?.pyodide.as_ref().map(PathBuf::from))
+    }
+
     fn ask(&self, query: Query) {
         let mut state = self.lock();
         state.next_query += 1;
@@ -338,6 +413,7 @@ impl Session {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.lock();
         Snapshot {
+            session: state.id,
             revision: state.revision,
             graph_version: state.graph_version,
             graph: state.engine.graph().clone(),
@@ -422,8 +498,9 @@ impl Inner {
         self.changed.notify_all();
     }
 
-    fn loaded(&self, state: &mut State, graph: Graph) {
+    fn loaded(&self, state: &mut State, graph: Graph, browser: Option<Box<BrowserSources>>) {
         state.worker = state.loading.take();
+        state.browser = browser;
         state.drop_queries();
         state.error = None;
         state.graph_version += 1;
@@ -453,10 +530,19 @@ impl Inner {
         let loading = state.loading.as_ref().is_some_and(|w| w.id == id);
         let current = state.worker.as_ref().is_some_and(|w| w.id == id);
         match event {
-            Some(Ok(Event::Loaded { graph })) if loading => match graph.validate() {
-                Ok(()) => self.loaded(&mut state, graph),
+            Some(Ok(Event::Loaded { graph, browser })) if loading => match graph.validate() {
+                Ok(()) => self.loaded(&mut state, graph, browser),
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
+            Some(Ok(Event::Export { id: export, data })) if current => {
+                if let Some(Query::Export(_, reply)) = state.queries.remove(&export) {
+                    reply(match data {
+                        Ok(data) => DataReply::Value(data),
+                        Err(error) => DataReply::Error(error),
+                    });
+                }
+                return;
+            }
             Some(Ok(Event::LoadError { error })) if loading => {
                 self.load_failed(&mut state, error);
             }

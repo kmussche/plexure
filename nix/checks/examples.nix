@@ -36,7 +36,9 @@ pkgs.runCommand "examples"
     assert state["graph"]["nodes"], "example defines no nodes"
     assert not state["running"], "the computations did not finish"
     for node, result in zip(state["graph"]["nodes"], state["nodes"]):
-        assert result["state"] in ("done", "waiting"), (node["name"], result)
+        # Pyodide nodes are left to browsers (see the browser tests).
+        expected = ("browser",) if node.get("pyodide") else ("done", "waiting")
+        assert result["state"] in expected, (node["name"], result)
         output = result.get("output", {})
         assert not output.get("mismatch"), (node["name"], output)
         assert "image_error" not in output, (node["name"], output)

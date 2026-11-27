@@ -29,7 +29,7 @@ let
     rm -rf target/web-dist
     wasm-bindgen --target web --no-typescript --out-dir target/web-dist --out-name plexure_web \
       target/wasm32-unknown-unknown/release/plexure_web.wasm
-    cp crates/plexure-web/index.html target/web-dist/
+    cp crates/plexure-web/index.html crates/plexure-web/pyodide_worker.js target/web-dist/
   '';
   # Writes the license notices into target/ (embedded in the UI).
   build-licenses = pkgs.writeShellScriptBin "build-licenses" ''
@@ -41,13 +41,18 @@ let
     cargo build --package plexure-py --features extension-module
     cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
   '';
+  # Builds the Pyodide distribution for pyodide nodes into target/pyodide.
+  build-pyodide = pkgs.writeShellScriptBin "build-pyodide" ''
+    exec nix build .#plexure-pyodide -o target/pyodide
+  '';
   # Builds everything and runs the browser tests against the dev build.
   e2e = pkgs.writeShellScriptBin "e2e" ''
     set -euo pipefail
     build-web
     build-py
+    build-pyodide
     cargo build --package plexure-cli
-    PYTHONPATH="$PWD/python" PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
+    PLEXURE_PYODIDE="$PWD/target/pyodide" PYTHONPATH="$PWD/python" PLEXURE_BIN=target/debug/plexure pytest tests/e2e "$@"
   '';
 in
 craneLib.devShell {
@@ -60,6 +65,7 @@ craneLib.devShell {
     build-web
     build-py
     build-licenses
+    build-pyodide
     cargo-about
     jq
     e2e

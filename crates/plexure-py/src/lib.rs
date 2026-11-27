@@ -480,7 +480,9 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 
 /// The decorator returned by `node()`.
 #[pyclass(module = "plexure", frozen)]
-struct NodeDecorator;
+struct NodeDecorator {
+    pyodide: bool,
+}
 
 #[pymethods]
 impl NodeDecorator {
@@ -506,7 +508,7 @@ impl NodeDecorator {
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
-        register(py, &func, &bindings, image)
+        register(py, &func, &bindings, image, self.pyodide)
     }
 }
 
@@ -516,6 +518,7 @@ fn register(
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
     image: Option<ImageSpec>,
+    pyodide: bool,
 ) -> PyResult<Node> {
     let name: String = func
         .getattr("__name__")
@@ -627,10 +630,24 @@ fn register(
             choices,
         });
     }
+    // Before adding it, so that nothing is added if it is refused.
+    if !pyodide
+        && let Some(from) = g
+            .graph
+            .browser_input(graph_inputs.iter().map(|i| i.binding))
+    {
+        return Err(graph_error(GraphError::BrowserInput {
+            node: name,
+            from: from.name.clone(),
+        }));
+    }
     let id = g
         .graph
         .add_node(name.clone(), doc, graph_inputs, returns)
         .map_err(graph_error)?;
+    if pyodide {
+        g.graph.set_pyodide(id).map_err(graph_error)?;
+    }
     if let Some(image) = image {
         g.graph.set_image(id, image);
     }
@@ -668,10 +685,12 @@ fn stale(input: &str) -> PyErr {
     ))
 }
 
-/// Decorator that turns a function into a node of the global compute graph.
+/// Decorator that turns a function into a node of the global compute graph. With
+/// `pyodide=True` the web UI computes it in the browser.
 #[pyfunction]
-fn node() -> NodeDecorator {
-    NodeDecorator
+#[pyo3(signature = (*, pyodide=false))]
+fn node(pyodide: bool) -> NodeDecorator {
+    NodeDecorator { pyodide }
 }
 
 /// The global compute graph as a JSON document.

@@ -4,8 +4,10 @@
 mod web {
     use eframe::egui::Context;
     use plexure_core::{
-        COMMIT, COMMIT_HEADER, DirQuery, PageAction, page_action, ImageData, ImageQuery, Listing, OpenFile, Page, PageQuery, ParamKey,
-        BrowserMemory, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats, ValueData, ValueQuery,
+        Action, BrowserMemory, Bundle, COMMIT, COMMIT_HEADER, DataReply, DirQuery, Event,
+        ExportQuery, Follower, ImageData, ImageQuery, Listing, OpenFile, Page, PageAction,
+        PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
+        ValueData, ValueQuery, is_browser_run, page_action,
     };
     use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
@@ -13,7 +15,10 @@ mod web {
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
-    use web_sys::{Headers, HtmlCanvasElement, RequestInit, Response};
+    use web_sys::{
+        ErrorEvent, Headers, HtmlCanvasElement, MessageEvent, RequestInit, Response, Worker,
+        WorkerOptions, WorkerType,
+    };
 
     /// The browser's database, see `db.js`.
     #[wasm_bindgen(module = "/src/db.js")]
@@ -150,6 +155,16 @@ mod web {
         Ok(text.as_string().unwrap_or_default())
     }
 
+    /// Requests `path` and parses the JSON the server answers with.
+    async fn fetch_json<A: serde::de::DeserializeOwned>(
+        path: &str,
+        body: Option<String>,
+        post: bool,
+    ) -> Result<A, String> {
+        let text = fetch_text(path, body, post).await?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
     /// Requests `path` and parses the [`Snapshot`] the server answers with.
     async fn fetch(path: &str, body: Option<String>, post: bool) -> Result<Snapshot, String> {
         Snapshot::from_json(&fetch_text(path, body, post).await?).map_err(|e| e.to_string())
@@ -166,9 +181,167 @@ mod web {
         polling: bool,
     }
 
+    /// What arrives for the [`Follower`] between frames.
+    enum Arrival {
+        /// From the worker of a generation; `Err` if it failed.
+        Event(u64, Result<Event, String>),
+        /// The server's answer to [`Action::Fetch`].
+        Data(u64, u64, Result<DataReply, String>),
+        /// The sources for the worker of a generation.
+        Bundle(u64, Result<Bundle, String>),
+    }
+
+    type Arrivals = Rc<RefCell<Vec<Arrival>>>;
+
+    fn arrive(arrivals: &Arrivals, ctx: &Context, arrival: Arrival) {
+        arrivals.borrow_mut().push(arrival);
+        ctx.request_repaint();
+    }
+
+    /// The web worker computing pyodide nodes, see `pyodide_worker.js`. Dropping it
+    /// ends it.
+    struct PyWorker {
+        generation: u64,
+        worker: Worker,
+        // Kept alive as long as the worker.
+        _on_message: Closure<dyn FnMut(MessageEvent)>,
+        _on_error: Closure<dyn FnMut(ErrorEvent)>,
+    }
+
+    impl Drop for PyWorker {
+        fn drop(&mut self) {
+            self.worker.set_onmessage(None);
+            self.worker.set_onerror(None);
+            self.worker.terminate();
+        }
+    }
+
+    impl PyWorker {
+        fn new(generation: u64, arrivals: &Arrivals, ctx: &Context) -> Result<Self, String> {
+            let options = WorkerOptions::new();
+            options.set_type(WorkerType::Module);
+            let worker = Worker::new_with_options("./pyodide_worker.js", &options)
+                .map_err(|e| format!("cannot start a web worker: {e:?}"))?;
+            let (to, context) = (arrivals.clone(), ctx.clone());
+            let on_message = Closure::new(move |message: MessageEvent| {
+                let event = message
+                    .data()
+                    .as_string()
+                    .ok_or_else(|| "unexpected message".to_owned())
+                    .and_then(|line| serde_json::from_str(&line).map_err(|e| e.to_string()));
+                arrive(&to, &context, Arrival::Event(generation, event));
+            });
+            let (to, context) = (arrivals.clone(), ctx.clone());
+            let on_error = Closure::new(move |error: ErrorEvent| {
+                let error = format!("the web worker failed: {}", error.message());
+                arrive(&to, &context, Arrival::Event(generation, Err(error)));
+            });
+            worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+            worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+            Ok(Self {
+                generation,
+                worker,
+                _on_message: on_message,
+                _on_error: on_error,
+            })
+        }
+
+        /// Gives it the sources to import.
+        fn start(&self, bundle: Bundle) -> Result<(), String> {
+            let sources = bundle.sources?;
+            let message = serde_json::json!({"sources": sources, "version": bundle.version});
+            let message = js_sys::JSON::parse(&message.to_string())
+                .map_err(|e| format!("cannot pass on the sources: {e:?}"))?;
+            self.post(&message)
+        }
+
+        fn post(&self, message: &JsValue) -> Result<(), String> {
+            self.worker
+                .post_message(message)
+                .map_err(|e| format!("cannot reach the web worker: {e:?}"))
+        }
+    }
+
+    /// Computes the pyodide nodes of what the server says, in a [`PyWorker`].
+    #[derive(Default)]
+    struct Browser {
+        follower: Follower,
+        worker: Option<PyWorker>,
+        arrivals: Arrivals,
+    }
+
+    impl Browser {
+        /// Deals with what arrived and does what is to be done.
+        fn update(&mut self, ctx: &Context) {
+            let arrivals = std::mem::take(&mut *self.arrivals.borrow_mut());
+            for arrival in arrivals {
+                match arrival {
+                    Arrival::Event(generation, event) => self.follower.event(generation, event),
+                    Arrival::Data(generation, run, reply) => {
+                        self.follower.fetched(generation, run, reply);
+                    }
+                    Arrival::Bundle(generation, bundle) => self.start(generation, bundle),
+                }
+            }
+            for action in self.follower.take_actions(ctx.input(|i| i.time)) {
+                match action {
+                    Action::Start { generation } => {
+                        // Right away: the previous one may still be computing.
+                        self.worker = None;
+                        match PyWorker::new(generation, &self.arrivals, ctx) {
+                            Ok(worker) => {
+                                self.worker = Some(worker);
+                                self.fetch_bundle(generation, ctx);
+                            }
+                            Err(error) => self.follower.event(generation, Err(error)),
+                        }
+                        ctx.request_repaint();
+                    }
+                    Action::Stop => self.worker = None,
+                    Action::Send(request) => {
+                        let Some(worker) = &self.worker else { continue };
+                        let line = serde_json::to_string(&request).expect("serializable");
+                        if let Err(error) = worker.post(&JsValue::from_str(&line)) {
+                            self.follower.event(worker.generation, Err(error));
+                            ctx.request_repaint();
+                        }
+                    }
+                    Action::Fetch { generation, run } => {
+                        let (to, ctx) = (self.arrivals.clone(), ctx.clone());
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let body = serde_json::to_string(&ExportQuery { run })
+                                .expect("serializable");
+                            let reply = fetch_json("/data", Some(body), true).await;
+                            arrive(&to, &ctx, Arrival::Data(generation, run, reply));
+                        });
+                    }
+                }
+            }
+        }
+
+        fn fetch_bundle(&self, generation: u64, ctx: &Context) {
+            let (to, ctx) = (self.arrivals.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let bundle = fetch_json("/browser", None, false).await;
+                arrive(&to, &ctx, Arrival::Bundle(generation, bundle));
+            });
+        }
+
+        fn start(&mut self, generation: u64, bundle: Result<Bundle, String>) {
+            let Some(worker) = &self.worker else { return };
+            if worker.generation != generation {
+                return;
+            }
+            if let Err(error) = bundle.and_then(|bundle| worker.start(bundle)) {
+                self.follower.event(generation, Err(error));
+            }
+        }
+    }
+
     /// Talks to the plexure server, which holds the session.
     #[derive(Default)]
     struct ServerBackend {
+        browser: Browser,
         inbox: Rc<RefCell<Inbox>>,
         sent: u64,
         last_poll: f64,
@@ -280,6 +453,12 @@ mod web {
         }
 
         fn request_page(&mut self, ctx: &Context, q: PageQuery) {
+            if is_browser_run(q.run) {
+                self.browser.follower.page(q);
+                // Sent on the next frame.
+                ctx.request_repaint();
+                return;
+            }
             query(ctx, "/table", q, self.pages.clone(), |query, error| Page {
                 query,
                 rows: Err(error),
@@ -287,6 +466,12 @@ mod web {
         }
 
         fn request_image(&mut self, ctx: &Context, q: ImageQuery) {
+            if is_browser_run(q.run) {
+                self.browser.follower.image(q);
+                // Sent on the next frame.
+                ctx.request_repaint();
+                return;
+            }
             query(ctx, "/image", q, self.images.clone(), |query, error| ImageData {
                 query,
                 content: Err(error),
@@ -294,6 +479,12 @@ mod web {
         }
 
         fn request_value(&mut self, ctx: &Context, q: ValueQuery) {
+            if is_browser_run(q.run) {
+                self.browser.follower.value(q);
+                // Sent on the next frame.
+                ctx.request_repaint();
+                return;
+            }
             query(ctx, "/value", q, self.values.clone(), |query, error| ValueData {
                 query,
                 page: Err(error),
@@ -301,7 +492,9 @@ mod web {
         }
 
         fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
-            std::mem::take(&mut *self.values.borrow_mut())
+            let mut values = std::mem::take(&mut *self.values.borrow_mut());
+            values.extend(self.browser.follower.take_values());
+            values
         }
 
         fn request_stats(&mut self, ctx: &Context) {
@@ -347,11 +540,15 @@ mod web {
         }
 
         fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
-            std::mem::take(&mut *self.images.borrow_mut())
+            let mut images = std::mem::take(&mut *self.images.borrow_mut());
+            images.extend(self.browser.follower.take_images());
+            images
         }
 
         fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
-            std::mem::take(&mut *self.pages.borrow_mut())
+            let mut pages = std::mem::take(&mut *self.pages.borrow_mut());
+            pages.extend(self.browser.follower.take_pages());
+            pages
         }
 
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
@@ -364,8 +561,15 @@ mod web {
             }
             // Other tabs and computations change the state at any time.
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL));
-            let mut inbox = self.inbox.borrow_mut();
-            std::mem::take(&mut inbox.new).then(|| inbox.latest.clone())
+            {
+                let mut inbox = self.inbox.borrow_mut();
+                if std::mem::take(&mut inbox.new) {
+                    self.browser.follower.follow(inbox.latest.clone(), now);
+                }
+            }
+            self.browser.update(ctx);
+            let follower = &mut self.browser.follower;
+            follower.take_changed().then(|| follower.snapshot(now))
         }
     }
 
@@ -547,12 +751,17 @@ mod web {
         let app = match state_json {
             Some(json) => {
                 let entries = stored().await;
-                let backend = ServerBackend::default();
+                let mut backend = ServerBackend::default();
                 let snapshot = Snapshot::from_json(&json).unwrap_or_else(|e| Snapshot {
                     error: Some(format!("invalid state: {e}")),
                     ..Snapshot::default()
                 });
-                backend.inbox.borrow_mut().latest = snapshot.clone();
+                {
+                    let mut inbox = backend.inbox.borrow_mut();
+                    inbox.latest = snapshot.clone();
+                    inbox.new = true;
+                }
+                backend.browser.follower.follow(snapshot.clone(), 0.0);
                 let app = PlexureApp::from_snapshot(snapshot).with_backend(backend);
                 match entries {
                     Some(entries) => app.with_store(entries, BrowserStore),

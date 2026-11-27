@@ -2767,6 +2767,7 @@ name = "plexure-web"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "js-sys",
  "plexure-core",
  "plexure-ui",
  "serde",
