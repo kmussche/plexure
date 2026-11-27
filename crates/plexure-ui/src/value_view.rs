@@ -1,6 +1,7 @@
 //! Tabs showing structured results as a tree. The children of a value are only
 //! fetched when it is opened, a page at a time (see [`plexure_core::tree`]), and
-//! only what is open is drawn, so structures of any size stay responsive.
+//! only the rows in view of what is open are drawn (the others, all as high, only
+//! take their space), so structures of any size stay responsive.
 //!
 //! Data frames and images in a tree are shown in tabs of their own, like those
 //! that are results themselves; a [`Target`] says which one a tab is about.
@@ -110,6 +111,10 @@ pub(crate) struct ValueView {
     /// The run whose result was drawn last.
     #[serde(skip)]
     pub run: Option<u64>,
+    /// The width of the widest row drawn of that result, kept so that scrolling
+    /// does not change how far one can scroll sideways.
+    #[serde(skip)]
+    width: f32,
     #[serde(skip)]
     shown: Option<ShownValue>,
 }
@@ -282,6 +287,8 @@ struct Tree<'a> {
     requests: &'a mut Vec<Request>,
     table_buttons: &'a mut Vec<(String, Rect)>,
     image_buttons: &'a mut Vec<(String, Rect)>,
+    /// Where the rows start, to measure their widths.
+    left: f32,
     shown: ShownValue,
 }
 
@@ -330,7 +337,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         }
         _ => None,
     };
-    view.run = drawn.map(|(run, _)| run);
+    let run = drawn.map(|(run, _)| run);
+    if view.run != run {
+        view.width = 0.0;
+    }
+    view.run = run;
     match (drawn, id) {
         (Some((run, stale)), _) => {
             let area = ui.available_rect_before_wrap();
@@ -346,6 +357,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
                 requests: &mut app.requests,
                 table_buttons: &mut app.table_buttons,
                 image_buttons: &mut app.image_buttons,
+                left: 0.0,
                 shown: ShownValue {
                     node: name.to_owned(),
                     rows: Vec::new(),
@@ -388,6 +400,8 @@ fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
                 .id_salt(("value-tree", tree.node))
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    tree.left = ui.cursor().left();
+                    ui.set_min_width(tree.view.width);
                     let label = tree.node.to_owned();
                     children(tree, ui, &Path::new(), &label, len, 1);
                 });
@@ -426,9 +440,8 @@ fn children(
             }
             Some(Ok(answer)) => {
                 for (i, item) in answer.children.iter().enumerate() {
-                    let mut child = path.clone();
-                    child.push(page * VALUE_PAGE + i as u64);
-                    row(tree, ui, item, child, &item.label(label), depth);
+                    let index = page * VALUE_PAGE + i as u64;
+                    row(tree, ui, item, (path, label), index, depth);
                 }
             }
         }
@@ -445,43 +458,85 @@ fn children(
     }
 }
 
-/// One value: its key, type and text, with its children below if it is open.
-fn row(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &str, depth: usize) {
-    tree.shown.rows.push(format!("{label}: {}", item.text));
-    let key = RichText::new(&item.key).monospace().strong();
+/// Whether a row of `height` at the cursor is in view, or right next to it.
+fn in_view(ui: &Ui, height: f32) -> bool {
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    top <= clip.bottom() + height && top + height >= clip.top() - height
+}
+
+/// One value: its key, type and text, with its children below if it is open. It is
+/// child `index` of the value at the path and with the label of `parent`.
+fn row(
+    tree: &mut Tree<'_>,
+    ui: &mut Ui,
+    item: &Item,
+    (parent, parent_label): (&Path, &str),
+    index: u64,
+    depth: usize,
+) {
+    let height = ui.spacing().interact_size.y;
+    let visible = in_view(ui, height);
+    // What only takes work to draw is not made for rows that are not drawn.
+    if !visible && item.len.is_none() {
+        ui.allocate_space(egui::vec2(0.0, height));
+        return;
+    }
+    let mut path = parent.clone();
+    path.push(index);
+    let label = &item.label(parent_label);
+    if visible {
+        tree.shown.rows.push(format!("{label}: {}", item.text));
+    }
+    let key = || RichText::new(&item.key).monospace().strong();
     let Some(len) = item.len else {
-        ui.horizontal(|ui| {
+        let response = ui.horizontal(|ui| {
             // As wide as the button that opens values, to line them up.
             ui.add_space(ui.spacing().indent);
-            ui.label(key);
+            ui.label(key());
             details(tree, ui, item, path, label);
         });
+        note_row(tree, response.response.rect, height);
         return;
     };
     let id = Id::unique(("value", &tree.file, tree.node, &path));
     let default_open = default_open(depth, len);
     let open = tree.view.is_open(&path, depth, len);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, open);
-    let header = ui.horizontal(|ui| {
-        state.show_toggle_button(ui, paint_default_icon);
-        let name = ui.selectable_label(false, key);
-        name.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("toggle {label}"))
+    let header = if visible {
+        let header = ui.horizontal(|ui| {
+            state.show_toggle_button(ui, paint_default_icon);
+            let name = ui.selectable_label(false, key());
+            name.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("toggle {label}"))
+            });
+            tree.shown.toggles.push((label.to_owned(), name.rect));
+            if name.clicked() {
+                state.toggle(ui);
+            }
+            details(tree, ui, item, path.clone(), label);
         });
-        tree.shown.toggles.push((label.to_owned(), name.rect));
-        if name.clicked() {
-            state.toggle(ui);
-        }
-        details(tree, ui, item, path.clone(), label);
-    });
+        note_row(tree, header.response.rect, height);
+        header.response
+    } else {
+        // Its children may be in view all the same.
+        ui.allocate_exact_size(egui::vec2(0.0, height), egui::Sense::hover())
+            .1
+    };
     if state.is_open() == default_open {
         tree.view.toggled.remove(&path);
     } else {
         tree.view.toggled.insert(path.clone(), state.is_open());
     }
-    state.show_body_indented(&header.response, ui, |ui| {
+    state.show_body_indented(&header, ui, |ui| {
         children(tree, ui, &path, label, len, depth + 1);
     });
+}
+
+/// Notes how large a row drawn is.
+fn note_row(tree: &mut Tree<'_>, rect: Rect, height: f32) {
+    debug_assert!((rect.height() - height).abs() < 0.1, "{rect:?} {height}");
+    tree.view.width = tree.view.width.max(rect.right() - tree.left);
 }
 
 /// What follows the key of a value.

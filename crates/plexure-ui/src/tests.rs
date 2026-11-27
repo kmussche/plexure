@@ -1452,8 +1452,43 @@ fn structured_results_are_shown_as_a_tree_fetched_as_it_is_opened() {
     steps(&mut harness);
     let offsets: Vec<u64> = mock.0.borrow().value_queries.iter().map(|q| q.offset).collect();
     assert_eq!(offsets[5..], [100]);
-    let rows = harness.state().shown_values()[0].rows.clone();
-    assert!(rows.contains(&"config['many'][199]: 199".into()));
+
+    // Only the rows in view are drawn.
+    let rows = |harness: &Harness<'static, PlexureApp>| {
+        harness.state().shown_values()[0].rows.clone()
+    };
+    let drawn = |harness: &Harness<'static, PlexureApp>, key: &str| {
+        let row = format!("config{key}: ");
+        rows(harness).iter().any(|r| r.starts_with(&row))
+    };
+    assert!(rows(&harness).len() < 50, "{:?}", rows(&harness));
+    assert!(!drawn(&harness, "['many'][199]"));
+    let scroll = |harness: &mut Harness<'static, PlexureApp>, y: f32| {
+        // In the tree, below its summary.
+        let summary = harness.get_by_label("dict · 5 items").rect();
+        harness.hover_at(summary.left_bottom() + egui::vec2(20.0, 60.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run_steps(30);
+    };
+    scroll(&mut harness, -10_000.0);
+    assert!(drawn(&harness, "['many'][199]"), "{:?}", rows(&harness));
+    assert!(!drawn(&harness, "['count']"));
+    // Rows keep their place, and work, when they were not drawn.
+    let before = harness.get_by_label("show more of config['many']").rect();
+    harness.run_steps(2);
+    assert_eq!(harness.get_by_label("show more of config['many']").rect(), before);
+    scroll(&mut harness, 10_000.0);
+    assert!(drawn(&harness, "['count']"));
+    harness.get_by_label("toggle config['many']").click();
+    steps(&mut harness);
+    harness.run_steps(30);
+    assert!(!drawn(&harness, "['many'][0]"));
 
     // Closing the tree again.
     harness.get_by_label("show value of config").click();
