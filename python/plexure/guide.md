@@ -139,10 +139,10 @@ def describe(
 Outputs can be any type, and any value is passed to downstream nodes. Besides the types
 above, these are shown:
 
-- `polars.DataFrame`: "Show table", sortable, with hideable columns;
-- `PIL.Image.Image`, and arrays with `@image`: "Show image", with zoom and pixel values;
-- `matplotlib.figure.Figure` (`plt.Figure`) and `plotnine.ggplot`: "Show plot";
-- `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value", a tree in
+- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns;
+- `PIL.Image.Image`, and arrays with `@image`: "Show image" (🖼), with zoom and pixel values;
+- `matplotlib.figure.Figure` (`plt.Figure`) and `plotnine.ggplot`: "Show plot" (📈);
+- `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.
 
 The annotation decides this. Large data stays in the Python process, so size is no
@@ -224,6 +224,7 @@ plotnine needs pyarrow to plot Polars data frames.
 
 ## User interface
 
+- The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; "Highlight upstream" and "Highlight downstream"
   show what it depends on and what depends on it. Drag boxes to rearrange the graph.
 - The top right shows the memory used (hover for the parts) and the framerate.

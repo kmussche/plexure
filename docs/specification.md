@@ -15,7 +15,7 @@ loaded and the **file browser** is open.
 
 The file browser is a panel with the tree of directories and Python files (`*.py`) below
 the root, shown and hidden with "File browser" in the "View" menu. Hidden files and
-directories and `__pycache__` are left out. Directories are listed when opened; "Refresh"
+directories and `__pycache__` are left out. Directories are listed when opened; "🔃 Refresh"
 lists them anew. Clicking a file loads it; the browser stays. The toolbar names the chosen
 file.
 
@@ -150,7 +150,9 @@ images, plots, values and documentation are; if there are none, the other tabs t
 space, until one is opened.
 
 Data frames, images, plots and values open as tabs of the main area (the group of the
-graph), in front. Their "Show ..." button is pressed while the tab is open. Clicking it
+graph), in front. They are opened with "Show table" (📋), "Show plot" (📈), "Show image"
+(🖼) and "Show value" (🔍) buttons, which have only the icon, with the name as tooltip. A
+button is pressed while its tab is open. Clicking it
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
 
@@ -167,7 +169,7 @@ generated from the dependencies when plexure is built; the wheel also has them a
 `plexure/THIRD_PARTY_LICENSES.txt`, the nix package in `share/doc/plexure`.
 
 ### Dark and light mode
-The toolbar's "Dark mode" button switches between the dark and the light theme. Until it
+The toolbar's "Dark mode" button (🌙, pressed while dark) switches between the dark and the light theme. Until it
 is used, plexure follows the preference of the system or browser. The theme belongs to
 the session: all browser tabs show the same one. It is also used for matplotlib figures
 (see "Plots").
@@ -188,12 +190,13 @@ The right end of the toolbar shows the memory used and the framerate.
     or update; elsewhere only its WebAssembly memory is shown, and labelled as such. The
     server marks its responses as cross-origin isolated for this.
 
-The toolbar starts with the name and version of plexure; hovering over the version shows
+The toolbar starts with the symbol of plexure (∑, also the icon of the web page), its name
+and version; hovering over the version shows
 the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
 "plexure - " followed by the name of the chosen file (without directories), or just
 "plexure" without one.
 
-The toolbar has a "Reload" button, which loads the file again, and a "Watch for changes"
+The toolbar has a "⟳ Reload" button, which loads the file again, and a "Watch for changes"
 checkbox, off at first, which reloads it whenever it changes (there is no command line
 option for this). The button is disabled while watching.
 

@@ -2078,3 +2078,31 @@ fn the_layout_is_as_it_was_after_restarts() {
         drop(harness);
     }
 }
+
+#[test]
+fn icon_buttons_say_what_they_do_on_hover() {
+    let (_mock, mut harness) = with_plot();
+    let hover = |harness: &mut Harness<'static, PlexureApp>, label: &str| {
+        harness.get_by_label(label).hover();
+        // The tooltip comes after the pointer rests.
+        for _ in 0..30 {
+            harness.step();
+        }
+    };
+    hover(&mut harness, "show plot of plot");
+    harness.get_by_label("Show plot");
+    hover(&mut harness, "Dark mode");
+    harness.get_by_label_contains("Dark mode: switch");
+}
+
+/// The icons are in egui's fonts, which have only some symbols.
+#[test]
+fn every_icon_has_a_glyph() {
+    let harness = harness(PlexureApp::default());
+    harness.ctx.fonts_mut(|fonts| {
+        let font = egui::FontId::proportional(14.0);
+        for icon in [crate::LOGO, "🌙", "⟳", "🔃", "📋", "📈", "🖼", "🔍"] {
+            assert!(fonts.has_glyphs(&font, icon), "{icon}");
+        }
+    });
+}

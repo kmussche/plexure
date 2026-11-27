@@ -420,7 +420,7 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
 }
 
-/// A "Show ..." button, pressed while what it shows is open.
+/// A "Show ..." button, an icon, pressed while what it shows is open.
 /// Clicking it also brings what is open but hidden to the front.
 fn show_button(
     ui: &mut Ui,
@@ -429,12 +429,18 @@ fn show_button(
     what: &str,
     label: &str,
 ) -> bool {
-    let button = ui.selectable_label(open, format!("Show {what}"));
+    let icon = match what {
+        "table" => "📋",
+        "plot" => "📈",
+        "image" => "🖼",
+        _ => "🔍",
+    };
+    let button = ui.add(egui::Button::new(icon).selected(open));
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show {what} of {label}"))
     });
     buttons.push((label.to_owned(), button.rect));
-    button.clicked()
+    button.on_hover_text(format!("Show {what}")).clicked()
 }
 
 /// Asks for the tab showing a data frame.

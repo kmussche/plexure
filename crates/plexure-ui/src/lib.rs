@@ -44,6 +44,9 @@ use value_view::Target;
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
 
+/// The symbol of plexure, also the favicon of the web page (`index.html`).
+const LOGO: &str = "∑";
+
 /// The title of the window or page showing `snapshot`: [`APP_TITLE`], with the name of the
 /// chosen file if there is one.
 pub fn window_title(snapshot: &Snapshot) -> String {
@@ -754,6 +757,8 @@ impl PlexureApp {
 
     fn show_toolbar_items(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            // Said by the name next to it.
+            ui.add(egui::Label::new(egui::RichText::new(LOGO).heading().strong()));
             ui.heading(APP_TITLE);
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
@@ -770,9 +775,12 @@ impl PlexureApp {
             self.view_menu(ui);
             self.help_menu(ui);
             let dark = ui.visuals().dark_mode;
-            let toggle = ui
-                .add(egui::Button::new("Dark mode").selected(dark))
-                .on_hover_text("Switch between the dark and light theme, also for plots");
+            let toggle = ui.add(egui::Button::new("🌙").selected(dark));
+            toggle.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, dark, "Dark mode")
+            });
+            let toggle = toggle
+                .on_hover_text("Dark mode: switch between the dark and light theme, also for plots");
             let dark_rect = toggle.rect;
             if toggle.clicked() {
                 self.theme = Some(!dark);
@@ -798,7 +806,10 @@ impl PlexureApp {
             );
             ui.separator();
             let can_reload = self.backend.is_some() && !self.watch;
-            let reload = ui.add_enabled(can_reload, egui::Button::new("Reload"));
+            let reload = ui.add_enabled(can_reload, egui::Button::new("⟳ Reload"));
+            reload.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, can_reload, "Reload")
+            });
             if reload.clicked()
                 && let Some(backend) = &mut self.backend
             {

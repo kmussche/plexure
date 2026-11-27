@@ -61,7 +61,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     let browser = &mut app.files;
     let mut actions = Actions::default();
     ui.horizontal(|ui| {
-        if ui.button("Refresh").clicked() {
+        let refresh = ui.button("🔃 Refresh");
+        refresh.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Refresh")
+        });
+        if refresh.clicked() {
             browser.dirs.clear();
         }
         ui.add(egui::Label::new(RichText::new(&root).weak()).truncate());

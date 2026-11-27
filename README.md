@@ -127,7 +127,7 @@ The file is loaded once at startup. Use the **Reload** button to load it again, 
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
-**Dark mode** in the toolbar switches the theme, of plots too (which runs the nodes
+The 🌙 button in the toolbar switches the theme, of plots too (which runs the nodes
 drawing them again).
 
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the

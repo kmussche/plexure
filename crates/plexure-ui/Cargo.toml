@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 eframe = { version = "0.37.0", default-features = false }
-egui = { version = "0.37.0", default-features = false }
+# The emoji fonts have the icons of buttons.
+egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 egui_dock = { version = "0.22", features = ["serde"] }
 plexure-core.workspace = true
 resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
