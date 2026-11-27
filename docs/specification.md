@@ -260,6 +260,10 @@ The right end of the toolbar shows the memory used and the framerate.
 - The **framerate** counts the frames drawn in the last second. The UI only draws when
   needed, so it is low while nothing happens. Spinners ask for some 30 frames a second,
   not as many as the screen could show, to leave the time to the computations.
+  While it is **busy** it is shown in yellow below 30 and in red below 10. Busy means that
+  every frame of the last second was wanted right after the one before (such as while the
+  mouse keeps moving, or something animates); while idle, or only waiting for a timer (as
+  with spinners), a low framerate says nothing and keeps its normal color.
 - The **memory** is the RAM of the parts below together; hovering over it shows them, and
   they are updated every second:
   - plexure itself (Rust): the native app, or for the web UI the server;
