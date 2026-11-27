@@ -5,6 +5,7 @@ pub(crate) const FILES: &str = "📁";
 pub(crate) const GRAPH: &str = "🔀";
 pub(crate) const LIVE: &str = "☰";
 pub(crate) const RUNNING: &str = "⏳";
+pub(crate) const LOGGING: &str = "📜";
 
 pub(crate) const UPSTREAM: &str = "⬅";
 pub(crate) const DOWNSTREAM: &str = "➡";
@@ -16,5 +17,5 @@ pub(crate) const VALUE: &str = "🔍";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    FILES, GRAPH, LIVE, RUNNING, UPSTREAM, DOWNSTREAM, TABLE, PLOT, IMAGE, VALUE,
+    FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, TABLE, PLOT, IMAGE, VALUE,
 ];

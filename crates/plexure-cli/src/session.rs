@@ -5,9 +5,9 @@ use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    Bundle, DataReply, DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, NodeState, Page,
-    PageQuery, ParamKey, Place, Restore, Run, SavedValue, Snapshot, Stats, ValueData, ValueQuery,
-    file_key, files,
+    Bundle, DataReply, DirQuery, Engine, Graph, ImageData, ImageQuery, Listing, LogBatch,
+    LogBuffer, NodeState, Page, PageQuery, ParamKey, Place, Restore, Run, SavedValue, Snapshot,
+    Stats, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -65,6 +65,8 @@ struct State {
     id: u64,
     /// What browsers need to compute the pyodide nodes of the graph.
     browser: Option<Box<BrowserSources>>,
+    /// What the workers logged.
+    logs: LogBuffer,
 }
 
 /// A request for data of a result, with what receives the answer.
@@ -149,6 +151,8 @@ struct Inner {
     changed: Condvar,
     /// The revision, for subscribers; `None` once they are to stop.
     revisions: watch::Sender<Option<u64>>,
+    /// Counts the changes of the log, for subscribers, likewise.
+    log_changes: watch::Sender<Option<u64>>,
 }
 
 /// Handle to a session; clones share it.
@@ -205,6 +209,7 @@ impl Session {
                 state: Mutex::new(state),
                 changed: Condvar::new(),
                 revisions: watch::Sender::new(Some(0)),
+                log_changes: watch::Sender::new(Some(0)),
             }),
         };
         session.reload();
@@ -252,6 +257,25 @@ impl Session {
     /// Tells subscribers that no more is to come, for a server shutting down.
     pub fn end_subscriptions(&self) {
         self.inner.revisions.send_replace(None);
+        self.inner.log_changes.send_replace(None);
+    }
+
+    /// Told of changes of the log, like [`Self::subscribe`] of the session.
+    pub fn subscribe_logs(&self) -> watch::Receiver<Option<u64>> {
+        self.inner.log_changes.subscribe()
+    }
+
+    /// The log entries after the one numbered `after` (0 for all).
+    pub fn logs(&self, after: u64) -> LogBatch {
+        let state = self.lock();
+        state.logs.since(state.id, after)
+    }
+
+    /// Forgets what was logged so far.
+    pub fn clear_logs(&self) {
+        let mut state = self.lock();
+        state.logs.clear();
+        self.inner.logs_changed(&state);
     }
 
     /// Imports the script in a new worker, which replaces the current one if that
@@ -522,6 +546,20 @@ impl Inner {
         self.changed.notify_all();
     }
 
+    /// Tells everyone that the log changed; nothing a snapshot shows did.
+    fn logs_changed(&self, state: &State) {
+        self.log_changes.send_if_modified(|count| {
+            let subscribed = count.is_some();
+            if let Some(count) = count {
+                *count += 1;
+            }
+            subscribed
+        });
+        if let Some(notify) = &state.notify {
+            notify();
+        }
+    }
+
     fn loaded(&self, state: &mut State, graph: Graph, browser: Option<Box<BrowserSources>>) {
         state.worker = state.loading.take();
         state.browser = browser;
@@ -554,6 +592,11 @@ impl Inner {
         let loading = state.loading.as_ref().is_some_and(|w| w.id == id);
         let current = state.worker.as_ref().is_some_and(|w| w.id == id);
         match event {
+            Some(Ok(Event::Log { record })) if current || loading => {
+                state.logs.push(record);
+                self.logs_changed(&state);
+                return;
+            }
             Some(Ok(Event::Loaded { graph, browser })) if loading => match graph.validate() {
                 Ok(()) => self.loaded(&mut state, graph, browser),
                 Err(e) => self.load_failed(&mut state, e.to_string()),

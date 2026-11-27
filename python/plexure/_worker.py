@@ -24,7 +24,7 @@ import typing
 from pathlib import Path
 
 import plexure
-from plexure import _codec
+from plexure import _codec, _logging
 from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -940,6 +940,7 @@ class Worker:
         self.choices: list[dict[str, list]] = []
         # Whether each node's return annotation mentions figures.
         self.plots: list[bool] = []
+        self.names: list[str] = []
         self.theme = Theme()
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
@@ -996,6 +997,7 @@ class Worker:
 
     def load(self, script: Path) -> bool:
         try:
+            _logging.Capture(self.send, script).install()
             sys.path[0] = str(script.parent)
             spec = importlib.util.spec_from_file_location("__plexure__", script)
             if spec is None or spec.loader is None:
@@ -1008,6 +1010,7 @@ class Worker:
             graph = plexure.graph()
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
+            self.names = [node["name"] for node in graph["nodes"]]
             self.specs = [node.get("image") for node in graph["nodes"]]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
@@ -1056,8 +1059,13 @@ class Worker:
     def call(self, run, node, function, positional, keywords) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
-        with lock:
-            self.compute(run, node, function, positional, keywords)
+        # What is logged meanwhile is of this node.
+        _logging.node.name = self.names[node]
+        try:
+            with lock:
+                self.compute(run, node, function, positional, keywords)
+        finally:
+            _logging.node.name = None
 
     def compute(self, run, node, function, positional, keywords) -> None:
         try:

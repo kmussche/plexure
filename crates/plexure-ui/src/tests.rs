@@ -97,6 +97,8 @@ struct MockState {
     root: Option<String>,
     file: Option<String>,
     graph_file: Option<String>,
+    /// Not yet handed to the app.
+    logs: Vec<LogUpdate>,
     /// The directories there are.
     dirs: std::collections::HashMap<String, Vec<Entry>>,
     listings: Vec<Listing>,
@@ -286,6 +288,12 @@ impl Backend for Mock {
             s.calls.push(format!("set {label} {text:?}"));
             s.engine.set_parameter(key, text);
         });
+    }
+    fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
+        std::mem::take(&mut self.0.borrow_mut().logs)
+    }
+    fn clear_logs(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("clear logs".into());
     }
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
         let changed = std::mem::take(&mut self.0.borrow_mut().changed);
@@ -744,6 +752,63 @@ fn the_graph_and_the_tables_have_linked_highlight_toggles() {
         assert_eq!(pressed.len(), 2);
         assert_eq!(pressed[0], pressed[1]);
     }
+}
+
+#[test]
+fn the_log_is_shown_filtered_and_cleared() {
+    let (mock, mut harness) = connected(sample());
+    // Behind the running computations by default.
+    assert_eq!(
+        tab_rect(&harness, "Logging").top(),
+        tab_rect(&harness, "Running").top()
+    );
+    click_tab(&mut harness, "Logging");
+    harness.get_by_label("nothing logged");
+    let entry = |seq, level: u32, name: &str, message: &str| plexure_core::LogEntry {
+        seq,
+        record: plexure_core::LogRecord {
+            time: "12:00:00.000".into(),
+            level,
+            level_name: if level < 30 { "INFO" } else { "WARNING" }.into(),
+            logger: name.into(),
+            message: message.into(),
+            node: Some("compute".into()),
+        },
+    };
+    mock.update(|s| {
+        s.logs.push(LogUpdate::Server(plexure_core::LogBatch {
+            source: 1,
+            first: 0,
+            entries: vec![
+                entry(1, 20, "model", "loading"),
+                entry(2, 30, "other", "careful"),
+            ],
+        }));
+    });
+    steps(&mut harness);
+    let first = "12:00:00.000 INFO     model [compute]: loading";
+    let second = "12:00:00.000 WARNING  other [compute]: careful";
+    harness.get_by_label(first);
+    harness.get_by_label(second);
+
+    harness.get_by_label("Info").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label(first).is_none());
+    harness.get_by_label(second);
+    harness.get_by_label("Info").click();
+    steps(&mut harness);
+
+    harness.get_by_label("filter by logger").focus();
+    steps(&mut harness);
+    harness.get_by_label("filter by logger").type_text("mod");
+    steps(&mut harness);
+    harness.get_by_label(first);
+    assert!(harness.query_by_label(second).is_none());
+
+    harness.get_by_label("Clear the log").click();
+    steps(&mut harness);
+    harness.get_by_label("nothing logged");
+    assert_eq!(mock.calls(), ["clear logs"]);
 }
 
 #[test]
@@ -2130,6 +2195,7 @@ fn titled(name: &str) -> String {
         "Files" => icons::FILES,
         "Inputs & Outputs" => icons::LIVE,
         "Running" => icons::RUNNING,
+        "Logging" => icons::LOGGING,
         _ => return name.to_owned(),
     };
     format!("{icon} {name}")
@@ -2198,7 +2264,7 @@ fn documents_open_as_tabs_of_the_main_area() {
 #[test]
 fn panels_can_be_closed_and_shown_again() {
     let (_, mut harness) = connected(sample());
-    let panels = ["Graph", "Inputs & Outputs", "Running"];
+    let panels = ["Graph", "Inputs & Outputs", "Running", "Logging"];
     for title in panels {
         assert!(has_tab(&harness, title), "{title}");
     }

@@ -146,7 +146,7 @@ imported from its directory (and below), as they were when the server loaded it.
 The browser has Python 3.14 and, if imported, NumPy, Pillow, Polars (1.33), pydantic and
 matplotlib, in the versions of that Pyodide. Other packages, plotnine among them, are not
 available. The nodes have to be the same as on the server, which they might not be if the
-file defines them depending on the platform. `print` goes to the browser console.
+file defines them depending on the platform. `print` goes to the browser console, and `logging` to the Logging view too.
 
 **Results are per tab.** Parameter values are shared by all tabs as usual, but each tab
 computes the pyodide nodes itself, and their results, tables, images, plots and values
@@ -196,11 +196,12 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   value.
 - The **Running** view lists all running computations with the node name and elapsed
   time. There is no cancel button.
+- The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value.
 
-The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰) and
-Running (⏳) start with an icon. The tabs of data frames, plots, images and values are
+The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
+Running (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images and values are
 titled with the icon of the button which opens them (see "Layout") and the name, such as
 "📋 frame".
 
@@ -218,7 +219,8 @@ view; the two bars show and change the same state.
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
-Running in the **bottom** area below the graph, and the file browser, when open, in the
+Running and Logging in the **bottom** area below the graph (as two tabs, Running in
+front), and the file browser, when open, in the
 **left** area.
 
 As in other docking interfaces, tabs can be dragged to reorder them, to move them into
@@ -231,7 +233,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs and Running (which return to where they are by default; the file
+Graph, Inputs & Outputs, Running and Logging (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -243,6 +245,37 @@ graph), in front. They are opened with "Show table" (📋), "Show plot" (📈), 
 button is pressed while its tab is open. Clicking it
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
+
+### Logging
+The Logging view shows the records of Python's `logging`, one line each with the time of
+day, level, logger, the node being computed (if one is, in its thread) and the message.
+Further lines of a message, such as a traceback logged with `logger.exception`, follow it.
+Warnings are in the warning color, errors in the error color, debug records weak. New
+records appear at the bottom, which stays in view unless scrolled away from.
+
+Which records there are:
+- everything from `DEBUG` up that **your code** logs: calls in the script and in modules
+  in its directory or below (not installed packages, virtual environments among them),
+  whatever the logger and without configuring anything;
+- of everything else, such as libraries, what Python would log anyway: by default
+  warnings and worse, more if the script sets levels.
+
+Plexure adds no handler and sets no level, so the script's own handlers get what they
+would get without it (and `logging.basicConfig` works), and what is printed to the
+terminal does not change. Records of processes the script starts are not shown, nor is
+what is printed.
+
+- "🗑 Clear" empties the log, for all browser tabs.
+- "Debug", "Info", "Warning", "Error" and "Critical" show and hide the records of that
+  level (other levels count as the one below them).
+- "filter by logger" shows only loggers whose name contains the text, whatever the case.
+  A logger named after the script (`getLogger(__name__)`) has the file's name without
+  `.py`.
+
+The filters are kept (see "Keeping state"). The log is kept across reloads, but not
+across restarts. At most 5000 records are kept, and messages are cut after 10000
+characters. In the web UI, what pyodide nodes log in the browser is shown too, only in
+the tab that computes them.
 
 ### Help, documentation and licenses
 The toolbar's "Help" menu has "Documentation", which opens the user documentation as a tab
@@ -325,6 +358,7 @@ After a restart everything is as it was left, except that values are computed ag
 Nothing has to be saved by hand.
 
 Kept for plexure as a whole:
+- the filters of the Logging view;
 - "Highlight upstream", "Highlight downstream", "Watch for changes", "Keep a spare
   Pyodide worker" and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and

@@ -2,7 +2,8 @@
 //! dragged to reorder it, split an area or, mostly, float as a window.
 //!
 //! By default the graph is in the main area, the inputs and outputs are to its
-//! right, the running computations below it, and the file browser to the left. Data
+//! right, the running computations and the log below it, and the file browser to the
+//! left. Data
 //! frames, images, plots and values open as further tabs of the main area, which is
 //! wherever the graph is. Without the graph, the tabs of documents say where it is,
 //! and without those either, it is made anew when needed.
@@ -12,7 +13,8 @@
 
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, table_view, value_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
+    table_view, value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
@@ -30,6 +32,8 @@ pub(crate) enum Tab {
     /// The tables of parameters and of outputs.
     Live,
     Running,
+    /// What Python logged.
+    Logging,
     /// The user documentation.
     Docs,
     Table(Target),
@@ -52,10 +56,11 @@ impl Tab {
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 3] = [
+pub(crate) const PANELS: [(Tab, &str); 4] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Running, "Running"),
+    (Tab::Logging, "Logging"),
 ];
 
 /// The least size of a pane, in points.
@@ -72,7 +77,7 @@ fn default_state() -> DockState<Tab> {
     let mut state = DockState::new(vec![Tab::Graph]);
     let tree = state.main_surface_mut();
     let [main, _] = tree.split_right(NodeIndex::root(), 1.0 - RIGHT_WIDTH, vec![Tab::Live]);
-    tree.split_below(main, 1.0 - BOTTOM_HEIGHT, vec![Tab::Running]);
+    tree.split_below(main, 1.0 - BOTTOM_HEIGHT, vec![Tab::Running, Tab::Logging]);
     state
 }
 
@@ -242,7 +247,20 @@ impl Docking {
         }
         match tab {
             Tab::Graph => self.add_to_main(tab),
-            Tab::Running => {
+            Tab::Running | Tab::Logging => {
+                // With the other panel of the bottom area, if that is there.
+                let other = if tab == Tab::Running {
+                    Tab::Logging
+                } else {
+                    Tab::Running
+                };
+                if let Some(path) = self.state.find_tab(&other)
+                    && let Ok(leaf) = self.state.leaf_mut(path.node_path())
+                {
+                    leaf.append_tab(tab.clone());
+                    self.focus(&tab);
+                    return;
+                }
                 let below = 1.0 - BOTTOM_HEIGHT;
                 let main = main_tabs(&self.state).first().copied();
                 match main {
@@ -289,6 +307,7 @@ impl Docking {
                 leaf.append_tab(tab.clone());
             }
         } else if !(self.split_at(&Tab::Running, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
+            || self.split_at(&Tab::Logging, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
             || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
         {
             let beside = if self.files_right {
@@ -439,6 +458,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Running => format!("{} Running", icons::RUNNING).into(),
+            Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
             // The icon of the button which opens it.
             Tab::Table(target) => format!("{} {}", icons::TABLE, target.label).into(),
@@ -473,6 +493,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => file_view::show(app, ui),
             Tab::Live => live_view::show(app, ui),
             Tab::Running => live_view::running(app, ui),
+            Tab::Logging => log_view::show(app, ui),
             Tab::Docs => docs_view::show(ui),
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),

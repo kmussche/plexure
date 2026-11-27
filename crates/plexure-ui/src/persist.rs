@@ -9,6 +9,7 @@
 
 use crate::dock::Tab;
 use crate::image_view::ImageView;
+use crate::log_view::LogFilter;
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, PlexureApp, Selection};
@@ -56,6 +57,8 @@ struct Global {
     spare: bool,
     upstream: bool,
     downstream: bool,
+    /// What the log panel shows.
+    log: LogFilter,
     /// Whether the dark theme was chosen; `None` follows the system.
     dark: Option<bool>,
     /// The docking layout last used, without the tabs of documents. For files
@@ -170,6 +173,7 @@ impl PlexureApp {
             self.spare = global.spare;
             self.upstream = global.upstream;
             self.downstream = global.downstream;
+            self.log.filter = global.log;
             // A session that has a theme already knows better.
             self.theme = self.theme.or(global.dark);
             if let Some(layout) = global.layout {
@@ -254,6 +258,7 @@ impl PlexureApp {
             spare: self.spare,
             upstream: self.upstream,
             downstream: self.downstream,
+            log: self.log.filter.clone(),
             dark: self.theme,
             layout: Some(self.docking.stored(false)),
             window: self.persistence.window,

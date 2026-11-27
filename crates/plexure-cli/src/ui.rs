@@ -4,11 +4,11 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot, ValueData,
-    Restore, Stats, ValueQuery,
+    DirQuery, ImageData, ImageQuery, Listing, LogCursor, Page, PageQuery, ParamKey, Snapshot,
+    ValueData, Restore, Stats, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
-use plexure_ui::{Backend, PlexureApp, Window};
+use plexure_ui::{Backend, LogUpdate, PlexureApp, Window};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -27,6 +27,8 @@ struct LocalBackend {
     listings: Vec<Listing>,
     /// Memory use not yet handed to the app.
     stats: Option<Stats>,
+    /// How much of the log the app was handed.
+    logged: LogCursor,
 }
 
 impl Backend for LocalBackend {
@@ -107,6 +109,23 @@ impl Backend for LocalBackend {
         std::mem::take(&mut self.listings)
     }
 
+    fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
+        let mut batch = self.session.logs(self.logged.after);
+        // Another log is read from its start.
+        if self.logged.after(batch.source) != self.logged.after {
+            batch = self.session.logs(0);
+        }
+        if self.logged.take(&batch) {
+            vec![LogUpdate::Server(batch)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn clear_logs(&mut self, _: &Context) {
+        self.session.clear_logs();
+    }
+
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
         if self.session.revision() == self.seen {
             return None;
@@ -169,6 +188,7 @@ pub fn run(source: Source) -> eframe::Result {
                 listings: Vec::new(),
                 stats: None,
                 values: channel(),
+                logged: LogCursor::default(),
             });
             if let Some((db, entries)) = state {
                 app = app.with_store(entries, BackgroundStore::new(db));

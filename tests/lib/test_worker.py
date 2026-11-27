@@ -1066,3 +1066,83 @@ def test_plotnine_plots_are_drawn_in_the_theme(start):
     assert corner(drawn(4, 1, True)) == [255, 255, 255]
     # Switching back leaves nothing behind.
     assert drawn(5, 0, False) == light
+
+
+LOGGING = """
+import logging
+import sys
+
+sys.path.append({library!r})
+import library  # outside the directory of the script
+from plexure import node
+
+logging.basicConfig(format="%(levelname)s:%(message)s")
+log = logging.getLogger(__name__)
+log.info("importing %s", "now")
+
+
+@node()
+def work() -> int:
+    log.debug("details")
+    logging.debug("from the root logger")
+    logging.getLogger("custom").info("named as you like")
+    library.work()
+    try:
+        1 / 0
+    except ZeroDivisionError:
+        log.exception("failed")
+    return 1
+"""
+
+LIBRARY = """
+import logging
+
+def work():
+    logging.getLogger("library").debug("noise")
+    logging.getLogger("library").warning("from the library")
+"""
+
+
+def test_what_is_logged_is_told(tmp_path):
+    library = tmp_path / "elsewhere"
+    library.mkdir()
+    (library / "library.py").write_text(LIBRARY)
+    directory = tmp_path / "project"
+    directory.mkdir()
+    script = directory / "model.py"
+    script.write_text(LOGGING.format(library=str(library)))
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    with (tmp_path / "stderr").open("w") as stderr:
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "plexure._worker", str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            env=env,
+        )
+        try:
+            send(worker, op="run", run=1, node=0, args=[])
+            events = [receive(worker)]
+            while events[-1]["event"] != "done":
+                events.append(receive(worker))
+        finally:
+            worker.kill()
+            worker.wait()
+    printed = (tmp_path / "stderr").read_text()
+    records = [e["record"] for e in events if e["event"] == "log"]
+    assert [(r["level_name"], r["logger"], r["node"]) for r in records] == [
+        ("INFO", "model", None),
+        ("DEBUG", "model", "work"),
+        ("DEBUG", "root", "work"),
+        ("INFO", "custom", "work"),
+        ("WARNING", "library", "work"),
+        ("ERROR", "model", "work"),
+    ]
+    assert records[0]["message"] == "importing now"
+    assert "ZeroDivisionError" in records[-1]["message"]
+    # What the script's own handler prints is as without plexure: only warnings.
+    assert "WARNING:from the library" in printed
+    assert "ERROR:failed" in printed
+    assert "details" not in printed
+    assert "importing" not in printed

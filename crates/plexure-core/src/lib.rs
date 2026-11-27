@@ -9,6 +9,7 @@ pub mod engine;
 pub mod files;
 pub mod graph;
 pub mod image;
+pub mod logs;
 pub mod mirror;
 pub mod protocol;
 pub mod saved;
@@ -36,6 +37,9 @@ pub use image::{
     PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,
 };
 pub use protocol::{BrowserSources, Event, Request};
+pub use logs::{
+    LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
+};
 pub use state::{OpenFile, Run, SetParameter, SetTheme, Snapshot};
 pub use stats::{BrowserMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

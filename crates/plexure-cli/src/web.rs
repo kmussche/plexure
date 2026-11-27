@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use flate2::read::GzDecoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, OpenFile, PageQuery, Restore,
-    SetParameter, SetTheme, ValueQuery,
+    COMMIT, COMMIT_EVENT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, LOG_EVENT, LogCursor,
+    OpenFile, PageQuery, Restore, SetParameter, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
 use std::convert::Infallible;
@@ -209,14 +209,43 @@ const EVENT_INTERVAL: Duration = Duration::from_millis(20);
 /// How soon a browser connects again after losing the stream of events.
 const EVENT_RETRY: Duration = Duration::from_secs(1);
 
-/// Server-sent events: the commit of the server, and then a snapshot of the session,
-/// right away and after every change.
+/// What is new in the log, as events, whenever there is something.
+fn log_events(session: Session) -> impl stream::Stream<Item = Event> {
+    let changes = session.subscribe_logs();
+    stream::unfold(
+        (session, changes, LogCursor::default(), true),
+        |(session, mut changes, mut seen, mut first)| async move {
+            loop {
+                if !std::mem::take(&mut first) {
+                    tokio::time::sleep(EVENT_INTERVAL).await;
+                    changes.changed().await.ok()?;
+                }
+                // `None`: the server is shutting down.
+                (*changes.borrow_and_update())?;
+                let mut batch = session.logs(seen.after);
+                // Another log is told from its start.
+                if seen.after(batch.source) != seen.after {
+                    batch = session.logs(0);
+                }
+                if seen.take(&batch) {
+                    let json = serde_json::to_string(&batch).expect("serializable");
+                    let event = Event::default().event(LOG_EVENT).data(json);
+                    return Some((event, (session, changes, seen, false)));
+                }
+            }
+        },
+    )
+}
+
+/// Server-sent events: the commit of the server, then a snapshot of the session,
+/// right away and after every change, and what is logged.
 async fn events(State(session): State<Session>) -> impl IntoResponse {
     let changes = session.subscribe();
     let commit = Event::default()
         .event(COMMIT_EVENT)
         .retry(EVENT_RETRY)
         .data(COMMIT);
+    let logs = log_events(session.clone());
     let snapshots = stream::unfold(
         (session, changes, true),
         |(session, mut changes, first)| async move {
@@ -231,8 +260,9 @@ async fn events(State(session): State<Session>) -> impl IntoResponse {
             Some((event, (session, changes, false)))
         },
     );
+    // It ends when both do.
     let events = stream::iter([commit])
-        .chain(snapshots)
+        .chain(stream::select(snapshots, logs))
         .map(Ok::<_, Infallible>);
     Sse::new(events).keep_alive(KeepAlive::default())
 }
@@ -266,8 +296,8 @@ async fn add_headers(mut response: Response) -> Response {
 }
 
 /// Router serving the web UI. The UI is told what to show by `GET /events` (a
-/// stream of server-sent events with snapshots of the session; `/state.json` has the
-/// current one) and posts to `/parameter` (JSON, which browsers do not send
+/// stream of server-sent events with snapshots of the session and what is logged;
+/// `/state.json` has the current snapshot) and posts to `/parameter` (JSON, which browsers do not send
 /// cross-origin without permission), `/reload`, or `/check` (reload if the file
 /// changed). Loading and computing carry on in the background. All but `/check`
 /// answer with a snapshot. `POST /table` answers a page query with rows of a data
@@ -275,7 +305,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it. `POST /theme` chooses the dark or light theme, which
-/// figures are drawn for. `POST /restore` is how a browser hands a new server what
+/// figures are drawn for. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
 /// it stored of an earlier one. For computing pyodide nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
 /// compute with, and `GET /pyodide/FILE` the files of Pyodide.
@@ -309,6 +339,13 @@ pub fn router(session: Session) -> Router {
             }),
         )
         .route("/events", get(events))
+        .route(
+            "/logs/clear",
+            post(|State(s): State<Session>| async move {
+                s.clear_logs();
+                StatusCode::NO_CONTENT
+            }),
+        )
         .route(
             "/theme",
             post(

@@ -835,3 +835,37 @@ fn agent_setup_installs_the_documentation_as_a_skill() {
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(other).unwrap();
 }
+
+#[test]
+fn what_is_logged_is_kept_until_cleared() {
+    let session = session(&script(
+        "
+import logging
+import plexure
+
+logging.warning('importing')
+
+@plexure.node()
+def compute() -> int:
+    logging.getLogger('mine').debug('computing')
+    return 1
+",
+    ));
+    let start = Instant::now();
+    while session.logs(0).entries.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(30), "no log");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let batch = session.logs(0);
+    assert_eq!(batch.source, session.snapshot().session);
+    let records: Vec<_> = batch
+        .entries
+        .iter()
+        .map(|e| (e.record.message.as_str(), e.record.node.as_deref()))
+        .collect();
+    assert_eq!(records, [("importing", None), ("computing", Some("compute"))]);
+    assert_eq!(session.logs(1).entries.len(), 1);
+    session.clear_logs();
+    let cleared = session.logs(0);
+    assert_eq!((cleared.first, cleared.entries.len()), (3, 0));
+}

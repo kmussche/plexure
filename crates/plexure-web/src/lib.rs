@@ -5,13 +5,13 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, Connection,
-        DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, Listing,
-        OpenFile, Page, PageAction,
+        DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
+        Listing, LogBatch, OpenFile, Page, PageAction,
         PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
     use js_sys::Uint8Array;
-    use plexure_ui::{Backend, PlexureApp, Store, window_title};
+    use plexure_ui::{Backend, LogUpdate, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -438,13 +438,15 @@ mod web {
     }
 
     type Server = Rc<RefCell<Connection>>;
+    /// Batches of the server's log not yet handed to the app.
+    type Logs = Rc<RefCell<Vec<LogBatch>>>;
 
     /// The stream of events of the server, which says what to show. Dropping it
     /// closes it.
     struct Events {
         source: EventSource,
         // Kept alive as long as the source.
-        _listeners: [Closure<dyn FnMut(MessageEvent)>; 2],
+        _listeners: [Closure<dyn FnMut(MessageEvent)>; 3],
         _on_open: Closure<dyn FnMut()>,
         _on_error: Closure<dyn FnMut()>,
     }
@@ -456,8 +458,22 @@ mod web {
     }
 
     impl Events {
-        fn open(server: &Server, ctx: &Context) -> Result<Self, JsValue> {
+        fn open(server: &Server, logs: &Logs, ctx: &Context) -> Result<Self, JsValue> {
             let source = EventSource::new("./events")?;
+
+            let (to, context) = (logs.clone(), ctx.clone());
+            let on_log = Closure::new(move |event: MessageEvent| {
+                let json = event.data().as_string().unwrap_or_default();
+                match serde_json::from_str(&json) {
+                    Ok(batch) => to.borrow_mut().push(batch),
+                    Err(error) => {
+                        let error = error.to_string().into();
+                        web_sys::console::warn_2(&"cannot read the log:".into(), &error);
+                    }
+                }
+                context.request_repaint();
+            });
+            source.add_event_listener_with_callback(LOG_EVENT, on_log.as_ref().unchecked_ref())?;
 
             let (to, context) = (server.clone(), ctx.clone());
             let on_snapshot = Closure::new(move |event: MessageEvent| {
@@ -502,7 +518,7 @@ mod web {
 
             Ok(Self {
                 source,
-                _listeners: [on_snapshot, on_commit],
+                _listeners: [on_snapshot, on_commit, on_log],
                 _on_open: on_open,
                 _on_error: on_error,
             })
@@ -514,6 +530,7 @@ mod web {
     struct ServerBackend {
         browser: Browser,
         server: Server,
+        logs: Logs,
         /// Opened when first polled.
         events: Option<Events>,
         /// When to open the events again.
@@ -595,7 +612,7 @@ mod web {
                 return;
             }
             self.reopen_at = None;
-            match Events::open(&self.server, ctx) {
+            match Events::open(&self.server, &self.logs, ctx) {
                 Ok(events) => self.events = Some(events),
                 Err(error) => {
                     web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
@@ -759,6 +776,26 @@ mod web {
             let mut pages = std::mem::take(&mut *self.pages.borrow_mut());
             pages.extend(self.browser.follower.take_pages());
             pages
+        }
+
+        fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
+            let batches = std::mem::take(&mut *self.logs.borrow_mut());
+            let mut updates: Vec<_> = batches.into_iter().map(LogUpdate::Server).collect();
+            let records = self.browser.follower.take_logs();
+            if !records.is_empty() {
+                updates.push(LogUpdate::Browser(records));
+            }
+            updates
+        }
+
+        fn clear_logs(&mut self, ctx: &Context) {
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(error) = fetch_text("/logs/clear", None, true).await {
+                    web_sys::console::warn_1(&error.into());
+                }
+                ctx.request_repaint();
+            });
         }
 
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {

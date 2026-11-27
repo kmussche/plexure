@@ -279,6 +279,22 @@ def parabola(count: int = 50) -> plt.Figure:
   not run.
 - A result not matching the return annotation gets a warning symbol.
 - `print` goes to the terminal plexure was started from.
+- `logging` records are shown in the Logging tab, filtered there by level and logger:
+  all from `DEBUG` up of your own code (the script and the modules in its directory),
+  and of libraries what Python logs anyway. No set-up is needed, and your handlers are
+  left alone.
+
+```python
+import logging
+from plexure import node
+
+log = logging.getLogger(__name__)
+
+@node()
+def answer(question: float) -> float:
+    log.debug("thinking about %s", question)
+    return 42.0
+```
 
 ## User interface
 

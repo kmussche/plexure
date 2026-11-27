@@ -10,6 +10,7 @@
 use crate::engine::{Engine, NodeState};
 use crate::graph::NodeId;
 use crate::image::{ImageData, ImageQuery};
+use crate::logs::LogRecord;
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
 use crate::state::{Run, Snapshot};
 use crate::table::{Page, PageQuery};
@@ -131,6 +132,8 @@ pub struct Follower {
     pages: Vec<Page>,
     images: Vec<ImageData>,
     values: Vec<ValueData>,
+    /// What the worker logged, not yet taken.
+    logs: Vec<LogRecord>,
     /// [`Self::snapshot`] differs from what it was.
     changed: bool,
     keep_spare: bool,
@@ -218,6 +221,14 @@ impl Follower {
         let Some(following) = &mut self.following else {
             return;
         };
+        let event = match event {
+            // Changes nothing a snapshot shows.
+            Ok(Event::Log { record }) => {
+                self.logs.push(record);
+                return;
+            }
+            other => other,
+        };
         self.changed = true;
         // The worker is through importing, successfully or not: the machine has
         // time to make the next one ready.
@@ -261,8 +272,13 @@ impl Follower {
                     self.values.push(ValueData { query, page });
                 }
             }
-            Ok(Event::Export { .. }) => {}
+            Ok(Event::Export { .. } | Event::Log { .. }) => {}
         }
+    }
+
+    /// What the worker logged since the last call.
+    pub fn take_logs(&mut self) -> Vec<LogRecord> {
+        std::mem::take(&mut self.logs)
     }
 
     /// There is no worker (any more): all pyodide nodes fail with `error`.

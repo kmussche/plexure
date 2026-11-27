@@ -17,6 +17,7 @@ mod icons;
 mod image_view;
 pub mod layout;
 mod live_view;
+mod log_view;
 mod persist;
 mod pyodide_icon;
 mod reload_settings;
@@ -42,6 +43,7 @@ pub use persist::{Store, Window};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 pub use image_view::ShownImage;
+pub use log_view::LogUpdate;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
 use value_view::Target;
@@ -114,6 +116,13 @@ pub trait Backend {
     fn list_dir(&mut self, ctx: &Context, query: DirQuery);
     /// The answers that arrived since the last call.
     fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
+    /// What was logged since the last call. Like [`Backend::poll`], an
+    /// implementation has to get a repaint requested.
+    fn poll_logs(&mut self, _ctx: &Context) -> Vec<LogUpdate> {
+        Vec::new()
+    }
+    /// Forgets what was logged so far.
+    fn clear_logs(&mut self, _ctx: &Context) {}
     /// Whether it computes pyodide nodes in workers of its own, of which a spare
     /// can be kept for reloading.
     fn can_keep_spare(&self) -> bool {
@@ -209,6 +218,7 @@ pub struct PlexureApp {
     /// Where the "Show image" buttons were drawn, by label.
     image_buttons: Vec<(String, Rect)>,
     files: file_view::FileBrowser,
+    log: log_view::Log,
     /// How structured results are viewed, by node name.
     trees: BTreeMap<String, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
@@ -270,6 +280,7 @@ impl Default for PlexureApp {
             images: BTreeMap::new(),
             image_buttons: Vec::new(),
             files: file_view::FileBrowser::default(),
+            log: log_view::Log::default(),
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
@@ -616,6 +627,10 @@ impl PlexureApp {
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
         let snapshot = backend.poll(ctx);
+        // After polling, which may hear of more from a browser's worker.
+        for update in backend.poll_logs(ctx) {
+            self.log.receive(update);
+        }
         let new_snapshot = snapshot.is_some();
         if let Some(snapshot) = snapshot {
             self.received = now;
@@ -770,7 +785,7 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Graph | Tab::Live | Tab::Running | Tab::Docs => {}
+            Tab::Graph | Tab::Live | Tab::Running | Tab::Logging | Tab::Docs => {}
         }
     }
 

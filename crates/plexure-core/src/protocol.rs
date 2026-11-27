@@ -3,6 +3,7 @@
 
 use crate::graph::Graph;
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
+use crate::logs::LogRecord;
 use crate::table::{PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,8 @@ pub enum Event {
     },
     /// Importing failed; sent first, after which the worker exits.
     LoadError { error: String },
+    /// Something was logged, at any time, also while importing.
+    Log { record: LogRecord },
     Done { run: RunId, output: Output },
     Failed { run: RunId, failure: Failure },
     /// The answer to [`Request::Export`]: the encoded result (see
