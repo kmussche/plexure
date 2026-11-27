@@ -440,13 +440,14 @@ impl TabViewer for Viewer<'_> {
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Running => format!("{} Running", icons::RUNNING).into(),
             Tab::Docs => "Documentation".into(),
-            Tab::Table(target) => format!("Table: {}", target.label).into(),
+            // The icon of the button which opens it.
+            Tab::Table(target) => format!("{} {}", icons::TABLE, target.label).into(),
             Tab::Image(target) => {
                 let figure = self.app.images.get(target).is_some_and(|i| i.figure);
-                let what = if figure { "Plot" } else { "Image" };
-                format!("{what}: {}", target.label).into()
+                let icon = if figure { icons::PLOT } else { icons::IMAGE };
+                format!("{icon} {}", target.label).into()
             }
-            Tab::Value(node) => format!("Value: {node}").into(),
+            Tab::Value(node) => format!("{} {node}", icons::VALUE).into(),
         }
     }
 

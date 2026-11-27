@@ -1507,7 +1507,7 @@ fn data_frames_and_images_in_a_tree_open_windows_of_their_own() {
     assert_eq!(table_shown[0].rows[0], ["c0 r0", "c1 r0"]);
     // The table is in front of the tree now.
     assert!(harness.state().shown_values().is_empty());
-    click_tab(&mut harness, "Value: config");
+    click_tab(&mut harness, "🔍 config");
     harness.get_by_label("show image of config['picture']").click();
     steps(&mut harness);
 
@@ -1531,7 +1531,7 @@ fn a_tree_is_fetched_again_for_a_new_result() {
         s.engine.set_graph(graph);
     });
     steps(&mut harness);
-    harness.get_by_label_contains("Value: config");
+    harness.get_by_label_contains("🔍 config");
     // What there was stays while it is computed.
     assert_eq!(harness.state().shown_tables()[0].rows[0], ["c0 r0", "c1 r0"]);
     harness.get_by_label("updating config['frame']");
@@ -1544,7 +1544,7 @@ fn a_tree_is_fetched_again_for_a_new_result() {
     assert!(state.value_queries.iter().all(|q| q.run == next));
     assert_eq!(state.queries.last().unwrap().run, next);
     drop(state);
-    click_tab(&mut harness, "Value: config");
+    click_tab(&mut harness, "🔍 config");
     harness.get_by_label("'count'");
 
     // A result that is no longer structured says so instead.
@@ -1556,7 +1556,7 @@ fn a_tree_is_fetched_again_for_a_new_result() {
     finish(&mock, last, false);
     steps(&mut harness);
     assert!(!has(&harness, "toggle config['inner']"));
-    click_tab(&mut harness, "Table: config['frame']");
+    click_tab(&mut harness, "📋 config['frame']");
     assert!(has(&harness, "there is no such value in the result"));
 }
 
@@ -1691,7 +1691,7 @@ fn plots_have_their_own_button_and_no_pixel_tooltip() {
 
 fn open_plot_settings(harness: &mut Harness<'static, PlexureApp>) {
     harness
-        .get_by_role_and_label(Role::Tab, "Plot: plot")
+        .get_by_role_and_label(Role::Tab, "📈 plot")
         .click_secondary();
     steps(harness);
     harness.get_by_label("Plot settings…").click();
@@ -1761,7 +1761,7 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
 fn images_have_no_plot_settings() {
     let (_mock, mut harness) = with_open_image();
     harness
-        .get_by_role_and_label(Role::Tab, "Image: img")
+        .get_by_role_and_label(Role::Tab, "🖼 img")
         .click_secondary();
     steps(&mut harness);
     assert!(!has(&harness, "Plot settings…"));
@@ -2112,7 +2112,7 @@ fn documents_open_as_tabs_of_the_main_area() {
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
     let graph = tab_rect(&harness, "Graph");
-    let table = tab_rect(&harness, "Table: frame");
+    let table = tab_rect(&harness, "📋 frame");
     assert_eq!(graph.top(), table.top());
     assert_eq!(harness.state().shown_tables().len(), 1);
 
@@ -2124,19 +2124,19 @@ fn documents_open_as_tabs_of_the_main_area() {
     assert_eq!(harness.state().shown_tables().len(), 1);
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
-    assert!(!has_tab(&harness, "Table: frame"));
+    assert!(!has_tab(&harness, "📋 frame"));
 
     // Closing the tab itself.
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
-    let tab = tab_rect(&harness, "Table: frame");
+    let tab = tab_rect(&harness, "📋 frame");
     harness
         .query_all_by_label("Close tab")
         .find(|close| tab.contains(close.rect().center()))
         .expect("the tab can be closed")
         .click();
     steps(&mut harness);
-    assert!(!has_tab(&harness, "Table: frame"));
+    assert!(!has_tab(&harness, "📋 frame"));
     assert!(!harness.state().tables.values().any(|t| t.open));
 }
 
@@ -2179,7 +2179,7 @@ fn documents_open_without_the_graph_and_it_stays_hidden_after_a_restart() {
     let mock = frame_of_file();
     let harness = started(&mock, &memory);
     assert!(!has_tab(&harness, "Graph"));
-    assert!(has_tab(&harness, "Table: frame"));
+    assert!(has_tab(&harness, "📋 frame"));
 }
 
 #[test]
@@ -2235,7 +2235,7 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     harness.get_by_label("sort by n").click();
     steps(&mut harness);
-    let titles = ["Graph", "Inputs & Outputs", "Running", "Table: frame"];
+    let titles = ["Graph", "Inputs & Outputs", "Running", "📋 frame"];
     let places = |harness: &Harness<'static, PlexureApp>| titles.map(|t| tab_rect(harness, t));
     let before = places(&harness);
     drop(harness);
