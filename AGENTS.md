@@ -54,7 +54,8 @@ Use `nix develop` (or direnv). Agents are encouraged to use the following comman
 - `build-py`: build the Python module into `python/plexure/`; the Rust session tests and `pytest` find it there on their own, for `cargo run` use `PYTHONPATH=python cargo run -- web examples/basic.py`. Never export `PYTHONPATH=python` for the whole dev shell: it shadows the packaged module and breaks `nix run`.
 - `build-licenses`: write the license notices (`cargo-about`, `about.toml`, `about.hbs`) into `target/`, to be embedded in the "About" window of dev builds; nix builds do this themselves (`nix/packages/plexure-licenses.nix`). A dependency under a license not listed in `about.toml` fails the build: check it before accepting it there.
 - `build-pyodide`: build the Pyodide distribution into `target/pyodide` (for pyodide nodes: `PLEXURE_PYODIDE=$PWD/target/pyodide`). It has the Python package as it was committed to the nix store: rebuild after changing `python/plexure/` or `plexure-py`.
-- `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it).
+- `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it). Unlike the nix package it does not run `wasm-opt`, which takes a while.
+- What is shipped (the nix packages `plexure`, `plexure-web`, `plexure-wheel`) is built with fat LTO (`shipEnv` in `nix/common.nix`). Cargo's release profile is left alone, so that local rebuilds stay quick.
 - `e2e`: build everything and run the Playwright tests locally.
 - `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.
 - `nix fmt`: To ensure code style consistency.

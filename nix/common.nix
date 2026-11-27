@@ -62,6 +62,14 @@ rec {
     libxrandr
   ];
 
-  # Dependencies built once and shared by build, clippy and test.
+  # For what is shipped (`plexure`, the web bundle and the wheel): optimized across
+  # all crates, which draws a tenth faster and is smaller. Not in cargo's release
+  # profile, as it makes rebuilding many times slower.
+  shipEnv = {
+    CARGO_PROFILE_RELEASE_LTO = "fat";
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1";
+  };
+
+  # Dependencies built once and shared by clippy and test.
   nativeDeps = craneLib.buildDepsOnly commonArgs;
 }

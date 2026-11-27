@@ -30,6 +30,7 @@ pkgs.stdenv.mkDerivation {
   version = (lib.importTOML ../../Cargo.toml).workspace.package.version;
   dontFixup = true;
   inherit src;
+  env = common.shipEnv;
 
   nativeBuildInputs = [
     craneLib.cargo

@@ -6,6 +6,9 @@
 }:
 let
   common = import ../common.nix { inherit inputs pkgs; };
+  args = common.commonArgs // {
+    env = common.commonArgs.env // common.shipEnv;
+  };
   licenses = import ./plexure-licenses.nix { inherit inputs pkgs; };
   # For nodes run in the browser by `plexure web`.
   pyodide = import ./plexure-pyodide.nix { inherit inputs pkgs; };
@@ -23,15 +26,15 @@ let
   ]);
 in
 common.craneLib.buildPackage (
-  common.commonArgs
+  args
   // {
     pname = "plexure";
-    cargoArtifacts = common.nativeDeps;
+    cargoArtifacts = common.craneLib.buildDepsOnly args;
     cargoExtraArgs = "--locked --package plexure-cli";
     # Tests run as separate flake checks.
     doCheck = false;
-    nativeBuildInputs = common.commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
-    env = common.commonArgs.env // {
+    nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+    env = args.env // {
       PLEXURE_COMMIT = common.commit;
       PLEXURE_LICENSES = licenses;
       PLEXURE_WEB_DIST = import ./plexure-web.nix { inherit inputs pkgs; };
