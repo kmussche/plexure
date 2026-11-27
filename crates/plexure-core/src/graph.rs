@@ -474,11 +474,22 @@ impl Graph {
 
     /// The nodes affected by a parameter.
     pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
-        self.nodes
-            .iter()
-            .map(|n| n.id)
-            .filter(|&n| self.parameter_set(n).contains(&key))
-            .collect()
+        self.affected(|n, i| self.input_parameter(n, i) == Some(key))
+    }
+
+    /// The nodes with an input for which `direct` holds, and everything that
+    /// depends on them. In one pass, as a UI asks while drawing.
+    fn affected(&self, direct: impl Fn(NodeId, usize) -> bool) -> BTreeSet<NodeId> {
+        let mut found = vec![false; self.nodes.len()];
+        // A graph with a cycle is never shown.
+        for id in self.topological_order().unwrap_or_default() {
+            let inputs = &self.nodes[id.0].inputs;
+            found[id.0] = inputs.iter().enumerate().any(|(i, input)| {
+                matches!(input.binding, Binding::Node { node } if found[node.0]) || direct(id, i)
+            });
+        }
+        let ids = self.nodes.iter().map(|n| n.id);
+        ids.filter(|id| found[id.0]).collect()
     }
 
     /// The nodes that `node` depends on, directly or indirectly.
@@ -500,11 +511,9 @@ impl Graph {
 
     /// The nodes that depend on `node`, directly or indirectly.
     pub fn downstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
-        self.nodes
-            .iter()
-            .map(|n| n.id)
-            .filter(|&n| self.upstream_nodes(n).contains(&node))
-            .collect()
+        self.affected(|id, i| {
+            matches!(self.nodes[id.0].inputs[i].binding, Binding::Node { node: from } if from == node)
+        })
     }
 
     /// Nodes ordered so that every node comes after the nodes it depends on.

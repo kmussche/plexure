@@ -38,6 +38,7 @@ use plexure_core::{
 use persist::Persistence;
 pub use persist::{Store, Window};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 pub use image_view::ShownImage;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
@@ -158,6 +159,9 @@ struct Request {
     figure: bool,
 }
 
+/// The selection, and whether upstream and downstream highlighting are on.
+type HighlightKey = (Option<Selection>, bool, bool);
+
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (bool, String, String);
 
@@ -173,6 +177,8 @@ pub struct PlexureApp {
     scene_rect: Rect,
     drafts: HashMap<ParamKey, live_view::Draft>,
     selection: Option<Selection>,
+    /// What is highlighted, and for which selection and toggles it was found.
+    highlighted: Option<(HighlightKey, Rc<Highlight>)>,
     /// Whether to also highlight what the selection depends on.
     upstream: bool,
     /// Whether to also highlight what depends on the selection.
@@ -244,6 +250,7 @@ impl Default for PlexureApp {
             scene_rect: Rect::ZERO,
             drafts: HashMap::new(),
             selection: None,
+            highlighted: None,
             upstream: false,
             downstream: false,
             backend: None,
@@ -361,6 +368,7 @@ impl PlexureApp {
         if new_graph {
             self.drafts.clear();
             self.selection = None;
+            self.highlighted = None;
             if new_file {
                 self.load_file();
             }
@@ -422,6 +430,20 @@ impl PlexureApp {
             self.upstream,
             self.downstream,
         )
+    }
+
+    /// [`Self::highlight`], only found again when something else is asked: with
+    /// many nodes it is too much work for every frame. A new graph forgets it.
+    fn current_highlight(&mut self) -> Rc<Highlight> {
+        let key = (self.selection, self.upstream, self.downstream);
+        match &self.highlighted {
+            Some((found_for, highlight)) if *found_for == key => highlight.clone(),
+            _ => {
+                let highlight = Rc::new(self.highlight());
+                self.highlighted = Some((key, highlight.clone()));
+                highlight
+            }
+        }
     }
 
     /// Selects something, or clears the selection if it is already selected.
@@ -946,7 +968,7 @@ impl PlexureApp {
     }
 
     fn show_graph(&mut self, ui: &mut Ui) {
-        let highlight = self.highlight();
+        let highlight = self.current_highlight();
         let Self {
             snapshot,
             layout,

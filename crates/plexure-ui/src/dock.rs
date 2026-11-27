@@ -468,7 +468,10 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
-            Tab::Live => live_view::show(app, ui, &app.highlight()),
+            Tab::Live => {
+                let highlight = app.current_highlight();
+                live_view::show(app, ui, &highlight);
+            }
             Tab::Running => live_view::running(app, ui),
             Tab::Docs => docs_view::show(ui),
             Tab::Table(target) => table_view::show(app, ui, target),

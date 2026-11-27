@@ -678,6 +678,30 @@ fn upstream_and_downstream_are_highlighted_when_toggled_on() {
 }
 
 #[test]
+fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
+    let (mock, mut harness) = connected(sample());
+    let drawn = |harness: &Harness<'static, PlexureApp>| {
+        let (_, drawn) = harness.state().highlighted.clone().expect("drawn");
+        assert_eq!(*drawn, harness.state().highlight());
+        drawn
+    };
+    click_name(&mut harness, "compute");
+    let selected = drawn(&harness);
+    // Kept from frame to frame.
+    steps(&mut harness);
+    assert!(std::rc::Rc::ptr_eq(&selected, &drawn(&harness)));
+    toggle(&mut harness, "Highlight downstream");
+    assert_eq!(drawn(&harness).nodes.len(), 2);
+
+    // Nodes of a new graph may depend on each other differently.
+    let mut graph = Graph::new();
+    graph.add_node("compute", None, vec![], "int").unwrap();
+    mock.update(|state| state.engine.set_graph(graph));
+    steps(&mut harness);
+    assert_eq!(*drawn(&harness), Highlight::default());
+}
+
+#[test]
 fn clicking_in_the_graph_selects_like_clicking_the_name() {
     let (_, mut harness) = connected(sample());
     let click = |harness: &mut Harness<'static, PlexureApp>, pos: egui::Pos2| {
