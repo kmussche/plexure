@@ -7,7 +7,7 @@ mod web {
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_HEADER, DataReply, DirQuery, Event,
         ExportQuery, Follower, ImageData, ImageQuery, Listing, OpenFile, Page, PageAction,
         PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
-        ValueData, ValueQuery, is_browser_run, page_action,
+        ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
     use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
@@ -651,7 +651,8 @@ mod web {
     }
 
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
-    /// which a canvas does not expose otherwise (used by the browser tests):
+    /// which a canvas does not expose otherwise, for the browser tests (only if the
+    /// page's address asks for it, see [`wants_mirror`]):
     /// `data-nodes`, `data-error`, `data-watch`, `data-spare`, `data-upstream`,
     /// `data-downstream`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
@@ -683,6 +684,8 @@ mod web {
     struct WebApp {
         app: PlexureApp,
         canvas: HtmlCanvasElement,
+        /// Whether to do so, which is work for every frame.
+        mirrored: bool,
     }
 
     impl WebApp {
@@ -810,7 +813,9 @@ mod web {
     impl eframe::App for WebApp {
         fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
             self.app.ui(ui, frame);
-            self.mirror();
+            if self.mirrored {
+                self.mirror();
+            }
             if let Some(document) = web_sys::window().and_then(|w| w.document()) {
                 let title = window_title(self.app.snapshot());
                 if document.title() != title {
@@ -854,11 +859,20 @@ mod web {
             None => PlexureApp::default(),
         };
 
+        let mirrored = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .is_some_and(|query| wants_mirror(&query));
         eframe::WebRunner::new()
             .start(
                 canvas.clone(),
                 eframe::WebOptions::default(),
-                Box::new(|_cc| Ok(Box::new(WebApp { app, canvas }))),
+                Box::new(move |_cc| {
+                    Ok(Box::new(WebApp {
+                        app,
+                        canvas,
+                        mirrored,
+                    }))
+                }),
             )
             .await
     }

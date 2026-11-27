@@ -8,11 +8,12 @@ from conftest import serve
 from playwright.sync_api import Page, expect
 
 
-def open_app(page: Page, base_url: str) -> list[str]:
+def open_app(page: Page, base_url: str, query: str = "?mirror") -> list[str]:
+    """Opens the web UI; `query` asks it to mirror its state into `data-` attributes."""
     errors: list[str] = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(base_url)
+    page.goto(f"{base_url}/{query}")
     expect(page.locator("canvas#plexure_canvas")).to_have_attribute(
         "data-state", "running", timeout=30_000
     )
@@ -23,6 +24,16 @@ def test_app_starts(page: Page, base_url: str):
     errors = open_app(page, base_url)
     expect(page).to_have_title("plexure - nodebook.py")
     expect(page.locator("canvas#plexure_canvas")).to_be_visible()
+    assert errors == []
+
+
+def test_state_is_only_mirrored_when_asked(page: Page, base_url: str):
+    canvas = page.locator("canvas#plexure_canvas")
+    errors = open_app(page, base_url, query="")
+    page.wait_for_timeout(500)  # some frames
+    assert canvas.get_attribute("data-nodes") is None
+    open_app(page, base_url)
+    expect(canvas).to_have_attribute("data-nodes", "2")
     assert errors == []
 
 

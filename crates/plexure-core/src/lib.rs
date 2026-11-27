@@ -8,6 +8,7 @@ pub mod engine;
 pub mod files;
 pub mod graph;
 pub mod image;
+pub mod mirror;
 pub mod protocol;
 pub mod saved;
 pub mod state;
@@ -20,6 +21,7 @@ pub use browser::{
     Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
 };
 pub use commit::{COMMIT, COMMIT_HEADER, PageAction, page_action};
+pub use mirror::wants_mirror;
 pub use engine::{Active, Engine, NodeState, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, Listing};
 pub use graph::{
