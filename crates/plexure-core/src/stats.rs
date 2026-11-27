@@ -14,6 +14,12 @@ pub struct Stats {
     /// Memory of the browser page, filled in by the web UI itself.
     #[serde(default)]
     pub browser: Option<BrowserMemory>,
+    /// WebAssembly memory of the Pyodide worker of the page and of its spare,
+    /// filled in by the web UI too. A measurement of the whole page has them.
+    #[serde(default)]
+    pub pyodide: Option<u64>,
+    #[serde(default)]
+    pub pyodide_spare: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,8 +32,12 @@ pub struct BrowserMemory {
 impl Stats {
     /// All the RAM known of.
     pub fn ram(&self) -> Option<u64> {
+        // Unless the browser counts them already.
+        let apart = self.browser.is_none_or(|b| b.wasm_only);
+        let workers = [self.pyodide, self.pyodide_spare].map(|w| w.filter(|_| apart));
         let parts = [self.app, self.python, self.browser.map(|b| b.bytes)];
-        parts.into_iter().flatten().reduce(u64::saturating_add)
+        let parts = parts.into_iter().chain(workers);
+        parts.flatten().reduce(u64::saturating_add)
     }
 }
 
@@ -65,7 +75,18 @@ mod tests {
                 bytes: 4,
                 wasm_only: false,
             }),
+            pyodide: Some(8),
+            pyodide_spare: Some(16),
         };
         assert_eq!(stats.ram(), Some(7));
+        let wasm_only = Some(BrowserMemory {
+            bytes: 4,
+            wasm_only: true,
+        });
+        let stats = Stats {
+            browser: wasm_only,
+            ..stats
+        };
+        assert_eq!(stats.ram(), Some(31));
     }
 }

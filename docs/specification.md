@@ -155,15 +155,17 @@ while it does, its browser tables and images do not load more. A stale run is no
 and delays the next one; runs that became stale before starting are skipped. A tab in the
 background may only carry on once it is shown again.
 
-**Reloading** the file replaces each tab's Python. So that this is quick, a tab keeps a
-**spare** one ready: once its Python has imported the file, it starts another which also
-imports, ahead of time, the libraries the sources name (also inside functions), but not
+**Reloading** the file replaces each tab's Python, which takes some seconds. To make this
+quick, "Keep a spare Pyodide worker" in the reload settings has tabs keep a **spare** one
+ready: once its Python has imported the file (right away, if it already has), a tab starts
+another which also imports, ahead of time, the libraries the sources name (also inside functions), but not
 the file or its modules. That one imports the file on the next reload (or when another
 file with pyodide nodes is chosen), and a new spare is started. The first load, and a
 reload before the spare is ready, take as long as starting Python does. The spare costs
 memory: a few hundred MB with NumPy, Polars and matplotlib. Since libraries are already
 imported in it, setting environment variables for them in the file has no effect after a
-reload. It is dropped when a file without pyodide nodes is shown. The server itself
+reload. It is dropped when the setting is turned off or a file without pyodide nodes is
+shown. The server itself
 (`/state.json`) gives pyodide nodes the state `browser`.
 
 **Sending inputs.** Results of other nodes that pyodide nodes need are sent to each tab
@@ -266,9 +268,12 @@ The right end of the toolbar shows the memory used and the framerate.
     `nvidia-smi` lists the worker;
   - in the web UI, the browser page. Browsers that can tell (Chromium, for a page from
     `localhost` or HTTPS) give the memory of the page, which can take a while to appear
-    or update; elsewhere only its WebAssembly memory is shown (without that of Pyodide), and labelled
-    as such. The
-    server marks its responses as cross-origin isolated for this.
+    or update; elsewhere only its WebAssembly memory is shown, and labelled
+    as such. The server marks its responses as cross-origin isolated for this;
+  - in the web UI, for graphs with pyodide nodes, the Pyodide worker of the page and,
+    separately, its spare: the size of their WebAssembly memory (not counting their
+    compiled code and JavaScript), as of the last time they finished something. They are
+    "of which" parts of a measured browser page, and otherwise add to the total.
 
 The toolbar starts with the symbol of plexure (∑, also the icon of the web page), its name
 and version; hovering over the version shows
@@ -276,9 +281,12 @@ the commit it was built from. The title of the native window, and of the web pag
 "plexure - " followed by the name of the chosen file (without directories), or just
 "plexure" without one.
 
-The toolbar has a "⟳ Reload" button, which loads the file again, and a "Watch for changes"
-checkbox, off at first, which reloads it whenever it changes (there is no command line
-option for this). The button is disabled while watching.
+The toolbar has a "⟳ Reload" button, which loads the file again, and next to it a "⚙"
+button, "Reload settings", which opens (or closes) a small window with:
+- "Watch for changes", off at first, which reloads the file whenever it changes (there is
+  no command line option for this). The "⟳ Reload" button is disabled while watching.
+- In the web UI, "Keep a spare Pyodide worker", off at first (see "Nodes in the
+  browser").
 
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything. A file that fails to import leaves the previous graph working.
@@ -298,8 +306,8 @@ After a restart everything is as it was left, except that values are computed ag
 Nothing has to be saved by hand.
 
 Kept for plexure as a whole:
-- "Highlight upstream", "Highlight downstream", "Watch for changes" and the theme, if
-  one was chosen;
+- "Highlight upstream", "Highlight downstream", "Watch for changes", "Keep a spare
+  Pyodide worker" and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
   position (where the system lets programs place windows) and maximizing of its window.

@@ -18,8 +18,9 @@ are there.
   able to `import plexure`: activate your virtual environment first.
 - From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.
   Put it under `if __name__ == "__main__":`.
-- "Reload" imports the file again, "Watch for changes" does so on every change. A file
-  that fails to import leaves the previous graph working.
+- "Reload" imports the file again. "Watch for changes", in the reload settings (⚙) next
+  to it, does so on every change. A file that fails to import leaves the previous graph
+  working.
 - The web UI runs your code on request. With `--host`, anyone who can reach it can run
   any Python file below the root.
 
@@ -132,8 +133,9 @@ def large(values: list, least: int = 100) -> int:
   images, up to 256 MiB.
 - Each browser tab computes these nodes itself, one at a time. `print` goes to the
   browser console.
-- The graph marks them with the Pyodide logo. A spare Python is kept ready in each tab,
-  so that reloading is quick; it costs a few hundred MB of memory.
+- The graph marks them with the Pyodide logo.
+- Reloading restarts Python in the browser. "Keep a spare Pyodide worker" in the reload
+  settings (⚙) makes that quick, for a few hundred MB more memory per browser tab.
 - In the browser, Polars cannot export filtered or sorted string columns with
   `compat_level=pl.CompatLevel.oldest()`.
 

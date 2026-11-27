@@ -160,6 +160,12 @@ impl Mock {
 }
 
 impl Backend for Mock {
+    fn can_keep_spare(&self) -> bool {
+        true
+    }
+    fn keep_spare(&mut self, _: &Context, keep: bool) {
+        self.0.borrow_mut().calls.push(format!("keep spare {keep}"));
+    }
     fn restore(&mut self, _: &Context, restore: Restore) {
         self.0.borrow_mut().restores.push(restore);
     }
@@ -413,6 +419,8 @@ fn the_toolbar_shows_frame_rate_and_memory() {
         python: Some(2 << 30),
         vram: Some(512 << 20),
         browser: None,
+        pyodide: None,
+        pyodide_spare: None,
     };
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
@@ -743,6 +751,33 @@ fn reload_button_reloads() {
     assert!(has(&harness, "answer"));
 }
 
+fn open_reload_settings(harness: &mut Harness<'static, PlexureApp>) {
+    harness
+        .get_by_role_and_label(Role::Button, "Reload settings")
+        .click();
+    harness.run_steps(4);
+}
+
+#[test]
+fn the_reload_settings_open_and_close_with_their_button() {
+    let (mock, mut harness) = connected(Graph::new());
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Watch for changes").is_none());
+    open_reload_settings(&mut harness);
+    harness.get_by_label("Watch for changes");
+    // No spare unless asked for.
+    assert!(!harness.state().keeping_spare());
+    assert!(mock.calls().is_empty());
+    for keep in [true, false] {
+        harness.get_by_label("Keep a spare Pyodide worker").click();
+        harness.run_steps(4);
+        assert_eq!(harness.state().keeping_spare(), keep);
+        assert_eq!(mock.calls().last(), Some(&format!("keep spare {keep}")));
+    }
+    open_reload_settings(&mut harness);
+    assert!(harness.query_by_label("Watch for changes").is_none());
+}
+
 #[test]
 fn nothing_is_reloaded_by_default() {
     let (mock, mut harness) = connected(Graph::new());
@@ -754,6 +789,7 @@ fn nothing_is_reloaded_by_default() {
 #[test]
 fn watching_checks_for_changes_and_disables_reload() {
     let (mock, mut harness) = connected(Graph::new());
+    open_reload_settings(&mut harness);
     harness.get_by_label("Watch for changes").click();
     harness.run_steps(20);
     assert!(harness.state().watching());
@@ -764,7 +800,10 @@ fn watching_checks_for_changes_and_disables_reload() {
 
 #[test]
 fn without_a_backend_reloading_is_disabled() {
-    let harness = harness(PlexureApp::default());
+    let mut harness = harness(PlexureApp::default());
+    open_reload_settings(&mut harness);
+    // Nor are there browser workers.
+    assert!(harness.query_by_label("Keep a spare Pyodide worker").is_none());
     for label in ["Reload", "Watch for changes"] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
@@ -1772,7 +1811,13 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let memory = Memory::default();
     let mock = of_file(sample());
     let mut harness = started(&mock, &memory);
-    for label in ["Watch for changes", "Highlight upstream", "Highlight downstream"] {
+    open_reload_settings(&mut harness);
+    for label in [
+        "Watch for changes",
+        "Keep a spare Pyodide worker",
+        "Highlight upstream",
+        "Highlight downstream",
+    ] {
         harness.get_by_label(label).click();
         steps(&mut harness);
     }
@@ -1793,6 +1838,8 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let harness = started(&mock, &memory);
     let app = harness.state();
     assert!(app.watching());
+    assert!(app.keeping_spare());
+    assert!(mock.calls().contains(&"keep spare true".to_owned()));
     assert_eq!(app.highlighting(), (true, true));
     assert_eq!(app.highlight(), before);
     assert_eq!(app.layout().nodes[0].min, egui::pos2(-40.0, 300.0));

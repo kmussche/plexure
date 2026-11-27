@@ -52,6 +52,8 @@ impl Window {
 #[serde(default)]
 struct Global {
     watch: bool,
+    /// Keep a spare Pyodide worker.
+    spare: bool,
     upstream: bool,
     downstream: bool,
     /// Whether the dark theme was chosen; `None` follows the system.
@@ -165,6 +167,7 @@ impl PlexureApp {
         };
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
             self.watch = global.watch;
+            self.spare = global.spare;
             self.upstream = global.upstream;
             self.downstream = global.downstream;
             // A session that has a theme already knows better.
@@ -248,6 +251,7 @@ impl PlexureApp {
         let mut entries = Vec::new();
         let global = Global {
             watch: self.watch,
+            spare: self.spare,
             upstream: self.upstream,
             downstream: self.downstream,
             dark: self.theme,

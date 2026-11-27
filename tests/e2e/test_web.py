@@ -78,6 +78,17 @@ def click(page: Page, canvas, widget: str):
     canvas.click(position={"x": x, "y": y})
 
 
+def toggle_setting(page: Page, canvas, name: str):
+    """Clicks "watch" or "spare" in the reload settings, which it opens and closes
+    again."""
+    click(page, canvas, "settings")
+    expect(canvas).to_have_attribute(f"data-{name}-pos", re.compile(","))
+    page.wait_for_timeout(500)  # the window settles
+    click(page, canvas, name)
+    click(page, canvas, "settings")
+    expect(canvas).not_to_have_attribute(f"data-{name}-pos", re.compile(","))
+
+
 def test_graph_is_not_reloaded_by_default(page: Page, serve_script):
     script, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
@@ -108,7 +119,7 @@ def test_watch_reloads_on_every_change(page: Page, serve_script):
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-watch", "false")
 
-    click(page, canvas, "watch")
+    toggle_setting(page, canvas, "watch")
     expect(canvas).to_have_attribute("data-watch", "true")
     # The reload button is disabled while watching.
     expect(canvas).to_have_attribute("data-reload-enabled", "false")
@@ -119,7 +130,7 @@ def test_watch_reloads_on_every_change(page: Page, serve_script):
     expect(canvas).to_have_attribute("data-nodes", "4")
 
     # Unchecking stops watching and enables the button again.
-    click(page, canvas, "watch")
+    toggle_setting(page, canvas, "watch")
     expect(canvas).to_have_attribute("data-watch", "false")
     expect(canvas).to_have_attribute("data-reload-enabled", "true")
     script.write_text(nodebook("one"))
@@ -149,7 +160,7 @@ def test_broken_edit_while_watching_keeps_the_graph_and_recovers(
     script, url = serve_script(nodebook("one", "two"))
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "2")
-    click(page, canvas, "watch")
+    toggle_setting(page, canvas, "watch")
     expect(canvas).to_have_attribute("data-watch", "true")
 
     script.write_text("def broken(:\n")
@@ -504,7 +515,7 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         expect_output(canvas, "frame", "3 rows × 1 columns")
         click_at(page, canvas, "data-table-buttons", "frame")
         expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
-        click(page, canvas, "watch")
+        toggle_setting(page, canvas, "watch")
         click(page, canvas, "upstream")
         expect(canvas).to_have_attribute("data-upstream", "true")
         wait_saved(page, '"upstream":true')
@@ -533,7 +544,7 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
 def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     _, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
-    click(page, canvas, "watch")
+    toggle_setting(page, canvas, "watch")
     expect(canvas).to_have_attribute("data-watch", "true")
     wait_saved(page, '"watch":true')
     expect(canvas_of(page, url)).to_have_attribute("data-watch", "true")
@@ -844,12 +855,27 @@ def web_workers(page: Page, count: int) -> list:
     raise AssertionError(f"{len(page.workers)} web workers instead of {count}")
 
 
+def memory_lines(canvas, pattern: str):
+    expect(canvas).to_have_attribute(
+        "data-memory", re.compile(pattern, re.MULTILINE), timeout=60_000
+    )
+
+
 def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
     script, url = serve_script(pyodide_nodebook("one"))
     canvas = canvas_of(page, url)
     expect_output(canvas, "greet", "one", timeout=120_000)
-    # The one in use, and one prepared for the next reload.
+    # There is no spare unless asked for.
+    expect(canvas).to_have_attribute("data-spare", "false")
+    page.wait_for_timeout(1000)
+    (used,) = web_workers(page, 1)
+    memory_lines(canvas, r"^(of which )?Pyodide worker .*: \d+ MB$")
+    assert "pare Pyodide" not in canvas.get_attribute("data-memory")
+
+    with page.expect_worker():
+        toggle_setting(page, canvas, "spare")
     used, spare = web_workers(page, 2)
+    memory_lines(canvas, r"^(of which s|S)pare Pyodide worker .*: \d+ MB$")
 
     for text in ["two", "three"]:
         script.write_text(pyodide_nodebook(text))
@@ -860,3 +886,9 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
         assert used not in workers
         assert workers == [spare, new.value]
         used, spare = workers
+
+    # The choice is kept, and giving up the spare drops it.
+    wait_saved(page, '"spare":true')
+    toggle_setting(page, canvas, "spare")
+    assert web_workers(page, 1) == [used]
+    expect(canvas).not_to_have_attribute("data-memory", re.compile("pare Pyodide"))

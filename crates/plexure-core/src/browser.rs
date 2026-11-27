@@ -63,8 +63,11 @@ pub enum Action {
     Start { generation: u64 },
     /// Have a spare worker ready for the next [`Action::Start`], as starting
     /// Python and importing libraries takes long: unless there is one already, a
-    /// new one which does that for what the current sources import.
+    /// new one which does that for what the current sources import. Only wanted
+    /// after [`Follower::keep_spare`].
     Prepare,
+    /// Drop the spare worker, if there is one.
+    DropSpare,
     /// There is nothing for a worker to do, nor will there be soon.
     Stop,
     /// Send this to the worker.
@@ -104,6 +107,8 @@ struct Following {
     outdated: bool,
     /// When unfinished runs were started, in seconds.
     started: HashMap<RunId, f64>,
+    /// The worker is through importing, successfully or not.
+    imported_sources: bool,
 }
 
 #[derive(Default)]
@@ -128,6 +133,7 @@ pub struct Follower {
     values: Vec<ValueData>,
     /// [`Self::snapshot`] differs from what it was.
     changed: bool,
+    keep_spare: bool,
 }
 
 const GONE: &str = "this result is no longer available";
@@ -159,6 +165,19 @@ impl Follower {
         );
     }
 
+    /// Keeps a spare worker ready from now on, or not (as at first).
+    pub fn keep_spare(&mut self, keep: bool) {
+        if std::mem::replace(&mut self.keep_spare, keep) == keep {
+            return;
+        }
+        if !keep {
+            self.actions.retain(|a| *a != Action::Prepare);
+            self.actions.push(Action::DropSpare);
+        } else if self.following.as_ref().is_some_and(|f| f.imported_sources) {
+            self.actions.push(Action::Prepare);
+        }
+    }
+
     /// Starts over for another graph.
     fn restart(&mut self) {
         self.drop_queries();
@@ -181,9 +200,10 @@ impl Follower {
             fetching: None,
             outdated: false,
             started: HashMap::new(),
+            imported_sources: false,
         });
         // Whatever was asked of the previous worker is moot.
-        self.actions.clear();
+        self.actions.retain(|a| *a == Action::DropSpare);
         self.actions.push(Action::Start {
             generation: self.generation,
         });
@@ -202,7 +222,10 @@ impl Follower {
         // The worker is through importing, successfully or not: the machine has
         // time to make the next one ready.
         if matches!(event, Ok(Event::Loaded { .. } | Event::LoadError { .. })) {
-            self.actions.push(Action::Prepare);
+            following.imported_sources = true;
+            if self.keep_spare {
+                self.actions.push(Action::Prepare);
+            }
         }
         match event {
             Ok(Event::Loaded { graph, .. }) => {
@@ -590,6 +613,7 @@ mod tests {
                 Action::Start { generation } => format!("start {generation}"),
                 Action::Stop => "stop".into(),
                 Action::Prepare => "prepare".into(),
+                Action::DropSpare => "drop spare".into(),
                 Action::Fetch { run, .. } => format!("fetch {run}"),
                 Action::Send(Request::Run { run, .. }) => {
                     format!("run {}", run - FIRST_BROWSER_RUN)
@@ -619,7 +643,7 @@ mod tests {
         assert_eq!(shown.running[0].elapsed_secs, 2.0);
 
         follower.event(1, Ok(loaded()));
-        assert_eq!(summary(follower.take_actions(3.0)), ["prepare", "fetch 0"]);
+        assert_eq!(summary(follower.take_actions(3.0)), ["fetch 0"]);
         assert!(follower.take_actions(3.0).is_empty()); // once
         follower.fetched(1, run, value());
         assert_eq!(summary(follower.take_actions(3.0)), ["import 0", "run 0"]);
@@ -651,10 +675,7 @@ mod tests {
         server.compute("1");
         follower.follow(server.snapshot(), 0.0);
         follower.event(1, Ok(loaded()));
-        assert_eq!(
-            summary(follower.take_actions(0.0)),
-            ["start 1", "prepare", "fetch 0"]
-        );
+        assert_eq!(summary(follower.take_actions(0.0)), ["start 1", "fetch 0"]);
         // Gone while asking: wait for the server to say what replaced it.
         follower.fetched(1, 0, Ok(DataReply::Gone));
         assert!(follower.take_actions(0.0).is_empty());
@@ -734,6 +755,7 @@ mod tests {
     fn a_spare_is_prepared_once_a_worker_has_imported() {
         let mut server = Server::new();
         let mut follower = Follower::default();
+        follower.keep_spare(true);
         follower.follow(server.snapshot(), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["start 1"]);
         // Also when the sources are wrong: they are likely to be edited.
@@ -755,6 +777,36 @@ mod tests {
         snapshot.params.clear();
         follower.follow(snapshot, 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["stop"]);
+    }
+
+    #[test]
+    fn a_spare_is_only_kept_when_wanted() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        follower.follow(server.snapshot(), 0.0);
+        follower.take_actions(0.0);
+        follower.event(1, Ok(loaded()));
+        assert!(follower.take_actions(0.0).is_empty());
+        // Wanted later: prepared right away, as the worker has imported.
+        follower.keep_spare(true);
+        follower.keep_spare(true);
+        assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
+        follower.keep_spare(false);
+        assert_eq!(summary(follower.take_actions(0.0)), ["drop spare"]);
+        // Not dropped with what was asked of the worker before.
+        follower.keep_spare(true);
+        follower.keep_spare(false);
+        server.graph_version += 1;
+        follower.follow(server.snapshot(), 0.0);
+        assert_eq!(
+            summary(follower.take_actions(0.0)),
+            ["drop spare", "start 2"]
+        );
+        // Wanted before the worker has imported: once it has.
+        follower.keep_spare(true);
+        assert!(follower.take_actions(0.0).is_empty());
+        follower.event(2, Ok(loaded()));
+        assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
     }
 
     #[test]

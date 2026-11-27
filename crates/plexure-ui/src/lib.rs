@@ -18,6 +18,7 @@ pub mod layout;
 mod live_view;
 mod persist;
 mod pyodide_icon;
+mod reload_settings;
 mod status;
 mod table_view;
 mod value_view;
@@ -110,6 +111,13 @@ pub trait Backend {
     fn list_dir(&mut self, ctx: &Context, query: DirQuery);
     /// The answers that arrived since the last call.
     fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
+    /// Whether it computes pyodide nodes in workers of its own, of which a spare
+    /// can be kept for reloading.
+    fn can_keep_spare(&self) -> bool {
+        false
+    }
+    /// Keeps such a spare from now on, or not (as at first).
+    fn keep_spare(&mut self, _ctx: &Context, _keep: bool) {}
 }
 
 /// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
@@ -117,7 +125,12 @@ pub trait Backend {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarRects {
     pub reload: Rect,
+    /// "Reload settings" (⚙).
+    pub settings: Rect,
+    /// "Watch for changes" and "Keep a spare Pyodide worker", while the reload
+    /// settings are open; else zero.
     pub watch: Rect,
+    pub spare: Rect,
     /// "Highlight upstream".
     pub upstream: Rect,
     /// "Dark mode".
@@ -128,7 +141,9 @@ impl Default for ToolbarRects {
     fn default() -> Self {
         Self {
             reload: Rect::ZERO,
+            settings: Rect::ZERO,
             watch: Rect::ZERO,
+            spare: Rect::ZERO,
             upstream: Rect::ZERO,
             dark: Rect::ZERO,
         }
@@ -164,6 +179,11 @@ pub struct PlexureApp {
     downstream: bool,
     backend: Option<Box<dyn Backend>>,
     watch: bool,
+    /// Keep a spare Pyodide worker, see [`Backend::keep_spare`].
+    spare: bool,
+    /// What the backend was told about that.
+    told_spare: bool,
+    reload_settings: Option<reload_settings::ReloadSettings>,
     /// Egui time of the last check for changes while watching.
     last_check: f64,
     toolbar: ToolbarRects,
@@ -228,6 +248,9 @@ impl Default for PlexureApp {
             downstream: false,
             backend: None,
             watch: false,
+            spare: false,
+            told_spare: false,
+            reload_settings: None,
             last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
             title: String::new(),
@@ -416,6 +439,11 @@ impl PlexureApp {
         self.graph_to_screen
     }
 
+    /// Whether a spare Pyodide worker is to be kept.
+    pub fn keeping_spare(&self) -> bool {
+        self.spare
+    }
+
     /// Where the toolbar widgets were drawn last frame.
     pub fn toolbar_rects(&self) -> ToolbarRects {
         self.toolbar
@@ -531,6 +559,10 @@ impl PlexureApp {
             self.told_theme = Some(dark);
             backend.set_theme(ctx, dark);
         }
+        if self.spare != self.told_spare {
+            self.told_spare = self.spare;
+            backend.keep_spare(ctx, self.spare);
+        }
         let now = ctx.input(|i| i.time);
         if self.watch {
             if now - self.last_check >= WATCH_INTERVAL {
@@ -637,6 +669,7 @@ impl PlexureApp {
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
         image_view::settings_window(self, ui.ctx());
+        reload_settings::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {
@@ -816,15 +849,24 @@ impl PlexureApp {
             {
                 backend.reload(ui.ctx());
             }
-            let watch = ui.add_enabled(
-                self.backend.is_some(),
-                egui::Checkbox::new(&mut self.watch, "Watch for changes"),
-            );
+            let open = self.reload_settings.is_some();
+            let settings = ui.add(egui::Button::new("⚙").selected(open));
+            settings.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, open, "Reload settings")
+            });
+            let settings = settings.on_hover_text("Reload settings");
+            if settings.clicked() {
+                self.reload_settings =
+                    (!open).then(|| reload_settings::ReloadSettings::below(settings.rect));
+                ui.ctx().request_repaint();
+            }
             self.toolbar = ToolbarRects {
                 reload: reload.rect,
-                watch: watch.rect,
+                settings: settings.rect,
                 upstream,
                 dark: dark_rect,
+                // Noted by the window.
+                ..self.toolbar
             };
             if self.snapshot.loading {
                 ui.spinner();

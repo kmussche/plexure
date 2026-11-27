@@ -126,7 +126,8 @@ middle, inputs and outputs on the right, running computations below and the file
 at the side. Drag tabs to rearrange them; the **View** menu shows and hides the panels.
 
 The file is loaded once at startup. Use the **Reload** button to load it again, or tick
-**Watch for changes** to reload automatically whenever it changes. If
+**Watch for changes** in the reload settings (⚙) to reload automatically whenever it
+changes. If
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 

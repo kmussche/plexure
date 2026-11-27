@@ -1,5 +1,7 @@
 // A web worker computing pyodide nodes: `plexure._browser` inside Pyodide, which
-// the server serves below `pyodide/`. It posts the events of the worker protocol.
+// the server serves below `pyodide/`. It posts the events of the worker protocol,
+// as strings, and after dealing with a message the size of its WebAssembly memory in
+// bytes, as a number.
 //
 // It is first given `{ step, sources, version }` (see `plexure-core/src/browser.rs`)
 // with the step "start", to import the sources, after which it takes requests of
@@ -11,12 +13,20 @@ const DIRECTORY = "/plexure";
 
 // Promise of the interpreter, once there is one.
 let booted;
+// The interpreter itself.
+let interpreter;
 let handle;
 // Messages are dealt with in order, also those arriving while loading.
 let chain = Promise.resolve();
 
 function fail(error) {
   postMessage(JSON.stringify({ event: "load_error", error: String(error) }));
+}
+
+function reportMemory() {
+  if (interpreter) {
+    postMessage(interpreter._module.HEAPU8.length);
+  }
 }
 
 /** Pyodide with plexure installed. */
@@ -54,6 +64,7 @@ async function loadPackages(pyodide, { files }) {
 async function load({ step, sources, version }) {
   booted ??= boot(version);
   const pyodide = await booted;
+  interpreter = pyodide;
   await loadPackages(pyodide, sources);
   const browser = pyodide.pyimport("plexure._browser");
   if (step === "prepare") {
@@ -75,5 +86,6 @@ onmessage = ({ data }) => {
   chain = chain
     // Without a handle, loading failed, which has been said.
     .then(() => (typeof data === "string" ? handle?.(data) : load(data)))
-    .catch(fail);
+    .catch(fail)
+    .then(reportMemory);
 };

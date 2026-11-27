@@ -67,6 +67,22 @@ pub(crate) fn breakdown(stats: &Stats, web: bool) -> Vec<String> {
         };
         lines.push(format!("{what}: {}", format_bytes(browser.bytes)));
     }
+    // Part of the page, if the browser measured all of that.
+    let included = stats.browser.is_some_and(|b| !b.wasm_only);
+    for (alone, within, bytes) in [
+        ("Pyodide worker", "of which Pyodide worker", stats.pyodide),
+        (
+            "Spare Pyodide worker",
+            "of which spare Pyodide worker",
+            stats.pyodide_spare,
+        ),
+    ] {
+        if let Some(bytes) = bytes {
+            let what = if included { within } else { alone };
+            let size = format_bytes(bytes);
+            lines.push(format!("{what} (WebAssembly memory): {size}"));
+        }
+    }
     lines
 }
 
@@ -137,6 +153,27 @@ mod tests {
                 "Python session: 2.0 GB",
                 "Python VRAM: 0 MB",
                 "Browser page (WebAssembly memory only): 5 MB",
+            ]
+        );
+        stats.pyodide = Some(3 << 20);
+        stats.pyodide_spare = Some(4 << 20);
+        assert_eq!(
+            breakdown(&stats, true)[4..],
+            [
+                "Pyodide worker (WebAssembly memory): 3 MB",
+                "Spare Pyodide worker (WebAssembly memory): 4 MB",
+            ]
+        );
+        stats.browser = Some(BrowserMemory {
+            bytes: 9 << 20,
+            wasm_only: false,
+        });
+        assert_eq!(
+            breakdown(&stats, true)[3..],
+            [
+                "Browser page: 9 MB",
+                "of which Pyodide worker (WebAssembly memory): 3 MB",
+                "of which spare Pyodide worker (WebAssembly memory): 4 MB",
             ]
         );
     }

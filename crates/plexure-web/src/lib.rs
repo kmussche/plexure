@@ -205,6 +205,8 @@ mod web {
         generation: Rc<Cell<u64>>,
         /// It said something as a spare, which it only does when it fails.
         failed: Rc<Cell<bool>>,
+        /// The size of its WebAssembly memory, as it last said.
+        memory: Rc<Cell<Option<u64>>>,
         worker: Worker,
         // Kept alive as long as the worker.
         _on_message: Closure<dyn FnMut(MessageEvent)>,
@@ -230,7 +232,14 @@ mod web {
             let failed = Rc::new(Cell::new(false));
             let (to, context) = (arrivals.clone(), ctx.clone());
             let (current, broken) = (generation.clone(), failed.clone());
+            let memory = Rc::new(Cell::new(None));
+            let size = memory.clone();
             let on_message = Closure::new(move |message: MessageEvent| {
+                // A number is the memory it uses, anything else an event.
+                if let Some(bytes) = message.data().as_f64() {
+                    size.set(Some(bytes as u64));
+                    return;
+                }
                 if current.get() == 0 {
                     broken.set(true);
                     return;
@@ -257,6 +266,7 @@ mod web {
             Ok(Self {
                 generation,
                 failed,
+                memory,
                 worker,
                 _on_message: on_message,
                 _on_error: on_error,
@@ -326,6 +336,7 @@ mod web {
                         ctx.request_repaint();
                     }
                     Action::Prepare => self.prepare(ctx),
+                    Action::DropSpare => self.spare = None,
                     Action::Stop => {
                         self.worker = None;
                         self.spare = None;
@@ -480,6 +491,16 @@ mod web {
     }
 
     impl Backend for ServerBackend {
+        fn can_keep_spare(&self) -> bool {
+            true
+        }
+
+        fn keep_spare(&mut self, ctx: &Context, keep: bool) {
+            self.browser.follower.keep_spare(keep);
+            // Acted on when polled.
+            ctx.request_repaint();
+        }
+
         fn reload(&mut self, ctx: &Context) {
             self.request("/reload", None, true, ctx);
         }
@@ -547,6 +568,12 @@ mod web {
 
         fn request_stats(&mut self, ctx: &Context) {
             let (stats, ctx) = (self.stats.clone(), ctx.clone());
+            let memory = |worker: &Option<PyWorker>| {
+                let worker = worker.as_ref().filter(|w| !w.failed.get())?;
+                worker.memory.get()
+            };
+            let pyodide = memory(&self.browser.worker);
+            let pyodide_spare = memory(&self.browser.spare);
             wasm_bindgen_futures::spawn_local(async move {
                 // Failures show as the server's part being unknown.
                 let server = fetch_text("/stats", None, false)
@@ -556,6 +583,8 @@ mod web {
                     .unwrap_or_default();
                 *stats.borrow_mut() = Some(Stats {
                     browser: Some(browser_memory()),
+                    pyodide,
+                    pyodide_spare,
                     ..server
                 });
                 ctx.request_repaint();
@@ -623,12 +652,14 @@ mod web {
 
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise (used by the browser tests):
-    /// `data-nodes`, `data-error`, `data-watch`, `data-upstream`, `data-downstream`,
+    /// `data-nodes`, `data-error`, `data-watch`, `data-spare`, `data-upstream`,
+    /// `data-downstream`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
     /// `data-reload-enabled`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
-    /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-watch-pos` /
+    /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
+    /// while the reload settings are open, `data-watch-pos` / `data-spare-pos`) /
     /// `data-upstream-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
@@ -766,7 +797,11 @@ mod web {
             set("data-outputs", serde_json::to_string(&outputs).ok());
             set("data-inputs", serde_json::to_string(&inputs).ok());
             set("data-reload-pos", Some(pos(bar.reload)));
-            set("data-watch-pos", Some(pos(bar.watch)));
+            let shown = |r: eframe::egui::Rect| (r != eframe::egui::Rect::ZERO).then(|| pos(r));
+            set("data-settings-pos", Some(pos(bar.settings)));
+            set("data-watch-pos", shown(bar.watch));
+            set("data-spare-pos", shown(bar.spare));
+            set("data-spare", Some(app.keeping_spare().to_string()));
             set("data-upstream-pos", Some(pos(bar.upstream)));
             set("data-reload-enabled", Some((!app.watching()).to_string()));
         }

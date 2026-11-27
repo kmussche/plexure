@@ -392,6 +392,8 @@ impl Session {
                 .reduce(|a, b| a + b),
             vram: self.gpu.used(&pids),
             browser: None,
+            pyodide: None,
+            pyodide_spare: None,
         }
     }
 
