@@ -199,6 +199,9 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value.
 
+The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰) and
+Running (⏳) start with an icon.
+
 Clicking a node or parameter selects it: its name in the live output view, or its box in
 the graph view (an implicit parameter: its row in the node's box). There is one selection,
 highlighted in both the graph and the tables; clicking it again clears it. By default only

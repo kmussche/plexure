@@ -3,6 +3,7 @@
 use crate::spinner::spinner;
 use crate::dock::Tab;
 use crate::highlight::tint;
+use crate::icons;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
@@ -433,10 +434,10 @@ fn show_button(
     label: &str,
 ) -> bool {
     let icon = match what {
-        "table" => "📋",
-        "plot" => "📈",
-        "image" => "🖼",
-        _ => "🔍",
+        "table" => icons::TABLE,
+        "plot" => icons::PLOT,
+        "image" => icons::IMAGE,
+        _ => icons::VALUE,
     };
     let button = ui.add(egui::Button::new(icon).selected(open));
     button.widget_info(|| {

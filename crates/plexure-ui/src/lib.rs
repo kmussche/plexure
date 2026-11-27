@@ -13,6 +13,7 @@ mod docs_view;
 mod file_view;
 mod graph_view;
 mod highlight;
+mod icons;
 mod image_view;
 pub mod layout;
 mod live_view;

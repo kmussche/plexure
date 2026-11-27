@@ -11,7 +11,9 @@
 //! area, not above or below it, in a tab group with it, or floating.
 
 use crate::value_view::Target;
-use crate::{PlexureApp, docs_view, file_view, image_view, live_view, table_view, value_view};
+use crate::{
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, table_view, value_view,
+};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
@@ -433,10 +435,10 @@ impl TabViewer for Viewer<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
         match tab {
-            Tab::Graph => "Graph".into(),
-            Tab::Files => "Files".into(),
-            Tab::Live => "Inputs & Outputs".into(),
-            Tab::Running => "Running".into(),
+            Tab::Graph => format!("{} Graph", icons::GRAPH).into(),
+            Tab::Files => format!("{} Files", icons::FILES).into(),
+            Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
+            Tab::Running => format!("{} Running", icons::RUNNING).into(),
             Tab::Docs => "Documentation".into(),
             Tab::Table(target) => format!("Table: {}", target.label).into(),
             Tab::Image(target) => {

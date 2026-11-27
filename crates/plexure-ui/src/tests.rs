@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -1398,7 +1399,7 @@ fn structured() -> (Mock, Harness<'static, PlexureApp>, u64) {
 }
 
 fn click_tab(harness: &mut Harness<'static, PlexureApp>, title: &str) {
-    harness.get_by_role_and_label(Role::Tab, title).click();
+    harness.get_by_role_and_label(Role::Tab, &titled(title)).click();
     steps(harness);
 }
 
@@ -2067,14 +2068,26 @@ fn frame_of_file() -> Mock {
     mock
 }
 
+/// The title of the tab of a panel or document, given without its icon.
+fn titled(name: &str) -> String {
+    let icon = match name {
+        "Graph" => icons::GRAPH,
+        "Files" => icons::FILES,
+        "Inputs & Outputs" => icons::LIVE,
+        "Running" => icons::RUNNING,
+        _ => return name.to_owned(),
+    };
+    format!("{icon} {name}")
+}
+
 fn has_tab(harness: &Harness<'static, PlexureApp>, title: &str) -> bool {
     harness
-        .query_by_role_and_label(Role::Tab, title)
+        .query_by_role_and_label(Role::Tab, &titled(title))
         .is_some()
 }
 
 fn tab_rect(harness: &Harness<'static, PlexureApp>, title: &str) -> Rect {
-    harness.get_by_role_and_label(Role::Tab, title).rect()
+    harness.get_by_role_and_label(Role::Tab, &titled(title)).rect()
 }
 
 /// Drags a tab by its title to `to`.
@@ -2260,7 +2273,8 @@ fn every_icon_has_a_glyph() {
     let harness = harness(PlexureApp::default());
     harness.ctx.fonts_mut(|fonts| {
         let font = egui::FontId::proportional(14.0);
-        for icon in [crate::LOGO, "🌙", "⟳", "🔃", "📋", "📈", "🖼", "🔍"] {
+        let others = [crate::LOGO, "🌙", "⟳", "🔃"];
+        for &icon in others.iter().chain(icons::ALL) {
             assert!(fonts.has_glyphs(&font, icon), "{icon}");
         }
     });
