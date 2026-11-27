@@ -616,7 +616,8 @@ fn replaced_runs_are_listed_as_stale() {
 }
 
 fn toggle(harness: &mut Harness<'static, PlexureApp>, label: &str) {
-    harness.get_by_label(label).click();
+    // The first of the toggles, of which every bar has its own.
+    harness.query_all_by_label(label).next().unwrap().click();
     steps(harness);
 }
 
@@ -713,6 +714,36 @@ fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
     mock.update(|state| state.engine.set_graph(graph));
     steps(&mut harness);
     assert_eq!(*drawn(&harness), Highlight::default());
+}
+
+#[test]
+fn the_graph_and_the_tables_have_linked_highlight_toggles() {
+    let (_, mut harness) = connected(sample());
+    steps(&mut harness);
+    let rects: BTreeMap<String, Rect> =
+        harness.state().highlight_button_rects().iter().cloned().collect();
+    let live = tab_rect(&harness, "Inputs & Outputs");
+    // One bar in each of the two panels, at their bottom.
+    for toggle in ["upstream", "downstream"] {
+        assert!(rects[&format!("graph {toggle}")].right() < live.left());
+        let outputs = rects[&format!("outputs {toggle}")];
+        assert!(outputs.left() >= live.left() && outputs.bottom() > 650.0, "{outputs:?}");
+    }
+    for (index, expected) in [(0, true), (1, false)] {
+        harness
+            .query_all_by_label("Highlight upstream")
+            .nth(index)
+            .unwrap()
+            .click();
+        steps(&mut harness);
+        assert_eq!(harness.state().highlighting(), (expected, false));
+        let pressed = harness
+            .query_all_by_label("Highlight upstream")
+            .map(|t| t.accesskit_node().toggled())
+            .collect::<Vec<_>>();
+        assert_eq!(pressed.len(), 2);
+        assert_eq!(pressed[0], pressed[1]);
+    }
 }
 
 #[test]
@@ -1931,7 +1962,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
         "Highlight upstream",
         "Highlight downstream",
     ] {
-        harness.get_by_label(label).click();
+        harness.query_all_by_label(label).next().unwrap().click();
         steps(&mut harness);
     }
     mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));

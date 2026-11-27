@@ -207,11 +207,13 @@ titled with the icon of the button which opens them (see "Layout") and the name,
 Clicking a node or parameter selects it: its name in the live output view, or its box in
 the graph view (an implicit parameter: its row in the node's box). There is one selection,
 highlighted in both the graph and the tables; clicking it again clears it. By default only
-the selection itself is highlighted. Two toolbar toggles, both off at first, add what is
-related to it, each in its own color, more subtle than that of the selection:
-- **Highlight upstream** (green): everything the selected node depends on, directly or
+the selection itself is highlighted. Two icon toggles, both off at first, add what is
+related to it, each in its own color, more subtle than that of the selection. They are in
+a bar at the bottom of the graph view and again in one below the tables of the live output
+view; the two bars show and change the same state.
+- **Highlight upstream** (⬅, green): everything the selected node depends on, directly or
   indirectly: nodes and parameters. A parameter has nothing upstream.
-- **Highlight downstream** (violet): every node that depends on the selection, directly or
+- **Highlight downstream** (➡, violet): every node that depends on the selection, directly or
   indirectly.
 
 ### Layout

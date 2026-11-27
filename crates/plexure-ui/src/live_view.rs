@@ -40,12 +40,18 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     }
 }
 
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    ui.strong("Inputs");
-    inputs(app, ui, highlight);
-    ui.separator();
-    ui.strong("Outputs");
-    outputs(app, ui, highlight);
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
+    // Below the tables, which scroll above it.
+    crate::highlight_bar(app, ui, "outputs");
+    // With what the bar just changed.
+    let highlight = app.current_highlight();
+    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        ui.strong("Inputs");
+        inputs(app, ui, &highlight);
+        ui.separator();
+        ui.strong("Outputs");
+        outputs(app, ui, &highlight);
+    });
 }
 
 /// A clickable name which toggles the selection of what it names.

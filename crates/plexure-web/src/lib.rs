@@ -932,7 +932,9 @@ mod web {
             set("data-watch-pos", shown(bar.watch));
             set("data-spare-pos", shown(bar.spare));
             set("data-spare", Some(app.keeping_spare().to_string()));
-            set("data-upstream-pos", Some(pos(bar.upstream)));
+            let toggles = app.highlight_button_rects();
+            let upstream_pos = toggles.iter().find(|(name, _)| name == "graph upstream");
+            set("data-upstream-pos", upstream_pos.map(|&(_, rect)| pos(rect)));
             set("data-reload-enabled", Some((!app.watching()).to_string()));
         }
     }

@@ -134,8 +134,6 @@ pub struct ToolbarRects {
     /// settings are open; else zero.
     pub watch: Rect,
     pub spare: Rect,
-    /// "Highlight upstream".
-    pub upstream: Rect,
     /// "Dark mode".
     pub dark: Rect,
 }
@@ -147,7 +145,6 @@ impl Default for ToolbarRects {
             settings: Rect::ZERO,
             watch: Rect::ZERO,
             spare: Rect::ZERO,
-            upstream: Rect::ZERO,
             dark: Rect::ZERO,
         }
     }
@@ -232,6 +229,8 @@ pub struct PlexureApp {
     plot_settings: Option<Target>,
     /// Where the tabs were drawn, by title.
     tab_rects: Vec<(String, Rect)>,
+    /// Where the highlight toggles were drawn, as `panel upstream`.
+    highlight_buttons: Vec<(String, Rect)>,
     /// Where the controls of plot settings were drawn, by their text: also the
     /// entry of the tab's context menu.
     setting_rects: Vec<(String, Rect)>,
@@ -282,6 +281,7 @@ impl Default for PlexureApp {
             about: None,
             plot_settings: None,
             tab_rects: Vec::new(),
+            highlight_buttons: Vec::new(),
             setting_rects: Vec::new(),
             requests: Vec::new(),
             restore_due: false,
@@ -496,6 +496,12 @@ impl PlexureApp {
             .values()
             .filter_map(|t| t.shown().cloned())
             .collect()
+    }
+
+    /// Where the highlight toggles were drawn last frame: `graph upstream`,
+    /// `graph downstream`, `outputs upstream` and `outputs downstream`.
+    pub fn highlight_button_rects(&self) -> &[(String, Rect)] {
+        &self.highlight_buttons
     }
 
     /// Where the tabs were drawn last frame, by title.
@@ -714,6 +720,7 @@ impl PlexureApp {
         self.image_buttons.clear();
         self.value_buttons.clear();
         self.tab_rects.clear();
+        self.highlight_buttons.clear();
         self.setting_rects.clear();
         self.files.forget_rows();
         self.tables.values_mut().for_each(|v| v.forget_shown());
@@ -850,21 +857,6 @@ impl PlexureApp {
                 self.scene_rect = Rect::ZERO;
             }
             ui.separator();
-            let upstream = relation_toggle(
-                ui,
-                &mut self.upstream,
-                "Highlight upstream",
-                UPSTREAM_COLOR,
-                "Also highlight what the selection depends on",
-            );
-            relation_toggle(
-                ui,
-                &mut self.downstream,
-                "Highlight downstream",
-                DOWNSTREAM_COLOR,
-                "Also highlight what depends on the selection",
-            );
-            ui.separator();
             let can_reload = self.backend.is_some() && !self.watch;
             let reload = ui.add_enabled(can_reload, egui::Button::new("⟳ Reload"));
             reload.widget_info(|| {
@@ -889,7 +881,6 @@ impl PlexureApp {
             self.toolbar = ToolbarRects {
                 reload: reload.rect,
                 settings: settings.rect,
-                upstream,
                 dark: dark_rect,
                 // Noted by the window.
                 ..self.toolbar
@@ -955,6 +946,7 @@ impl PlexureApp {
     }
 
     fn show_graph_tab(&mut self, ui: &mut Ui) {
+        highlight_bar(self, ui, "graph");
         if !self.snapshot.graph.is_empty() {
             self.show_graph(ui);
         } else if self.snapshot.loading {
@@ -1041,24 +1033,62 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     });
 }
 
-/// A toolbar button which stays pressed, in the color of what it highlights.
+/// A bar at the bottom of a panel with the buttons which also highlight what is
+/// related to the selection. `place` names the panel; all bars share their state.
+pub(crate) fn highlight_bar(app: &mut PlexureApp, ui: &mut Ui, place: &'static str) {
+    egui::Panel::bottom(("highlight-bar", place))
+        .resizable(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 2)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let upstream = relation_toggle(
+                    ui,
+                    &mut app.upstream,
+                    icons::UPSTREAM,
+                    "Highlight upstream",
+                    UPSTREAM_COLOR,
+                    "also highlight what the selection depends on",
+                );
+                let downstream = relation_toggle(
+                    ui,
+                    &mut app.downstream,
+                    icons::DOWNSTREAM,
+                    "Highlight downstream",
+                    DOWNSTREAM_COLOR,
+                    "also highlight what depends on the selection",
+                );
+                app.highlight_buttons.extend([
+                    (format!("{place} upstream"), upstream),
+                    (format!("{place} downstream"), downstream),
+                ]);
+            });
+        });
+}
+
+/// An icon button which stays pressed, in the color of what it highlights.
 fn relation_toggle(
     ui: &mut Ui,
     on: &mut bool,
-    text: &str,
+    icon: &str,
+    name: &str,
     color: egui::Color32,
     hint: &str,
 ) -> Rect {
-    let mut button = egui::Button::new(text).selected(*on);
+    let mut button = egui::Button::new(egui::RichText::new(icon).color(color)).selected(*on);
     if *on {
         button = button.fill(tint(color));
     }
-    let response = ui.add(button).on_hover_text(hint);
-    if response.clicked() {
+    let response = ui.add(button);
+    let selected = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
+    });
+    let rect = response.rect;
+    if response.on_hover_text(format!("{name}: {hint}")).clicked() {
         *on = !*on;
         ui.ctx().request_repaint();
     }
-    response.rect
+    rect
 }
 
 impl eframe::App for PlexureApp {

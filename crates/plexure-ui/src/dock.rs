@@ -471,10 +471,7 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
-            Tab::Live => {
-                let highlight = app.current_highlight();
-                live_view::show(app, ui, &highlight);
-            }
+            Tab::Live => live_view::show(app, ui),
             Tab::Running => live_view::running(app, ui),
             Tab::Docs => docs_view::show(ui),
             Tab::Table(target) => table_view::show(app, ui, target),
@@ -502,7 +499,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Live | Tab::Running => [true, true],
+            Tab::Running => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.

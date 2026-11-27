@@ -263,8 +263,8 @@ plotnine needs pyarrow to plot Polars data frames.
 ## User interface
 
 - The toolbar's 🌙 switches between dark and light.
-- Click a node or parameter to select it; "Highlight upstream" and "Highlight downstream"
-  show what it depends on and what depends on it. Drag boxes to rearrange the graph.
+- Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
+  table show what it depends on and what depends on it. Drag boxes to rearrange the graph.
 - The top right shows the memory used (hover for the parts) and the framerate.
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
