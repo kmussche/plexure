@@ -1678,7 +1678,8 @@ fn with_plot() -> (Mock, Harness<'static, PlexureApp>) {
 fn plots_have_their_own_button_and_no_pixel_tooltip() {
     let (mock, mut harness) = with_plot();
     assert!(!has(&harness, "show image of plot"));
-    assert!(has(&harness, "plot drawn at 4 × 2 pixels"));
+    // The size it happens to be drawn at is not said.
+    assert!(!has(&harness, "plot drawn"));
     // By default, as drawn when the node ran.
     assert_eq!(mock.0.borrow().image_queries.last().unwrap().plot, None);
     let shown = harness.state().shown_images()[0].clone();
@@ -1720,7 +1721,7 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
         }),
     };
     assert_eq!(last_plot(&mock), Some(fixed));
-    assert!(has(&harness, "plot drawn at 1280 × 960 pixels"));
+    assert_eq!(harness.state().shown_images()[0].size, [1280, 960]);
 
     choose(&mut harness, "Size of the plot area");
     let size = last_plot(&mock).unwrap().size.unwrap();
@@ -1743,7 +1744,6 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
             size: None
         })
     );
-    assert!(has(&harness, "plot drawn as SVG, 40 × 20"));
     let shown = harness.state().shown_images()[0].clone();
     assert_eq!(shown.size, [40, 20]);
     // Rendered at the size it is seen.

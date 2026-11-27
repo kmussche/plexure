@@ -336,15 +336,6 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
 /// E.g. `64 × 48 pixels · RGB · uint8 · values 0 to 255`.
 fn summary(info: &ImageInfo, content: Option<&Content>) -> String {
     let pixels = content.and_then(Content::pixels);
-    if info.figure {
-        let (width, height) = content
-            .and_then(Content::size)
-            .unwrap_or((info.width, info.height));
-        return match content {
-            Some(Content::Svg(_)) => format!("plot drawn as SVG, {width} × {height}"),
-            _ => format!("plot drawn at {width} × {height} pixels"),
-        };
-    }
     let channels = match info.channels {
         1 => "gray",
         2 => "gray + alpha",
@@ -386,11 +377,14 @@ fn contents(
         batch_controls(ui, node, view, count);
     }
     view.figure = info.figure;
-    let text = match &view.loaded {
-        Some(loaded) => summary(&loaded.info, Some(&loaded.content)),
-        None => summary(&info, None),
-    };
-    ui.add(egui::Label::new(text).truncate());
+    // The size a plot happens to be drawn at is of no interest.
+    if !info.figure {
+        let text = match &view.loaded {
+            Some(loaded) => summary(&loaded.info, Some(&loaded.content)),
+            None => summary(&info, None),
+        };
+        ui.add(egui::Label::new(text).truncate());
+    }
     ui.horizontal(|ui| {
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
         if fit.on_hover_text("Also: double click the image").clicked() {
