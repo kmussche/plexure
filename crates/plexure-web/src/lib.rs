@@ -9,7 +9,7 @@ mod web {
         DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
         PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
-        SetTheme, Snapshot, Stats,
+        SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
     use js_sys::Uint8Array;
@@ -340,10 +340,11 @@ mod web {
     #[derive(Default)]
     struct Browser {
         follower: Follower,
-        worker: Option<PyWorker>,
+        /// The workers, by generation: that of the file shown and of the others.
+        workers: BTreeMap<u64, PyWorker>,
         /// Ready to take over, see [`Action::Prepare`].
         spare: Option<PyWorker>,
-        /// What the worker was last given.
+        /// What a worker was last given.
         bundle: Option<Bundle>,
         arrivals: Arrivals,
     }
@@ -364,13 +365,11 @@ mod web {
             for action in self.follower.take_actions(ctx.input(|i| i.time)) {
                 match action {
                     Action::Start { generation } => {
-                        // Right away: the previous one may still be computing.
-                        self.worker = None;
                         let spare = self.spare.take().filter(|s| !s.failed.get());
                         match spare.map_or_else(|| PyWorker::new(&self.arrivals, ctx), Ok) {
                             Ok(worker) => {
                                 worker.generation.set(generation);
-                                self.worker = Some(worker);
+                                self.workers.insert(generation, worker);
                                 self.fetch_bundle(generation, ctx);
                             }
                             Err(error) => self.follower.event(generation, Err(error)),
@@ -379,15 +378,20 @@ mod web {
                     }
                     Action::Prepare => self.prepare(ctx),
                     Action::DropSpare => self.spare = None,
-                    Action::Stop => {
-                        self.worker = None;
-                        self.spare = None;
+                    // Right away: it may still be computing.
+                    Action::Stop { generation } => {
+                        self.workers.remove(&generation);
                     }
-                    Action::Send(request) => {
-                        let Some(worker) = &self.worker else { continue };
+                    Action::Send {
+                        generation,
+                        request,
+                    } => {
+                        let Some(worker) = self.workers.get(&generation) else {
+                            continue;
+                        };
                         let line = serde_json::to_string(&request).expect("serializable");
                         if let Err(error) = worker.post(&JsValue::from_str(&line)) {
-                            self.follower.event(worker.generation.get(), Err(error));
+                            self.follower.event(generation, Err(error));
                             ctx.request_repaint();
                         }
                     }
@@ -424,8 +428,13 @@ mod web {
         }
 
         fn start(&mut self, generation: u64, bundle: Result<Bundle, String>) {
-            let Some(worker) = &self.worker else { return };
-            if worker.generation.get() != generation {
+            let Some(worker) = self.workers.get(&generation) else {
+                return;
+            };
+            // The sources of another graph, which the server shows by now: the
+            // follower drops this worker.
+            let version = self.follower.graph_version(generation);
+            if bundle.as_ref().is_ok_and(|b| Some(b.graph_version) != version) {
                 return;
             }
             let started = bundle.and_then(|bundle| {
@@ -719,14 +728,33 @@ mod web {
             values
         }
 
+        fn shutdown(&mut self, ctx: &Context, file: String) {
+            let body = serde_json::to_string(&Shutdown { file }).expect("serializable");
+            self.request("/shutdown", Some(body), ctx);
+        }
+
         fn request_stats(&mut self, ctx: &Context) {
             let (stats, ctx) = (self.stats.clone(), ctx.clone());
-            let memory = |worker: &Option<PyWorker>| {
-                let worker = worker.as_ref().filter(|w| !w.failed.get())?;
+            let memory = |worker: Option<&PyWorker>| {
+                let worker = worker.filter(|w| !w.failed.get())?;
                 worker.memory.get()
             };
-            let pyodide = memory(&self.browser.worker);
-            let pyodide_spare = memory(&self.browser.spare);
+            let pyodide = self
+                .browser
+                .workers
+                .values()
+                .filter_map(|w| memory(Some(w)))
+                .reduce(u64::saturating_add);
+            let pyodide_spare = memory(self.browser.spare.as_ref());
+            let by_file: BTreeMap<String, u64> = self
+                .browser
+                .follower
+                .workers()
+                .into_iter()
+                .filter_map(|(file, generation)| {
+                    Some((file, memory(self.browser.workers.get(&generation))?))
+                })
+                .collect();
             wasm_bindgen_futures::spawn_local(async move {
                 // Failures show as the server's part being unknown.
                 let server = fetch_text("/stats", None, false)
@@ -734,7 +762,12 @@ mod web {
                     .ok()
                     .and_then(|t| serde_json::from_str::<Stats>(&t).ok())
                     .unwrap_or_default();
+                let mut sessions = server.sessions.clone();
+                for session in &mut sessions {
+                    session.pyodide = by_file.get(&session.file).copied();
+                }
                 *stats.borrow_mut() = Some(Stats {
+                    sessions,
                     browser: Some(browser_memory()),
                     pyodide,
                     pyodide_spare,
@@ -802,14 +835,14 @@ mod web {
         fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
             let batches = std::mem::take(&mut *self.logs.borrow_mut());
             let mut updates: Vec<_> = batches.into_iter().map(LogUpdate::Server).collect();
-            let records = self.browser.follower.take_logs();
-            if !records.is_empty() {
-                updates.push(LogUpdate::Browser(records));
+            if let Some((replaces, records)) = self.browser.follower.take_logs() {
+                updates.push(LogUpdate::Browser { records, replaces });
             }
             updates
         }
 
         fn clear_logs(&mut self, ctx: &Context) {
+            self.browser.follower.clear_logs();
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(error) = fetch_text("/logs/clear", None, true).await {

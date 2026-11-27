@@ -127,6 +127,8 @@ pub trait Backend {
     }
     /// Makes another directory the root, see [`Snapshot::can_change_root`].
     fn change_root(&mut self, _ctx: &Context, _root: String) {}
+    /// Ends the Python session of a file, named as in [`Snapshot::sessions`].
+    fn shutdown(&mut self, _ctx: &Context, _file: String) {}
     /// What was logged since the last call. Like [`Backend::poll`], an
     /// implementation has to get a repaint requested.
     fn poll_logs(&mut self, _ctx: &Context) -> Vec<LogUpdate> {

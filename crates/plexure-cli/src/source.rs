@@ -18,6 +18,10 @@ pub struct Source {
     env: Vec<(OsString, OsString)>,
 }
 
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
 /// Identifies a version of the source file, to detect changes.
 pub type Fingerprint = Option<(SystemTime, u64)>;
 
@@ -105,11 +109,26 @@ impl Source {
 
     /// The file, as shown to the user: relative to the root if it is below it.
     pub fn file_name(&self) -> Option<String> {
-        let path = self.path.as_ref()?;
-        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
-        let full = absolute(path);
-        let shown = full.strip_prefix(absolute(&self.root)).unwrap_or(&full);
-        Some(shown.display().to_string())
+        Some(self.name_of(&self.file()?))
+    }
+
+    /// Where the file is.
+    pub fn file(&self) -> Option<PathBuf> {
+        Some(absolute(self.path.as_ref()?))
+    }
+
+    /// How the file at `path` (see [`Self::file`]) is shown to the user.
+    pub fn name_of(&self, path: &Path) -> String {
+        let shown = path.strip_prefix(absolute(&self.root)).unwrap_or(path);
+        shown.display().to_string()
+    }
+
+    /// Without a file.
+    pub fn without_file(&self) -> Self {
+        Self {
+            path: None,
+            ..self.clone()
+        }
     }
 
     /// Changes whenever the source file is modified.

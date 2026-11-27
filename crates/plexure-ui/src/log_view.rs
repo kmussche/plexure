@@ -12,8 +12,12 @@ use std::collections::{BTreeSet, VecDeque};
 pub enum LogUpdate {
     /// Of the session.
     Server(LogBatch),
-    /// What the browser's own Python worker logged, computing pyodide nodes.
-    Browser(Vec<LogRecord>),
+    /// What the browser's own Python worker logged, computing pyodide nodes. With
+    /// `replaces`, instead of what the browser told before.
+    Browser {
+        records: Vec<LogRecord>,
+        replaces: bool,
+    },
 }
 
 /// The levels which can be shown and hidden. Python's other levels count as the one
@@ -82,8 +86,8 @@ impl Log {
         match update {
             LogUpdate::Server(batch) => {
                 if batch.source != self.source {
-                    // Also those of the browser: they are of the same file.
-                    self.records.clear();
+                    // Those of the browser are replaced by themselves.
+                    self.records.retain(|(seq, _)| seq.is_none());
                     self.source = batch.source;
                     self.latest = 0;
                 }
@@ -97,7 +101,10 @@ impl Log {
                     }
                 }
             }
-            LogUpdate::Browser(records) => {
+            LogUpdate::Browser { records, replaces } => {
+                if replaces {
+                    self.records.retain(|(seq, _)| seq.is_some());
+                }
                 self.records
                     .extend(records.into_iter().map(|record| (None, record)));
             }
@@ -218,6 +225,10 @@ mod tests {
         }
     }
 
+    fn browser(records: Vec<LogRecord>, replaces: bool) -> LogUpdate {
+        LogUpdate::Browser { records, replaces }
+    }
+
     fn batch(source: u64, first: u64, seqs: &[u64]) -> LogUpdate {
         let entries = seqs
             .iter()
@@ -241,7 +252,7 @@ mod tests {
     fn batches_are_merged() {
         let mut log = Log::default();
         log.receive(batch(1, 0, &[1, 2]));
-        log.receive(LogUpdate::Browser(vec![record(20, "b", "browser")]));
+        log.receive(browser(vec![record(20, "b", "browser")], false));
         // Again, as after reconnecting.
         log.receive(batch(1, 0, &[1, 2, 3]));
         assert_eq!(messages(&log), ["1", "2", "browser", "3"]);
@@ -250,17 +261,20 @@ mod tests {
         assert_eq!(messages(&log), ["browser", "3"]);
         // Another session.
         log.receive(batch(2, 0, &[1]));
-        assert_eq!(messages(&log), ["1"]);
+        assert_eq!(messages(&log), ["browser", "1"]);
+        log.receive(browser(vec![record(20, "b", "other file")], true));
+        assert_eq!(messages(&log), ["1", "other file"]);
     }
 
     #[test]
     fn levels_and_loggers_are_filtered() {
         let mut log = Log::default();
-        log.receive(LogUpdate::Browser(vec![
+        let records = vec![
             record(10, "model.data", "debug\nsecond line"),
             record(25, "Model", "notice"),
             record(50, "urllib3", "critical"),
-        ]));
+        ];
+        log.receive(browser(records, false));
         assert_eq!(messages(&log).len(), 4);
         log.filter.hidden.insert(Level::Info);
         assert_eq!(messages(&log), ["debug", "second line", "critical"]);

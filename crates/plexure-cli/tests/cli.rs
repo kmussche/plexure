@@ -898,7 +898,6 @@ def compute() -> int:
         std::thread::sleep(Duration::from_millis(10));
     }
     let batch = session.logs(0);
-    assert_eq!(batch.source, session.snapshot().session);
     let records: Vec<_> = batch
         .entries
         .iter()
@@ -931,4 +930,103 @@ def compute() -> int:
     session.set_pyodide(PyodideMode::Two);
     assert_eq!(session.snapshot().nodes[0], NodeState::Browser);
     assert_eq!(session.snapshot().pyodide, Some(PyodideMode::Two));
+}
+
+/// Two files with a node each, which says which process computes it.
+fn two_files() -> PathBuf {
+    let root = tempdir();
+    for name in ["a", "b"] {
+        let source = format!(
+            "
+import logging, os
+import plexure
+
+logging.warning('importing {name}')
+
+@plexure.node()
+def pid(x: int = 1) -> str:
+    return f'{name} {{x}} {{os.getpid()}}'
+"
+        );
+        std::fs::write(root.join(format!("{name}.py")), source).unwrap();
+    }
+    root
+}
+
+#[test]
+fn sessions_of_other_files_are_kept_until_shut_down() {
+    let root = two_files();
+    let session = Session::new(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let first = result(&session, "pid").0;
+    set(&session, "pid.x", "2");
+    let a = result(&session, "pid").0;
+    assert_ne!(a, first);
+    let version = session.snapshot().graph_version;
+    let logged = |session: &Session| -> Vec<String> {
+        let entries = session.logs(0).entries;
+        entries.into_iter().map(|e| e.record.message).collect()
+    };
+
+    session.open("b.py");
+    session.wait_loaded();
+    let b = result(&session, "pid").0;
+    assert!(b.starts_with("b 1 "), "{b}");
+    assert_eq!(logged(&session), ["importing b"]);
+    let files = |session: &Session| -> Vec<String> {
+        let sessions = session.snapshot().sessions;
+        sessions.into_iter().map(|s| s.file).collect()
+    };
+    assert_eq!(files(&session), ["a.py", "b.py"]);
+    let stats = session.stats();
+    let memory: Vec<u64> = stats.sessions.iter().map(|s| s.python.unwrap()).collect();
+    assert_eq!(memory.len(), 2);
+    assert!(stats.python.unwrap() >= memory.iter().sum::<u64>() / 2);
+
+    // As it was left, right away: nothing is imported or computed again.
+    session.open("a.py");
+    let snapshot = session.snapshot();
+    assert!(!snapshot.loading);
+    assert_eq!(snapshot.graph_file.as_deref(), Some("a.py"));
+    assert_eq!(snapshot.graph_version, version);
+    assert_eq!(result(&session, "pid").0, a);
+    assert_eq!(logged(&session), ["importing a"]);
+
+    // One which is not shown.
+    session.shutdown("b.py");
+    assert_eq!(files(&session), ["a.py"]);
+    assert_eq!(session.snapshot().file.as_deref(), Some("a.py"));
+    // The one shown: nothing is chosen any more.
+    session.shutdown("a.py");
+    let snapshot = session.snapshot();
+    assert!(snapshot.sessions.is_empty());
+    assert_eq!((snapshot.file, snapshot.graph_file), (None, None));
+    assert!(snapshot.graph.is_empty());
+
+    // Anew, with the values it had.
+    session.open("a.py");
+    session.wait_loaded();
+    let again = result(&session, "pid").0;
+    assert!(again.starts_with("a 2 "), "{again}");
+    assert_ne!(again, a);
+}
+
+#[test]
+fn a_file_that_fails_to_import_leaves_the_others_kept() {
+    let root = two_files();
+    std::fs::write(root.join("bad.py"), "raise ValueError('no')").unwrap();
+    let session = Session::new(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let a = result(&session, "pid").0;
+    session.open("bad.py");
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert!(snapshot.error.is_some());
+    assert_eq!(snapshot.graph_file.as_deref(), Some("a.py"));
+    assert_eq!(snapshot.sessions.len(), 1);
+    // Back to the one still shown.
+    session.open("a.py");
+    let snapshot = session.snapshot();
+    assert_eq!((snapshot.error, snapshot.loading), (None, false));
+    assert_eq!(result(&session, "pid").0, a);
 }

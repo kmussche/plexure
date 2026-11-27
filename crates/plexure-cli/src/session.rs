@@ -6,11 +6,11 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
-    LogBuffer, NodeState, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run, SavedValue, Snapshot,
-    Stats, ValueData, ValueQuery, file_key, files,
+    LogBuffer, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
+    SavedValue, SessionMemory, Snapshot, Stats, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,27 +33,69 @@ impl Drop for Worker {
     }
 }
 
+/// A graph and what computes it.
+#[derive(Default)]
+struct Computed {
+    /// The file the graph came from, with where it is; `None` before there is one.
+    source: Option<Source>,
+    engine: Engine,
+    /// `None` if it exited.
+    worker: Option<Worker>,
+    started: HashMap<u64, Instant>,
+    graph_version: u64,
+    /// What browsers need to compute the pyodide nodes of the graph.
+    browser: Option<Box<BrowserSources>>,
+    /// Fingerprint of the file when it was loaded.
+    fingerprint: Fingerprint,
+}
+
+impl Computed {
+    fn path(&self) -> Option<PathBuf> {
+        self.source.as_ref()?.file()
+    }
+
+    /// Sends what the engine wants.
+    fn send(&mut self) {
+        for request in self.engine.take_requests() {
+            if let Request::Run { run, .. } = request {
+                self.started.insert(run, Instant::now());
+            }
+            if let Some(worker) = &self.worker {
+                let _ = worker.requests.send(request);
+            }
+        }
+    }
+}
+
+/// A file kept while another one is shown.
+struct Parked {
+    computed: Computed,
+    /// Of the latest load, and why that failed.
+    loaded: Fingerprint,
+    error: Option<String>,
+}
+
 #[derive(Default)]
 struct State {
     /// The chosen file.
     source: Source,
-    /// The file the graph came from.
-    graph_file: Option<String>,
-    engine: Engine,
-    /// The worker of the graph shown.
-    worker: Option<Worker>,
-    /// A worker that is still importing the script.
+    /// What is shown: of the chosen file, unless that has not been loaded (yet).
+    shown: Computed,
+    /// The other files which were shown, by where they are.
+    parked: BTreeMap<PathBuf, Parked>,
+    /// A worker that is still importing the chosen file.
     loading: Option<Worker>,
     /// Fingerprint of the script as of the latest load that was started.
     loaded: Fingerprint,
     error: Option<String>,
     revision: u64,
+    /// Numbers graphs.
     graph_version: u64,
+    next_engine: u64,
     next_worker: u64,
-    started: HashMap<u64, Instant>,
     notify: Option<Box<dyn Fn() + Send>>,
-    /// Requests for data the worker has not answered yet, by id.
-    queries: HashMap<u64, Query>,
+    /// Requests for data not answered yet, by id, with the worker asked.
+    queries: HashMap<u64, (u64, Query)>,
     next_query: u64,
     /// Whether a UI still has to say what to restore.
     awaiting_restore: bool,
@@ -65,10 +107,13 @@ struct State {
     values: BTreeMap<String, Vec<SavedValue>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
-    /// What browsers need to compute the pyodide nodes of the graph.
-    browser: Option<Box<BrowserSources>>,
-    /// What the workers logged.
-    logs: LogBuffer,
+    /// Which nodes engines compute.
+    place: Place,
+    /// What the workers of each file logged, with a number telling the logs apart.
+    logs: BTreeMap<Option<PathBuf>, (u64, LogBuffer)>,
+    next_log: u64,
+    /// The file whose log subscribers were last told of.
+    log_file: Option<PathBuf>,
     /// Who may change the root.
     root_access: RootAccess,
 }
@@ -130,16 +175,35 @@ impl Query {
     }
 }
 
+/// How a file is identified when storing its values.
+fn key_of(path: &Path) -> String {
+    file_key(None, &path.display().to_string())
+}
+
 impl State {
-    fn graph_key(&self) -> Option<String> {
-        let file = self.graph_file.as_deref()?;
-        Some(file_key(Some(&self.source.root_name()), file))
+    /// An engine for another file.
+    fn new_engine(&mut self) -> Engine {
+        let mut engine = Engine::new(self.place);
+        // Apart from the runs of the other files, and below those of browsers.
+        self.next_engine += 1;
+        engine.number_from(self.next_engine << 32);
+        if self.awaiting_restore {
+            engine.hold();
+        }
+        self.apply_settings(&mut engine);
+        engine
     }
 
-    /// The values the current graph's file had.
-    fn recalled(&self) -> Vec<SavedValue> {
-        self.graph_key()
-            .and_then(|key| self.values.get(&key).cloned())
+    fn apply_settings(&self, engine: &mut Engine) {
+        if let Some(dark) = self.dark {
+            engine.set_dark(dark);
+        }
+        engine.set_without_browsers(self.pyodide == Some(PyodideMode::Off));
+    }
+
+    /// The values the file at `path` had.
+    fn recalled(&self, path: Option<&Path>) -> Vec<SavedValue> {
+        path.and_then(|path| self.values.get(&key_of(path)).cloned())
             .unwrap_or_default()
     }
 
@@ -147,16 +211,95 @@ impl State {
     /// does something.
     fn release(&mut self) {
         if std::mem::take(&mut self.awaiting_restore) {
-            let values = self.recalled();
-            self.engine.release(&values);
+            let values = self.recalled(self.shown.path().as_deref());
+            self.shown.engine.release(&values);
         }
     }
 
-    /// Answers every outstanding query: their worker is gone.
-    fn drop_queries(&mut self) {
-        for (_, query) in self.queries.drain() {
-            query.fail("this result is no longer available");
+    /// Answers every outstanding query of `worker`: it is gone.
+    fn drop_queries(&mut self, worker: Option<u64>) {
+        let gone: Vec<u64> = self
+            .queries
+            .iter()
+            .filter(|(_, (asked, _))| Some(*asked) == worker)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in gone {
+            if let Some((_, query)) = self.queries.remove(&id) {
+                query.fail("this result is no longer available");
+            }
         }
+    }
+
+    /// The reply to query `id`.
+    fn answered(&mut self, id: u64) -> Option<Query> {
+        self.queries.remove(&id).map(|(_, query)| query)
+    }
+
+    /// Whose log is shown: that of the chosen file, which may still be loading.
+    fn log_path(&self) -> Option<PathBuf> {
+        self.source.file().or_else(|| self.shown.path())
+    }
+
+    fn log_of(&mut self, path: Option<PathBuf>) -> &mut (u64, LogBuffer) {
+        let next = &mut self.next_log;
+        let id = self.id;
+        self.logs.entry(path).or_insert_with(|| {
+            *next += 1;
+            (id + *next, LogBuffer::default())
+        })
+    }
+
+    /// Puts what is shown aside, if there is something to keep.
+    fn park(&mut self) {
+        let computed = std::mem::take(&mut self.shown);
+        let Some(path) = computed.path().filter(|_| computed.worker.is_some()) else {
+            self.drop_queries(computed.worker.as_ref().map(|w| w.id));
+            return;
+        };
+        // What went wrong with it, unless that was about another file.
+        let chosen = self.source.file().as_ref() == Some(&path);
+        let parked = Parked {
+            loaded: if chosen {
+                self.loaded
+            } else {
+                computed.fingerprint
+            },
+            error: self.error.clone().filter(|_| chosen),
+            computed,
+        };
+        self.parked.insert(path, parked);
+    }
+
+    /// Chooses and shows the file at `path` again, if it was put aside.
+    fn unpark(&mut self, path: &Path) -> bool {
+        let Some(parked) = self.parked.remove(path) else {
+            return false;
+        };
+        self.park();
+        let mut computed = parked.computed;
+        if let Some(source) = &computed.source {
+            // Whichever the root was when it was chosen.
+            self.source = source.clone().with_root(self.source.root());
+        }
+        self.loading = None;
+        self.loaded = parked.loaded;
+        self.error = parked.error;
+        self.apply_settings(&mut computed.engine);
+        self.shown = computed;
+        true
+    }
+
+    /// The names and workers of the files kept, ordered by name.
+    fn sessions(&self) -> Vec<(String, &Computed)> {
+        let parked = self.parked.values().map(|p| &p.computed);
+        let mut sessions: Vec<(String, &Computed)> = std::iter::once(&self.shown)
+            .chain(parked)
+            .filter(|c| c.worker.is_some())
+            .filter_map(|c| Some((self.source.name_of(&c.path()?), c)))
+            .collect();
+        sessions.sort_by(|a, b| a.0.cmp(&b.0));
+        sessions
     }
 }
 
@@ -189,11 +332,9 @@ impl Session {
     /// The session of the web server: like [`Self::awaiting_restore`], with the
     /// pyodide nodes left to the browsers.
     pub fn for_web(source: Source) -> Self {
-        let mut engine = Engine::new(Place::Server);
-        engine.hold();
         Self::start(State {
             source,
-            engine,
+            place: Place::Server,
             awaiting_restore: true,
             ..State::default()
         })
@@ -203,11 +344,8 @@ impl Session {
     /// run before it has called [`Self::restore`] (or the user did something), so
     /// they do not run with other values than they had.
     pub fn awaiting_restore(source: Source) -> Self {
-        let mut engine = Engine::default();
-        engine.hold();
         Self::start(State {
             source,
-            engine,
             awaiting_restore: true,
             root_access: RootAccess::Anyone,
             ..State::default()
@@ -219,6 +357,7 @@ impl Session {
             .duration_since(UNIX_EPOCH)
             // Exact in a browser's numbers too.
             .map_or(0, |t| t.as_micros() as u64 % (1 << 53));
+        state.shown.engine = state.new_engine();
         let session = Self {
             gpu: Gpu::default(),
             inner: Arc::new(Inner {
@@ -243,11 +382,14 @@ impl Session {
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
-            state.engine.set_dark(dark);
+            state.shown.engine.set_dark(dark);
         }
         if let (None, Some(mode)) = (state.pyodide, restore.pyodide) {
             state.pyodide = Some(mode);
-            state.engine.set_without_browsers(mode == PyodideMode::Off);
+            state
+                .shown
+                .engine
+                .set_without_browsers(mode == PyodideMode::Off);
         }
         let file = restore.file.filter(|_| state.source.file_name().is_none());
         let source = file.and_then(|f| state.source.open(&f).ok());
@@ -285,16 +427,20 @@ impl Session {
         self.inner.log_changes.subscribe()
     }
 
-    /// The log entries after the one numbered `after` (0 for all).
+    /// The log entries of the file shown after the one numbered `after` (0 for
+    /// all).
     pub fn logs(&self, after: u64) -> LogBatch {
-        let state = self.lock();
-        state.logs.since(state.id, after)
+        let mut state = self.lock();
+        let path = state.log_path();
+        let (source, log) = state.log_of(path);
+        log.since(*source, after)
     }
 
-    /// Forgets what was logged so far.
+    /// Forgets what the file shown logged so far.
     pub fn clear_logs(&self) {
         let mut state = self.lock();
-        state.logs.clear();
+        let path = state.log_path();
+        state.log_of(path).1.clear();
         self.inner.logs_changed(&state);
     }
 
@@ -306,23 +452,72 @@ impl Session {
     }
 
     /// Shows the file at `relative` below the root instead, abandoning a load
-    /// that is in progress. Like with reloading, the current graph stays if it
-    /// cannot be imported.
+    /// that is in progress. A file shown before is still as it was left. Else, like
+    /// with reloading, the current graph stays if it cannot be imported.
     pub fn open(&self, relative: &str) {
         let mut state = self.lock();
-        match state.source.open(relative) {
-            Ok(source) => {
-                state.release();
-                state.source = source;
-                state.loading = None;
-                state.error = None;
-                self.start_loading(&mut state);
-            }
+        let source = match state.source.open(relative) {
+            Ok(source) => source,
             Err(error) => {
                 state.error = Some(error);
                 self.inner.publish(&mut state);
+                return;
             }
+        };
+        state.release();
+        let path = source.file();
+        if path == state.shown.path() {
+            // Already there; choosing it again retries what went wrong with it.
+            let again = state.source.file() == path;
+            let retry = state.shown.worker.is_none() || (again && state.error.is_some());
+            state.source = source;
+            if !again {
+                state.loading = None;
+                state.error = None;
+                state.loaded = state.shown.fingerprint;
+            }
+            if retry {
+                self.start_loading(&mut state);
+            } else {
+                self.inner.publish(&mut state);
+            }
+        } else if path.as_ref().is_some_and(|path| state.unpark(path)) {
+            self.inner.publish(&mut state);
+        } else {
+            state.source = source;
+            state.loading = None;
+            state.error = None;
+            self.start_loading(&mut state);
         }
+    }
+
+    /// Ends the Python session of a file, named as in [`Snapshot::sessions`].
+    pub fn shutdown(&self, file: &str) {
+        let mut state = self.lock();
+        let named = |state: &State, path: &Path| state.source.name_of(path) == file;
+        let parked = state.parked.keys().find(|p| named(&state, p)).cloned();
+        if let Some(path) = parked {
+            if let Some(parked) = state.parked.remove(&path) {
+                state.drop_queries(parked.computed.worker.as_ref().map(|w| w.id));
+            }
+            state.logs.remove(&Some(path));
+        }
+        if let Some(path) = state.shown.path().filter(|p| named(&state, p)) {
+            let computed = std::mem::take(&mut state.shown);
+            state.drop_queries(computed.worker.as_ref().map(|w| w.id));
+            state.shown.engine = state.new_engine();
+            state.graph_version += 1;
+            state.shown.graph_version = state.graph_version;
+            state.logs.remove(&Some(path));
+        }
+        // Also if it is only being loaded.
+        if state.source.file_name().as_deref() == Some(file) {
+            state.source = state.source.without_file();
+            state.loading = None;
+            state.error = None;
+            state.loaded = None;
+        }
+        self.inner.publish(&mut state);
     }
 
     /// Decides who may change the root; nobody at first for [`Self::for_web`].
@@ -340,15 +535,7 @@ impl Session {
     /// is for them to check (see [`Self::root_access`]).
     pub fn set_root(&self, directory: &str) -> Result<(), String> {
         let mut state = self.lock();
-        let old = state.source.root_name();
         state.source.set_root(directory)?;
-        let root = state.source.root_name();
-        // The file of the graph is named relative to the root.
-        if let Some(file) = &state.graph_file {
-            let full = PathBuf::from(file_key(Some(&old), file));
-            let name = full.strip_prefix(&root).unwrap_or(&full);
-            state.graph_file = Some(name.display().to_string());
-        }
         self.inner.publish(&mut state);
         Ok(())
     }
@@ -379,7 +566,7 @@ impl Session {
     pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
         let mut state = self.lock();
         state.release();
-        state.engine.set_parameter(key, text);
+        state.shown.engine.set_parameter(key, text);
         self.inner.publish(&mut state);
     }
 
@@ -388,7 +575,7 @@ impl Session {
         let mut state = self.lock();
         if state.dark != Some(dark) {
             state.dark = Some(dark);
-            state.engine.set_dark(dark);
+            state.shown.engine.set_dark(dark);
             self.inner.publish(&mut state);
         }
     }
@@ -399,7 +586,10 @@ impl Session {
         let mut state = self.lock();
         if state.pyodide != Some(mode) {
             state.pyodide = Some(mode);
-            state.engine.set_without_browsers(mode == PyodideMode::Off);
+            state
+                .shown
+                .engine
+                .set_without_browsers(mode == PyodideMode::Off);
             self.inner.publish(&mut state);
         }
     }
@@ -423,7 +613,7 @@ impl Session {
     /// The encoded result of a run, for a browser to compute with.
     pub fn export(&self, run: RunId, reply: impl FnOnce(DataReply) + Send + 'static) {
         // Only what is current: anything else is about to be replaced.
-        let current = self.lock().engine.node_states().iter().any(
+        let current = self.lock().shown.engine.node_states().iter().any(
             |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
         );
         if current {
@@ -436,7 +626,7 @@ impl Session {
     /// What a browser needs to compute the pyodide nodes of the graph shown.
     pub fn bundle(&self) -> Bundle {
         let state = self.lock();
-        let sources = match &state.browser {
+        let sources = match &state.shown.browser {
             None => Err("there are no pyodide nodes".into()),
             Some(_) if self.dist(&state).is_none() => {
                 Err("Pyodide is not installed: install `plexure[pyodide]` for the \
@@ -450,7 +640,7 @@ impl Session {
             }),
         };
         Bundle {
-            graph_version: state.graph_version,
+            graph_version: state.shown.graph_version,
             version: plexure_core::version().into(),
             sources,
         }
@@ -466,16 +656,20 @@ impl Session {
         std::env::var_os("PLEXURE_PYODIDE")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-            .or_else(|| state.browser.as_ref()?.pyodide.as_ref().map(PathBuf::from))
+            .or_else(|| {
+                let browser = state.shown.browser.as_ref()?;
+                browser.pyodide.as_ref().map(PathBuf::from)
+            })
     }
 
     fn ask(&self, query: Query) {
         let mut state = self.lock();
         state.next_query += 1;
         let id = state.next_query;
-        match &state.worker {
+        match &state.shown.worker {
             Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
-                state.queries.insert(id, query);
+                let worker = worker.id;
+                state.queries.insert(id, (worker, query));
             }
             _ => query.fail("the Python worker is not running"),
         }
@@ -483,22 +677,46 @@ impl Session {
 
     /// The memory plexure and its Python workers use now.
     pub fn stats(&self) -> Stats {
-        // The worker of the graph shown, and one importing to replace it.
-        let pids: Vec<u32> = {
+        // The workers of each file, one importing to replace another among them.
+        let (files, loading) = {
             let state = self.lock();
-            let workers = state.worker.iter().chain(&state.loading);
-            workers.map(|w| w.child.id()).collect()
+            let loading = state.loading.as_ref().map(|w| w.child.id());
+            let replacing = state.source.file();
+            let files: Vec<(String, Vec<u32>)> = state
+                .sessions()
+                .into_iter()
+                .map(|(name, computed)| {
+                    let worker = computed.worker.as_ref().map(|w| w.child.id());
+                    let same = computed.path() == replacing;
+                    let pids = worker.into_iter().chain(loading.filter(|_| same));
+                    (name, pids.collect())
+                })
+                .collect();
+            (files, loading)
+        };
+        let mut pids: Vec<u32> = files.iter().flat_map(|(_, pids)| pids.clone()).collect();
+        // Of a file there is no session of yet.
+        pids.extend(loading.filter(|pid| !pids.contains(pid)));
+        let ram = |pids: &[u32]| {
+            pids.iter()
+                .filter_map(|pid| stats::ram(&pid.to_string()))
+                .reduce(|a, b| a + b)
         };
         Stats {
             app: stats::ram("self"),
-            python: pids
-                .iter()
-                .filter_map(|pid| stats::ram(&pid.to_string()))
-                .reduce(|a, b| a + b),
+            python: ram(&pids),
             vram: self.gpu.used(&pids),
             browser: None,
             pyodide: None,
             pyodide_spare: None,
+            sessions: files
+                .into_iter()
+                .map(|(file, pids)| SessionMemory {
+                    python: ram(&pids),
+                    file,
+                    pyodide: None,
+                })
+                .collect(),
         }
     }
 
@@ -519,29 +737,38 @@ impl Session {
 
     pub fn snapshot(&self) -> Snapshot {
         let state = self.lock();
+        let shown = &state.shown;
         Snapshot {
             session: state.id,
             revision: state.revision,
-            graph_version: state.graph_version,
-            graph: state.engine.graph().clone(),
+            graph_version: shown.graph_version,
+            graph: shown.engine.graph().clone(),
             root: Some(state.source.root_name()),
             can_change_root: state.root_access != RootAccess::Nobody,
             file: state.source.file_name(),
-            graph_file: state.graph_file.clone(),
+            graph_file: shown.path().map(|p| state.source.name_of(&p)),
             error: state.error.clone(),
             loading: state.loading.is_some(),
+            sessions: state
+                .sessions()
+                .into_iter()
+                .map(|(file, computed)| OpenSession {
+                    file,
+                    graph_version: computed.graph_version,
+                })
+                .collect(),
             awaiting_restore: state.awaiting_restore,
             dark: state.dark,
             pyodide: state.pyodide,
-            params: state.engine.params(),
-            nodes: state.engine.node_states().to_vec(),
-            running: state
+            params: shown.engine.params(),
+            nodes: shown.engine.node_states().to_vec(),
+            running: shown
                 .engine
                 .active()
                 .map(|a| Run {
                     id: a.run,
                     node: a.node,
-                    elapsed_secs: state
+                    elapsed_secs: shown
                         .started
                         .get(&a.run)
                         .map_or(0.0, |t| t.elapsed().as_secs_f64()),
@@ -582,24 +809,20 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Sends what the engine wants and tells everyone about the change.
+    /// Sends what the engines want and tells everyone about the change.
     fn publish(&self, state: &mut State) {
-        let requests = state.engine.take_requests();
-        for request in requests {
-            if let Request::Run { run, .. } = request {
-                state.started.insert(run, Instant::now());
-            }
-            if let Some(worker) = &state.worker {
-                let _ = worker.requests.send(request);
-            }
-        }
         // Remembered for when another file is shown and this one again later.
-        if !state.awaiting_restore
-            && let Some(key) = state.graph_key()
-        {
-            let values = state.engine.saved_values();
-            state.values.insert(key, values);
+        let mut values = Vec::new();
+        let parked = state.parked.values_mut().map(|p| &mut p.computed);
+        for computed in std::iter::once(&mut state.shown).chain(parked) {
+            computed.send();
+            if !state.awaiting_restore
+                && let Some(path) = computed.path()
+            {
+                values.push((key_of(&path), computed.engine.saved_values()));
+            }
         }
+        state.values.extend(values);
         state.revision += 1;
         self.revisions.send_if_modified(|revision| {
             let subscribed = revision.is_some();
@@ -608,6 +831,12 @@ impl Inner {
             }
             subscribed
         });
+        // Another file's log is shown.
+        let log_file = state.log_path();
+        if log_file != state.log_file {
+            state.log_file = log_file;
+            self.logs_changed(state);
+        }
         if let Some(notify) = &state.notify {
             notify();
         }
@@ -629,22 +858,28 @@ impl Inner {
     }
 
     fn loaded(&self, state: &mut State, graph: Graph, browser: Option<Box<BrowserSources>>) {
-        state.worker = state.loading.take();
-        state.browser = browser;
-        state.drop_queries();
+        let worker = state.loading.take();
+        let path = state.source.file();
         state.error = None;
-        state.graph_version += 1;
-        state.started.clear();
-        let file = state.source.file_name();
-        // Another file's values mean nothing here; it may have had its own.
-        if state.graph_file != file {
-            state.engine.forget_values();
-            state.graph_file = file;
-            let values = state.recalled();
-            state.engine.set_graph_with(graph, &values);
+        if state.shown.path() == path {
+            // A reload: values are kept by the engine.
+            let old = state.shown.worker.as_ref().map(|w| w.id);
+            state.drop_queries(old);
+            state.shown.started.clear();
+            state.graph_version += 1;
+            state.shown.engine.set_graph(graph);
         } else {
-            state.engine.set_graph(graph);
+            state.park();
+            state.graph_version += 1;
+            let mut engine = state.new_engine();
+            engine.set_graph_with(graph, &state.recalled(path.as_deref()));
+            state.shown.engine = engine;
         }
+        state.shown.graph_version = state.graph_version;
+        state.shown.source = Some(state.source.clone());
+        state.shown.fingerprint = state.loaded;
+        state.shown.worker = worker;
+        state.shown.browser = browser;
     }
 
     fn load_failed(&self, state: &mut State, error: String) {
@@ -657,11 +892,30 @@ impl Inner {
     /// what it wrote to stderr if it never said anything.
     fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
         let mut state = self.lock();
-        let loading = state.loading.as_ref().is_some_and(|w| w.id == id);
-        let current = state.worker.as_ref().is_some_and(|w| w.id == id);
+        let is = |worker: &Option<Worker>| worker.as_ref().is_some_and(|w| w.id == id);
+        let loading = is(&state.loading);
+        let current = is(&state.shown.worker);
+        let parked = state
+            .parked
+            .iter()
+            .find(|(_, p)| is(&p.computed.worker))
+            .map(|(path, _)| path.clone());
+        let running = current || parked.is_some();
+        // What computes with this worker.
+        fn computed<'a>(state: &'a mut State, parked: &Option<PathBuf>) -> &'a mut Computed {
+            match parked.as_ref().and_then(|p| state.parked.get_mut(p)) {
+                Some(parked) => &mut parked.computed,
+                None => &mut state.shown,
+            }
+        }
         match event {
-            Some(Ok(Event::Log { record })) if current || loading => {
-                state.logs.push(record);
+            Some(Ok(Event::Log { record })) if running || loading => {
+                let path = if loading {
+                    state.source.file()
+                } else {
+                    computed(&mut state, &parked).path()
+                };
+                state.log_of(path).1.push(record);
                 self.logs_changed(&state);
                 return;
             }
@@ -669,8 +923,8 @@ impl Inner {
                 Ok(()) => self.loaded(&mut state, graph, browser),
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
-            Some(Ok(Event::Export { id: export, data })) if current => {
-                if let Some(Query::Export(_, reply)) = state.queries.remove(&export) {
+            Some(Ok(Event::Export { id: export, data })) if running => {
+                if let Some(Query::Export(_, reply)) = state.answered(export) {
                     reply(match data {
                         Ok(data) => DataReply::Value(data),
                         Err(error) => DataReply::Error(error),
@@ -681,29 +935,31 @@ impl Inner {
             Some(Ok(Event::LoadError { error })) if loading => {
                 self.load_failed(&mut state, error);
             }
-            Some(Ok(Event::Done { run, output })) if current => {
-                state.started.remove(&run);
-                state.engine.done(run, output);
+            Some(Ok(Event::Done { run, output })) if running => {
+                let computed = computed(&mut state, &parked);
+                computed.started.remove(&run);
+                computed.engine.done(run, output);
             }
-            Some(Ok(Event::Failed { run, failure })) if current => {
-                state.started.remove(&run);
-                state.engine.failed(run, failure);
+            Some(Ok(Event::Failed { run, failure })) if running => {
+                let computed = computed(&mut state, &parked);
+                computed.started.remove(&run);
+                computed.engine.failed(run, failure);
             }
-            Some(Ok(Event::Page { id: page, rows })) if current => {
-                if let Some(Query::Page(query, reply)) = state.queries.remove(&page) {
+            Some(Ok(Event::Page { id: page, rows })) if running => {
+                if let Some(Query::Page(query, reply)) = state.answered(page) {
                     reply(Page { query, rows });
                 }
                 // Nothing a snapshot shows changed.
                 return;
             }
-            Some(Ok(Event::Image { id: image, content })) if current => {
-                if let Some(Query::Image(query, reply)) = state.queries.remove(&image) {
+            Some(Ok(Event::Image { id: image, content })) if running => {
+                if let Some(Query::Image(query, reply)) = state.answered(image) {
                     reply(ImageData { query, content });
                 }
                 return;
             }
-            Some(Ok(Event::Value { id: value, page })) if current => {
-                if let Some(Query::Value(query, reply)) = state.queries.remove(&value) {
+            Some(Ok(Event::Value { id: value, page })) if running => {
+                if let Some(Query::Value(query, reply)) = state.answered(value) {
                     reply(ValueData { query, page });
                 }
                 return;
@@ -723,15 +979,22 @@ impl Inner {
                 self.load_failed(&mut state, error);
             }
             None if current => {
-                state.worker = None;
-                state.drop_queries();
+                state.shown.worker = None;
+                state.drop_queries(Some(id));
                 let message = "the Python worker exited; reload to restart it".to_owned();
                 eprintln!("error: {message}");
                 state.error = Some(message.clone());
-                state.engine.worker_lost(Failure {
+                state.shown.engine.worker_lost(Failure {
                     details: message.clone(),
                     message,
                 });
+            }
+            // Not worth keeping without its worker.
+            None if parked.is_some() => {
+                state.drop_queries(Some(id));
+                if let Some(path) = parked {
+                    state.parked.remove(&path);
+                }
             }
             // From a worker that has been replaced.
             _ => return,

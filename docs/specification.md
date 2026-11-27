@@ -21,11 +21,35 @@ file.
 
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
+- Choosing another file keeps the **Python session** of the one shown (see below).
 - Each file has its own values, node positions, open tabs and layout (see "Keeping
   state").
 - Only files below the root can be chosen. A file given on the command line may be
   elsewhere. `--root` does not change how that argument or the working directory of the
   worker are interpreted.
+
+### Sessions of other files
+Showing another file does not end the Python session of the one before: its worker
+process stays, with the imported modules, the parameter values and the results, and what
+is running carries on. Choosing it again shows it as it was left, at once, without
+importing or computing anything (but for figures, if the theme changed meanwhile, and
+pyodide nodes, if their setting did). If it changed on disk meanwhile, it is only loaded
+again by "⟳ Reload" or watching. Choosing the file already shown does nothing, unless
+loading it failed or its worker exited, which it then tries again.
+
+A file with a session has a power button at the right of its row in the file browser;
+hovering over it shows the RAM the session uses (and in the web UI that of this tab's
+Pyodide worker for it). It **shuts down** the session: the processes and results are
+gone, the values are kept (see "Keeping state"). Shutting down the file shown leaves no
+file chosen. Files with a session which are outside the root (after changing it) are
+listed below the tree, to be shut down there. Sessions also end when plexure does, or
+when their worker exits by itself. There is no limit to their number.
+
+In the web UI the sessions are the server's, shared by all browser tabs. Each tab keeps
+its Pyodide worker of every such file too (once it has imported the file), so that
+switching back does not start Python anew. Pyodide nodes of a file which is not shown
+only finish what they were computing, and carry on once it is shown again. However many
+files there are, a tab keeps at most one spare worker.
 
 ### Changing the root
 The file browser's "📂" button ("Change root folder") opens a window choosing another
@@ -196,8 +220,8 @@ file with pyodide nodes is chosen), and a new spare is started. The first load, 
 reload before the spare is ready, take as long as starting Python does. The spare costs
 memory: a few hundred MB with NumPy, Polars and matplotlib. Since libraries are already
 imported in it, setting environment variables for them in the file has no effect after a
-reload. It is dropped when fewer workers are chosen or a file without pyodide nodes is
-shown. The server itself
+reload. It is dropped when fewer workers are chosen, or when no file with a Pyodide worker is
+left. The server itself
 (`/state.json`) gives pyodide nodes the state `browser`.
 
 **Sending inputs.** Results of other nodes that pyodide nodes need are sent to each tab
@@ -306,8 +330,9 @@ what is printed.
 
 The filters are kept (see "Keeping state"). The log is kept across reloads, but not
 across restarts. At most 5000 records are kept, and messages are cut after 10000
-characters. In the web UI, what pyodide nodes log in the browser is shown too, only in
-the tab that computes them.
+characters. Each file has its own log, and the view shows that of the chosen file. In the
+web UI, what pyodide nodes log in the browser is shown too, only in the tab that computes
+them.
 
 ### Help, documentation and licenses
 The toolbar's "Help" menu has "Documentation", which opens the user documentation as a tab
@@ -339,16 +364,17 @@ The right end of the toolbar shows the memory used and the framerate.
 - The **memory** is the RAM of the parts below together; hovering over it shows them, and
   they are updated every second:
   - plexure itself (Rust): the native app, or for the web UI the server;
-  - the Python session: the worker process (and during a reload also the one replacing
-    it), without processes the script starts;
+  - the Python sessions: the worker processes of all files with a session (and during a
+    reload also the one replacing one), without processes the script starts; with
+    several, each file's is listed;
   - Python VRAM, which is not part of the RAM total: only with an NVIDIA GPU whose
     `nvidia-smi` lists the worker;
   - in the web UI, the browser page. Browsers that can tell (Chromium, for a page from
     `localhost` or HTTPS) give the memory of the page, which can take a while to appear
     or update; elsewhere only its WebAssembly memory is shown, and labelled
     as such. The server marks its responses as cross-origin isolated for this;
-  - in the web UI, for graphs with pyodide nodes, the Pyodide worker of the page and,
-    separately, its spare: the size of their WebAssembly memory (not counting their
+  - in the web UI, for graphs with pyodide nodes, the Pyodide workers of the page
+    (together) and, separately, the spare: the size of their WebAssembly memory (not counting their
     compiled code and JavaScript), as of the last time they finished something. They are
     "of which" parts of a measured browser page, and otherwise add to the total.
 

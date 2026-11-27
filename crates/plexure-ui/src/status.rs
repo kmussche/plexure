@@ -90,10 +90,22 @@ pub(crate) fn breakdown(stats: &Stats, web: bool) -> Vec<String> {
     } else {
         "plexure (Rust)"
     };
+    let several = stats.sessions.len() > 1;
+    let python = if several {
+        "Python sessions"
+    } else {
+        "Python session"
+    };
     let mut lines = vec![
         format!("{app}: {}", size(stats.app, "unknown")),
-        format!("Python session: {}", size(stats.python, "not running")),
+        format!("{python}: {}", size(stats.python, "not running")),
     ];
+    if several {
+        for session in &stats.sessions {
+            let file = &session.file;
+            lines.push(format!("of which {file}: {}", size(session.python, "unknown")));
+        }
+    }
     if let Some(vram) = stats.vram {
         lines.push(format!("Python VRAM: {}", format_bytes(vram)));
     }
@@ -227,6 +239,21 @@ mod tests {
                 "Python session: 2.0 GB",
                 "Python VRAM: 0 MB",
                 "Browser page (WebAssembly memory only): 5 MB",
+            ]
+        );
+        let session = |file: &str, mb: u64| plexure_core::SessionMemory {
+            file: file.into(),
+            python: Some(mb << 20),
+            pyodide: None,
+        };
+        let mut several = stats.clone();
+        several.sessions = vec![session("a.py", 1), session("b.py", 2)];
+        assert_eq!(
+            breakdown(&several, true)[1..4],
+            [
+                "Python sessions: 2.0 GB",
+                "of which a.py: 1 MB",
+                "of which b.py: 2 MB",
             ]
         );
         stats.pyodide = Some(3 << 20);

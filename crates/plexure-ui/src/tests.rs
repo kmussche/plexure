@@ -100,6 +100,7 @@ struct MockState {
     folders: Vec<plexure_core::Folders>,
     /// As in snapshots.
     can_change_root: bool,
+    sessions: Vec<plexure_core::OpenSession>,
     /// As in snapshots.
     pyodide: Option<PyodideMode>,
     /// Whether it is a web UI.
@@ -129,6 +130,7 @@ impl Mock {
             error: state.error.clone(),
             root: state.root.clone(),
             can_change_root: state.can_change_root,
+            sessions: state.sessions.clone(),
             pyodide: state.pyodide,
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
@@ -249,7 +251,13 @@ impl Backend for Mock {
     }
     fn poll_stats(&mut self, _: &Context) -> Option<plexure_core::Stats> {
         let mut state = self.0.borrow_mut();
-        std::mem::take(&mut state.stats_due).then_some(state.stats)
+        std::mem::take(&mut state.stats_due).then(|| state.stats.clone())
+    }
+    fn shutdown(&mut self, _: &Context, file: String) {
+        self.update(|s| {
+            s.calls.push(format!("shutdown {file}"));
+            s.sessions.retain(|session| session.file != file);
+        });
     }
     fn set_theme(&mut self, _: &Context, dark: bool) {
         self.update(|s| {
@@ -462,6 +470,7 @@ fn the_toolbar_shows_frame_rate_and_memory() {
         browser: None,
         pyodide: None,
         pyodide_spare: None,
+        sessions: Vec::new(),
     };
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
@@ -1457,6 +1466,48 @@ fn the_root_cannot_always_be_changed() {
     let (_, mut harness) = browsing();
     steps(&mut harness);
     assert!(!has(&harness, "Change root folder"));
+}
+
+#[test]
+fn files_with_a_session_can_be_shut_down() {
+    let (mock, mut harness) = browsing();
+    mock.update(|s| {
+        s.sessions = ["top.py", "/elsewhere/model.py"]
+            .map(|file| plexure_core::OpenSession {
+                file: file.into(),
+                graph_version: 1,
+            })
+            .into();
+        s.stats.sessions = vec![plexure_core::SessionMemory {
+            file: "top.py".into(),
+            python: Some(85 << 20),
+            pyodide: Some(12 << 20),
+        }];
+    });
+    steps(&mut harness);
+    // To the right of its name.
+    let name = harness.get_by_label("open top.py").rect();
+    let button = harness.get_by_label("shut down top.py").rect();
+    assert!(button.left() > name.right(), "{name:?} {button:?}");
+    assert!(!has(&harness, "shut down sub/inner.py"));
+
+    harness.get_by_label("shut down top.py").hover();
+    harness.run_steps(40);
+    harness.get_by_label("Python session: 85 MB");
+    harness.get_by_label("Pyodide worker of this tab: 12 MB");
+
+    harness.get_by_label("shut down top.py").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "shut down top.py"));
+    // Also of a file which is not below the root.
+    harness.get_by_label("Running outside this folder");
+    harness.get_by_label("shut down /elsewhere/model.py").click();
+    steps(&mut harness);
+    let calls = mock.calls();
+    assert_eq!(
+        calls[calls.len() - 2..],
+        ["shutdown top.py", "shutdown /elsewhere/model.py"]
+    );
 }
 
 #[test]

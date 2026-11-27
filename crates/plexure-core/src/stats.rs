@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Memory in use, in bytes. `None` where there is no telling.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stats {
     /// RAM of the plexure process: the native app, or the web server.
     pub app: Option<u64>,
-    /// RAM of the Python worker.
+    /// RAM of all Python workers.
     pub python: Option<u64>,
-    /// GPU memory of the Python worker.
+    /// GPU memory of all Python workers.
     pub vram: Option<u64>,
     /// Memory of the browser page, filled in by the web UI itself.
     #[serde(default)]
@@ -20,6 +20,22 @@ pub struct Stats {
     pub pyodide: Option<u64>,
     #[serde(default)]
     pub pyodide_spare: Option<u64>,
+    /// What each file's session uses of the above, ordered by name.
+    #[serde(default)]
+    pub sessions: Vec<SessionMemory>,
+}
+
+/// The memory of the session of one file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMemory {
+    /// As [`crate::OpenSession::file`] names it.
+    pub file: String,
+    /// RAM of its Python worker (and of one replacing it).
+    pub python: Option<u64>,
+    /// WebAssembly memory of the Pyodide worker the page has for it, filled in by
+    /// the web UI.
+    #[serde(default)]
+    pub pyodide: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +93,7 @@ mod tests {
             }),
             pyodide: Some(8),
             pyodide_spare: Some(16),
+            sessions: Vec::new(),
         };
         assert_eq!(stats.ram(), Some(7));
         let wasm_only = Some(BrowserMemory {

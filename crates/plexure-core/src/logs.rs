@@ -38,7 +38,7 @@ pub struct LogEntry {
 /// What is new in the log of a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogBatch {
-    /// The session, see [`crate::Snapshot::session`].
+    /// Tells the logs of different files and sessions apart.
     pub source: u64,
     /// Entries numbered below this are gone: cleared, or too old.
     pub first: u64,

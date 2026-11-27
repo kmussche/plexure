@@ -60,6 +60,22 @@ pub enum PyodideMode {
     Two,
 }
 
+/// A file whose Python session is kept, so that showing it again is quick.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenSession {
+    /// Relative to the root if it is below it.
+    pub file: String,
+    /// That of the graph it has, see [`Snapshot::graph_version`].
+    pub graph_version: u64,
+}
+
+/// Shuts down the session of a file: the body of `POST /shutdown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shutdown {
+    /// As [`OpenSession::file`] names it.
+    pub file: String,
+}
+
 /// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
@@ -93,6 +109,10 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Whether the file is being loaded right now.
     pub loading: bool,
+    /// The files whose graphs have a Python session, that of `graph` among them,
+    /// ordered by name.
+    #[serde(default)]
+    pub sessions: Vec<OpenSession>,
     /// Whether a UI still has to say what to restore from an earlier session (see
     /// [`crate::Restore`]). Until then, nodes with parameters are not run.
     #[serde(default)]

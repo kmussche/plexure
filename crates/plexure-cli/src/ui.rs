@@ -126,6 +126,10 @@ impl Backend for LocalBackend {
         }
     }
 
+    fn shutdown(&mut self, _: &Context, file: String) {
+        self.session.shutdown(&file);
+    }
+
     fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
         let mut batch = self.session.logs(self.logged.after);
         // Another log is read from its start.

@@ -40,8 +40,8 @@ pub use protocol::{BrowserSources, Event, Request};
 pub use logs::{
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
-pub use state::{ChangeRoot, OpenFile, PyodideMode, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
-pub use stats::{BrowserMemory, Stats, format_bytes};
+pub use state::{ChangeRoot, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, Kind, ValueType};

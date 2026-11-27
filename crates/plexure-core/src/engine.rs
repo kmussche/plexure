@@ -146,6 +146,12 @@ impl Engine {
         self.schedule();
     }
 
+    /// Numbers runs from `first_run` on, to keep them apart from those of other
+    /// engines.
+    pub fn number_from(&mut self, first_run: RunId) {
+        self.next_run = self.next_run.max(first_run);
+    }
+
     /// The next run id that has not been used.
     pub fn next_run(&self) -> RunId {
         self.next_run

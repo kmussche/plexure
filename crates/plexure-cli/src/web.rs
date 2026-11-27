@@ -12,7 +12,7 @@ use flate2::read::GzDecoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, ValueQuery,
+    Folders, ImageQuery, LOG_EVENT, LogCursor, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery,
 };
 use rust_embed::Embed;
 use std::convert::Infallible;
@@ -365,7 +365,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
-/// another file below it. Where allowed, `POST /folders` lists the directories of
+/// another file below it, keeping the Python session of the one before, which
+/// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
 /// pyodide nodes. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
@@ -423,6 +424,15 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<SetPyodide>| async move {
                     s.set_pyodide(body.mode);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/shutdown",
+            post(
+                |State(s): State<Session>, Json(body): Json<Shutdown>| async move {
+                    s.shutdown(&body.file);
                     state(&s)
                 },
             ),

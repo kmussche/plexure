@@ -9,6 +9,9 @@ are there.
 - `plexure ui FILE.py` opens the native UI, `plexure web FILE.py` serves the web UI
   (`--port 8080`, `--host 0.0.0.0`). Without a file, choose one in the file browser;
   `--root DIRECTORY` says what it shows, and its 📂 button chooses another folder.
+- Choosing another file keeps the Python session of the one before, with its results.
+  The power button next to a file in the file browser ends its session (hover for the
+  memory it uses).
 - `plexure docs` prints this text.
 - `plexure agent setup claude` (or `pi`) installs it as a skill for that AI coding agent
   in the current project (`--dir DIRECTORY` for another one), as

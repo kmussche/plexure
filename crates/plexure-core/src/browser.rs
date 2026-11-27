@@ -3,14 +3,17 @@
 //! Python worker inside Pyodide. A pyodide node can only be bound to pyodide
 //! nodes, so data only ever goes from the server to the browser.
 //!
+//! Each file the server keeps a session of keeps its worker here too, so that
+//! showing it again is quick.
+//!
 //! The [`Follower`] decides what happens: it is told the snapshots of the server,
 //! the events of the browser's worker and the values it asked for, and emits
 //! [`Action`]s. Like the [`Engine`] it does nothing itself.
 
 use crate::engine::{Engine, NodeState};
-use crate::graph::NodeId;
+use crate::graph::{Graph, NodeId};
 use crate::image::{ImageData, ImageQuery};
-use crate::logs::LogRecord;
+use crate::logs::{LogRecord, MAX_LOG_ENTRIES};
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
 use crate::state::{PyodideMode, Run, Snapshot};
 use crate::table::{Page, PageQuery};
@@ -55,26 +58,38 @@ pub enum DataReply {
     Gone,
 }
 
-/// What a [`Follower`] wants done.
+/// What a [`Follower`] wants done. Workers are told apart by their `generation`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Replace the worker, if there is one, with one which imports the sources of
-    /// the server's graph: the spare of [`Action::Prepare`] if there is one, else
-    /// a new one. What it says from now on is of this `generation`.
+    /// Start a worker which imports the sources of the server's graph: the spare
+    /// of [`Action::Prepare`] if there is one, else a new one.
     Start { generation: u64 },
     /// Have a spare worker ready for the next [`Action::Start`], as starting
     /// Python and importing libraries takes long: unless there is one already, a
     /// new one which does that for what the current sources import. Only wanted
-    /// with [`PyodideMode::Two`].
+    /// with [`PyodideMode::Two`]. One is enough for all files.
     Prepare,
     /// Drop the spare worker, if there is one.
     DropSpare,
-    /// There is nothing for a worker to do, nor will there be soon.
-    Stop,
-    /// Send this to the worker.
-    Send(Request),
+    /// Drop a worker.
+    Stop { generation: u64 },
+    /// Send this to a worker.
+    Send { generation: u64, request: Request },
     /// Ask the server for the result of `run`.
     Fetch { generation: u64, run: RunId },
+}
+
+impl Action {
+    /// The worker it is about.
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Start { generation }
+            | Self::Stop { generation }
+            | Self::Send { generation, .. }
+            | Self::Fetch { generation, .. } => Some(*generation),
+            Self::Prepare | Self::DropSpare => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -92,6 +107,14 @@ enum Query {
 
 /// The state of the browser's computations for one graph.
 struct Following {
+    /// That of its worker.
+    generation: u64,
+    graph_version: u64,
+    /// The file the graph came from, as the server names it.
+    file: Option<String>,
+    graph: Graph,
+    /// What its worker logged.
+    history: VecDeque<LogRecord>,
     engine: Engine,
     interpreter: Interpreter,
     /// Runs not given to the worker yet.
@@ -120,11 +143,12 @@ pub struct Follower {
     received: f64,
     /// The session and graph `following` is of, and whether browsers compute.
     key: Option<(u64, u64, bool)>,
+    /// Of the graph shown.
     following: Option<Following>,
+    /// Of the other files, by graph version.
+    parked: HashMap<u64, Following>,
     /// Numbers workers.
     generation: u64,
-    /// Numbers runs; they stay unique across graphs.
-    next_run: RunId,
     actions: Vec<Action>,
     /// Queries the worker has not answered, by id.
     queries: HashMap<u64, Query>,
@@ -132,8 +156,10 @@ pub struct Follower {
     pages: Vec<Page>,
     images: Vec<ImageData>,
     values: Vec<ValueData>,
-    /// What the worker logged, not yet taken.
+    /// What the shown graph's worker logged, not yet taken.
     logs: Vec<LogRecord>,
+    /// `logs` replaces what was taken before, as another file is shown.
+    logs_replaced: bool,
     /// [`Self::snapshot`] differs from what it was.
     changed: bool,
     keep_spare: bool,
@@ -151,9 +177,29 @@ impl Follower {
         self.server = snapshot;
         self.received = now;
         self.changed = true;
+        let session = self.key.map(|(session, ..)| session);
+        if off || session != Some(key.0) {
+            self.drop_parked(|_| false);
+        }
         if self.key != Some(key) {
+            let same_session = session == Some(key.0);
             self.key = Some(key);
-            self.restart();
+            self.switch(same_session);
+        }
+        // The server has ended some sessions, or replaced their graphs.
+        let kept: BTreeSet<u64> = self.server.sessions.iter().map(|s| s.graph_version).collect();
+        self.drop_parked(|version| kept.contains(&version));
+        // The names of files depend on the root.
+        for following in self.parked.values_mut().chain(&mut self.following) {
+            let version = following.graph_version;
+            if let Some(session) = self
+                .server
+                .sessions
+                .iter()
+                .find(|s| s.graph_version == version)
+            {
+                following.file = Some(session.file.clone());
+            }
         }
         self.keep_spare(mode == PyodideMode::Two);
         let server = &self.server;
@@ -185,20 +231,86 @@ impl Follower {
         }
     }
 
-    /// Starts over for another graph.
-    fn restart(&mut self) {
+    /// Drops the workers of other files, but for the graph versions `keep` says.
+    fn drop_parked(&mut self, keep: impl Fn(u64) -> bool) {
+        let gone: Vec<u64> = self.parked.keys().copied().filter(|&v| !keep(v)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        for version in gone {
+            if let Some(following) = self.parked.remove(&version) {
+                self.stop(following.generation);
+            }
+        }
+        self.drop_unneeded_spare();
+    }
+
+    fn stop(&mut self, generation: u64) {
+        // Whatever was asked of it is moot.
+        self.actions.retain(|a| a.generation() != Some(generation));
+        self.actions.push(Action::Stop { generation });
+    }
+
+    /// Without any worker, there is no need for another one to be ready.
+    fn drop_unneeded_spare(&mut self) {
+        if self.following.is_none() && self.parked.is_empty() {
+            self.actions.retain(|a| *a != Action::Prepare);
+            self.actions.push(Action::DropSpare);
+        }
+    }
+
+    /// Turns to another graph: of another file, or loaded anew.
+    fn switch(&mut self, same_session: bool) {
         self.drop_queries();
-        self.generation += 1;
-        let had = self.following.take().is_some();
         let off = self.server.pyodide == Some(PyodideMode::Off);
+        let mut history = VecDeque::new();
+        let mut kept_logs = false;
+        let had = self.following.take();
+        let replaced = had.is_some();
+        if let Some(mut following) = had {
+            let version = following.graph_version;
+            let open = self.server.sessions.iter().any(|s| s.graph_version == version);
+            // Only once it has the sources: the server only gives those of the
+            // graph it shows.
+            if same_session && !off && open && following.imported_sources {
+                following.fetching = None;
+                self.parked.insert(version, following);
+            } else {
+                // A reload keeps the log of the file.
+                if following.file == self.server.graph_file {
+                    history = following.history;
+                    kept_logs = true;
+                }
+                self.stop(following.generation);
+            }
+        }
+        self.logs.clear();
+        let version = self.server.graph_version;
+        if !off && let Some(following) = self.parked.remove(&version) {
+            self.logs = following.history.iter().cloned().collect();
+            self.logs_replaced = true;
+            if self.keep_spare && following.imported_sources {
+                self.actions.push(Action::Prepare);
+            }
+            self.following = Some(following);
+            return;
+        }
+        self.logs_replaced = !kept_logs;
         if off || !self.server.graph.has_pyodide() {
-            if had {
-                self.actions.push(Action::Stop);
+            if replaced {
+                self.drop_unneeded_spare();
             }
             return;
         }
-        let first_run = self.next_run.max(FIRST_BROWSER_RUN);
+        self.generation += 1;
+        // Apart from the runs of the other workers.
+        let first_run = FIRST_BROWSER_RUN + ((self.generation - 1) << 32);
         self.following = Some(Following {
+            generation: self.generation,
+            graph_version: version,
+            file: self.server.graph_file.clone(),
+            graph: self.server.graph.clone(),
+            history,
             engine: Engine::follower(self.server.graph.clone(), first_run),
             interpreter: Interpreter::Starting,
             queue: VecDeque::new(),
@@ -210,31 +322,52 @@ impl Follower {
             started: HashMap::new(),
             imported_sources: false,
         });
-        // Whatever was asked of the previous worker is moot.
-        self.actions.retain(|a| *a == Action::DropSpare);
         self.actions.push(Action::Start {
             generation: self.generation,
         });
     }
 
+    /// The graph version a worker is for, unless it is no longer wanted.
+    pub fn graph_version(&self, generation: u64) -> Option<u64> {
+        let all = self.following.iter().chain(self.parked.values());
+        let mut found = all.filter(|f| f.generation == generation);
+        found.next().map(|f| f.graph_version)
+    }
+
+    /// The files with a worker, and its generation.
+    pub fn workers(&self) -> Vec<(String, u64)> {
+        let all = self.following.iter().chain(self.parked.values());
+        all.filter_map(|f| Some((f.file.clone()?, f.generation)))
+            .collect()
+    }
+
     /// Takes in what the worker of `generation` says; `Err` if it cannot be
     /// started or is gone.
     pub fn event(&mut self, generation: u64, event: Result<Event, String>) {
-        if generation != self.generation {
-            return;
-        }
-        let Some(following) = &mut self.following else {
+        let current = self
+            .following
+            .as_ref()
+            .is_some_and(|f| f.generation == generation);
+        let parked = self.parked.values_mut();
+        let found = self.following.iter_mut().chain(parked);
+        let Some(following) = found.into_iter().find(|f| f.generation == generation) else {
             return;
         };
         let event = match event {
             // Changes nothing a snapshot shows.
             Ok(Event::Log { record }) => {
-                self.logs.push(record);
+                if current {
+                    self.logs.push(record.clone());
+                }
+                following.history.push_back(record);
+                while following.history.len() > MAX_LOG_ENTRIES {
+                    following.history.pop_front();
+                }
                 return;
             }
             other => other,
         };
-        self.changed = true;
+        self.changed |= current;
         // The worker is through importing, successfully or not: the machine has
         // time to make the next one ready.
         if matches!(event, Ok(Event::Loaded { .. } | Event::LoadError { .. })) {
@@ -245,13 +378,14 @@ impl Follower {
         }
         match event {
             Ok(Event::Loaded { graph, .. }) => {
-                if graph.same_shape(&self.server.graph) {
+                if graph.same_shape(&following.graph) {
                     following.interpreter = Interpreter::Ready;
                 } else {
-                    self.lose("the file defines other nodes in the browser than on the server");
+                    let error = "the file defines other nodes in the browser than on the server";
+                    self.lose(generation, error);
                 }
             }
-            Ok(Event::LoadError { error }) | Err(error) => self.lose(&error),
+            Ok(Event::LoadError { error }) | Err(error) => self.lose(generation, &error),
             Ok(Event::Done { run, output }) => {
                 following.busy = following.busy.filter(|&b| b != run);
                 following.started.remove(&run);
@@ -281,15 +415,34 @@ impl Follower {
         }
     }
 
-    /// What the worker logged since the last call.
-    pub fn take_logs(&mut self) -> Vec<LogRecord> {
-        std::mem::take(&mut self.logs)
+    /// What the worker of the file shown logged since the last call, and whether
+    /// that replaces what was told before, as another file is shown; `None` if
+    /// there is nothing new.
+    pub fn take_logs(&mut self) -> Option<(bool, Vec<LogRecord>)> {
+        let replaced = std::mem::take(&mut self.logs_replaced);
+        let records = std::mem::take(&mut self.logs);
+        (replaced || !records.is_empty()).then_some((replaced, records))
     }
 
-    /// There is no worker (any more): all pyodide nodes fail with `error`.
-    fn lose(&mut self, error: &str) {
-        self.drop_queries();
-        let Some(following) = &mut self.following else {
+    /// Forgets what was logged so far.
+    pub fn clear_logs(&mut self) {
+        self.logs.clear();
+        if let Some(following) = &mut self.following {
+            following.history.clear();
+        }
+    }
+
+    /// There is no worker (any more): all its pyodide nodes fail with `error`.
+    fn lose(&mut self, generation: u64, error: &str) {
+        if self
+            .following
+            .as_ref()
+            .is_some_and(|f| f.generation == generation)
+        {
+            self.drop_queries();
+        }
+        let found = self.following.iter_mut().chain(self.parked.values_mut());
+        let Some(following) = found.into_iter().find(|f| f.generation == generation) else {
             return;
         };
         following.interpreter = Interpreter::Failed;
@@ -307,18 +460,20 @@ impl Follower {
     /// Takes in the answer to [`Action::Fetch`]; `Err` if the server could not be
     /// asked.
     pub fn fetched(&mut self, generation: u64, run: RunId, reply: Result<DataReply, String>) {
-        if generation != self.generation {
-            return;
-        }
         let Some(following) = &mut self.following else {
             return;
         };
+        if following.generation != generation {
+            return;
+        }
         following.fetching = None;
         match reply {
             Ok(DataReply::Value(data)) => {
                 following.imported.insert(run);
-                self.actions
-                    .push(Action::Send(Request::Import { run, data }));
+                self.actions.push(Action::Send {
+                    generation,
+                    request: Request::Import { run, data },
+                });
             }
             Ok(DataReply::Error(error)) | Err(error) => {
                 following.refused.insert(run, error);
@@ -338,6 +493,7 @@ impl Follower {
             return;
         };
         let ready = following.interpreter == Interpreter::Ready;
+        let generation = following.generation;
         loop {
             for request in following.engine.take_requests() {
                 match request {
@@ -346,11 +502,13 @@ impl Follower {
                         following.queue.push_back(request);
                     }
                     // Without a worker there is nothing to forget.
-                    _ if ready => self.actions.push(Action::Send(request)),
+                    _ if ready => self.actions.push(Action::Send {
+                        generation,
+                        request,
+                    }),
                     _ => {}
                 }
             }
-            self.next_run = following.engine.next_run();
             // Runs whose inputs changed before they started are not started.
             let engine = &mut following.engine;
             let started = &mut following.started;
@@ -382,7 +540,10 @@ impl Follower {
             let Some((name, input)) = missing else {
                 following.busy = Some(run);
                 if let Some(request) = following.queue.pop_front() {
-                    self.actions.push(Action::Send(request));
+                    self.actions.push(Action::Send {
+                        generation,
+                        request,
+                    });
                 }
                 break;
             };
@@ -400,7 +561,7 @@ impl Follower {
             if following.fetching.is_none() && !following.outdated {
                 following.fetching = Some(input);
                 self.actions.push(Action::Fetch {
-                    generation: self.generation,
+                    generation,
                     run: input,
                 });
             }
@@ -420,8 +581,10 @@ impl Follower {
             let old: Vec<RunId> = following.imported.difference(&current).copied().collect();
             if !old.is_empty() {
                 following.imported.retain(|run| current.contains(run));
-                self.actions
-                    .push(Action::Send(Request::Forget { runs: old }));
+                self.actions.push(Action::Send {
+                    generation,
+                    request: Request::Forget { runs: old },
+                });
             }
         }
     }
@@ -467,10 +630,10 @@ impl Follower {
         let ready = self
             .following
             .as_ref()
-            .is_some_and(|f| f.interpreter == Interpreter::Ready);
-        if !ready {
+            .filter(|f| f.interpreter == Interpreter::Ready);
+        let Some(generation) = ready.map(|f| f.generation) else {
             return Some(query);
-        }
+        };
         self.next_query += 1;
         let id = self.next_query;
         let request = match &query {
@@ -488,7 +651,10 @@ impl Follower {
             },
         };
         self.queries.insert(id, query);
-        self.actions.push(Action::Send(request));
+        self.actions.push(Action::Send {
+            generation,
+            request,
+        });
         None
     }
 
@@ -553,8 +719,9 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::OpenSession;
     use crate::engine::Place;
-    use crate::graph::{Binding, Graph, Input, ParamId, ParamKey};
+    use crate::graph::{Binding, Input, ParamId, ParamKey};
     use crate::protocol::Output;
 
     const P: ParamKey = ParamKey::Explicit {
@@ -635,16 +802,16 @@ mod tests {
             .into_iter()
             .map(|action| match action {
                 Action::Start { generation } => format!("start {generation}"),
-                Action::Stop => "stop".into(),
+                Action::Stop { generation } => format!("stop {generation}"),
                 Action::Prepare => "prepare".into(),
                 Action::DropSpare => "drop spare".into(),
                 Action::Fetch { run, .. } => format!("fetch {run}"),
-                Action::Send(Request::Run { run, .. }) => {
-                    format!("run {}", run - FIRST_BROWSER_RUN)
-                }
-                Action::Send(Request::Import { run, .. }) => format!("import {run}"),
-                Action::Send(Request::Forget { runs }) => format!("forget {runs:?}"),
-                Action::Send(request) => format!("{request:?}"),
+                Action::Send { request, .. } => match request {
+                    Request::Run { run, .. } => format!("run {}", run - FIRST_BROWSER_RUN),
+                    Request::Import { run, .. } => format!("import {run}"),
+                    Request::Forget { runs } => format!("forget {runs:?}"),
+                    request => format!("{request:?}"),
+                },
             })
             .collect()
     }
@@ -770,7 +937,7 @@ mod tests {
         // Another graph gets a new worker, and old events are ignored.
         server.graph_version += 1;
         follower.follow(server.snapshot(), 0.0);
-        assert_eq!(summary(follower.take_actions(0.0)), ["start 2"]);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop 1", "start 2"]);
         follower.event(1, Ok(loaded()));
         assert!(follower.take_actions(0.0).is_empty());
     }
@@ -800,7 +967,10 @@ mod tests {
         snapshot.nodes.clear();
         snapshot.params.clear();
         follower.follow(snapshot, 0.0);
-        assert_eq!(summary(follower.take_actions(0.0)), ["stop"]);
+        assert_eq!(
+            summary(follower.take_actions(0.0)),
+            ["stop 2", "drop spare"]
+        );
     }
 
     #[test]
@@ -824,7 +994,7 @@ mod tests {
         follower.follow(server.snapshot(), 0.0);
         assert_eq!(
             summary(follower.take_actions(0.0)),
-            ["drop spare", "start 2"]
+            ["drop spare", "stop 1", "start 2"]
         );
         // Wanted before the worker has imported: once it has.
         follower.keep_spare(true);
@@ -846,10 +1016,109 @@ mod tests {
 
         server.pyodide = Some(PyodideMode::One);
         follower.follow(server.snapshot(), 0.0);
-        assert_eq!(summary(follower.take_actions(0.0))[0], "start 2");
+        assert_eq!(summary(follower.take_actions(0.0))[0], "start 1");
         server.pyodide = Some(PyodideMode::Off);
         follower.follow(server.snapshot(), 0.0);
-        assert_eq!(summary(follower.take_actions(0.0)), ["stop"]);
+        assert_eq!(
+            summary(follower.take_actions(0.0)),
+            ["stop 1", "drop spare"]
+        );
+    }
+
+    /// The snapshot showing graph `shown`, with sessions of those `open`.
+    fn showing(server: &mut Server, shown: u64, open: &[u64]) -> Snapshot {
+        server.graph_version = shown;
+        let mut snapshot = server.snapshot();
+        snapshot.graph_file = Some(format!("{shown}.py"));
+        snapshot.sessions = open
+            .iter()
+            .map(|&version| OpenSession {
+                file: format!("{version}.py"),
+                graph_version: version,
+            })
+            .collect();
+        snapshot
+    }
+
+    fn logged(message: &str) -> Event {
+        Event::Log {
+            record: LogRecord {
+                message: message.into(),
+                ..LogRecord::default()
+            },
+        }
+    }
+
+    fn messages(logs: Option<(bool, Vec<LogRecord>)>) -> (bool, Vec<String>) {
+        let (replaced, records) = logs.expect("something new");
+        (replaced, records.into_iter().map(|r| r.message).collect())
+    }
+
+    #[test]
+    fn the_workers_of_other_files_are_kept_with_their_sessions() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        server.compute("1");
+        follower.follow(showing(&mut server, 1, &[1]), 0.0);
+        follower.take_actions(0.0);
+        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(logged("one")));
+        follower.take_actions(0.0);
+        follower.fetched(1, 0, value());
+        follower.take_actions(0.0);
+        let done = Event::Done {
+            run: FIRST_BROWSER_RUN,
+            output: Output::default(),
+        };
+        follower.event(1, Ok(done));
+        assert_eq!(messages(follower.take_logs()), (true, vec!["one".into()]));
+
+        // Another file: the first worker stays.
+        follower.follow(showing(&mut server, 2, &[1, 2]), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["start 2"]);
+        assert_eq!(messages(follower.take_logs()), (true, vec![]));
+        // What it says meanwhile is for later.
+        follower.event(1, Ok(logged("meanwhile")));
+        assert_eq!(follower.take_logs(), None);
+        follower.event(2, Ok(loaded()));
+        assert_eq!(
+            follower.workers(),
+            [("2.py".into(), 2), ("1.py".into(), 1)]
+        );
+
+        // Back: nothing is started, and the result is still there.
+        follower.follow(showing(&mut server, 1, &[1, 2]), 0.0);
+        let actions = summary(follower.take_actions(0.0));
+        assert!(!actions.iter().any(|a| a.starts_with("start")), "{actions:?}");
+        assert!(matches!(follower.snapshot(0.0).nodes[1], NodeState::Done { .. }));
+        assert_eq!(
+            messages(follower.take_logs()),
+            (true, vec!["one".into(), "meanwhile".into()])
+        );
+
+        // Shut down, the other one goes.
+        follower.follow(showing(&mut server, 1, &[1]), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop 2"]);
+
+        // A reload replaces the worker, keeping the log.
+        follower.event(1, Ok(logged("before")));
+        follower.take_logs();
+        let mut reloaded = showing(&mut server, 3, &[3]);
+        reloaded.graph_file = Some("1.py".into());
+        follower.follow(reloaded, 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop 1", "start 3"]);
+        assert_eq!(follower.take_logs(), None);
+    }
+
+    #[test]
+    fn a_worker_still_importing_is_not_kept() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        follower.follow(showing(&mut server, 1, &[1]), 0.0);
+        follower.take_actions(0.0);
+        // The server would give it the sources of the other file.
+        follower.follow(showing(&mut server, 2, &[1, 2]), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop 1", "start 2"]);
     }
 
     #[test]
