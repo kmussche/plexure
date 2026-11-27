@@ -932,9 +932,6 @@ impl PlexureApp {
                 self.theme = Some(!dark);
                 ui.ctx().request_repaint();
             }
-            if ui.button("Reset view").clicked() {
-                self.scene_rect = Rect::ZERO;
-            }
             ui.separator();
             let can_reload = self.backend.is_some() && !self.watch;
             let reload = ui.add_enabled(can_reload, egui::Button::new("⟳ Reload"));
@@ -1140,8 +1137,28 @@ pub(crate) fn highlight_bar(app: &mut PlexureApp, ui: &mut Ui, place: &'static s
                     (format!("{place} upstream"), upstream),
                     (format!("{place} downstream"), downstream),
                 ]);
+                // Panning and zooming are only of the graph.
+                if place == "graph" {
+                    ui.separator();
+                    reset_view_button(app, ui);
+                }
             });
         });
+}
+
+/// Shows every box of the graph again.
+fn reset_view_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let response = ui.button(icons::RESET_VIEW);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset view")
+    });
+    if response
+        .on_hover_text("Reset view: show the whole graph")
+        .clicked()
+    {
+        app.scene_rect = Rect::ZERO;
+        ui.ctx().request_repaint();
+    }
 }
 
 /// An icon button which stays pressed, in the color of what it highlights.

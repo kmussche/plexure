@@ -764,6 +764,27 @@ fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
 }
 
 #[test]
+fn the_view_of_the_graph_is_reset_below_it() {
+    let (_, mut harness) = connected(sample());
+    steps(&mut harness);
+    let initial = harness.state().graph_to_screen();
+    harness.state_mut().scene_rect =
+        Rect::from_min_max(egui::pos2(300.0, 300.0), egui::pos2(900.0, 700.0));
+    steps(&mut harness);
+    assert_ne!(harness.state().graph_to_screen(), initial);
+
+    // Next to the highlight toggles of the graph, and only there.
+    let button = harness.get_by_label("Reset view");
+    let rects: BTreeMap<String, Rect> =
+        harness.state().highlight_button_rects().iter().cloned().collect();
+    assert!(button.rect().left() > rects["graph downstream"].right());
+    assert_eq!(button.rect().center().y, rects["graph downstream"].center().y);
+    button.click();
+    steps(&mut harness);
+    assert_eq!(harness.state().graph_to_screen(), initial);
+}
+
+#[test]
 fn the_graph_and_the_tables_have_linked_highlight_toggles() {
     let (_, mut harness) = connected(sample());
     steps(&mut harness);

@@ -268,6 +268,9 @@ the selection itself is highlighted. Two icon toggles, both off at first, add wh
 related to it, each in its own color, more subtle than that of the selection. They are in
 a bar at the bottom of the graph view and again in one below the tables of the live output
 view; the two bars show and change the same state.
+
+The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
+again after panning or zooming.
 - **Highlight upstream** (⬅, green): everything the selected node depends on, directly or
   indirectly: nodes and parameters. A parameter has nothing upstream.
 - **Highlight downstream** (➡, violet): every node that depends on the selection, directly or
