@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod browser;
 pub mod commit;
+pub mod connection;
 pub mod engine;
 pub mod files;
 pub mod graph;
@@ -20,7 +21,8 @@ pub mod value;
 pub use browser::{
     Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
 };
-pub use commit::{COMMIT, COMMIT_HEADER, PageAction, page_action};
+pub use commit::{COMMIT, COMMIT_EVENT, COMMIT_HEADER, PageAction, page_action};
+pub use connection::Connection;
 pub use mirror::wants_mirror;
 pub use engine::{Active, Engine, NodeState, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, Listing};

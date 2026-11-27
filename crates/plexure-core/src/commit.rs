@@ -8,6 +8,10 @@ pub const COMMIT: &str = env!("PLEXURE_COMMIT");
 /// HTTP response header in which the server states its [`COMMIT`].
 pub const COMMIT_HEADER: &str = "x-plexure-commit";
 
+/// The server-sent event with which the server states its [`COMMIT`], as the browser
+/// does not tell a page the headers of an event stream.
+pub const COMMIT_EVENT: &str = "commit";
+
 /// What a page has to do about the commit of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageAction {

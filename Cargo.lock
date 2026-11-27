@@ -2721,6 +2721,7 @@ dependencies = [
  "clap",
  "eframe",
  "flate2",
+ "futures-util",
  "http-body-util",
  "plexure-core",
  "plexure-ui",

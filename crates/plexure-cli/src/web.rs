@@ -4,20 +4,23 @@ use crate::session::Session;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use flate2::read::GzDecoder;
+use futures_util::stream::{self, StreamExt};
 use plexure_core::{
-    COMMIT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, OpenFile, PageQuery, Restore,
+    COMMIT, COMMIT_EVENT, COMMIT_HEADER, DirQuery, ExportQuery, ImageQuery, OpenFile, PageQuery, Restore,
     SetParameter, SetTheme, ValueQuery,
 };
 use rust_embed::Embed;
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::net::TcpListener;
 
 /// The wasm bundle, embedded at compile time, every file gzipped (see `build.rs`).
@@ -194,6 +197,41 @@ async fn value(State(session): State<Session>, Json(query): Json<ValueQuery>) ->
     }
 }
 
+/// The least time between two snapshots sent as events, so that many quick changes
+/// are told together.
+const EVENT_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How soon a browser connects again after losing the stream of events.
+const EVENT_RETRY: Duration = Duration::from_secs(1);
+
+/// Server-sent events: the commit of the server, and then a snapshot of the session,
+/// right away and after every change.
+async fn events(State(session): State<Session>) -> impl IntoResponse {
+    let changes = session.subscribe();
+    let commit = Event::default()
+        .event(COMMIT_EVENT)
+        .retry(EVENT_RETRY)
+        .data(COMMIT);
+    let snapshots = stream::unfold(
+        (session, changes, true),
+        |(session, mut changes, first)| async move {
+            if !first {
+                // Changes while waiting are in the snapshot taken after.
+                tokio::time::sleep(EVENT_INTERVAL).await;
+                changes.changed().await.ok()?;
+            }
+            // `None`: the server is shutting down.
+            (*changes.borrow_and_update())?;
+            let event = Event::default().data(session.snapshot().to_json());
+            Some((event, (session, changes, false)))
+        },
+    );
+    let events = stream::iter([commit])
+        .chain(snapshots)
+        .map(Ok::<_, Infallible>);
+    Sse::new(events).keep_alive(KeepAlive::default())
+}
+
 fn state(session: &Session) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -222,19 +260,20 @@ async fn add_headers(mut response: Response) -> Response {
     response
 }
 
-/// Router serving the web UI. The UI polls `/state.json` (a snapshot of the session)
-/// and posts to `/parameter` (JSON, which browsers do not send cross-origin without
-/// permission), `/reload`, or `/check` (reload if the file changed). Each answers
-/// with a snapshot; loading and computing carry on in the background. `POST /table`
-/// answers a page query with rows of a data frame, `POST /image` an image query with
-/// the pixels of an image, `POST /value` a value query with part of a structured
-/// result. `GET /stats` says how much memory is used. `POST /files` lists a directory below the root and
-/// `POST /open` shows another file below it. `POST /theme` chooses the dark or light
-/// theme, which figures are drawn for. `POST /restore` is how a browser
-/// hands a new server what it stored of an earlier one. For computing pyodide
-/// nodes in the browser: `GET /browser` has the sources to import, `POST /data`
-/// the result of a run to compute with, and `GET /pyodide/FILE` the files of
-/// Pyodide.
+/// Router serving the web UI. The UI is told what to show by `GET /events` (a
+/// stream of server-sent events with snapshots of the session; `/state.json` has the
+/// current one) and posts to `/parameter` (JSON, which browsers do not send
+/// cross-origin without permission), `/reload`, or `/check` (reload if the file
+/// changed). Loading and computing carry on in the background. All but `/check`
+/// answer with a snapshot. `POST /table` answers a page query with rows of a data
+/// frame, `POST /image` an image query with the pixels of an image, `POST /value` a
+/// value query with part of a structured result. `GET /stats` says how much memory
+/// is used. `POST /files` lists a directory below the root and `POST /open` shows
+/// another file below it. `POST /theme` chooses the dark or light theme, which
+/// figures are drawn for. `POST /restore` is how a browser hands a new server what
+/// it stored of an earlier one. For computing pyodide nodes in the browser:
+/// `GET /browser` has the sources to import, `POST /data` the result of a run to
+/// compute with, and `GET /pyodide/FILE` the files of Pyodide.
 pub fn router(session: Session) -> Router {
     Router::new()
         .route(
@@ -261,9 +300,10 @@ pub fn router(session: Session) -> Router {
             "/check",
             post(|State(s): State<Session>| async move {
                 s.reload_if_changed();
-                state(&s)
+                StatusCode::NO_CONTENT
             }),
         )
+        .route("/events", get(events))
         .route(
             "/theme",
             post(
@@ -314,9 +354,12 @@ pub fn router(session: Session) -> Router {
 pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     println!("Serving plexure on http://{}", listener.local_addr()?);
-    axum::serve(listener, router(session))
-        .with_graceful_shutdown(async {
+    axum::serve(listener, router(session.clone()))
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            // Else the streams of events, which never end by themselves, would be
+            // waited for.
+            session.end_subscriptions();
         })
         .await
 }

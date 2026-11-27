@@ -293,7 +293,11 @@ Reloading keeps input values and node positions where name and type still match,
 recomputes everything. A file that fails to import leaves the previous graph working.
 
 In the web UI all browser tabs share one session: they see the same inputs and results
-(but compute pyodide nodes each for themselves).
+(but compute pyodide nodes each for themselves). The server tells each tab of changes as
+they happen (server-sent events, `GET /events`), so a tab where nothing happens asks
+nothing but the memory used. A tab which cannot reach the server says so and keeps
+trying. Each tab keeps a connection open for this, and over plain HTTP browsers open only
+about six to one server: with that many tabs of it, they stop responding.
 The web UI runs your code on request; it only listens on localhost unless `--host` says
 otherwise, in which case anyone who can reach it can trigger computations and run any
 Python file below the root.

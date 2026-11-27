@@ -8,7 +8,7 @@ use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
 use plexure_core::{
-    DirQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    COMMIT, COMMIT_EVENT, DirQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
 use std::os::unix::fs::PermissionsExt;
@@ -421,7 +421,8 @@ async fn reload_and_check_load_again() {
     let post = |path| request("POST", path);
 
     // Nothing changed: checking does not reload, reloading does.
-    assert!(!snapshot_of(send(&router, post("/check")).await).loading);
+    assert_eq!(send(&router, post("/check")).await.0, StatusCode::NO_CONTENT);
+    assert!(!session.snapshot().loading);
     send(&router, post("/reload")).await;
     session.wait_loaded();
     assert_eq!(session.snapshot().graph_version, 2);
@@ -431,6 +432,54 @@ async fn reload_and_check_load_again() {
     send(&router, post("/check")).await;
     session.wait_loaded();
     assert_eq!(names(&session.snapshot()), ["compute", "other"]);
+}
+
+/// The next server-sent event: its name (empty for the default) and data; `None`
+/// at the end of the stream.
+async fn next_event(body: &mut Body) -> Option<(String, String)> {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(60), body.frame()).await;
+        let data = frame.expect("an event in time")?.unwrap().into_data().unwrap();
+        let text = String::from_utf8(data.to_vec()).unwrap();
+        let field = |name: &str| {
+            let lines = text.lines().filter_map(|l| l.strip_prefix(name));
+            lines.map(str::trim_start).collect::<String>()
+        };
+        // Not a comment, which keeps the connection alive.
+        if !field("data:").is_empty() {
+            return Some((field("event:"), field("data:")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn changes_are_sent_as_events_until_the_server_shuts_down() {
+    let session = session(&script(MATHS));
+    let router = web::router(session.clone());
+    let response = router.oneshot(request("GET", "/events")).await.unwrap();
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut body = response.into_body();
+    assert_eq!(
+        next_event(&mut body).await,
+        Some((COMMIT_EVENT.into(), COMMIT.into()))
+    );
+    let snapshot = |event: Option<(String, String)>| {
+        let (name, data) = event.expect("more events");
+        assert_eq!(name, "");
+        Snapshot::from_json(&data).unwrap()
+    };
+    // The current one right away.
+    let first = snapshot(next_event(&mut body).await);
+    assert_eq!(first.revision, session.revision());
+
+    set(&session, "double.x", "4");
+    let changed = snapshot(next_event(&mut body).await);
+    assert!(changed.revision > first.revision);
+    assert!(changed.params.iter().any(|p| p.state.text.as_deref() == Some("4")));
+
+    session.end_subscriptions();
+    // What is on its way may still arrive.
+    while next_event(&mut body).await.is_some() {}
 }
 
 #[tokio::test]

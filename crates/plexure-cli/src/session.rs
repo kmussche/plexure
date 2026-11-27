@@ -16,6 +16,7 @@ use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -146,6 +147,8 @@ impl State {
 struct Inner {
     state: Mutex<State>,
     changed: Condvar,
+    /// The revision, for subscribers; `None` once they are to stop.
+    revisions: watch::Sender<Option<u64>>,
 }
 
 /// Handle to a session; clones share it.
@@ -201,6 +204,7 @@ impl Session {
             inner: Arc::new(Inner {
                 state: Mutex::new(state),
                 changed: Condvar::new(),
+                revisions: watch::Sender::new(Some(0)),
             }),
         };
         session.reload();
@@ -237,6 +241,17 @@ impl Session {
     /// Calls `notify` after every change.
     pub fn on_change(&self, notify: impl Fn() + Send + 'static) {
         self.lock().notify = Some(Box::new(notify));
+    }
+
+    /// Told of every change like [`Self::on_change`], but any number can subscribe.
+    /// It holds the revision, and `None` after [`Self::end_subscriptions`].
+    pub fn subscribe(&self) -> watch::Receiver<Option<u64>> {
+        self.inner.revisions.subscribe()
+    }
+
+    /// Tells subscribers that no more is to come, for a server shutting down.
+    pub fn end_subscriptions(&self) {
+        self.inner.revisions.send_replace(None);
     }
 
     /// Imports the script in a new worker, which replaces the current one if that
@@ -494,6 +509,13 @@ impl Inner {
             state.values.insert(key, values);
         }
         state.revision += 1;
+        self.revisions.send_if_modified(|revision| {
+            let subscribed = revision.is_some();
+            if subscribed {
+                *revision = Some(state.revision);
+            }
+            subscribed
+        });
         if let Some(notify) = &state.notify {
             notify();
         }

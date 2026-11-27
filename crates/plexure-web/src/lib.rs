@@ -4,8 +4,9 @@
 mod web {
     use eframe::egui::Context;
     use plexure_core::{
-        Action, BrowserMemory, Bundle, COMMIT, COMMIT_HEADER, DataReply, DirQuery, Event,
-        ExportQuery, Follower, ImageData, ImageQuery, Listing, OpenFile, Page, PageAction,
+        Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, Connection,
+        DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, Listing,
+        OpenFile, Page, PageAction,
         PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
@@ -16,7 +17,8 @@ mod web {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        ErrorEvent, Headers, HtmlCanvasElement, MessageEvent, RequestInit, Response, Worker,
+        ErrorEvent, EventSource, Headers, HtmlCanvasElement, MessageEvent, RequestInit, Response,
+        Worker,
         WorkerOptions, WorkerType,
     };
 
@@ -76,8 +78,14 @@ mod web {
         }
     }
 
-    /// Seconds between polls of the server's state.
-    const POLL_INTERVAL: f64 = 0.2;
+    /// Seconds before opening the stream of events again after the browser gave up
+    /// on it (as it does on an answer which is not one).
+    const REOPEN_AFTER: f64 = 2.0;
+
+    /// Seconds since some moment in the past.
+    fn seconds() -> f64 {
+        js_sys::Date::now() / 1000.0
+    }
 
     /// Session storage key of the server commit the page was last reloaded for.
     const RELOADED_FOR: &str = "plexure-reloaded-for";
@@ -92,22 +100,27 @@ mod web {
     /// Reloads the page if it was not built from the commit the server answering with
     /// `response` was. Returns whether it is being reloaded.
     fn check_commit(response: &Response) -> bool {
+        // Answers without it (e.g. a proxy's while the server is down) say nothing.
+        match response.headers().get(COMMIT_HEADER) {
+            Ok(Some(server)) => compare_commit(&server),
+            _ => RELOADING.get(),
+        }
+    }
+
+    /// [`check_commit`] for a server built from the commit `server`.
+    fn compare_commit(server: &str) -> bool {
         if RELOADING.get() {
             return true;
         }
-        // Answers without it (e.g. a proxy's while the server is down) say nothing.
-        let Ok(Some(server)) = response.headers().get(COMMIT_HEADER) else {
-            return false;
-        };
         let window = web_sys::window();
         let storage = window.as_ref().and_then(|w| w.session_storage().ok()?);
         let reloaded_for = storage
             .as_ref()
             .and_then(|s| s.get_item(RELOADED_FOR).ok()?);
-        let action = page_action(COMMIT, &server, reloaded_for.as_deref());
+        let action = page_action(COMMIT, server, reloaded_for.as_deref());
         // Only reload if it can be remembered, or it might never stop.
         let reloading = action == PageAction::Reload
-            && storage.is_some_and(|s| s.set_item(RELOADED_FOR, &server).is_ok())
+            && storage.is_some_and(|s| s.set_item(RELOADED_FOR, server).is_ok())
             && window.is_some_and(|w| w.location().reload().is_ok());
         RELOADING.set(reloading);
         let mismatch = (action != PageAction::Keep && !reloading).then(|| {
@@ -168,17 +181,6 @@ mod web {
     /// Requests `path` and parses the [`Snapshot`] the server answers with.
     async fn fetch(path: &str, body: Option<String>, post: bool) -> Result<Snapshot, String> {
         Snapshot::from_json(&fetch_text(path, body, post).await?).map_err(|e| e.to_string())
-    }
-
-    #[derive(Default)]
-    struct Inbox {
-        /// Number of the latest request whose answer was used, so that answers
-        /// arriving out of order are dropped.
-        answered: u64,
-        /// The latest snapshot received.
-        latest: Snapshot,
-        new: bool,
-        polling: bool,
     }
 
     /// What arrives for the [`Follower`] between frames.
@@ -397,13 +399,89 @@ mod web {
         }
     }
 
+    type Server = Rc<RefCell<Connection>>;
+
+    /// The stream of events of the server, which says what to show. Dropping it
+    /// closes it.
+    struct Events {
+        source: EventSource,
+        // Kept alive as long as the source.
+        _listeners: [Closure<dyn FnMut(MessageEvent)>; 2],
+        _on_open: Closure<dyn FnMut()>,
+        _on_error: Closure<dyn FnMut()>,
+    }
+
+    impl Drop for Events {
+        fn drop(&mut self) {
+            self.source.close();
+        }
+    }
+
+    impl Events {
+        fn open(server: &Server, ctx: &Context) -> Result<Self, JsValue> {
+            let source = EventSource::new("./events")?;
+
+            let (to, context) = (server.clone(), ctx.clone());
+            let on_snapshot = Closure::new(move |event: MessageEvent| {
+                if RELOADING.get() {
+                    return;
+                }
+                let json = event.data().as_string().unwrap_or_default();
+                match Snapshot::from_json(&json) {
+                    Ok(snapshot) => to.borrow_mut().receive(snapshot, seconds()),
+                    Err(error) => to.borrow_mut().fail(error.to_string()),
+                }
+                context.request_repaint();
+            });
+            source.set_onmessage(Some(on_snapshot.as_ref().unchecked_ref()));
+
+            let context = ctx.clone();
+            let on_commit = Closure::new(move |event: MessageEvent| {
+                if let Some(commit) = event.data().as_string() {
+                    compare_commit(&commit);
+                    context.request_repaint();
+                }
+            });
+            source.add_event_listener_with_callback(
+                COMMIT_EVENT,
+                on_commit.as_ref().unchecked_ref(),
+            )?;
+
+            let (to, context) = (server.clone(), ctx.clone());
+            let on_open = Closure::new(move || {
+                to.borrow_mut().reached();
+                context.request_repaint();
+            });
+            source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+
+            let (to, context) = (server.clone(), ctx.clone());
+            let on_error = Closure::new(move || {
+                to.borrow_mut()
+                    .fail("cannot reach the plexure server".into());
+                context.request_repaint();
+            });
+            source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+            Ok(Self {
+                source,
+                _listeners: [on_snapshot, on_commit],
+                _on_open: on_open,
+                _on_error: on_error,
+            })
+        }
+    }
+
     /// Talks to the plexure server, which holds the session.
     #[derive(Default)]
     struct ServerBackend {
         browser: Browser,
-        inbox: Rc<RefCell<Inbox>>,
-        sent: u64,
-        last_poll: f64,
+        server: Server,
+        /// Opened when first polled.
+        events: Option<Events>,
+        /// When to open the events again.
+        reopen_at: Option<f64>,
+        /// A check for changes of the file is underway.
+        checking: Rc<Cell<bool>>,
         /// Page answers not yet handed to the app.
         pages: Rc<RefCell<Vec<Page>>>,
         /// Image answers not yet handed to the app.
@@ -442,51 +520,51 @@ mod web {
     }
 
     impl ServerBackend {
-        fn request(
-            &mut self,
-            path: &'static str,
-            body: Option<String>,
-            post: bool,
-            ctx: &Context,
-        ) {
-            self.sent += 1;
-            let (number, inbox, ctx) = (self.sent, self.inbox.clone(), ctx.clone());
+        /// Posts to `path`, which answers with a snapshot.
+        fn request(&mut self, path: &'static str, body: Option<String>, ctx: &Context) {
+            let (server, ctx) = (self.server.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let outcome = fetch(path, body, post).await;
+                let outcome = fetch(path, body, true).await;
                 // The page is going away: do not act on what the new server says.
                 if RELOADING.get() {
                     return;
                 }
-                let mut inbox = inbox.borrow_mut();
-                if path == "/state.json" || path == "/check" {
-                    inbox.polling = false;
+                match outcome {
+                    Ok(snapshot) => server.borrow_mut().receive(snapshot, seconds()),
+                    Err(error) => server.borrow_mut().fail(error),
                 }
-                if number < inbox.answered {
-                    return;
-                }
-                inbox.answered = number;
-                let mut snapshot = match outcome {
-                    Ok(snapshot) => snapshot,
-                    // Keep showing what there was, with the problem on top.
-                    Err(error) => Snapshot {
-                        revision: 0,
-                        error: Some(error),
-                        ..inbox.latest.clone()
-                    },
-                };
-                if let Some(mismatch) = MISMATCH.with_borrow(Clone::clone) {
-                    snapshot.error.get_or_insert(mismatch);
-                }
-                if snapshot.revision != inbox.latest.revision
-                    // A restarted server counts from the start again.
-                    || snapshot.awaiting_restore != inbox.latest.awaiting_restore
-                    || snapshot.error != inbox.latest.error
-                {
-                    inbox.latest = snapshot;
-                    inbox.new = true;
-                    ctx.request_repaint();
+                ctx.request_repaint();
+            });
+        }
+
+        /// Opens the stream of events, again if need be.
+        fn listen(&mut self, ctx: &Context) {
+            let closed = |e: &Events| e.source.ready_state() == EventSource::CLOSED;
+            if self.events.as_ref().is_some_and(|e| !closed(e)) {
+                return;
+            }
+            let now = seconds();
+            let at = *self.reopen_at.get_or_insert_with(|| {
+                // The first time right away.
+                if self.events.is_some() {
+                    now + REOPEN_AFTER
+                } else {
+                    now
                 }
             });
+            if now < at {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+                return;
+            }
+            self.reopen_at = None;
+            match Events::open(&self.server, ctx) {
+                Ok(events) => self.events = Some(events),
+                Err(error) => {
+                    web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
+                    self.reopen_at = Some(now + REOPEN_AFTER);
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(REOPEN_AFTER));
+                }
+            }
         }
     }
 
@@ -502,23 +580,35 @@ mod web {
         }
 
         fn reload(&mut self, ctx: &Context) {
-            self.request("/reload", None, true, ctx);
+            self.request("/reload", None, ctx);
         }
 
         fn reload_if_changed(&mut self, ctx: &Context) {
-            if !std::mem::replace(&mut self.inbox.borrow_mut().polling, true) {
-                self.request("/check", None, true, ctx);
+            if self.checking.replace(true) {
+                return;
             }
+            let (checking, server, ctx) = (self.checking.clone(), self.server.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let outcome = fetch_text("/check", None, true).await;
+                checking.set(false);
+                // A reload it started is told by the events.
+                if let Err(error) = outcome
+                    && !RELOADING.get()
+                {
+                    server.borrow_mut().fail(error);
+                    ctx.request_repaint();
+                }
+            });
         }
 
         fn restore(&mut self, ctx: &Context, restore: Restore) {
             let body = serde_json::to_string(&restore).expect("serializable");
-            self.request("/restore", Some(body), true, ctx);
+            self.request("/restore", Some(body), ctx);
         }
 
         fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
             let body = serde_json::to_string(&SetParameter { key, text }).expect("serializable");
-            self.request("/parameter", Some(body), true, ctx);
+            self.request("/parameter", Some(body), ctx);
         }
 
         fn request_page(&mut self, ctx: &Context, q: PageQuery) {
@@ -597,12 +687,12 @@ mod web {
 
         fn set_theme(&mut self, ctx: &Context, dark: bool) {
             let body = serde_json::to_string(&SetTheme { dark }).expect("serializable");
-            self.request("/theme", Some(body), true, ctx);
+            self.request("/theme", Some(body), ctx);
         }
 
         fn open_file(&mut self, ctx: &Context, file: String) {
             let body = serde_json::to_string(&OpenFile { file }).expect("serializable");
-            self.request("/open", Some(body), true, ctx);
+            self.request("/open", Some(body), ctx);
         }
 
         fn list_dir(&mut self, ctx: &Context, q: DirQuery) {
@@ -630,18 +720,12 @@ mod web {
 
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
             let now = ctx.input(|i| i.time);
-            if now - self.last_poll >= POLL_INTERVAL
-                && !std::mem::replace(&mut self.inbox.borrow_mut().polling, true)
+            self.listen(ctx);
             {
-                self.last_poll = now;
-                self.request("/state.json", None, false, ctx);
-            }
-            // Other tabs and computations change the state at any time.
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL));
-            {
-                let mut inbox = self.inbox.borrow_mut();
-                if std::mem::take(&mut inbox.new) {
-                    self.browser.follower.follow(inbox.latest.clone(), now);
+                let mut server = self.server.borrow_mut();
+                server.warn(MISMATCH.with_borrow(Clone::clone));
+                if let Some(snapshot) = server.take(seconds()) {
+                    self.browser.follower.follow(snapshot, now);
                 }
             }
             self.browser.update(ctx);
@@ -840,15 +924,17 @@ mod web {
             Some(json) => {
                 let entries = stored().await;
                 let mut backend = ServerBackend::default();
-                let snapshot = Snapshot::from_json(&json).unwrap_or_else(|e| Snapshot {
-                    error: Some(format!("invalid state: {e}")),
-                    ..Snapshot::default()
-                });
-                {
-                    let mut inbox = backend.inbox.borrow_mut();
-                    inbox.latest = snapshot.clone();
-                    inbox.new = true;
-                }
+                let snapshot = match Snapshot::from_json(&json) {
+                    Ok(snapshot) => {
+                        let server = &mut backend.server.borrow_mut();
+                        server.receive(snapshot.clone(), seconds());
+                        snapshot
+                    }
+                    Err(e) => Snapshot {
+                        error: Some(format!("invalid state: {e}")),
+                        ..Snapshot::default()
+                    },
+                };
                 backend.browser.follower.follow(snapshot.clone(), 0.0);
                 let app = PlexureApp::from_snapshot(snapshot).with_backend(backend);
                 match entries {

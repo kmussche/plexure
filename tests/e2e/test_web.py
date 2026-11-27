@@ -630,10 +630,10 @@ def test_the_memory_used_is_broken_down(page: Page, base_url: str):
 
 
 def other_commit(route):
-    """Answers as a server built from another commit would."""
-    response = route.fetch()
-    headers = {**response.headers, "x-plexure-commit": "another"}
-    route.fulfill(response=response, headers=headers)
+    """Answers the stream of events as a server built from another commit would."""
+    route.fulfill(
+        content_type="text/event-stream", body="event: commit\ndata: another\n\n"
+    )
 
 
 def count_loads(page: Page) -> list[None]:
@@ -651,30 +651,60 @@ def test_server_states_its_commit(page: Page, base_url: str):
 
 def test_page_reloads_when_the_server_was_replaced(page: Page, base_url: str):
     loads = count_loads(page)
+    # The first stream of events is from another server.
+    page.route("**/events", other_commit, times=1)
     canvas = canvas_of(page, base_url)
-    expect(canvas).to_have_attribute("data-nodes", "2")
-    page.wait_for_timeout(1000)
-    assert len(loads) == 1  # page and server match
-
-    # One answer from another server.
-    with page.expect_event("load"):
-        page.route("**/state.json", other_commit, times=1)
     expect(canvas).to_have_attribute("data-state", "running", timeout=30_000)
     expect(canvas).to_have_attribute("data-nodes", "2")
-    page.wait_for_timeout(1000)
-    assert len(loads) == 2
+    page.wait_for_timeout(2000)
+    assert len(loads) == 2  # not again: page and server match
 
 
 def test_page_does_not_keep_reloading(page: Page, base_url: str):
     loads = count_loads(page)
+    page.route("**/events", other_commit)
     canvas = canvas_of(page, base_url)
-    page.route("**/state.json", other_commit)
     expect(canvas).to_have_attribute(
         "data-error", re.compile("does not match"), timeout=30_000
     )
     page.wait_for_timeout(2000)
     assert len(loads) == 2
     expect(canvas).to_have_attribute("data-nodes", "2")
+
+
+# --- Being told of changes --------------------------------------------------------
+
+
+def test_the_server_is_not_polled(page: Page, base_url: str):
+    canvas = canvas_of(page, base_url)
+    expect(canvas).to_have_attribute("data-nodes", "2")
+    page.wait_for_timeout(500)
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url.removeprefix(base_url)))
+    page.wait_for_timeout(2000)
+    # Only what the memory shown is asked with.
+    assert set(requests) <= {"/stats"}
+
+
+def test_changes_made_elsewhere_are_shown_and_a_lost_server_found_again(
+    page: Page, tmp_path
+):
+    script = tmp_path / "nodebook.py"
+    script.write_text(nodebook("one"))
+    port = free_port()
+    with serve(script, port=port) as url:
+        canvas = canvas_of(page, url)
+        expect(canvas).to_have_attribute("data-nodes", "1")
+        # Not by this page.
+        script.write_text(nodebook("one", "two"))
+        page.request.post(f"{url}/reload")
+        expect(canvas).to_have_attribute("data-nodes", "2")
+
+    expect(canvas).to_have_attribute("data-error", re.compile("cannot reach"))
+    script.write_text(nodebook("one", "two", "three"))
+    with serve(script, port=port):
+        expect(canvas).to_have_attribute("data-nodes", "3")
+        expect(canvas).not_to_have_attribute("data-error", re.compile("."))
 
 
 PYODIDE = """
