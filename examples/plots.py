@@ -1,6 +1,7 @@
 """Matplotlib figures and plotnine plots as node outputs.
 
 Right-click the tab of a plot for its settings: the backend and the resolution.
+``@plot`` says how the plots of a node are drawn until chosen there.
 
 Run `python examples/plots.py` to open it in the native UI, or
 `python examples/plots.py --web` to serve it in the web UI.
@@ -14,7 +15,7 @@ import pandas as pd
 import plotnine as p9
 
 import plexure
-from plexure import bind, node
+from plexure import bind, node, plot
 
 
 @node()
@@ -25,7 +26,7 @@ def waves(frequency: float = 1.0, points: int = 500) -> dict:
 
 @node()
 @bind(data=waves)
-def plot(data: dict) -> plt.Figure:
+def curves(data: dict) -> plt.Figure:
     "A figure is shown as a picture of the plot"
     fig, axes = plt.subplots()
     axes.plot(data["x"], data["sin"], label="sin")
@@ -49,8 +50,9 @@ def several(data: dict) -> dict[str, plt.Figure]:
 
 @node()
 @bind(data=waves)
+@plot(backend="svg")
 def lines(data: dict) -> p9.ggplot:
-    "A plotnine plot, which is shown like a figure"
+    "A plotnine plot, drawn as SVG, which stays sharp when zoomed in"
     table = pd.DataFrame(data).melt(id_vars="x", var_name="wave", value_name="y")
     return (
         p9.ggplot(table, p9.aes("x", "y", color="wave"))
@@ -60,8 +62,9 @@ def lines(data: dict) -> p9.ggplot:
 
 
 @node()
+@plot(resolution="area")
 def scatter(points: int = 200, groups: int = 3) -> p9.ggplot:
-    "Facets, and shapes without a color of their own, which follow dark mode"
+    "Drawn at the size of its tab; shapes without a color follow dark mode"
     rng = np.random.default_rng(0)
     table = pd.DataFrame(
         {

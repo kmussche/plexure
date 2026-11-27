@@ -8,7 +8,7 @@
 //! The graph only describes structure (names, docs, type annotations as text); it
 //! does not know how to run anything.
 
-use crate::image::ImageSpec;
+use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, ValueType};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,9 @@ pub struct Node {
     /// Set if the arrays it returns are to be seen as images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageSpec>,
+    /// How the plots it returns are drawn unless chosen otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<PlotSettings>,
     /// The live view can show its results, although `returns` alone does not tell
     /// (as for the name of a class).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -234,6 +237,7 @@ impl Graph {
             inputs,
             returns: returns.into(),
             image: None,
+            plot: None,
             displayable: false,
             pyodide: false,
         };
@@ -246,6 +250,13 @@ impl Graph {
     pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
+        }
+    }
+
+    /// Sets how the plots `node` returns are drawn by default.
+    pub fn set_plot(&mut self, node: NodeId, plot: PlotSettings) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.plot = Some(plot);
         }
     }
 

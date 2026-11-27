@@ -231,12 +231,32 @@ def squares(count: int = 20) -> ggplot:
 
 plotnine needs pyarrow to plot Polars data frames.
 
+### @plot(backend=None, resolution=None)
+
+Chooses how the plots a node returns are drawn, also those inside a dict, list, tuple or
+model. It goes below `@node()`.
+
+- `backend`: `"agg"` (pixels, the default) or `"svg"`, which stays sharp at any zoom.
+- `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),
+  `"area"` (the size of the tab, laid out again when resized) or `(width, height)` in
+  pixels, 50 to 8192.
+
+```python
+import matplotlib.pyplot as plt
+from plexure import node, plot
+
+@node()
+@plot(resolution=(800, 600))
+def parabola(count: int = 50) -> plt.Figure:
+    fig, axes = plt.subplots()
+    axes.plot([n * n for n in range(count)])
+    return fig
+```
+
 - Nodes annotated to return plots run one at a time, so they can use `pyplot`; other
   nodes should not. `plt.show()` does nothing.
-- Right-click the tab of a plot for "Plot settings…", kept per plot:
-  - the matplotlib backend: Agg (pixels, the default) or SVG, which stays sharp at any zoom;
-  - for Agg, the size: that of the figure at twice its dpi (default), that of the plot
-    area (laid out again when resized), or a fixed number of pixels.
+- Right-click the tab of a plot for "Plot settings…" to choose its backend and size
+  there instead, kept per plot; "Use the defaults" goes back to what `@plot` says.
 - In dark mode matplotlib figures use `dark_background` colours on top of your settings,
   and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
   complete theme in a node wins. Switching runs those nodes again.

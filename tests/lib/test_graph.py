@@ -5,7 +5,7 @@ from typing import Literal
 import pytest
 
 import plexure
-from plexure import Parameter, bind, image, node
+from plexure import Parameter, bind, image, node, plot
 
 
 @pytest.fixture(autouse=True)
@@ -282,6 +282,64 @@ def test_image_rejects_mistakes():
         image(dims="HxW")(node()(f))
     with pytest.raises(ValueError, match="more than once"):
         image(dims="HxW")(image(dims="HxW")(f))
+
+
+def test_plot_defaults_are_recorded_on_the_node():
+
+    @node()
+    @plot(backend="svg")
+    def vector() -> list:
+        return []
+
+    @node()
+    @plot(resolution=(800, 600))
+    @bind(x=vector)
+    def fixed(x: list) -> list:
+        return x
+
+    @node()
+    @bind(x=vector)
+    @plot(resolution="area")
+    def area(x: list) -> list:
+        return x
+
+    @node()
+    def undecorated() -> list:
+        return []
+
+    nodes = plexure.graph()["nodes"]
+    assert nodes[0]["plot"]["backend"] == "svg"
+    assert nodes[1]["plot"] == {
+        "backend": "agg",
+        "resolution": "fixed",
+        "width": 800,
+        "height": 600,
+    }
+    assert nodes[2]["plot"]["resolution"] == "plot_area"
+    assert "plot" not in nodes[3]
+
+
+def test_plot_rejects_mistakes():
+
+    def f() -> list:
+        return []
+
+    with pytest.raises(ValueError, match="unknown plot backend"):
+        plot(backend="pdf")
+    with pytest.raises(ValueError, match="SVG has no resolution"):
+        plot(backend="svg", resolution="area")
+    with pytest.raises(ValueError, match="`figure`, `area`"):
+        plot(resolution="huge")
+    with pytest.raises(ValueError, match="50 to 8192"):
+        plot(resolution=(10, 600))
+    with pytest.raises(TypeError, match="width, height"):
+        plot(resolution=(800.5, 600))
+    with pytest.raises(TypeError):
+        plot("svg")  # keyword arguments only
+    with pytest.raises(TypeError, match="below `@node"):
+        plot()(node()(f))
+    with pytest.raises(ValueError, match="more than once"):
+        plot()(plot()(f))
 
 
 def test_structured_return_annotations_are_marked_displayable():

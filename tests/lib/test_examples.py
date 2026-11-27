@@ -62,5 +62,5 @@ def test_plots_example_declares_matplotlib_and_plotnine_plots():
     command = [sys.executable, "-c", source, str(EXAMPLES / "plots.py")]
     nodes = json.loads(subprocess.check_output(command, env=env))["nodes"]
     returns = {n["name"]: n["returns"] for n in nodes}
-    assert returns["plot"] == "matplotlib.figure.Figure"
+    assert returns["curves"] == "matplotlib.figure.Figure"
     assert returns["lines"] == returns["scatter"] == "plotnine.ggplot"

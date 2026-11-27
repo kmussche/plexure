@@ -17,7 +17,8 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{
-    ImageContent, ImageData, ImageInfo, ImageQuery, Pixels, PlotBackend, PlotRender, RenderSize,
+    ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
+    PlotResolution, PlotSettings, RenderSize,
 };
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
@@ -28,70 +29,38 @@ const MAX_TILE: usize = 1024;
 const PIXELS_PER_FRAME: usize = MAX_TILE * MAX_TILE;
 /// The most one image pixel is magnified, in points.
 const MAX_ZOOM: f32 = 128.0;
-/// The sizes a plot can be drawn at, in pixels.
-const PLOT_SIZES: std::ops::RangeInclusive<u32> = 50..=8192;
 /// The resolution of plots drawn at a fixed size, in percent of the figure's dpi:
 /// that of plots drawn at their own size.
 const FIXED_DPI_PERCENT: u32 = 200;
 
-/// The size of the plots of the agg backend.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Resolution {
-    /// The figure's own size, at twice its dpi.
-    #[default]
-    Figure,
-    /// [`PlotSettings::width`] × [`PlotSettings::height`] pixels.
-    Fixed,
-    /// As large as the plot is shown, to the pixels of the screen.
-    PlotArea,
+/// How to ask for a plot shown in `area` (in points), with `ppp` pixels per point;
+/// `None` for the picture drawn when the node ran.
+fn render(settings: PlotSettings, area: Vec2, ppp: f32) -> Option<PlotRender> {
+    let clamp = |n: u32| n.clamp(*PLOT_SIZES.start(), *PLOT_SIZES.end());
+    let size = match (settings.backend, settings.resolution) {
+        (PlotBackend::Svg, _) => None,
+        (PlotBackend::Agg, PlotResolution::Figure) => return None,
+        (PlotBackend::Agg, PlotResolution::Fixed) => Some(RenderSize {
+            width: clamp(settings.width),
+            height: clamp(settings.height),
+            dpi_percent: FIXED_DPI_PERCENT,
+        }),
+        (PlotBackend::Agg, PlotResolution::PlotArea) => Some(RenderSize {
+            width: clamp((area.x * ppp).round() as u32),
+            height: clamp((area.y * ppp).round() as u32),
+            dpi_percent: (ppp * 100.0).round() as u32,
+        }),
+    };
+    Some(PlotRender {
+        backend: settings.backend,
+        size,
+    })
 }
 
-/// How a plot is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct PlotSettings {
-    pub backend: PlotBackend,
-    pub resolution: Resolution,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Default for PlotSettings {
-    fn default() -> Self {
-        Self {
-            backend: PlotBackend::Agg,
-            resolution: Resolution::Figure,
-            width: 1280,
-            height: 960,
-        }
-    }
-}
-
-impl PlotSettings {
-    /// How to ask for a plot shown in `area` (in points), with `ppp` pixels per
-    /// point; `None` for the picture drawn when the node ran.
-    fn render(&self, area: Vec2, ppp: f32) -> Option<PlotRender> {
-        let clamp = |n: u32| n.clamp(*PLOT_SIZES.start(), *PLOT_SIZES.end());
-        let size = match (self.backend, self.resolution) {
-            (PlotBackend::Svg, _) => None,
-            (PlotBackend::Agg, Resolution::Figure) => return None,
-            (PlotBackend::Agg, Resolution::Fixed) => Some(RenderSize {
-                width: clamp(self.width),
-                height: clamp(self.height),
-                dpi_percent: FIXED_DPI_PERCENT,
-            }),
-            (PlotBackend::Agg, Resolution::PlotArea) => Some(RenderSize {
-                width: clamp((area.x * ppp).round() as u32),
-                height: clamp((area.y * ppp).round() as u32),
-                dpi_percent: (ppp * 100.0).round() as u32,
-            }),
-        };
-        Some(PlotRender {
-            backend: self.backend,
-            size,
-        })
-    }
+/// How the plots of node `name` are drawn unless chosen otherwise.
+fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
+    let node = app.snapshot.graph.nodes.iter().find(|n| n.name == name);
+    node.and_then(|n| n.plot).unwrap_or_default()
 }
 
 /// How the images of one node are viewed. The index, zoom and position are kept
@@ -104,8 +73,9 @@ pub(crate) struct ImageView {
     pub figure: bool,
     /// Which image of a batch is wanted.
     index: u64,
-    /// How it is drawn, if it is a plot.
-    pub plot: PlotSettings,
+    /// How it is drawn, if it is a plot and that was chosen; else as the node
+    /// says.
+    pub plot: Option<PlotSettings>,
     /// The latest answer received.
     #[serde(skip)]
     loaded: Option<Loaded>,
@@ -402,9 +372,12 @@ fn contents(
     });
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current {
+        let settings = view
+            .plot
+            .unwrap_or_else(|| default_settings(app, &target.node));
         let plot = info
             .figure
-            .then(|| view.plot.render(area, ui.ctx().pixels_per_point()))
+            .then(|| render(settings, area, ui.ctx().pixels_per_point()))
             .flatten();
         if let Some(query) = view.missing(*run, &target.path, plot)
             && let Some(backend) = &mut app.backend
@@ -442,12 +415,16 @@ pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
     let Some(target) = app.plot_settings.clone() else {
         return;
     };
+    let defaults = default_settings(app, &target.node);
     let Some(view) = app.images.get_mut(&target).filter(|v| v.open) else {
         app.plot_settings = None;
         return;
     };
-    let settings = &mut view.plot;
-    let before = *settings;
+    let chosen = view.plot.is_some();
+    let before = view.plot.unwrap_or(defaults);
+    let mut edited = before;
+    let settings = &mut edited;
+    let mut reset = false;
     let mut open = true;
     // Where the choices are, to be found by the browser tests.
     let mut rects = Vec::new();
@@ -458,6 +435,13 @@ pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
         .resizable(false)
         .default_pos(ctx.content_rect().center() - egui::vec2(150.0, 120.0))
         .show(ctx, |ui| {
+            let text = "Use the defaults";
+            let button = ui
+                .add_enabled(chosen, egui::Button::new(text))
+                .on_hover_text("Draw it as the node says, with its `@plot` if it has one");
+            rects.push((text.to_owned(), button.rect));
+            reset = button.clicked();
+            ui.separator();
             ui.strong("Matplotlib backend");
             for (backend, text) in [
                 (PlotBackend::Agg, "Agg (pixels)"),
@@ -473,14 +457,14 @@ pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
                 return;
             }
             for (resolution, text) in [
-                (Resolution::Figure, "Figure size, at twice its dpi"),
-                (Resolution::PlotArea, "Size of the plot area"),
-                (Resolution::Fixed, "Fixed size in pixels"),
+                (PlotResolution::Figure, "Figure size, at twice its dpi"),
+                (PlotResolution::PlotArea, "Size of the plot area"),
+                (PlotResolution::Fixed, "Fixed size in pixels"),
             ] {
                 let radio = ui.radio_value(&mut settings.resolution, resolution, text);
                 rects.push((text.to_owned(), radio.rect));
             }
-            let fixed = settings.resolution == Resolution::Fixed;
+            let fixed = settings.resolution == PlotResolution::Fixed;
             ui.add_enabled_ui(fixed, |ui| {
                 ui.horizontal(|ui| {
                     let side = |ui: &mut Ui, value: &mut u32, name: &str| {
@@ -497,7 +481,12 @@ pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
                 });
             });
         });
-    if *settings != before {
+    if reset {
+        view.plot = None;
+    } else if edited != before {
+        view.plot = Some(edited);
+    }
+    if view.plot.unwrap_or(defaults) != before || reset {
         // The new drawing is another size, to be fitted.
         view.zoom = None;
         ctx.request_repaint();

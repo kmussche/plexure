@@ -1,12 +1,13 @@
 //! Python bindings (module `plexure._plexure`). Thin wrappers around `plexure-core`.
 //!
-//! `node`, `bind`, `image` and `Parameter` build up the *global* compute graph, which lives
+//! `node`, `bind`, `image`, `plot` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
-    PIL_IMAGE, PLOTNINE, ParamId, ValueType,
+    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings,
+    ValueType,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -344,16 +345,17 @@ impl Source {
     }
 }
 
-/// A function with `bind` or `image` decorations applied, waiting for `node`.
+/// A function with `bind`, `image` or `plot` decorations applied, waiting for `node`.
 #[pyclass(module = "plexure", frozen)]
 struct BoundFunction {
     func: Py<PyAny>,
     bindings: Vec<(String, Source)>,
     image: Option<ImageSpec>,
+    plot: Option<PlotSettings>,
 }
 
 impl BoundFunction {
-    /// What `decorator` (`bind` or `image`) has to add to: `target` with the
+    /// What `decorator` (`bind`, `image` or `plot`) has to add to: `target` with the
     /// decorations it already has.
     fn from_target(target: &Bound<'_, PyAny>, decorator: &str) -> PyResult<Self> {
         let py = target.py();
@@ -373,6 +375,7 @@ impl BoundFunction {
                     .map(|(n, s)| (n.clone(), s.clone_ref(py)))
                     .collect(),
                 image: bound.image.clone(),
+                plot: bound.plot,
             });
         }
         if !target.is_callable() {
@@ -384,6 +387,7 @@ impl BoundFunction {
             func: target.clone().unbind(),
             bindings: Vec::new(),
             image: None,
+            plot: None,
         })
     }
 }
@@ -449,6 +453,46 @@ fn image(dims: &str, vmin: Option<f64>, vmax: Option<f64>) -> PyResult<ImageDeco
     Ok(ImageDecorator { spec })
 }
 
+/// The decorator returned by `plot(...)`.
+#[pyclass(module = "plexure", frozen)]
+struct PlotDecorator {
+    settings: PlotSettings,
+}
+
+#[pymethods]
+impl PlotDecorator {
+    fn __call__(&self, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
+        let mut function = BoundFunction::from_target(target, "plot")?;
+        if function.plot.replace(self.settings).is_some() {
+            return Err(PyValueError::new_err("`plot` is applied more than once"));
+        }
+        Ok(function)
+    }
+}
+
+/// Sets how the plots the decorated node returns are drawn by default, e.g.
+/// `@plot(backend="svg")` or `@plot(resolution=(800, 600))`. Apply it below
+/// `@node()`.
+#[pyfunction]
+#[pyo3(signature = (*, backend=None, resolution=None))]
+fn plot(backend: Option<&str>, resolution: Option<&Bound<'_, PyAny>>) -> PyResult<PlotDecorator> {
+    // A name, or a width and height.
+    let mut name = None;
+    let mut size = None;
+    if let Some(resolution) = resolution {
+        if let Ok(text) = resolution.extract::<String>() {
+            name = Some(text);
+        } else {
+            size = Some(resolution.extract::<(i64, i64)>().map_err(|_| {
+                PyTypeError::new_err("resolution must be `figure`, `area` or `(width, height)`")
+            })?);
+        }
+    }
+    let settings =
+        PlotSettings::new(backend, name.as_deref(), size).map_err(PyValueError::new_err)?;
+    Ok(PlotDecorator { settings })
+}
+
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
 /// `@bind(value=some_node, x=some_parameter)`. Apply it below `@node()`.
 #[pyfunction]
@@ -490,7 +534,7 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, image) = match target.cast::<BoundFunction>() {
+        let (func, bindings, image, plot) = match target.cast::<BoundFunction>() {
             Ok(bound) => {
                 let bound = bound.get();
                 (
@@ -501,15 +545,23 @@ impl NodeDecorator {
                         .map(|(n, s)| (n.as_str(), s))
                         .collect::<Vec<_>>(),
                     bound.image.clone(),
+                    bound.plot,
                 )
             }
-            Err(_) => (target.clone(), Vec::new(), None),
+            Err(_) => (target.clone(), Vec::new(), None, None),
         };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
-        register(py, &func, &bindings, image, self.pyodide)
+        let decorations = Decorations { image, plot };
+        register(py, &func, &bindings, decorations, self.pyodide)
     }
+}
+
+/// How the results of a node are to be shown.
+struct Decorations {
+    image: Option<ImageSpec>,
+    plot: Option<PlotSettings>,
 }
 
 /// Inspects `func` and adds it to the global graph.
@@ -517,7 +569,7 @@ fn register(
     py: Python<'_>,
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
-    image: Option<ImageSpec>,
+    decorations: Decorations,
     pyodide: bool,
 ) -> PyResult<Node> {
     let name: String = func
@@ -648,8 +700,11 @@ fn register(
     if pyodide {
         g.graph.set_pyodide(id).map_err(graph_error)?;
     }
-    if let Some(image) = image {
+    if let Some(image) = decorations.image {
         g.graph.set_image(id, image);
+    }
+    if let Some(plot) = decorations.plot {
+        g.graph.set_plot(id, plot);
     }
     if displayable {
         g.graph.set_displayable(id);
@@ -751,6 +806,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node, m)?)?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
+    m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;

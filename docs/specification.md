@@ -558,10 +558,29 @@ the "Show plot" button opens it in an image tab, which zooms and pans but shows 
 values. It is a picture: matplotlib's own interactivity is not available. Figures inside
 structured values have their own "Show plot" button.
 
+### Defaults of a node
+The `plot` decorator, which like `bind` goes below `node`, says how the plots a node
+returns are drawn:
+```python
+@node()
+@plot(resolution=(800, 600))  # or: @plot(backend="svg")
+def curves() -> plt.Figure: ...
+```
+- `backend` is `"agg"` (default) or `"svg"`.
+- `resolution` is `"figure"` (default), `"area"` (the size of the plot area) or a
+  `(width, height)` in pixels (50 to 8192), as described below. SVG takes none.
+- Both are keyword arguments. Mistakes are reported when the file is imported.
+
+It applies to every figure of the node's result, also those inside structured values, and
+to plotnine plots alike. It only sets the defaults: what is chosen in the settings of a
+plot's tab wins.
+
 ### Plot settings
 The context menu (right-click) of a plot's tab has "Plot settings…", which opens a window
 choosing how that plot is drawn. Changes apply at once. Each plot tab has its own settings,
-which are kept (see "Keeping state").
+which are kept (see "Keeping state"). A tab where nothing was chosen follows the node's
+`plot` decorator, also after a reload which changes it; "Use the defaults" goes back to
+that.
 
 - **Matplotlib backend**:
   - **Agg** (default): the worker draws pixels.

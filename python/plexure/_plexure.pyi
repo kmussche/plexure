@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Any, Generic, ParamSpec, TypeVar
+from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -60,6 +60,23 @@ def image(
     (batch) and the number of channels (1, 3 or 4), e.g. ``"BxHxWx3"``. ``vmin``
     and ``vmax`` default to the limits of integer data types and to 0 and 1
     otherwise. Apply below ``@node()``.
+    """
+
+class _PlotDecorator:
+    def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
+
+def plot(
+    *,
+    backend: Literal["agg", "svg"] | None = None,
+    resolution: Literal["figure", "area"] | tuple[int, int] | None = None,
+) -> _PlotDecorator:
+    """Set how the plots a node returns are drawn, unless "Plot settings" of a
+    plot's tab say otherwise.
+
+    ``backend`` is ``"agg"`` (pixels, the default) or ``"svg"``. For agg,
+    ``resolution`` is ``"figure"`` (the figure's size at twice its dpi, the
+    default), ``"area"`` (the size of the tab) or ``(width, height)`` in pixels.
+    Apply below ``@node()``.
     """
 
 def graph_json() -> str:

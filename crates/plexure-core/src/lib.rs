@@ -32,8 +32,8 @@ pub use graph::{
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use image::{
-    Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOTNINE,
-    Pixels, PlotBackend, PlotRender, RenderSize,
+    Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOT_SIZES,
+    PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,
 };
 pub use protocol::{BrowserSources, Event, Request};
 pub use state::{OpenFile, Run, SetParameter, SetTheme, Snapshot};

@@ -50,6 +50,99 @@ pub struct PlotRender {
     pub size: Option<RenderSize>,
 }
 
+/// The sizes a plot can be drawn at, in pixels.
+pub const PLOT_SIZES: std::ops::RangeInclusive<u32> = 50..=8192;
+
+/// The size of the plots of the agg backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotResolution {
+    /// The figure's own size, at twice its dpi.
+    #[default]
+    Figure,
+    /// [`PlotSettings::width`] × [`PlotSettings::height`] pixels.
+    Fixed,
+    /// As large as the plot is shown, to the pixels of the screen.
+    PlotArea,
+}
+
+/// How a plot is drawn: as chosen in its tab, or by default for the plots of a
+/// node (the `plot` decorator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlotSettings {
+    pub backend: PlotBackend,
+    pub resolution: PlotResolution,
+    /// For [`PlotResolution::Fixed`].
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for PlotSettings {
+    fn default() -> Self {
+        Self {
+            backend: PlotBackend::Agg,
+            resolution: PlotResolution::Figure,
+            width: 1280,
+            height: 960,
+        }
+    }
+}
+
+impl PlotSettings {
+    /// Settings with `backend` (`agg` or `svg`) and either the `resolution`
+    /// `figure` or `area`, or a fixed `size`.
+    pub fn new(
+        backend: Option<&str>,
+        resolution: Option<&str>,
+        size: Option<(i64, i64)>,
+    ) -> Result<Self, String> {
+        let backend = match backend {
+            None | Some("agg") => PlotBackend::Agg,
+            Some("svg") => PlotBackend::Svg,
+            Some(other) => {
+                return Err(format!(
+                    "unknown plot backend `{other}`: use `agg` or `svg`"
+                ));
+            }
+        };
+        let mut settings = Self {
+            backend,
+            ..Self::default()
+        };
+        if backend == PlotBackend::Svg && (resolution.is_some() || size.is_some()) {
+            return Err("SVG has no resolution: it is sharp at any zoom".into());
+        }
+        match (resolution, size) {
+            (None | Some("figure"), None) => {}
+            (Some("area"), None) => settings.resolution = PlotResolution::PlotArea,
+            (None, Some((width, height))) => {
+                let side = |n: i64| {
+                    u32::try_from(n)
+                        .ok()
+                        .filter(|n| PLOT_SIZES.contains(n))
+                        .ok_or_else(|| {
+                            format!(
+                                "a plot can be {} to {} pixels wide and high, not {n}",
+                                PLOT_SIZES.start(),
+                                PLOT_SIZES.end()
+                            )
+                        })
+                };
+                settings.resolution = PlotResolution::Fixed;
+                settings.width = side(width)?;
+                settings.height = side(height)?;
+            }
+            _ => {
+                return Err(
+                    "the resolution of a plot is `figure`, `area` or `(width, height)`".into(),
+                );
+            }
+        }
+        Ok(settings)
+    }
+}
+
 /// How to see the arrays a node returns as images.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageSpec {
@@ -605,5 +698,25 @@ mod tests {
         };
         assert_eq!(info("BxHxWx3").array_index(2, 3, 5).unwrap(), "[2, 5, 3, :]");
         assert_eq!(info("1xWxH").array_index(0, 3, 5).unwrap(), "[0, 3, 5]");
+    }
+
+    #[test]
+    fn plot_settings_are_checked() {
+        let fixed = PlotSettings::new(None, None, Some((800, 600))).unwrap();
+        assert_eq!(fixed.resolution, PlotResolution::Fixed);
+        assert_eq!((fixed.width, fixed.height), (800, 600));
+        let area = PlotSettings::new(Some("agg"), Some("area"), None).unwrap();
+        assert_eq!(area.resolution, PlotResolution::PlotArea);
+        let svg = PlotSettings::new(Some("svg"), None, None).unwrap();
+        assert_eq!(svg.backend, PlotBackend::Svg);
+        for (backend, resolution, size) in [
+            (Some("pdf"), None, None),
+            (Some("svg"), Some("area"), None),
+            (None, Some("huge"), None),
+            (None, None, Some((10, 600))),
+            (None, None, Some((800, -1))),
+        ] {
+            assert!(PlotSettings::new(backend, resolution, size).is_err());
+        }
     }
 }

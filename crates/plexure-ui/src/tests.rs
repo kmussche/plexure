@@ -8,7 +8,7 @@ use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, Tab
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
-use plexure_core::{PlotBackend, PlotRender, RenderSize};
+use plexure_core::{PlotBackend, PlotRender, PlotSettings, RenderSize};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1697,7 +1697,11 @@ fn finish_plot(mock: &Mock, run: u64) {
 
 /// A computed plot, its tab open.
 fn with_plot() -> (Mock, Harness<'static, PlexureApp>) {
-    let (mock, mut harness) = connected(plot_graph());
+    with_plot_of(plot_graph())
+}
+
+fn with_plot_of(graph: Graph) -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = connected(graph);
     let run = mock.run_of(0);
     finish_plot(&mock, run);
     steps(&mut harness);
@@ -1786,6 +1790,26 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
     choose(&mut harness, "Agg (pixels)");
     choose(&mut harness, "Figure size, at twice its dpi");
     assert_eq!(last_plot(&mock), None);
+}
+
+#[test]
+fn plots_are_drawn_as_the_node_says_until_chosen() {
+    let mut graph = plot_graph();
+    let svg = PlotSettings {
+        backend: PlotBackend::Svg,
+        ..PlotSettings::default()
+    };
+    graph.set_plot(NodeId(0), svg);
+    let (mock, mut harness) = with_plot_of(graph);
+    assert_eq!(last_plot(&mock).map(|p| p.backend), Some(PlotBackend::Svg));
+
+    open_plot_settings(&mut harness);
+    assert!(disabled(&harness, "Use the defaults"));
+    choose(&mut harness, "Agg (pixels)");
+    // Agg at the figure's size: as drawn when the node ran.
+    assert_eq!(harness.state().shown_images()[0].svg, None);
+    choose(&mut harness, "Use the defaults");
+    assert!(harness.state().shown_images()[0].svg.is_some());
 }
 
 #[test]
