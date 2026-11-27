@@ -624,8 +624,10 @@ impl PlexureApp {
             }
         }
         for image in images {
-            for view in self.images.values_mut() {
-                view.receive(&image);
+            // Moved rather than copied: it can be large.
+            let mut views = self.images.values_mut();
+            if let Some(view) = views.find(|v| v.awaits(&image.query)) {
+                view.receive(image);
             }
         }
         new_snapshot

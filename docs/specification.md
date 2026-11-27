@@ -515,6 +515,8 @@ image. Several can be open at once.
   floating point numbers, as the same number in 32 bits).
 
 Only the image in view is transferred to the UI; the data stays in the Python worker.
+A large one is prepared for drawing over several frames, so that the UI keeps responding;
+meanwhile the image shown before stays.
 
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is

@@ -90,6 +90,8 @@ struct MockState {
     pages: Vec<Page>,
     image_queries: Vec<ImageQuery>,
     images: Vec<ImageData>,
+    /// The size of the images, if not 4 × 2.
+    image_size: Option<(u32, u32)>,
     /// As in snapshots.
     root: Option<String>,
     file: Option<String>,
@@ -201,7 +203,7 @@ impl Backend for Mock {
         let data = (0..8).flat_map(|i| [i * 10, index, 255]).collect();
         let (width, height) = match query.plot.and_then(|p| p.size) {
             Some(size) => (size.width, size.height),
-            None => (4, 2),
+            None => state.image_size.unwrap_or((4, 2)),
         };
         let content = match query.plot {
             Some(PlotRender {
@@ -213,9 +215,9 @@ impl Backend for Mock {
                 width,
                 height,
                 channels: 3,
-                data: match plot.and_then(|p| p.size) {
-                    Some(_) => vec![0; width as usize * height as usize * 3],
-                    None => data,
+                data: match (plot.and_then(|p| p.size), state.image_size) {
+                    (None, None) => data,
+                    _ => vec![0; width as usize * height as usize * 3],
                 },
             }),
         };
@@ -1050,6 +1052,44 @@ fn with_open_image() -> (Mock, Harness<'static, PlexureApp>) {
     harness.get_by_label("show image of img").click();
     steps(&mut harness);
     (mock, harness)
+}
+
+#[test]
+fn large_images_are_converted_over_several_frames() {
+    let (mock, mut harness) = with_image(Output {
+        text: "batch of 5 images".into(),
+        ty: "ndarray".into(),
+        image: Some(Box::new(ImageInfo {
+            width: 2500,
+            height: 1100,
+            ..batch_info()
+        })),
+        ..Output::default()
+    });
+    mock.0.borrow_mut().image_size = Some((2500, 1100));
+    harness.get_by_label("show image of img").click();
+    // Frames until an image with `index` is shown.
+    let frames_until = |harness: &mut Harness<'static, PlexureApp>, index| {
+        for frames in 1..30 {
+            harness.step();
+            let shown = harness.state().shown_images();
+            if shown.first().is_some_and(|s| s.index == index) {
+                assert_eq!(shown[0].size, [2500, 1100]);
+                return frames;
+            }
+            // What was there before stays meanwhile.
+            if index > 0 {
+                assert_eq!(shown[0].index, index - 1);
+            }
+        }
+        panic!("image {index} is not shown");
+    };
+    // At least a frame per megapixel.
+    assert!(frames_until(&mut harness, 0) >= 3);
+    harness.get_by_label("next image of img").click();
+    assert!(frames_until(&mut harness, 1) >= 3);
+    let queries = mock.0.borrow().image_queries.len();
+    assert_eq!(queries, 2);
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {

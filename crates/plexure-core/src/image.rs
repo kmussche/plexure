@@ -296,14 +296,25 @@ impl Pixels {
         Some(bytes.chunks(size).map(|v| self.dtype.text(v)).collect())
     }
 
-    /// What to display: RGBA bytes (alpha not premultiplied) of the rectangle at
-    /// `x`, `y`, mapping `vmin` to 0 and `vmax` to 255. NaN is shown as 0. The
+    /// What to display: the RGBA bytes (alpha not premultiplied) of each pixel of
+    /// the rectangle at `x`, `y`, row by row, as `pixel` makes them into what is
+    /// wanted. `vmin` is mapped to 0 and `vmax` to 255, and NaN is shown as 0. The
     /// rectangle must be within the image, and the data [valid](Self::validate).
-    pub fn rgba(&self, x: u32, y: u32, width: u32, height: u32, range: (f64, f64)) -> Vec<u8> {
+    ///
+    /// Images are large and a UI does this while drawing, so there is a loop of
+    /// its own for every data type.
+    pub fn rgba<T>(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        range: (f64, f64),
+        pixel: impl Fn([u8; 4]) -> T,
+    ) -> Vec<T> {
         let (vmin, vmax) = range;
         let scale = 255.0 / (vmax - vmin);
-        let byte = |value: &[u8]| {
-            let v = self.dtype.number(value);
+        let byte = move |v: f64| {
             if vmax > vmin {
                 // `as` saturates, and turns NaN into 0.
                 ((v - vmin) * scale).round() as u8
@@ -313,20 +324,53 @@ impl Pixels {
                 0
             }
         };
-        let size = self.dtype.size();
-        let pixel = size * self.channels as usize;
-        let row = self.width as usize * pixel;
-        let mut out = Vec::with_capacity(width as usize * height as usize * 4);
-        for line in y as usize..(y + height) as usize {
-            let start = line * row + x as usize * pixel;
-            for p in self.data[start..start + width as usize * pixel].chunks(pixel) {
-                let channel = |i: usize| byte(&p[i * size..(i + 1) * size]);
-                out.extend_from_slice(&match self.channels {
-                    1 => [channel(0), channel(0), channel(0), 255],
-                    2 => [channel(0), channel(0), channel(0), channel(1)],
-                    3 => [channel(0), channel(1), channel(2), 255],
-                    _ => [channel(0), channel(1), channel(2), channel(3)],
-                });
+        let rect = [x, y, width, height].map(|n| n as usize);
+        match self.dtype {
+            // So few values that they can all be looked up.
+            Dtype::Bool | Dtype::Uint8 | Dtype::Int8 => {
+                let table: [u8; 256] =
+                    std::array::from_fn(|i| byte(self.dtype.number(&[i as u8])));
+                self.mapped(rect, |[b]: [u8; 1]| table[usize::from(b)], pixel)
+            }
+            Dtype::Uint16 => self.mapped(rect, |b| byte(u16::from_le_bytes(b).into()), pixel),
+            Dtype::Int16 => self.mapped(rect, |b| byte(i16::from_le_bytes(b).into()), pixel),
+            Dtype::Uint32 => self.mapped(rect, |b| byte(u32::from_le_bytes(b).into()), pixel),
+            Dtype::Int32 => self.mapped(rect, |b| byte(i32::from_le_bytes(b).into()), pixel),
+            Dtype::Float32 => self.mapped(rect, |b| byte(f32::from_le_bytes(b).into()), pixel),
+            Dtype::Uint64 => self.mapped(rect, |b| byte(u64::from_le_bytes(b) as f64), pixel),
+            Dtype::Int64 => self.mapped(rect, |b| byte(i64::from_le_bytes(b) as f64), pixel),
+            Dtype::Float64 => self.mapped(rect, |b| byte(f64::from_le_bytes(b)), pixel),
+        }
+    }
+
+    /// [`Self::rgba`] for values of `N` bytes, of which `value` makes what is shown.
+    fn mapped<const N: usize, T>(
+        &self,
+        [x, y, width, height]: [usize; 4],
+        value: impl Fn([u8; N]) -> u8,
+        pixel: impl Fn([u8; 4]) -> T,
+    ) -> Vec<T> {
+        let channels = self.channels as usize;
+        let row = self.width as usize * channels * N;
+        let mut out = Vec::with_capacity(width * height);
+        let gray = |v: u8, alpha: u8| pixel([v, v, v, alpha]);
+        for line in y..y + height {
+            let start = line * row + x * channels * N;
+            let (values, _) = self.data[start..start + width * channels * N].as_chunks::<N>();
+            match channels {
+                1 => out.extend(values.iter().map(|&v| gray(value(v), 255))),
+                2 => out.extend(
+                    (values.as_chunks::<2>().0.iter())
+                        .map(|&[v, a]| gray(value(v), value(a))),
+                ),
+                3 => out.extend(
+                    (values.as_chunks::<3>().0.iter())
+                        .map(|&[r, g, b]| pixel([value(r), value(g), value(b), 255])),
+                ),
+                _ => out.extend(
+                    (values.as_chunks::<4>().0.iter())
+                        .map(|&[r, g, b, a]| pixel([value(r), value(g), value(b), value(a)])),
+                ),
             }
         }
         out
@@ -411,6 +455,23 @@ mod tests {
     }
 
     #[test]
+    fn takes_a_rectangle_with_any_number_of_channels() {
+        // 3 × 2 pixels of gray and alpha; `u16`, so without a table.
+        let values: Vec<u8> = (0..12u16).flat_map(|v| (v * 257).to_le_bytes()).collect();
+        let mut p = pixels(Dtype::Uint16, 2, values);
+        (p.width, p.height) = (3, 2);
+        p.validate().unwrap();
+        let range = Dtype::Uint16.default_range();
+        assert_eq!(
+            p.rgba(1, 1, 2, 1, range, |p| p),
+            [[8, 8, 8, 9], [10, 10, 10, 11]]
+        );
+        let p = pixels(Dtype::Int8, 4, vec![-128i8 as u8, 0, 127, 127]);
+        let range = Dtype::Int8.default_range();
+        assert_eq!(p.rgba(0, 0, 1, 1, range, |p| p), [[0, 128, 255, 255]]);
+    }
+
+    #[test]
     fn maps_the_range_to_display_bytes() {
         let floats = [-1.0f32, 0.0, 0.5, 2.0, f32::NAN];
         let p = pixels(
@@ -419,15 +480,15 @@ mod tests {
             floats.iter().flat_map(|v| v.to_le_bytes()).collect(),
         );
         p.validate().unwrap();
-        let red: Vec<u8> = p.rgba(0, 0, 5, 1, (0.0, 1.0)).chunks(4).map(|c| c[0]).collect();
+        let red = p.rgba(0, 0, 5, 1, (0.0, 1.0), |[red, ..]| red);
         assert_eq!(red, [0, 0, 128, 255, 0]);
 
         let p = pixels(Dtype::Uint8, 3, vec![1, 2, 3, 4, 5, 6]);
-        assert_eq!(p.rgba(1, 0, 1, 1, (0.0, 255.0)), [4, 5, 6, 255]);
+        assert_eq!(p.rgba(1, 0, 1, 1, (0.0, 255.0), |p| p), [[4, 5, 6, 255]]);
         let p = pixels(Dtype::Int16, 1, vec![0, 0x80, 0xff, 0x7f]);
         assert_eq!(
-            p.rgba(0, 0, 2, 1, Dtype::Int16.default_range()),
-            [0, 0, 0, 255, 255, 255, 255, 255]
+            p.rgba(0, 0, 2, 1, Dtype::Int16.default_range(), |p| p),
+            [[0, 0, 0, 255], [255, 255, 255, 255]]
         );
     }
 

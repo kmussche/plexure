@@ -1,6 +1,8 @@
 //! Tabs showing images, which can be zoomed and panned, with the exact values of
 //! the pixel under the pointer in a tooltip. Only the image shown (one of a batch)
-//! is fetched (see [`plexure_core::image`]).
+//! is fetched (see [`plexure_core::image`]). Large ones are turned into textures
+//! over several frames, so that the UI keeps responding; the image shown before
+//! stays until then.
 //!
 //! Plots are images too. How they are drawn can be chosen (see [`PlotSettings`]);
 //! those drawn by the SVG backend are rendered here, at the size they are viewed.
@@ -21,7 +23,9 @@ use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 
 /// Images larger than this (or than the GPU takes) are split into several textures.
-const MAX_TILE: usize = 2048;
+const MAX_TILE: usize = 1024;
+/// How many pixels are turned into textures in a frame, but at least one texture.
+const PIXELS_PER_FRAME: usize = MAX_TILE * MAX_TILE;
 /// The most one image pixel is magnified, in points.
 const MAX_ZOOM: f32 = 128.0;
 /// The sizes a plot can be drawn at, in pixels.
@@ -105,6 +109,9 @@ pub(crate) struct ImageView {
     /// The latest answer received.
     #[serde(skip)]
     loaded: Option<Loaded>,
+    /// A newer answer, whose textures are not all made yet.
+    #[serde(skip)]
+    next: Option<Loaded>,
     /// The query that was not answered yet, with what it is about.
     #[serde(skip)]
     pending: Option<(ImageQuery, ImageInfo)>,
@@ -133,7 +140,7 @@ struct Loaded {
 enum Content {
     Raster {
         pixels: Pixels,
-        /// Where each part of the image goes (in pixels), made when first drawn.
+        /// Where each part of the image goes (in pixels), made before it is drawn.
         textures: Vec<(Rect, TextureHandle)>,
     },
     Svg(Box<Svg>),
@@ -185,6 +192,27 @@ impl Content {
         }
     }
 
+    /// Makes (some of) the textures still missing; whether all are there.
+    fn make_textures(&mut self, ctx: &Context, info: &ImageInfo) -> bool {
+        let Self::Raster { pixels, textures } = self else {
+            return true;
+        };
+        let side = ctx.input(|i| i.max_texture_side).clamp(1, MAX_TILE) as u32;
+        let columns = pixels.width.div_ceil(side) as usize;
+        let count = columns * pixels.height.div_ceil(side) as usize;
+        let range = info.range(pixels.dtype);
+        let mut done = 0;
+        while textures.len() < count && done < PIXELS_PER_FRAME {
+            let i = textures.len();
+            let x = (i % columns) as u32 * side;
+            let y = (i / columns) as u32 * side;
+            let size = [side.min(pixels.width - x), side.min(pixels.height - y)];
+            textures.push(tile(ctx, pixels, [x, y], size, range, info.figure));
+            done += size[0] as usize * size[1] as usize;
+        }
+        textures.len() == count
+    }
+
     fn pixels(&self) -> Option<&Pixels> {
         match self {
             Self::Raster { pixels, .. } => Some(pixels),
@@ -214,15 +242,34 @@ pub struct ShownImage {
 }
 
 impl ImageView {
-    pub(crate) fn receive(&mut self, data: &ImageData) {
-        if self.pending.as_ref().is_some_and(|(q, _)| *q == data.query)
+    /// Whether `query` is what it waits for.
+    pub(crate) fn awaits(&self, query: &ImageQuery) -> bool {
+        self.pending.as_ref().is_some_and(|(q, _)| q == query)
+    }
+
+    /// Takes the answer, which can be large, if it is [awaited](Self::awaits).
+    pub(crate) fn receive(&mut self, data: ImageData) {
+        if self.awaits(&data.query)
             && let Some((query, info)) = self.pending.take()
         {
-            self.loaded = Some(Loaded {
+            self.next = Some(Loaded {
                 query,
                 info,
-                content: Content::new(data.content.clone()),
+                content: Content::new(data.content),
             });
+        }
+    }
+
+    /// Goes on making the textures of the latest answer, which is shown once they
+    /// are all there.
+    fn convert(&mut self, ctx: &Context) {
+        let Some(next) = &mut self.next else {
+            return;
+        };
+        if next.content.make_textures(ctx, &next.info) {
+            self.loaded = self.next.take();
+        } else {
+            ctx.request_repaint();
         }
     }
 
@@ -238,6 +285,7 @@ impl ImageView {
     /// Drops the image data, which can be large.
     pub(crate) fn unload(&mut self) {
         self.loaded = None;
+        self.next = None;
         self.pending = None;
     }
 
@@ -250,8 +298,11 @@ impl ImageView {
             index: self.index,
             plot,
         };
-        let there = self.loaded.as_ref().is_some_and(|l| l.query == query);
-        let busy = self.pending.as_ref().is_some_and(|(p, _)| p.run == run);
+        let latest = self.next.as_ref().or(self.loaded.as_ref());
+        let there = latest.is_some_and(|l| l.query == query);
+        // Also while converting: else stepping fast would never show anything.
+        let busy = self.pending.as_ref().is_some_and(|(p, _)| p.run == run)
+            || self.next.as_ref().is_some_and(|l| l.query.run == run);
         (!there && !busy).then_some(query)
     }
 }
@@ -323,6 +374,7 @@ fn contents(
     view: &mut ImageView,
     current: Option<(u64, ImageInfo)>,
 ) {
+    view.convert(ui.ctx());
     let node = target.label.as_str();
     let info = current.as_ref().map(|(_, info)| info);
     let Some(info) = info.or(view.loaded.as_ref().map(|l| &l.info)).cloned() else {
@@ -350,7 +402,7 @@ fn contents(
             "scroll to zoom, drag to pan"
         };
         ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
-        if view.pending.is_some() {
+        if view.pending.is_some() || view.next.is_some() {
             spinner(ui);
         }
     });
@@ -500,14 +552,15 @@ fn batch_controls(ui: &mut Ui, node: &str, view: &mut ImageView, count: u64) {
     });
 }
 
-/// The textures of an image, in tiles the GPU takes.
-fn tiles(
+/// The texture of the part of an image at `x`, `y`, and where it goes.
+fn tile(
     ctx: &Context,
     pixels: &Pixels,
+    [x, y]: [u32; 2],
+    [width, height]: [u32; 2],
     range: (f64, f64),
     figure: bool,
-) -> Vec<(Rect, TextureHandle)> {
-    let tile = ctx.input(|i| i.max_texture_side).clamp(1, MAX_TILE) as u32;
+) -> (Rect, TextureHandle) {
     let options = if figure {
         // A drawing: smooth, also the thin lines when shrunk.
         TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear))
@@ -519,24 +572,15 @@ fn tiles(
             ..TextureOptions::default()
         }
     };
-    let mut textures = Vec::new();
-    for y in (0..pixels.height).step_by(tile as usize) {
-        for x in (0..pixels.width).step_by(tile as usize) {
-            let width = tile.min(pixels.width - x);
-            let height = tile.min(pixels.height - y);
-            let rgba = pixels.rgba(x, y, width, height, range);
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
-            let rect = Rect::from_min_size(
-                egui::pos2(x as f32, y as f32),
-                egui::vec2(width as f32, height as f32),
-            );
-            textures.push((rect, ctx.load_texture("plexure-image", image, options)));
-        }
-    }
-    textures
+    let colors = pixels.rgba(x, y, width, height, range, |[r, g, b, a]| {
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    });
+    let image = egui::ColorImage::new([width as usize, height as usize], colors);
+    let rect = Rect::from_min_size(
+        egui::pos2(x as f32, y as f32),
+        egui::vec2(width as f32, height as f32),
+    );
+    (rect, ctx.load_texture("plexure-image", image, options))
 }
 
 /// The tooltip of the pixel at `x`, `y` of image `index`.
@@ -632,11 +676,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
     let image_rect = on_screen(Rect::from_min_size(Pos2::ZERO, full));
     let mut svg_pixels = None;
     match &mut loaded.content {
-        Content::Raster { pixels, textures } => {
-            if textures.is_empty() {
-                let range = info.range(pixels.dtype);
-                *textures = tiles(ui.ctx(), pixels, range, info.figure);
-            }
+        Content::Raster { textures, .. } => {
             for (rect, texture) in textures {
                 painter.image(texture.id(), on_screen(*rect), uv, Color32::WHITE);
             }
