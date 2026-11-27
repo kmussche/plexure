@@ -468,9 +468,9 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
         assert_eq!(name, "");
         Snapshot::from_json(&data).unwrap()
     };
-    // The current one right away.
+    // The current one right away. The session may have changed again since.
     let first = snapshot(next_event(&mut body).await);
-    assert_eq!(first.revision, session.revision());
+    assert!(first.revision <= session.revision());
 
     set(&session, "double.x", "4");
     let changed = snapshot(next_event(&mut body).await);
