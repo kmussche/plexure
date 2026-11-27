@@ -65,6 +65,9 @@ def test_the_example_computes_every_node(source, tmp_path):
             worker.stdin.write(json.dumps(request) + "\n")
             worker.stdin.flush()
             event = json.loads(worker.stdout.readline())
+            # What the examples log comes first.
+            while event["event"] == "log":
+                event = json.loads(worker.stdout.readline())
             assert event["event"] == "done", (node["name"], event)
             assert not event["output"]["mismatch"], (node["name"], event)
             assert "image_error" not in event["output"], (node["name"], event)
