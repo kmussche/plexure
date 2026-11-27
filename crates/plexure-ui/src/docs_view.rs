@@ -3,6 +3,7 @@
 
 use egui::text::LayoutJob;
 use egui::{FontSelection, Frame, Label, RichText, TextFormat, TextStyle, Ui};
+use std::sync::LazyLock;
 
 /// The user documentation, which the Python package also ships as a file.
 pub const GUIDE: &str = include_str!("../../../python/plexure/guide.md");
@@ -46,6 +47,9 @@ fn parse(markdown: &str) -> Vec<Block<'_>> {
     blocks
 }
 
+/// [`GUIDE`] as blocks, parsed once rather than for every frame.
+static BLOCKS: LazyLock<Vec<Block<'static>>> = LazyLock::new(|| parse(GUIDE));
+
 /// `text` with what is between backticks set as code.
 fn inline(ui: &Ui, text: &str) -> LayoutJob {
     let style = ui.style();
@@ -86,8 +90,8 @@ fn code(ui: &mut Ui, text: &str) {
 }
 
 pub(crate) fn show(ui: &mut Ui) {
-    for block in parse(GUIDE) {
-        match block {
+    for block in BLOCKS.iter() {
+        match *block {
             Block::Heading(level, text) => {
                 ui.add_space(8.0);
                 let size = match level {
@@ -97,21 +101,21 @@ pub(crate) fn show(ui: &mut Ui) {
                 };
                 ui.label(RichText::new(text).strong().size(size));
             }
-            Block::Paragraph(text) => {
+            Block::Paragraph(ref text) => {
                 ui.add_space(4.0);
-                let job = inline(ui, &text);
+                let job = inline(ui, text);
                 ui.add(Label::new(job).wrap());
             }
-            Block::Item(text) => {
+            Block::Item(ref text) => {
                 ui.horizontal_top(|ui| {
                     ui.label("•");
-                    let job = inline(ui, &text);
+                    let job = inline(ui, text);
                     ui.add(Label::new(job).wrap());
                 });
             }
-            Block::Code(text) => {
+            Block::Code(ref text) => {
                 ui.add_space(4.0);
-                code(ui, &text);
+                code(ui, text);
             }
         }
     }
