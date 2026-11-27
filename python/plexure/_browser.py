@@ -6,6 +6,9 @@ as calls instead of lines. Pyodide has no threads, so it does everything right a
 one request at a time.
 """
 
+import ast
+import contextlib
+import importlib
 import json
 import os
 import sys
@@ -26,12 +29,46 @@ class BrowserWorker(Worker):
         target(*args)
 
 
+def _environment() -> None:
+    # As in the process of the worker. Before importing anything: matplotlib reads
+    # these when it is.
+    os.environ["PLEXURE_WORKER"] = "1"
+    os.environ["MPLBACKEND"] = "Agg"
+
+
+def _imports(source: str) -> list[str]:
+    """The modules ``source`` imports by absolute name, wherever it does."""
+    names = []
+    for statement in ast.walk(ast.parse(source)):
+        if isinstance(statement, ast.Import):
+            names.extend(alias.name for alias in statement.names)
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0:
+            names.append(statement.module)
+    return names
+
+
+def prepare(files: str) -> None:
+    """Imports ahead of time the libraries which sources like ``files`` (JSON of an
+    object, path to source) import, for a spare worker. Not the files themselves,
+    and nothing with the name of one, which they would then not get."""
+    _environment()
+    sources = json.loads(files)
+    local = {path.split("/")[0].removesuffix(".py") for path in sources}
+    for source in sources.values():
+        names = []
+        with contextlib.suppress(SyntaxError, ValueError):
+            names = _imports(source)
+        for name in names:
+            if name.split(".")[0] not in local:
+                # Failing is for the import of the sources to report.
+                with contextlib.suppress(BaseException):
+                    importlib.import_module(name)
+
+
 def start(post, script: str):
     """Imports ``script``; events are given to ``post``, as lines of the protocol.
     Returns what to give requests to."""
-    # As in the process of the worker.
-    os.environ["PLEXURE_WORKER"] = "1"
-    os.environ["MPLBACKEND"] = "Agg"
+    _environment()
     path = Path(script).resolve()
     sys.argv = [str(path)]
     worker = BrowserWorker(post)

@@ -28,6 +28,7 @@ rec {
       (root + "/crates/plexure-web/src/memory.js")
       (root + "/LICENSE")
       (root + "/python/plexure/guide.md")
+      (root + "/crates/plexure-ui/assets/pyodide-icon.svg")
     ];
   };
 

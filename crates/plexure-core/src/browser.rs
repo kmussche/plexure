@@ -57,10 +57,15 @@ pub enum DataReply {
 /// What a [`Follower`] wants done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Replace the worker, if there is one, with a new one which imports the
-    /// sources of the server's graph. What it says is of this `generation`.
+    /// Replace the worker, if there is one, with one which imports the sources of
+    /// the server's graph: the spare of [`Action::Prepare`] if there is one, else
+    /// a new one. What it says from now on is of this `generation`.
     Start { generation: u64 },
-    /// There is nothing for a worker to do.
+    /// Have a spare worker ready for the next [`Action::Start`], as starting
+    /// Python and importing libraries takes long: unless there is one already, a
+    /// new one which does that for what the current sources import.
+    Prepare,
+    /// There is nothing for a worker to do, nor will there be soon.
     Stop,
     /// Send this to the worker.
     Send(Request),
@@ -194,6 +199,11 @@ impl Follower {
             return;
         };
         self.changed = true;
+        // The worker is through importing, successfully or not: the machine has
+        // time to make the next one ready.
+        if matches!(event, Ok(Event::Loaded { .. } | Event::LoadError { .. })) {
+            self.actions.push(Action::Prepare);
+        }
         match event {
             Ok(Event::Loaded { graph, .. }) => {
                 if graph.same_shape(&self.server.graph) {
@@ -579,6 +589,7 @@ mod tests {
             .map(|action| match action {
                 Action::Start { generation } => format!("start {generation}"),
                 Action::Stop => "stop".into(),
+                Action::Prepare => "prepare".into(),
                 Action::Fetch { run, .. } => format!("fetch {run}"),
                 Action::Send(Request::Run { run, .. }) => {
                     format!("run {}", run - FIRST_BROWSER_RUN)
@@ -608,7 +619,7 @@ mod tests {
         assert_eq!(shown.running[0].elapsed_secs, 2.0);
 
         follower.event(1, Ok(loaded()));
-        assert_eq!(summary(follower.take_actions(3.0)), ["fetch 0"]);
+        assert_eq!(summary(follower.take_actions(3.0)), ["prepare", "fetch 0"]);
         assert!(follower.take_actions(3.0).is_empty()); // once
         follower.fetched(1, run, value());
         assert_eq!(summary(follower.take_actions(3.0)), ["import 0", "run 0"]);
@@ -640,7 +651,10 @@ mod tests {
         server.compute("1");
         follower.follow(server.snapshot(), 0.0);
         follower.event(1, Ok(loaded()));
-        assert_eq!(summary(follower.take_actions(0.0)), ["start 1", "fetch 0"]);
+        assert_eq!(
+            summary(follower.take_actions(0.0)),
+            ["start 1", "prepare", "fetch 0"]
+        );
         // Gone while asking: wait for the server to say what replaced it.
         follower.fetched(1, 0, Ok(DataReply::Gone));
         assert!(follower.take_actions(0.0).is_empty());
@@ -714,6 +728,33 @@ mod tests {
         assert_eq!(summary(follower.take_actions(0.0)), ["start 2"]);
         follower.event(1, Ok(loaded()));
         assert!(follower.take_actions(0.0).is_empty());
+    }
+
+    #[test]
+    fn a_spare_is_prepared_once_a_worker_has_imported() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        follower.follow(server.snapshot(), 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["start 1"]);
+        // Also when the sources are wrong: they are likely to be edited.
+        let error = "ImportError".into();
+        follower.event(1, Ok(Event::LoadError { error }));
+        assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
+        // Not when no worker can be had.
+        server.graph_version += 1;
+        follower.follow(server.snapshot(), 0.0);
+        follower.take_actions(0.0);
+        follower.event(2, Err("not installed".into()));
+        assert!(follower.take_actions(0.0).is_empty());
+
+        // Without pyodide nodes, none is kept.
+        let mut snapshot = server.snapshot();
+        snapshot.graph_version += 1;
+        snapshot.graph = Graph::new();
+        snapshot.nodes.clear();
+        snapshot.params.clear();
+        follower.follow(snapshot, 0.0);
+        assert_eq!(summary(follower.take_actions(0.0)), ["stop"]);
     }
 
     #[test]

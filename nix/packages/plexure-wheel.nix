@@ -13,6 +13,7 @@ let
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources common.root)
       (common.root + "/pyproject.toml")
+      (common.root + "/crates/plexure-ui/assets/pyodide-icon.svg")
       (common.root + "/crates/plexure-web/src/db.js")
       (common.root + "/crates/plexure-web/src/memory.js")
       (common.root + "/LICENSE")

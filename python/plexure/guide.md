@@ -132,6 +132,8 @@ def large(values: list, least: int = 100) -> int:
   images, up to 256 MiB.
 - Each browser tab computes these nodes itself, one at a time. `print` goes to the
   browser console.
+- The graph marks them with the Pyodide logo. A spare Python is kept ready in each tab,
+  so that reloading is quick; it costs a few hundred MB of memory.
 - In the browser, Polars cannot export filtered or sorted string columns with
   `compat_level=pl.CompatLevel.oldest()`.
 

@@ -153,8 +153,17 @@ computes the pyodide nodes itself, and their results, tables, images, plots and 
 never leave it. Pyodide has no threads, so a tab computes one pyodide node at a time, and
 while it does, its browser tables and images do not load more. A stale run is not stopped
 and delays the next one; runs that became stale before starting are skipped. A tab in the
-background may only carry on once it is shown again. Reloading the file starts a new
-Python in each tab, which takes some seconds. The server itself
+background may only carry on once it is shown again.
+
+**Reloading** the file replaces each tab's Python. So that this is quick, a tab keeps a
+**spare** one ready: once its Python has imported the file, it starts another which also
+imports, ahead of time, the libraries the sources name (also inside functions), but not
+the file or its modules. That one imports the file on the next reload (or when another
+file with pyodide nodes is chosen), and a new spare is started. The first load, and a
+reload before the spare is ready, take as long as starting Python does. The spare costs
+memory: a few hundred MB with NumPy, Polars and matplotlib. Since libraries are already
+imported in it, setting environment variables for them in the file has no effect after a
+reload. It is dropped when a file without pyodide nodes is shown. The server itself
 (`/state.json`) gives pyodide nodes the state `browser`.
 
 **Sending inputs.** Results of other nodes that pyodide nodes need are sent to each tab
@@ -178,7 +187,8 @@ the oldest Arrow layout (`compat_level=pl.CompatLevel.oldest()`).
 ## User interface
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
-  editor). Node positions are editable.
+  editor). Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
+  marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
   row a parameter input, and below it an output table with per row a node with its output
   value.

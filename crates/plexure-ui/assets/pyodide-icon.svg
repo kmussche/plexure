@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The "PY" and the WebAssembly badge of the Pyodide logo, cropped from
+  docs/_static/img/pyodide-logo-light.svg of https://github.com/pyodide/pyodide,
+  which is licensed under the Mozilla Public License 2.0
+  (https://mozilla.org/MPL/2.0/). The black of the letters is replaced when drawn.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="19 18.5 144 144">
+  <rect x="107" y="125" width="50" height="32" fill="#ffffff"/>
+  <path fill="#654ff0" d="M135.18,97c0-.13-.01-7.24-.02-7.37h27.51v71.33H91.33V89.63h27.51c0,.13-.02,7.24-.02,7.37m32.59,56.33h4.9l-7.43-25.25h-7.45l-6.12,25.25h4.75l1.24-5.62h8.49l1.61,5.62Zm-26.03,0h4.69l6.02-25.25h-4.63l-3.69,17.4h-.06l-3.5-17.4h-4.42l-3.9,17.19h-.06l-3.23-17.19h-4.72l5.44,25.25h4.78l3.75-17.19h.06l3.47,17.19Zm18.89-19.03h1.99l2.37,9.27h-6.42l2.06-9.27Z"/>
+  <path fill="#000000" d="M89,49.66c0,10.6-8.8,20-20,20H29v20h-10V19.66h50c10.7,0,19.7,8.9,20,20v10Zm-10-10c0-5.5-4.5-10-10-10H29v30h40c5.5,0,10-4.5,10-10v-10Z"/>
+  <path fill="#000000" d="M132,67.66v22h-10v-22l-30-33v-15h10v10.9l25,27.5,25-27.5v-10.9h10v15l-30,33Z"/>
+</svg>

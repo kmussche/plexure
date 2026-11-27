@@ -198,10 +198,13 @@ mod web {
         ctx.request_repaint();
     }
 
-    /// The web worker computing pyodide nodes, see `pyodide_worker.js`. Dropping it
+    /// A web worker computing pyodide nodes, see `pyodide_worker.js`. Dropping it
     /// ends it.
     struct PyWorker {
-        generation: u64,
+        /// Of what it says; 0 while it is a spare.
+        generation: Rc<Cell<u64>>,
+        /// It said something as a spare, which it only does when it fails.
+        failed: Rc<Cell<bool>>,
         worker: Worker,
         // Kept alive as long as the worker.
         _on_message: Closure<dyn FnMut(MessageEvent)>,
@@ -217,39 +220,58 @@ mod web {
     }
 
     impl PyWorker {
-        fn new(generation: u64, arrivals: &Arrivals, ctx: &Context) -> Result<Self, String> {
+        /// A spare; [`Self::generation`] is set when it is put to use.
+        fn new(arrivals: &Arrivals, ctx: &Context) -> Result<Self, String> {
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
             let worker = Worker::new_with_options("./pyodide_worker.js", &options)
                 .map_err(|e| format!("cannot start a web worker: {e:?}"))?;
+            let generation = Rc::new(Cell::new(0));
+            let failed = Rc::new(Cell::new(false));
             let (to, context) = (arrivals.clone(), ctx.clone());
+            let (current, broken) = (generation.clone(), failed.clone());
             let on_message = Closure::new(move |message: MessageEvent| {
+                if current.get() == 0 {
+                    broken.set(true);
+                    return;
+                }
                 let event = message
                     .data()
                     .as_string()
                     .ok_or_else(|| "unexpected message".to_owned())
                     .and_then(|line| serde_json::from_str(&line).map_err(|e| e.to_string()));
-                arrive(&to, &context, Arrival::Event(generation, event));
+                arrive(&to, &context, Arrival::Event(current.get(), event));
             });
             let (to, context) = (arrivals.clone(), ctx.clone());
+            let (current, broken) = (generation.clone(), failed.clone());
             let on_error = Closure::new(move |error: ErrorEvent| {
+                if current.get() == 0 {
+                    broken.set(true);
+                    return;
+                }
                 let error = format!("the web worker failed: {}", error.message());
-                arrive(&to, &context, Arrival::Event(generation, Err(error)));
+                arrive(&to, &context, Arrival::Event(current.get(), Err(error)));
             });
             worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
             worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
             Ok(Self {
                 generation,
+                failed,
                 worker,
                 _on_message: on_message,
                 _on_error: on_error,
             })
         }
 
-        /// Gives it the sources to import.
-        fn start(&self, bundle: Bundle) -> Result<(), String> {
-            let sources = bundle.sources?;
-            let message = serde_json::json!({"sources": sources, "version": bundle.version});
+        /// Gives it the sources: to import them (`"start"`), or only to get ready
+        /// for what they import (`"prepare"`).
+        fn load(&self, step: &str, bundle: &Bundle) -> Result<(), String> {
+            let sources = bundle.sources.as_ref().map_err(Clone::clone)?;
+            let message = serde_json::json!({
+                "step": step,
+                "sources": sources,
+                "version": bundle.version,
+            });
             let message = js_sys::JSON::parse(&message.to_string())
                 .map_err(|e| format!("cannot pass on the sources: {e:?}"))?;
             self.post(&message)
@@ -267,6 +289,10 @@ mod web {
     struct Browser {
         follower: Follower,
         worker: Option<PyWorker>,
+        /// Ready to take over, see [`Action::Prepare`].
+        spare: Option<PyWorker>,
+        /// What the worker was last given.
+        bundle: Option<Bundle>,
         arrivals: Arrivals,
     }
 
@@ -288,8 +314,10 @@ mod web {
                     Action::Start { generation } => {
                         // Right away: the previous one may still be computing.
                         self.worker = None;
-                        match PyWorker::new(generation, &self.arrivals, ctx) {
+                        let spare = self.spare.take().filter(|s| !s.failed.get());
+                        match spare.map_or_else(|| PyWorker::new(&self.arrivals, ctx), Ok) {
                             Ok(worker) => {
+                                worker.generation.set(generation);
                                 self.worker = Some(worker);
                                 self.fetch_bundle(generation, ctx);
                             }
@@ -297,12 +325,16 @@ mod web {
                         }
                         ctx.request_repaint();
                     }
-                    Action::Stop => self.worker = None,
+                    Action::Prepare => self.prepare(ctx),
+                    Action::Stop => {
+                        self.worker = None;
+                        self.spare = None;
+                    }
                     Action::Send(request) => {
                         let Some(worker) = &self.worker else { continue };
                         let line = serde_json::to_string(&request).expect("serializable");
                         if let Err(error) = worker.post(&JsValue::from_str(&line)) {
-                            self.follower.event(worker.generation, Err(error));
+                            self.follower.event(worker.generation.get(), Err(error));
                             ctx.request_repaint();
                         }
                     }
@@ -319,6 +351,17 @@ mod web {
             }
         }
 
+        fn prepare(&mut self, ctx: &Context) {
+            let Some(bundle) = &self.bundle else { return };
+            if self.spare.as_ref().is_some_and(|s| !s.failed.get()) {
+                return;
+            }
+            // Without one, the next start just takes longer.
+            self.spare = PyWorker::new(&self.arrivals, ctx)
+                .and_then(|spare| spare.load("prepare", bundle).map(|()| spare))
+                .ok();
+        }
+
         fn fetch_bundle(&self, generation: u64, ctx: &Context) {
             let (to, ctx) = (self.arrivals.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
@@ -329,10 +372,15 @@ mod web {
 
         fn start(&mut self, generation: u64, bundle: Result<Bundle, String>) {
             let Some(worker) = &self.worker else { return };
-            if worker.generation != generation {
+            if worker.generation.get() != generation {
                 return;
             }
-            if let Err(error) = bundle.and_then(|bundle| worker.start(bundle)) {
+            let started = bundle.and_then(|bundle| {
+                worker.load("start", &bundle)?;
+                self.bundle = Some(bundle);
+                Ok(())
+            });
+            if let Err(error) = started {
                 self.follower.event(generation, Err(error));
             }
         }

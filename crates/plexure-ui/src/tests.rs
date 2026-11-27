@@ -2106,3 +2106,16 @@ fn every_icon_has_a_glyph() {
         }
     });
 }
+
+#[test]
+fn pyodide_nodes_are_marked_in_the_graph() {
+    let mut graph = sample();
+    let last = graph.nodes.last().unwrap().id;
+    let name = graph.nodes[last.0].name.clone();
+    graph.set_pyodide(last).unwrap();
+    let (_, mut harness) = connected(graph.clone());
+    steps(&mut harness);
+    harness.get_by_label(&format!("{name} is a pyodide node"));
+    let marks = harness.query_all_by_label_contains("is a pyodide node");
+    assert_eq!(marks.count(), 1);
+}

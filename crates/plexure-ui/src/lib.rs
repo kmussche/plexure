@@ -17,6 +17,7 @@ mod image_view;
 pub mod layout;
 mod live_view;
 mod persist;
+mod pyodide_icon;
 mod status;
 mod table_view;
 mod value_view;

@@ -6,6 +6,10 @@ import enum
 import importlib.util
 import json
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import NamedTuple
 
 import pytest
@@ -183,11 +187,6 @@ for mode in ("RGB", "RGBA", "L", "I;16", "F", "P", "1"):
 def test_arrays_data_frames_and_images_arrive():
     for module in ("numpy", "PIL", "polars"):
         require(module)
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
     env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
     subprocess.run([sys.executable, "-c", LIBRARIES], check=True, env=env)
 
@@ -248,3 +247,26 @@ def test_the_worker_says_what_browsers_need_and_exports_results(start, tmp_path)
 def test_graphs_without_pyodide_nodes_send_no_sources(start):  # noqa: F811
     _, loaded = start("from plexure import node\n")
     assert "browser" not in loaded
+
+
+PREPARE = """
+import json, os, sys
+from plexure import _browser
+
+_browser.prepare(json.dumps({
+    "nodebook.py": "import json, xml.dom\\nfrom email import message\\nimport helpers\\n"
+    "import missing_module\\ndef f():\\n    import colorsys\\n    from . import relative",
+    "helpers.py": "this is not Python",
+}))
+assert {"xml.dom", "email", "colorsys"} <= set(sys.modules)
+# Local modules are not imported, even though one of that name could be.
+assert "helpers" not in sys.modules
+assert os.environ["MPLBACKEND"] == "Agg" and os.environ["PLEXURE_WORKER"] == "1"
+"""
+
+
+def test_a_spare_worker_imports_the_libraries_but_not_the_sources(tmp_path):
+    (tmp_path / "helpers.py").write_text("raise AssertionError('imported')")
+    path = os.pathsep.join([str(Path(plexure.__file__).parents[1]), str(tmp_path)])
+    env = {**os.environ, "PYTHONPATH": path}
+    subprocess.run([sys.executable, "-c", PREPARE], check=True, env=env)

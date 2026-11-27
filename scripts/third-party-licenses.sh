@@ -14,3 +14,14 @@ fonts=$(cargo metadata --format-version 1 --offline --locked |
   printf 'The Hack font\n\n'
   cat "$(dirname "$fonts")/fonts/Hack-Regular.txt"
 } >>"$out"
+
+# The icon of pyodide nodes (see the file for what it is made of).
+{
+  printf '\n%s\n' "--------------------------------------------------------------------------------"
+  printf 'The Pyodide logo\n\n'
+  printf '%s\n' \
+    "Part of the logo of Pyodide (https://github.com/pyodide/pyodide) marks pyodide" \
+    "nodes. It is licensed under the Mozilla Public License 2.0," \
+    "https://mozilla.org/MPL/2.0/; its source is crates/plexure-ui/assets/pyodide-icon.svg" \
+    "in the sources of plexure."
+} >>"$out"

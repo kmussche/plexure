@@ -833,3 +833,30 @@ def test_the_pyodide_example_runs(page: Page):
         expect(canvas).to_have_attribute(
             "data-images", re.compile(r'"size":\[\d+,\d+\]'), timeout=60_000
         )
+
+
+def web_workers(page: Page, count: int) -> list:
+    """The web workers of the page, once there are ``count``."""
+    for _ in range(600):
+        if len(page.workers) == count:
+            return list(page.workers)
+        page.wait_for_timeout(100)
+    raise AssertionError(f"{len(page.workers)} web workers instead of {count}")
+
+
+def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
+    script, url = serve_script(pyodide_nodebook("one"))
+    canvas = canvas_of(page, url)
+    expect_output(canvas, "greet", "one", timeout=120_000)
+    # The one in use, and one prepared for the next reload.
+    used, spare = web_workers(page, 2)
+
+    for text in ["two", "three"]:
+        script.write_text(pyodide_nodebook(text))
+        with page.expect_worker() as new:
+            click(page, canvas, "reload")
+        expect_output(canvas, "greet", text, timeout=120_000)
+        workers = web_workers(page, 2)
+        assert used not in workers
+        assert workers == [spare, new.value]
+        used, spare = workers

@@ -2,10 +2,11 @@
 
 use crate::highlight::tint;
 use crate::layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
+use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::{Binding, Graph, ParamKey};
+use plexure_core::{Binding, Graph, Node, ParamKey};
 
 const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 
@@ -63,6 +64,26 @@ fn box_area(ui: &mut Ui, rect: Rect, id: Id) -> (bool, Option<Vec2>) {
         .on_hover_cursor(egui::CursorIcon::Grab);
     let delta = response.dragged().then(|| response.drag_delta());
     (response.clicked(), delta)
+}
+
+/// Side of the mark of pyodide nodes.
+const MARK_SIZE: f32 = 18.0;
+
+/// Marks the header of a node the web UI computes in the browser.
+fn pyodide_mark(ui: &mut Ui, header: Rect, node: &Node) {
+    let center = Pos2::new(header.left() + 8.0 + MARK_SIZE / 2.0, header.center().y);
+    let rect = Rect::from_center_size(center, egui::Vec2::splat(MARK_SIZE));
+    let letters = ui.visuals().strong_text_color();
+    if let Some(texture) = pyodide_icon::texture(ui.ctx(), letters) {
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+    }
+    // Only hovering, so that the box is still clicked and dragged here.
+    let id = Id::unique(("pyodide-mark", node.id.0));
+    let response = ui.interact(rect, id, Sense::hover());
+    let label = format!("{} is a pyodide node", node.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+    response.on_hover_text("Pyodide node: the web UI computes it in the browser");
 }
 
 pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) -> Interaction {
@@ -191,6 +212,13 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
+        // The mark of a pyodide node, at the left of the header.
+        let mark = if node.pyodide {
+            pyodide_mark(ui, header, node);
+            MARK_SIZE + 4.0
+        } else {
+            0.0
+        };
         let width = ui
             .painter()
             .layout_no_wrap(node.name.clone(), font.clone(), visuals.text_color())
@@ -203,7 +231,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             font.clone(),
             visuals.weak_text_color(),
         );
-        let room = (header.width() - 32.0 - width).max(header.width() * 0.35);
+        let room = (header.width() - 32.0 - mark - width).max(header.width() * 0.35);
         job.wrap = TextWrapping::truncate_at_width(room);
         let galley = ui.painter().layout_job(job);
         let returns = Align2::RIGHT_CENTER.anchor_size(
@@ -215,9 +243,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         // The name is centered if it then stays clear of the return type, and
         // otherwise gets all the room left of it.
         let mut name = inner(header);
+        name.min.x += mark;
         name.max.x = returns.left() - 6.0;
         let margin = header.right() - name.right();
-        if header.width() - 2.0 * margin >= width + 8.0 {
+        if margin >= 10.0 + mark && header.width() - 2.0 * margin >= width + 8.0 {
             name.min.x = header.left() + margin;
         }
         label(ui, name, egui::RichText::new(&node.name).strong());

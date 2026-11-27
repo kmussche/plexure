@@ -1,11 +1,16 @@
-// The web worker computing pyodide nodes: `plexure._browser` inside Pyodide, which
-// the server serves below `pyodide/`. The first message is `{ sources, version }`
-// (see `plexure-core/src/browser.rs`), all later ones requests of the worker
-// protocol. It posts the events of that protocol.
+// A web worker computing pyodide nodes: `plexure._browser` inside Pyodide, which
+// the server serves below `pyodide/`. It posts the events of the worker protocol.
+//
+// It is first given `{ step, sources, version }` (see `plexure-core/src/browser.rs`)
+// with the step "start", to import the sources, after which it takes requests of
+// that protocol. A spare gets the step "prepare" before, with the sources of the
+// worker in use, to start Python and import the libraries they need ahead of time.
 
 // Where the sources are written to.
 const DIRECTORY = "/plexure";
 
+// Promise of the interpreter, once there is one.
+let booted;
 let handle;
 // Messages are dealt with in order, also those arriving while loading.
 let chain = Promise.resolve();
@@ -14,7 +19,8 @@ function fail(error) {
   postMessage(JSON.stringify({ event: "load_error", error: String(error) }));
 }
 
-async function load({ sources, version }) {
+/** Pyodide with plexure installed. */
+async function boot(version) {
   const base = new URL("./pyodide/", self.location.href);
   const get = async (name) => {
     const response = await fetch(new URL(name, base));
@@ -33,20 +39,33 @@ async function load({ sources, version }) {
   const pyodide = await loadPyodide({ indexURL: base.href });
   const wheel = await (await get(manifest.wheel)).arrayBuffer();
   pyodide.unpackArchive(wheel, "wheel");
+  return pyodide;
+}
 
+/** Loads the packages of the distribution which the sources import. */
+async function loadPackages(pyodide, { files }) {
+  for (const source of Object.values(files)) {
+    await pyodide.loadPackagesFromImports(source, {
+      errorCallback: (message) => console.warn(message),
+    });
+  }
+}
+
+async function load({ step, sources, version }) {
+  booted ??= boot(version);
+  const pyodide = await booted;
+  await loadPackages(pyodide, sources);
+  const browser = pyodide.pyimport("plexure._browser");
+  if (step === "prepare") {
+    browser.prepare(JSON.stringify(sources.files));
+    return;
+  }
   for (const [path, source] of Object.entries(sources.files)) {
     const file = `${DIRECTORY}/${path}`;
     pyodide.FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
     pyodide.FS.writeFile(file, source);
   }
-  // The packages of the distribution which the sources import.
-  for (const source of Object.values(sources.files)) {
-    await pyodide.loadPackagesFromImports(source, {
-      errorCallback: (message) => console.warn(message),
-    });
-  }
-  const start = pyodide.pyimport("plexure._browser").start;
-  handle = start(
+  handle = browser.start(
     (line) => postMessage(line),
     `${DIRECTORY}/${sources.script}`,
   );
