@@ -98,14 +98,19 @@ async fn table(State(session): State<Session>, Json(query): Json<PageQuery>) -> 
     }
 }
 
-/// The image an [`ImageQuery`] asks for, once the worker has it.
+/// The image an [`ImageQuery`] asks for, once the worker has it, as
+/// [`ImageData::into_bytes`](plexure_core::ImageData::into_bytes) puts it.
 async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) -> Response {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     session.image(query, move |image| {
         let _ = sender.send(image);
     });
     match receiver.await {
-        Ok(image) => Json(image).into_response(),
+        Ok(image) => (
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            image.into_bytes(),
+        )
+            .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -266,7 +271,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// cross-origin without permission), `/reload`, or `/check` (reload if the file
 /// changed). Loading and computing carry on in the background. All but `/check`
 /// answer with a snapshot. `POST /table` answers a page query with rows of a data
-/// frame, `POST /image` an image query with the pixels of an image, `POST /value` a
+/// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it. `POST /theme` chooses the dark or light theme, which

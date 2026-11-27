@@ -423,6 +423,38 @@ pub struct ImageData {
     pub content: Result<ImageContent, String>,
 }
 
+/// How `POST /image` answers: images are large, and as text (the values in base64,
+/// within JSON) take a browser long to read. So it is binary: the length of a header
+/// (4 bytes, little endian), the header, which is the JSON of everything but the
+/// values, and then the values as they are.
+impl ImageData {
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        let data = match &mut self.content {
+            Ok(ImageContent::Raster(pixels)) => std::mem::take(&mut pixels.data),
+            _ => Vec::new(),
+        };
+        let header = serde_json::to_vec(&self).expect("always serializable");
+        let length = u32::try_from(header.len()).expect("a header of less than 4 GiB");
+        let mut bytes = Vec::with_capacity(4 + header.len() + data.len());
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&data);
+        bytes
+    }
+
+    /// Puts [`Self::into_bytes`] together again from its header and the values
+    /// after it, which are not copied.
+    pub fn from_parts(header: &[u8], data: Vec<u8>) -> Result<Self, String> {
+        let mut image: Self = serde_json::from_slice(header).map_err(|e| e.to_string())?;
+        match &mut image.content {
+            Ok(ImageContent::Raster(pixels)) => pixels.data = data,
+            _ if data.is_empty() => {}
+            _ => return Err("unexpected data after the image".into()),
+        }
+        Ok(image)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +473,37 @@ mod tests {
         }
         assert!(ImageSpec::new("HxW", Some(1.0), Some(1.0)).is_err());
         assert!(ImageSpec::new("HxW", Some(f64::NAN), None).is_err());
+    }
+
+    #[test]
+    fn answers_are_sent_with_the_values_as_they_are() {
+        let query = ImageQuery {
+            run: 3,
+            path: Vec::new(),
+            index: 1,
+            plot: None,
+        };
+        let data = vec![0, 1, 2, 250, 251, 255];
+        for content in [
+            Ok(ImageContent::Raster(pixels(Dtype::Uint8, 3, data.clone()))),
+            Ok(ImageContent::Svg { svg: "<svg/>".into() }),
+            Err("no such image".into()),
+        ] {
+            let raster = matches!(content, Ok(ImageContent::Raster(_)));
+            let image = ImageData {
+                query: query.clone(),
+                content,
+            };
+            let bytes = image.clone().into_bytes();
+            let (length, rest) = bytes.split_first_chunk::<4>().unwrap();
+            let (header, values) = rest.split_at(u32::from_le_bytes(*length) as usize);
+            assert_eq!(values, if raster { &data[..] } else { &[] });
+            assert_eq!(ImageData::from_parts(header, values.to_vec()), Ok(image));
+            if !raster {
+                assert!(ImageData::from_parts(header, vec![0]).is_err());
+            }
+        }
+        assert!(ImageData::from_parts(b"{", Vec::new()).is_err());
     }
 
     fn pixels(dtype: Dtype, channels: u32, data: Vec<u8>) -> Pixels {

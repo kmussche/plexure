@@ -8,7 +8,7 @@ use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, DirQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    COMMIT, COMMIT_EVENT, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
 use std::os::unix::fs::PermissionsExt;
@@ -746,6 +746,27 @@ fn root_must_be_a_directory() {
             .failure();
         assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("not a directory"));
     }
+}
+
+#[tokio::test]
+async fn images_are_answered_in_binary() {
+    let session = session(&script(MATHS));
+    let router = web::router(session.clone());
+    // There is no image of this run, which is said the same way.
+    let query = ImageQuery {
+        run: 1_000,
+        path: Vec::new(),
+        index: 0,
+        plot: None,
+    };
+    let (status, ctype, body) = send(&router, post_json("/image", &query)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ctype.unwrap(), "application/octet-stream");
+    let (length, rest) = body.split_first_chunk::<4>().unwrap();
+    let (header, values) = rest.split_at(u32::from_le_bytes(*length) as usize);
+    let image = ImageData::from_parts(header, values.to_vec()).unwrap();
+    assert_eq!(image.query, query);
+    assert!(image.content.is_err());
 }
 
 #[tokio::test]

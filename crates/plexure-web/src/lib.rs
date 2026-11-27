@@ -10,6 +10,7 @@ mod web {
         PageQuery, ParamKey, Restore, SCHEMA_VERSION, SetParameter, SetTheme, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
+    use js_sys::Uint8Array;
     use plexure_ui::{Backend, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
@@ -133,9 +134,16 @@ mod web {
         reloading
     }
 
-    /// Requests `path` and returns the text the server answers with.
-    async fn fetch_text(path: &str, body: Option<String>, post: bool) -> Result<String, String> {
-        let describe = |e: JsValue| format!("cannot reach the plexure server: {e:?}");
+    fn describe(error: JsValue) -> String {
+        format!("cannot reach the plexure server: {error:?}")
+    }
+
+    /// Requests `path`; the answer of the server, if it is a successful one.
+    async fn fetch_response(
+        path: &str,
+        body: Option<String>,
+        post: bool,
+    ) -> Result<Response, String> {
         let init = RequestInit::new();
         init.set_method(if post { "POST" } else { "GET" });
         if let Some(body) = body {
@@ -162,10 +170,40 @@ mod web {
                 response.status_text()
             ));
         }
+        Ok(response)
+    }
+
+    /// Requests `path` and returns the text the server answers with.
+    async fn fetch_text(path: &str, body: Option<String>, post: bool) -> Result<String, String> {
+        let response = fetch_response(path, body, post).await?;
         let text = JsFuture::from(response.text().map_err(describe)?)
             .await
             .map_err(describe)?;
         Ok(text.as_string().unwrap_or_default())
+    }
+
+    /// Asks for an image, see [`ImageData::into_bytes`].
+    async fn fetch_image(query: &ImageQuery) -> Result<ImageData, String> {
+        let body = serde_json::to_string(query).expect("serializable");
+        let response = fetch_response("/image", Some(body), true).await?;
+        let buffer = JsFuture::from(response.array_buffer().map_err(describe)?)
+            .await
+            .map_err(describe)?;
+        let bytes = Uint8Array::new(&buffer);
+        let short = || "the answer about an image is cut short".to_owned();
+        let mut length = [0; 4];
+        if bytes.length() < 4 {
+            return Err(short());
+        }
+        bytes.subarray(0, 4).copy_to(&mut length);
+        let end = u32::from_le_bytes(length)
+            .checked_add(4)
+            .filter(|&end| end <= bytes.length())
+            .ok_or_else(short)?;
+        // The values are copied into WebAssembly memory only once.
+        let header = bytes.subarray(4, end).to_vec();
+        let values = bytes.subarray(end, bytes.length()).to_vec();
+        ImageData::from_parts(&header, values)
     }
 
     /// Requests `path` and parses the JSON the server answers with.
@@ -631,9 +669,14 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            query(ctx, "/image", q, self.images.clone(), |query, error| ImageData {
-                query,
-                content: Err(error),
+            let (images, ctx) = (self.images.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let answer = fetch_image(&q).await.unwrap_or_else(|error| ImageData {
+                    query: q,
+                    content: Err(error),
+                });
+                images.borrow_mut().push(answer);
+                ctx.request_repaint();
             });
         }
 
