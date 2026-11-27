@@ -7,7 +7,7 @@ use plexure_core::{
     DirQuery, ImageData, ImageQuery, Listing, Page, PageQuery, ParamKey, Snapshot, ValueData,
     Restore, Stats, ValueQuery,
 };
-use crate::state_db::StateDb;
+use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{Backend, PlexureApp, Window};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -171,7 +171,7 @@ pub fn run(source: Source) -> eframe::Result {
                 values: channel(),
             });
             if let Some((db, entries)) = state {
-                app = app.with_store(entries, db);
+                app = app.with_store(entries, BackgroundStore::new(db));
             }
             Ok(Box::new(app))
         }),

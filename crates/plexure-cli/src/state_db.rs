@@ -1,5 +1,6 @@
 //! The SQLite database in which the native UI keeps its state: entries of text by
-//! key. What they mean is up to the UI.
+//! key. What they mean is up to the UI. A UI writes through a [`BackgroundStore`],
+//! as writing waits for the disk (and for other processes writing).
 
 use plexure_core::SCHEMA_VERSION;
 use plexure_ui::Store;
@@ -7,6 +8,8 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub struct StateDb {
@@ -123,6 +126,50 @@ impl Store for StateDb {
     }
 }
 
+/// Writes to a store on a thread of its own, so that writing never blocks. Dropping
+/// it waits until everything has been written.
+pub struct BackgroundStore {
+    entries: Option<Sender<Vec<(String, String)>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl BackgroundStore {
+    pub fn new(mut store: impl Store + Send + 'static) -> Self {
+        let (entries, queue) = channel::<Vec<(String, String)>>();
+        let thread = std::thread::spawn(move || {
+            while let Ok(first) = queue.recv() {
+                // What queued up while writing: only the latest of each is needed.
+                let latest: BTreeMap<String, String> =
+                    first.into_iter().chain(queue.try_iter().flatten()).collect();
+                store.write(&latest.into_iter().collect::<Vec<_>>());
+            }
+        });
+        Self {
+            entries: Some(entries),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Store for BackgroundStore {
+    fn write(&mut self, entries: &[(String, String)]) {
+        if let Some(queue) = &self.entries {
+            // Fails only if the thread panicked, which it has said.
+            let _ = queue.send(entries.to_vec());
+        }
+    }
+}
+
+impl Drop for BackgroundStore {
+    fn drop(&mut self) {
+        // Ends the thread once it has written what is queued.
+        self.entries = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +219,36 @@ mod tests {
         drop(db);
         assert_eq!(contents(&path), [entry("a", "3"), entry("b", "2")]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Says what it was asked to write, once it is allowed to.
+    struct Slow {
+        allowed: std::sync::mpsc::Receiver<()>,
+        written: Sender<Vec<(String, String)>>,
+    }
+
+    impl Store for Slow {
+        fn write(&mut self, entries: &[(String, String)]) {
+            let _ = self.allowed.recv();
+            self.written.send(entries.to_vec()).unwrap();
+        }
+    }
+
+    #[test]
+    fn writing_in_the_background_does_not_block_and_loses_nothing() {
+        let (allow, allowed) = channel();
+        let (written, writes) = channel();
+        let mut store = BackgroundStore::new(Slow { allowed, written });
+        // None of these wait for the store, which cannot write yet.
+        store.write(&[entry("a", "1")]);
+        store.write(&[entry("a", "2"), entry("b", "1")]);
+        store.write(&[entry("a", "3")]);
+        assert!(writes.try_recv().is_err());
+        drop(allow);
+        drop(store);
+        // Everything is written by now, the latest of each last.
+        let all: BTreeMap<String, String> = writes.try_iter().flatten().collect();
+        assert_eq!(all.into_iter().collect::<Vec<_>>(), [entry("a", "3"), entry("b", "1")]);
     }
 
     #[test]
