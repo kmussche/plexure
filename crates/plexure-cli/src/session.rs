@@ -94,7 +94,7 @@ impl Query {
             }),
             Self::Image(query, reply) => reply(ImageData {
                 query,
-                pixels: Err(error.into()),
+                content: Err(error.into()),
             }),
             Self::Value(query, reply) => reply(ValueData {
                 query,
@@ -475,9 +475,9 @@ impl Inner {
                 // Nothing a snapshot shows changed.
                 return;
             }
-            Some(Ok(Event::Image { id: image, pixels })) if current => {
+            Some(Ok(Event::Image { id: image, content })) if current => {
                 if let Some(Query::Image(query, reply)) = state.queries.remove(&image) {
-                    reply(ImageData { query, pixels });
+                    reply(ImageData { query, content });
                 }
                 return;
             }

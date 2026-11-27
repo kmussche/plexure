@@ -14,6 +14,42 @@ pub const PIL_IMAGE: &str = "PIL.Image.Image";
 /// results are shown as images of the plot.
 pub const FIGURE: &str = "matplotlib.figure.Figure";
 
+/// How a return annotation of a plotnine plot appears in the graph. Its results are
+/// drawn with matplotlib and shown like figures.
+pub const PLOTNINE: &str = "plotnine.ggplot";
+
+/// Which matplotlib backend draws a plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlotBackend {
+    /// Pixels, drawn by the worker.
+    #[default]
+    Agg,
+    /// An SVG document, which the UI draws at whatever size it is viewed.
+    Svg,
+}
+
+/// A size to draw a plot at, which lays it out again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RenderSize {
+    /// In pixels.
+    pub width: u32,
+    /// In pixels.
+    pub height: u32,
+    /// The resolution, in percent of the figure's own dpi: how large text and
+    /// lines come out.
+    pub dpi_percent: u32,
+}
+
+/// How to draw a plot anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PlotRender {
+    pub backend: PlotBackend,
+    /// `None` for the figure's own size.
+    #[serde(default)]
+    pub size: Option<RenderSize>,
+}
+
 /// How to see the arrays a node returns as images.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageSpec {
@@ -297,6 +333,15 @@ impl Pixels {
     }
 }
 
+/// What is shown of an image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ImageContent {
+    Raster(Pixels),
+    /// A plot drawn by the SVG backend.
+    Svg { svg: String },
+}
+
 mod as_base64 {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -321,13 +366,17 @@ pub struct ImageQuery {
     pub path: Path,
     /// Which image of a batch; 0 if it is not a batch.
     pub index: u64,
+    /// For plots: draw it this way, instead of as it was drawn when the node ran
+    /// (the agg backend at twice the figure's dpi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<PlotRender>,
 }
 
-/// The answer to an [`ImageQuery`]: the pixels, or why there are none.
+/// The answer to an [`ImageQuery`]: the image, or why there is none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageData {
     pub query: ImageQuery,
-    pub pixels: Result<Pixels, String>,
+    pub content: Result<ImageContent, String>,
 }
 
 #[cfg(test)]
@@ -402,6 +451,18 @@ mod tests {
         let mut short = p;
         short.data.pop();
         assert!(short.validate().is_err());
+    }
+
+    #[test]
+    fn contents_are_told_apart() {
+        let raster = ImageContent::Raster(pixels(Dtype::Uint8, 1, vec![7]));
+        let svg = ImageContent::Svg {
+            svg: "<svg/>".into(),
+        };
+        for content in [raster, svg] {
+            let json = serde_json::to_string(&content).unwrap();
+            assert_eq!(serde_json::from_str::<ImageContent>(&json).unwrap(), content);
+        }
     }
 
     #[test]

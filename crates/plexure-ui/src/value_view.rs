@@ -4,10 +4,13 @@
 //!
 //! Data frames and images in a tree are shown in tabs of their own, like those
 //! that are results themselves; a [`Target`] says which one a tab is about.
+//!
+//! While a result is computed again, the tree of the one before stays, until all
+//! that is open of the new one is there.
 
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
-use crate::{PlexureApp, Request, image_view, table_view};
+use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
 use egui::{Id, Rect, RichText, Ui};
 use plexure_core::tree::{Path, VALUE_PAGE};
@@ -52,6 +55,7 @@ pub(crate) struct Values {
     wanted: Vec<ValueQuery>,
 }
 
+
 impl Values {
     /// The answer to `query`, if it is there; else it will be asked for.
     pub fn get(&mut self, query: ValueQuery) -> Option<Answer> {
@@ -63,6 +67,11 @@ impl Values {
                 None
             }
         }
+    }
+
+    /// The answer to `query`, if it is there, without asking for it.
+    fn peek(&self, query: &ValueQuery) -> Option<Answer> {
+        self.cache.get(query).cloned().flatten()
     }
 
     /// What has to be requested.
@@ -97,6 +106,9 @@ pub(crate) struct ValueView {
     /// Which values were opened or closed, against how they start out.
     #[serde(with = "pairs")]
     toggled: BTreeMap<Path, bool>,
+    /// The run whose result was drawn last.
+    #[serde(skip)]
+    pub run: Option<u64>,
     #[serde(skip)]
     shown: Option<ShownValue>,
 }
@@ -110,6 +122,73 @@ impl ValueView {
     pub(crate) fn forget_shown(&mut self) {
         self.shown = None;
     }
+
+    /// Whether the value at `path`, `depth` below the result with `len` children,
+    /// is open.
+    fn is_open(&self, path: &Path, depth: usize, len: u64) -> bool {
+        let default = default_open(depth, len);
+        self.toggled.get(path).copied().unwrap_or(default)
+    }
+}
+
+fn default_open(depth: usize, len: u64) -> bool {
+    depth <= OPEN_DEPTH && len <= OPEN_LEN
+}
+
+/// Whether all that is open of the tree of `run` is there, asking for what is not.
+fn complete(values: &mut Values, view: &ValueView, run: u64) -> bool {
+    let query = ValueQuery {
+        run,
+        path: Path::new(),
+        offset: 0,
+    };
+    match values.get(query).as_deref() {
+        None => false,
+        Some(Err(_)) => true,
+        Some(Ok(page)) => {
+            let len = page.item.len.unwrap_or(0);
+            children_complete(values, view, run, &Path::new(), len, 1)
+        }
+    }
+}
+
+fn children_complete(
+    values: &mut Values,
+    view: &ValueView,
+    run: u64,
+    path: &Path,
+    len: u64,
+    depth: usize,
+) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let mut all = true;
+    for page in 0..view.pages.get(path).copied().unwrap_or(1) {
+        let offset = page * VALUE_PAGE;
+        let query = ValueQuery {
+            run,
+            path: path.clone(),
+            offset,
+        };
+        match values.get(query).as_deref() {
+            None => all = false,
+            Some(Err(_)) => {}
+            Some(Ok(answer)) => {
+                for (i, item) in (offset..).zip(&answer.children) {
+                    let Some(len) = item.len else {
+                        continue;
+                    };
+                    let mut child = path.clone();
+                    child.push(i);
+                    if view.is_open(&child, depth, len) {
+                        all &= children_complete(values, view, run, &child, len, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+    all
 }
 
 /// What a tree tab showed last frame.
@@ -131,10 +210,29 @@ pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Outp
     }
 }
 
+/// Why a tab has no value to show, as text.
+pub(crate) enum NotThere {
+    /// It is being computed, or on its way.
+    Computing(String),
+    Gone(String),
+}
+
+/// Why `node` has no result.
+fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
+    let text = crate::live_view::output_text(app, id);
+    match app.snapshot.nodes.get(id.0) {
+        Some(NodeState::Pending | NodeState::Running { .. }) => NotThere::Computing(text),
+        _ => NotThere::Gone(text),
+    }
+}
+
 /// The value a tab is about, once it is there: the run it belongs to and, for a
-/// value inside the result, what the tree says about it. `Err` says why there is
-/// none.
-pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64, Item), String> {
+/// value inside the result, what the tree says about it.
+pub(crate) fn target_item(
+    app: &mut PlexureApp,
+    target: &Target,
+) -> Result<(u64, Item), NotThere> {
+    let gone = |why: &str| NotThere::Gone(why.to_owned());
     let id = app
         .snapshot
         .graph
@@ -142,9 +240,9 @@ pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64,
         .iter()
         .find(|n| n.name == target.node)
         .map(|n| n.id)
-        .ok_or("no such node")?;
+        .ok_or_else(|| gone("no such node"))?;
     let Some((run, output)) = done(app, &target.node) else {
-        return Err(crate::live_view::output_text(app, id));
+        return Err(not_done(app, id));
     };
     if target.path.is_empty() {
         let item = Item {
@@ -155,7 +253,7 @@ pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64,
         return Ok((run, item));
     }
     if !output.tree {
-        return Err("there is no such value in the result".into());
+        return Err(gone("there is no such value in the result"));
     }
     let query = ValueQuery {
         run,
@@ -163,8 +261,8 @@ pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64,
         offset: 0,
     };
     match app.values.get(query).as_deref() {
-        None => Err("loading…".into()),
-        Some(Err(error)) => Err(error.clone()),
+        None => Err(NotThere::Computing("loading…".into())),
+        Some(Err(error)) => Err(gone(error)),
         Some(Ok(page)) => Ok((run, page.item.clone())),
     }
 }
@@ -174,6 +272,8 @@ struct Tree<'a> {
     file: Option<String>,
     node: &'a str,
     run: u64,
+    /// The result is that of an earlier run: nothing more can be asked of it.
+    stale: bool,
     values: &'a mut Values,
     view: &'a mut ValueView,
     tables: &'a BTreeMap<Target, table_view::TableView>,
@@ -182,6 +282,25 @@ struct Tree<'a> {
     table_buttons: &'a mut Vec<(String, Rect)>,
     image_buttons: &'a mut Vec<(String, Rect)>,
     shown: ShownValue,
+}
+
+impl Tree<'_> {
+    fn get(&mut self, query: ValueQuery) -> Option<Answer> {
+        if self.stale {
+            self.values.peek(&query)
+        } else {
+            self.values.get(query)
+        }
+    }
+
+    /// For an answer that is not there.
+    fn missing(&self, ui: &mut Ui) {
+        if self.stale {
+            ui.weak("…");
+        } else {
+            ui.spinner();
+        }
+    }
 }
 
 /// The tab of the tree of a node.
@@ -196,12 +315,29 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         .iter()
         .find(|n| n.name == name)
         .map(|n| n.id);
-    match (done(app, name), id) {
-        (Some((run, output)), _) if output.tree => {
+    let result = done(app, name).map(|(run, output)| (run, output.tree));
+    // The run to draw, and whether it is an earlier one.
+    let drawn = match (result, id) {
+        (Some((run, true)), _) => match view.run {
+            Some(old) if old != run && !complete(&mut app.values, &view, run) => {
+                Some((old, true))
+            }
+            _ => Some((run, false)),
+        },
+        (None, Some(id)) if matches!(not_done(app, id), NotThere::Computing(_)) => {
+            view.run.map(|old| (old, true))
+        }
+        _ => None,
+    };
+    view.run = drawn.map(|(run, _)| run);
+    match (drawn, id) {
+        (Some((run, stale)), _) => {
+            let area = ui.available_rect_before_wrap();
             let mut tree = Tree {
                 file: app.snapshot.graph_file.clone(),
                 node: name,
                 run,
+                stale,
                 values: &mut app.values,
                 view: &mut view,
                 tables: &app.tables,
@@ -217,6 +353,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             };
             contents(&mut tree, ui);
             tree.view.shown = Some(tree.shown);
+            if stale {
+                updating_overlay(ui, area, name);
+            }
         }
         (_, Some(id)) => {
             ui.weak(crate::live_view::output_text(app, id));
@@ -234,10 +373,8 @@ fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
         path: Path::new(),
         offset: 0,
     };
-    match tree.values.get(query).as_deref() {
-        None => {
-            ui.spinner();
-        }
+    match tree.get(query).as_deref() {
+        None => tree.missing(ui),
         Some(Err(error)) => {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -277,9 +414,9 @@ fn children(
             path: path.clone(),
             offset: page * VALUE_PAGE,
         };
-        match tree.values.get(query).as_deref() {
+        match tree.get(query).as_deref() {
             None => {
-                ui.spinner();
+                tree.missing(ui);
                 return;
             }
             Some(Err(error)) => {
@@ -321,8 +458,8 @@ fn row(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &str, d
         return;
     };
     let id = Id::unique(("value", &tree.file, tree.node, &path));
-    let default_open = depth <= OPEN_DEPTH && len <= OPEN_LEN;
-    let open = tree.view.toggled.get(&path).copied().unwrap_or(default_open);
+    let default_open = default_open(depth, len);
+    let open = tree.view.is_open(&path, depth, len);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, open);
     let header = ui.horizontal(|ui| {
         state.show_toggle_button(ui, paint_default_icon);

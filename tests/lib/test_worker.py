@@ -246,7 +246,7 @@ def fetch(worker, run, index=0):
     send(worker, op="image", id=9, query={"run": run, "index": index})
     event = receive(worker)
     assert (event["event"], event["id"]) == ("image", 9)
-    return event["pixels"]
+    return event["content"]
 
 
 def values(pixels, typecode):
@@ -539,10 +539,10 @@ def test_data_frames_and_images_inside_structures(start):
     # Arrays are only images when asked for.
     assert "image" not in array_item
     send(worker, op="image", id=9, query={"run": 1, "path": [1, 0], "index": 0})
-    assert values(receive(worker)["pixels"], "B") == [7, 7]
+    assert values(receive(worker)["content"], "B") == [7, 7]
     for path in ([1, 1], [0], [5]):
         send(worker, op="image", id=9, query={"run": 1, "path": path, "index": 0})
-        assert "Err" in receive(worker)["pixels"], path
+        assert "Err" in receive(worker)["content"], path
 
     # ``@image`` applies to the arrays inside.
     output = run(worker, 1, 2)
@@ -825,7 +825,7 @@ def test_figures_are_drawn_as_images(start):
     child = tree(worker, 5)["Ok"]["children"][0]
     assert child["image"]["figure"] and child["text"] == "plot · 20 × 20 pixels"
     send(worker, op="image", id=9, query={"run": 5, "path": [0], "index": 0})
-    assert len(values(receive(worker)["pixels"], "B")) == 20 * 20 * 4
+    assert len(values(receive(worker)["content"], "B")) == 20 * 20 * 4
 
 
 def test_plot_nodes_do_not_run_at_the_same_time(start):
@@ -903,7 +903,7 @@ def test_figures_are_drawn_in_the_theme(start):
     def corner(run):
         query = {"run": run, "path": [], "index": 0}
         send(worker, op="image", id=run, query=query)
-        data = receive(worker)["pixels"]["Ok"]["data"]
+        data = receive(worker)["content"]["Ok"]["data"]
         return list(base64.b64decode(data)[:3])
 
     # What the script set stays, but for what the dark colors change.
@@ -919,3 +919,150 @@ def test_figures_are_drawn_in_the_theme(start):
     assert done(7, 2, True)["figures"]
     assert "figures" not in done(8, 0, True)
 
+
+
+def draw(worker, id, run, backend="agg", size=None, path=()):
+    """A plot drawn anew."""
+    plot = {"backend": backend}
+    if size is not None:
+        width, height, dpi_percent = size
+        plot["size"] = {"width": width, "height": height, "dpi_percent": dpi_percent}
+    query = {"run": run, "path": list(path), "index": 0, "plot": plot}
+    send(worker, op="image", id=id, query=query)
+    return receive(worker)["content"]
+
+
+def test_figures_are_drawn_anew_as_asked(start):
+    require("matplotlib")
+    worker, _ = start(FIGURES)
+    assert run(worker, 0, 1)["image"]["width"] == 200
+    answer = draw(worker, 1, 1, size=(321, 123, 100))
+    assert (answer["Ok"]["width"], answer["Ok"]["height"]) == (321, 123)
+    assert values(answer, "B")[:4] == [255, 0, 0, 255]
+    svg = draw(worker, 2, 1, backend="svg")["Ok"]["svg"]
+    # The figure's own size: 2 × 1 inches in points.
+    assert 'width="144pt"' in svg and 'height="72pt"' in svg
+    # The picture drawn when the node ran is still there.
+    assert fetch(worker, 1)["Ok"]["width"] == 200
+    assert "too large" in draw(worker, 3, 1, size=(100_000, 100_000, 100))["Err"]
+
+
+def test_plots_are_drawn_as_they_were_returned(start):
+    require("matplotlib")
+    worker, _ = start(FIGURES)
+    run(worker, 0, 1)
+    before = draw(worker, 1, 1, backend="svg")["Ok"]["svg"]
+    # A node downstream changes the figure it gets.
+    run(worker, 1, 2, [{"kind": "result", "name": "f", "run": 1}])
+    after = draw(worker, 2, 1, backend="svg")["Ok"]["svg"]
+    # But for ids made from the time, nothing changed (a title would add a group).
+    assert after.count("<g ") == before.count("<g ")
+
+
+UNCOPYABLE = """
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter
+from plexure import node
+
+@node()
+def plot() -> Figure:
+    fig = Figure(figsize=(2, 1), dpi=50)
+    fig.subplots().xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x}!"))
+    return fig
+"""
+
+
+def test_figures_that_cannot_be_copied_can_still_be_drawn_anew(start):
+    require("matplotlib")
+    worker, _ = start(UNCOPYABLE)
+    run(worker, 0, 1)
+    assert draw(worker, 1, 1, size=(80, 60, 100))["Ok"]["width"] == 80
+    assert "<svg" in draw(worker, 2, 1, backend="svg")["Ok"]["svg"]
+
+
+PLOTNINE = """
+import pandas as pd
+from plotnine import aes, geom_point, ggplot, theme_bw
+from plexure import bind, node
+
+DATA = pd.DataFrame({"x": [1, 2, 3], "y": [1, 4, 9]})
+
+@node()
+def plain() -> ggplot:
+    return ggplot(DATA, aes("x", "y")) + geom_point()
+
+@node()
+def own_theme() -> ggplot:
+    return ggplot(DATA, aes("x", "y")) + geom_point() + theme_bw()
+
+@node()
+def inside() -> dict:
+    return {"a": ggplot(DATA, aes("x", "y")) + geom_point()}
+
+@node()
+def broken() -> ggplot:
+    return ggplot(DATA, aes("nothing", "y")) + geom_point()
+
+@node()
+def wrong() -> ggplot:
+    return 1
+
+@node()
+@bind(plot=plain)
+def downstream(plot: ggplot) -> str:
+    return f"{type(plot).__name__} {hasattr(plot, 'figure')}"
+"""
+
+
+def test_plotnine_plots_are_drawn_like_figures(start):
+    require("plotnine")
+    worker, loaded = start(PLOTNINE)
+    assert loaded["graph"]["nodes"][0]["returns"] == "plotnine.ggplot"
+
+    output = run(worker, 0, 1)
+    assert (output["text"], output["mismatch"]) == ("plot · 1280 × 960 pixels", False)
+    assert output["image"]["figure"] and output["figures"]
+    drawn = draw(worker, 1, 1, size=(400, 300, 100))["Ok"]
+    assert (drawn["width"], drawn["height"]) == (400, 300)
+    assert "<svg" in draw(worker, 2, 1, backend="svg")["Ok"]["svg"]
+
+    output = run(worker, 2, 2)
+    assert output["tree"] and output["figures"]
+    assert draw(worker, 3, 2, path=[0], size=(200, 100, 100))["Ok"]["width"] == 200
+
+    output = run(worker, 3, 3)
+    assert "nothing" in output["image_error"] and "image" not in output
+    assert run(worker, 4, 4)["mismatch"]
+    # Drawing does not change what goes downstream.
+    argument = {"kind": "result", "name": "plot", "run": 1}
+    assert run(worker, 5, 5, [argument])["text"] == "ggplot False"
+
+
+def test_plotnine_plots_are_drawn_in_the_theme(start):
+    require("plotnine")
+    worker, _ = start(PLOTNINE)
+
+    def drawn(run_id, node, dark):
+        send(worker, op="run", run=run_id, node=node, args=[], dark=dark)
+        assert receive(worker)["event"] == "done"
+        data = fetch(worker, run_id)["Ok"]["data"]
+        return base64.b64decode(data)
+
+    def corner(data):
+        return list(data[:3])
+
+    def has(data, color):
+        return bytes([*color, 255]) in data
+
+    light = drawn(1, 0, False)
+    assert corner(light) == [255, 255, 255]
+    dark = drawn(2, 0, True)
+    assert corner(dark) == [0, 0, 0]
+    # The points, black by default, are white.
+    assert has(light, (0, 0, 0)) and has(dark, (255, 255, 255))
+    # Also when drawn anew, and the theme a node sets stays.
+    again = draw(worker, 3, 2, size=(300, 200, 100))["Ok"]["data"]
+    assert corner(base64.b64decode(again)) == [0, 0, 0]
+    assert corner(drawn(4, 1, True)) == [255, 255, 255]
+    # Switching back leaves nothing behind.
+    assert drawn(5, 0, False) == light

@@ -196,6 +196,13 @@ pub struct PlexureApp {
     told_theme: Option<bool>,
     /// The "About" window, while open.
     about: Option<about::About>,
+    /// The plot whose settings window is open.
+    plot_settings: Option<Target>,
+    /// Where the tabs were drawn, by title.
+    tab_rects: Vec<(String, Rect)>,
+    /// Where the controls of plot settings were drawn, by their text: also the
+    /// entry of the tab's context menu.
+    setting_rects: Vec<(String, Rect)>,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
@@ -237,6 +244,9 @@ impl Default for PlexureApp {
             dark: None,
             told_theme: None,
             about: None,
+            plot_settings: None,
+            tab_rects: Vec::new(),
+            setting_rects: Vec::new(),
             requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
@@ -294,6 +304,7 @@ impl PlexureApp {
             self.images.clear();
             self.trees.clear();
             self.values.clear();
+            self.plot_settings = None;
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
         self.restore_due = snapshot.awaiting_restore;
@@ -307,6 +318,7 @@ impl PlexureApp {
             }
         }
         self.snapshot = snapshot;
+        let drawn = self.trees.values().filter(|t| t.open).filter_map(|t| t.run);
         let runs = self
             .snapshot
             .nodes
@@ -315,6 +327,8 @@ impl PlexureApp {
                 NodeState::Done { run, .. } => Some(*run),
                 _ => None,
             })
+            // Trees keep showing these until their new results are there.
+            .chain(drawn)
             .collect();
         self.values.retain_runs(&runs);
         if new_graph {
@@ -426,6 +440,17 @@ impl PlexureApp {
             .values()
             .filter_map(|t| t.shown().cloned())
             .collect()
+    }
+
+    /// Where the tabs were drawn last frame, by title.
+    pub fn tab_rects(&self) -> &[(String, Rect)] {
+        &self.tab_rects
+    }
+
+    /// Where the controls of plot settings were drawn last frame, by their text:
+    /// the "Plot settings…" entry of a tab's context menu and those of the window.
+    pub fn setting_rects(&self) -> &[(String, Rect)] {
+        &self.setting_rects
     }
 
     /// Where the "Show image" buttons were drawn last frame, by node name.
@@ -607,6 +632,7 @@ impl PlexureApp {
         self.forget_shown();
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
+        image_view::settings_window(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {
@@ -624,6 +650,8 @@ impl PlexureApp {
         self.table_buttons.clear();
         self.image_buttons.clear();
         self.value_buttons.clear();
+        self.tab_rects.clear();
+        self.setting_rects.clear();
         self.files.forget_rows();
         self.tables.values_mut().for_each(|v| v.forget_shown());
         self.images.values_mut().for_each(|v| v.forget_shown());
@@ -642,6 +670,12 @@ impl PlexureApp {
             .collect();
         for image in self.images.values_mut().filter(|v| !v.open) {
             image.unload();
+        }
+        for table in self.tables.values_mut().filter(|v| !v.open) {
+            table.unload();
+        }
+        for tree in self.trees.values_mut().filter(|v| !v.open) {
+            tree.run = None;
         }
         let files = self.files.open && self.snapshot.root.is_some();
         self.docking.sync(files, &documents);
@@ -910,6 +944,21 @@ impl PlexureApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
+}
+
+/// A spinner on top of what is shown, while it is computed again.
+pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
+    const SIZE: f32 = 32.0;
+    let center = area.center();
+    let backdrop = ui.visuals().window_fill.gamma_multiply(0.85);
+    ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
+    let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
+    egui::Spinner::new().paint_at(ui, rect);
+    let id = egui::Id::unique(("updating", label, ui.scope_id()));
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("updating {label}"))
+    });
 }
 
 /// A toolbar button which stays pressed, in the color of what it highlights.

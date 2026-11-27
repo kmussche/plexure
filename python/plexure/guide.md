@@ -10,6 +10,10 @@ are there.
   (`--port 8080`, `--host 0.0.0.0`). Without a file, choose one in the file browser;
   `--root DIRECTORY` says what it shows.
 - `plexure docs` prints this text.
+- `plexure agent setup claude` (or `pi`) installs it as a skill for that AI coding agent
+  in the current project (`--dir DIRECTORY` for another one), as
+  `.claude/skills/plexure/SKILL.md` or `.pi/skills/plexure/SKILL.md`. Run it again after
+  upgrading; `--force` replaces a file plexure did not write.
 - Plexure imports your file with `$PLEXURE_PYTHON` (default `python3`), which must be
   able to `import plexure`: activate your virtual environment first.
 - From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.
@@ -20,7 +24,7 @@ are there.
   any Python file below the root.
 
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
-`plexure[pydantic]`, `plexure[plot]` (matplotlib).
+`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`.
 
 ## Decorators
 
@@ -137,7 +141,7 @@ above, these are shown:
 
 - `polars.DataFrame`: "Show table", sortable, with hideable columns;
 - `PIL.Image.Image`, and arrays with `@image`: "Show image", with zoom and pixel values;
-- `matplotlib.figure.Figure` (`plt.Figure`): "Show plot";
+- `matplotlib.figure.Figure` (`plt.Figure`) and `plotnine.ggplot`: "Show plot";
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value", a tree in
   which data frames, images and figures can be opened too.
 
@@ -172,9 +176,32 @@ def plot(frame: pl.DataFrame) -> plt.Figure:
     return fig
 ```
 
-Nodes annotated to return figures run one at a time, so they can use `pyplot`; other
-nodes should not. In dark mode figures use matplotlib's `dark_background` colours on top
-of your settings, and switching runs them again.
+## Plots
+
+Return a matplotlib figure or a plotnine plot, annotated as such:
+
+```python
+import pandas as pd
+from plexure import node
+from plotnine import aes, geom_line, geom_point, ggplot, labs
+
+@node()
+def squares(count: int = 20) -> ggplot:
+    data = pd.DataFrame({"n": range(count), "square": [n * n for n in range(count)]})
+    return ggplot(data, aes("n", "square")) + geom_line() + geom_point() + labs(title="n²")
+```
+
+plotnine needs pyarrow to plot Polars data frames.
+
+- Nodes annotated to return plots run one at a time, so they can use `pyplot`; other
+  nodes should not. `plt.show()` does nothing.
+- Right-click the tab of a plot for "Plot settings…", kept per plot:
+  - the matplotlib backend: Agg (pixels, the default) or SVG, which stays sharp at any zoom;
+  - for Agg, the size: that of the figure at twice its dpi (default), that of the plot
+    area (laid out again when resized), or a fixed number of pixels.
+- In dark mode matplotlib figures use `dark_background` colours on top of your settings,
+  and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
+  complete theme in a node wins. Switching runs those nodes again.
 
 ## Other functions
 
@@ -188,6 +215,8 @@ of your settings, and switching runs them again.
 - Enter or leaving a field commits a value. Every parameter can also be unset.
 - Changing a value reruns what depends on it. A run already underway cannot be stopped:
   it is listed as stale and its result is dropped.
+- Open tables, images, plots and values keep the previous result, with a spinner, until
+  the new one is there.
 - An exception is shown in place of the output (traceback on hover); downstream nodes do
   not run.
 - A result not matching the return annotation gets a warning symbol.
@@ -200,6 +229,7 @@ of your settings, and switching runs them again.
 - The top right shows the memory used (hover for the parts) and the framerate.
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
-- Values, node positions, the layout and open tabs are remembered per file, the theme
+- Values, node positions, the layout, open tabs and plot settings are remembered per
+  file, the theme
   for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
   for the web UI in the browser, per address. Results are computed again.

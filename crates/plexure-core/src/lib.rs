@@ -1,6 +1,7 @@
 //! Core logic of plexure. Everything that does not depend on a frontend
 //! (Python, CLI, native or web UI) lives here.
 
+pub mod agent;
 pub mod commit;
 pub mod engine;
 pub mod files;
@@ -22,7 +23,10 @@ pub use graph::{
     Parameter,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
-pub use image::{Dtype, FIGURE, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, Pixels};
+pub use image::{
+    Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOTNINE,
+    Pixels, PlotBackend, PlotRender, RenderSize,
+};
 pub use state::{OpenFile, Run, SetParameter, SetTheme, Snapshot};
 pub use stats::{BrowserMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

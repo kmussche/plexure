@@ -18,6 +18,7 @@ OPTIONAL = {
     "numpy": "numpy",
     "polars": "polars",
     "matplotlib": "matplotlib",
+    "plotnine": "plotnine",
 }
 
 
@@ -29,7 +30,7 @@ def test_every_example_is_tested():
 def test_the_example_computes_every_node(source, tmp_path):
     for module in OPTIONAL.values():
         # Not imported here: only the worker does (see test_worker.require).
-        if f"import {module}" in source and importlib.util.find_spec(module) is None:
+        if module in source and importlib.util.find_spec(module) is None:
             pytest.skip(f"{module} is not installed")
     script = tmp_path / "example.py"
     script.write_text(source)

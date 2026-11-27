@@ -8,12 +8,14 @@ Every run happens on its own thread. It exits when stdin is closed.
 import array
 import base64
 import contextlib
+import copy
 import enum
 import importlib.util
 import inspect
 import io
 import json
 import os
+import pickle
 import sys
 import threading
 import traceback
@@ -33,6 +35,8 @@ MAX_PAGE = 1000
 MAX_ORDERS = 4
 # The largest single image, in bytes of its values.
 MAX_IMAGE_BYTES = 256 * 1024 * 1024
+# The largest SVG drawing of a plot, which the UI has to draw itself.
+MAX_SVG_BYTES = 32 * 1024 * 1024
 
 # Array data types sent as they are (as in ``plexure-core/src/image.rs``), and
 # those converted without loss.
@@ -168,33 +172,86 @@ def _figure_class() -> type | None:
     return None if figure is None else figure.Figure
 
 
+def _ggplot_class() -> type | None:
+    # As is plotnine.
+    plotnine = sys.modules.get("plotnine")
+    return None if plotnine is None else plotnine.ggplot
+
+
 def _is_figure(value: object) -> bool:
     cls = _figure_class()
     return cls is not None and isinstance(value, cls)
 
 
+def _is_ggplot(value: object) -> bool:
+    cls = _ggplot_class()
+    return cls is not None and isinstance(value, cls)
+
+
+def _is_plot(value: object) -> bool:
+    return _is_figure(value) or _is_ggplot(value)
+
+
 def _makes_figures(annotation: object) -> bool:
-    """Whether a return annotation is, or mentions, a figure."""
-    cls = _figure_class()
-    if cls is None:
+    """Whether a return annotation is, or mentions, a plot."""
+    classes = tuple(c for c in (_figure_class(), _ggplot_class()) if c is not None)
+    if not classes:
         return False
-    if isinstance(annotation, type) and issubclass(annotation, cls):
+    if isinstance(annotation, type) and issubclass(annotation, classes):
         return True
     return any(_makes_figures(part) for part in typing.get_args(annotation))
 
 
+# plotnine draws shapes without a color of their own in these, which cannot be
+# seen on a dark background, so in dark mode others are used.
+DARK_COLORS = {
+    "color": {"black": "white", "#111111": "#eeeeee", "#333333": "#cccccc"},
+    "fill": {"white": "black", "#333333": "#cccccc", "#595959": "#a6a6a6"},
+}
+# Set on plotnine themes made while dark; adding to a theme keeps it, replacing it
+# (such as with ``theme_bw()``) does not.
+DARK_MARK = "_plexure_dark"
+
+
+def _dark_theme():
+    """What plotnine's current theme becomes in dark mode."""
+    from plotnine import element_line, element_rect, element_text, theme
+    from plotnine.themes.theme import theme_get
+
+    dark = theme_get() + theme(
+        text=element_text(color="white"),
+        axis_text=element_text(color="white"),
+        strip_text=element_text(color="white"),
+        axis_ticks=element_line(color="white"),
+        panel_grid=element_line(color="#4d4d4d"),
+        plot_background=element_rect(fill="black", color="black"),
+        panel_background=element_rect(fill="#222222"),
+        legend_background=element_rect(fill="black"),
+        legend_key=element_rect(fill="#222222", color="#222222"),
+        strip_background=element_rect(fill="#333333", color="#333333"),
+    )
+    setattr(dark, DARK_MARK, True)
+    return dark
+
+
 class Theme:
-    """The colors figures are drawn in: matplotlib's ``dark_background`` style on
-    top of what the script set up, or just that."""
+    """The colors plots are drawn in: matplotlib's ``dark_background`` style and a
+    dark plotnine theme on top of what the script set up, or just that."""
 
     def __init__(self) -> None:
-        # While dark: what the settings it changes were.
+        # While dark: what the matplotlib settings it changes were.
         self.light: dict | None = None
+        # While dark: what plotnine's default theme was, in a tuple.
+        self.light_p9: tuple | None = None
 
     def apply(self, dark: bool) -> None:
-        # Like polars, matplotlib is optional: nothing to do until it is imported.
-        if "matplotlib" not in sys.modules or dark == (self.light is not None):
-            return
+        # Both are optional: nothing to do until they are imported.
+        if "matplotlib" in sys.modules and dark != (self.light is not None):
+            self._matplotlib(dark)
+        if "plotnine" in sys.modules and dark != (self.light_p9 is not None):
+            self._plotnine(dark)
+
+    def _matplotlib(self, dark: bool) -> None:
         import matplotlib.style
 
         rc = matplotlib.rcParams
@@ -206,21 +263,99 @@ class Theme:
             rc.update(self.light)
             self.light = None
 
+    def _plotnine(self, dark: bool) -> None:
+        from plotnine.options import get_option, set_option
 
-def _render(figure):
-    """The figure as an image, as ``savefig`` draws it."""
+        if dark:
+            old = get_option("current_theme")
+            set_option("current_theme", _dark_theme())
+            self.light_p9 = (old,)
+        else:
+            set_option("current_theme", self.light_p9[0])
+            self.light_p9 = None
+
+
+@contextlib.contextmanager
+def _dark_geoms(plot):
+    """While drawing a plot with the dark theme, shapes get default colors that can
+    be seen on it. Needs ``PLOT_LOCK``."""
+    if not getattr(plot.theme, DARK_MARK, False):
+        yield
+        return
+    from plotnine.geoms.geom import geom
+
+    classes = [geom]
+    changed = []
+    try:
+        while classes:
+            cls = classes.pop()
+            classes.extend(cls.__subclasses__())
+            defaults = cls.__dict__.get("DEFAULT_AES", {})
+            for aesthetic, colors in DARK_COLORS.items():
+                old = defaults.get(aesthetic)
+                if isinstance(old, str) and old in colors:
+                    changed.append((defaults, aesthetic, old))
+                    defaults[aesthetic] = colors[old]
+        yield
+    finally:
+        for defaults, aesthetic, old in reversed(changed):
+            defaults[aesthetic] = old
+
+
+def _draw_ggplot(plot, size: dict | None):
+    """The matplotlib figure of a plotnine plot, at its own size or ``size``."""
+    # Drawing changes the plot, which downstream nodes use.
+    plot = copy.deepcopy(plot)
+    if size is not None:
+        from plotnine import theme
+
+        dpi = plot.theme.getp("dpi") * size["dpi_percent"] / 100
+        plot = plot + theme(figure_size=_inches(size, dpi), dpi=dpi)
+    with _dark_geoms(plot):
+        return plot.draw()
+
+
+def _inches(size: dict, dpi: float) -> tuple[float, float]:
+    # A little more, so that rounding down does not lose a pixel.
+    return ((size["width"] + 0.01) / dpi, (size["height"] + 0.01) / dpi)
+
+
+def _close(figure) -> None:
+    # pyplot would keep every figure of every run alive. It can still be used
+    # afterwards.
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is not None:
+        pyplot.close(figure)
+
+
+def _png(figure, dpi: float, **options):
     from PIL import Image  # matplotlib needs Pillow itself
 
     buffer = io.BytesIO()
-    with PLOT_LOCK:
-        figure.savefig(buffer, format="png", dpi=figure.dpi * FIGURE_SCALE)
-        # pyplot would keep every figure of every run alive. It can still be
-        # used afterwards.
-        pyplot = sys.modules.get("matplotlib.pyplot")
-        if pyplot is not None:
-            pyplot.close(figure)
+    figure.savefig(buffer, format="png", dpi=dpi, **options)
     buffer.seek(0)
     return Image.open(buffer).convert("RGBA")
+
+
+def _svg(figure) -> str:
+    import matplotlib
+
+    rc = matplotlib.rcParams
+    # Text as outlines, which look the same everywhere.
+    old = rc["svg.fonttype"]
+    rc["svg.fonttype"] = "path"
+    buffer = io.BytesIO()
+    try:
+        figure.savefig(buffer, format="svg")
+    finally:
+        rc["svg.fonttype"] = old
+    data = buffer.getvalue()
+    if len(data) > MAX_SVG_BYTES:
+        raise ValueError(
+            f"the SVG of this plot is too large to show ({len(data) >> 20} MiB); "
+            "use the agg backend"
+        )
+    return data.decode("utf-8")
 
 
 class ArrayImages:
@@ -343,11 +478,62 @@ class PilImage:
 
 
 class FigureImage(PilImage):
-    """The drawing of a matplotlib figure a node returned."""
+    """The drawing of a matplotlib figure or plotnine plot a node returned, which
+    can be drawn again in other ways."""
 
-    def __init__(self, figure) -> None:
-        super().__init__(_render(figure))
+    def __init__(self, value: object) -> None:
+        with PLOT_LOCK:
+            if _is_ggplot(value):
+                figure = _draw_ggplot(value, None)
+            else:
+                figure = value
+            try:
+                _check_size(
+                    *(int(n * FIGURE_SCALE) for n in figure.bbox.size), 4, 1
+                )
+                drawing = _png(figure, figure.dpi * FIGURE_SCALE)
+            finally:
+                _close(figure)
+            # As it is now, so that changes downstream do not show up when drawn
+            # again. Some figures cannot be copied, such as with lambdas in them.
+            try:
+                self.source = pickle.dumps(value)
+            except Exception:
+                self.source = value
+        super().__init__(drawing)
         self.info["figure"] = True
+
+    def render(self, plot: dict) -> dict:
+        """What the UI shows when drawn as ``plot`` (a ``PlotRender``) says."""
+        size = plot.get("size")
+        if size is not None:
+            _check_size(size["width"], size["height"], 4, 1)
+        with PLOT_LOCK:
+            source = self.source
+            value = pickle.loads(source) if isinstance(source, bytes) else source
+            if _is_ggplot(value):
+                figure = _draw_ggplot(value, size)
+            else:
+                figure = value
+            original = figure.get_size_inches().copy()
+            try:
+                if plot["backend"] == "svg":
+                    return {"svg": _svg(figure)}
+                if size is None:
+                    drawing = _png(figure, figure.dpi * FIGURE_SCALE)
+                else:
+                    dpi = figure.dpi * size["dpi_percent"] / 100
+                    if not _is_ggplot(value):
+                        figure.set_size_inches(_inches(size, dpi), forward=False)
+                    else:
+                        dpi = figure.dpi
+                    # The whole figure, even if ``savefig.bbox`` is set to cut.
+                    drawing = _png(figure, dpi, bbox_inches=figure.bbox_inches)
+            finally:
+                # It may be the figure downstream nodes have.
+                figure.set_size_inches(original, forward=False)
+                _close(figure)
+        return PilImage(drawing).pixels(0)
 
 
 def _image_text(info: dict) -> str:
@@ -374,6 +560,8 @@ def _mismatch(value: object, annotation: str) -> bool:
         return not _is_pil_image(value)
     if annotation == "matplotlib.figure.Figure":
         return not _is_figure(value)
+    if annotation == "plotnine.ggplot":
+        return not _is_ggplot(value)
     return False
 
 
@@ -489,7 +677,7 @@ class Picture:
         self.ty = type(value).__qualname__
         self.images = self.error = None
         try:
-            if _is_figure(value):
+            if _is_plot(value):
                 self.images = FigureImage(value)
             elif spec is not None and not _is_pil_image(value):
                 self.images = ArrayImages(value, spec)
@@ -534,7 +722,7 @@ def _snapshot(result: object, spec: dict | None):
                 shown = Table(value)
             elif (
                 _is_pil_image(value)
-                or _is_figure(value)
+                or _is_plot(value)
                 or (spec is not None and _is_array(value))
             ):
                 shown = Picture(value, spec)
@@ -780,10 +968,10 @@ class Worker:
             result = function(*positional, **keywords)
             table = images = image_error = tree = None
             spec = self.specs[node]
-            if spec is not None or _is_pil_image(result) or _is_figure(result):
+            if spec is not None or _is_pil_image(result) or _is_plot(result):
                 # Failing to show it is not a failure of the computation.
                 try:
-                    if _is_figure(result):
+                    if _is_plot(result):
                         images = FigureImage(result)
                     elif spec is not None:
                         images = ArrayImages(result, spec)
@@ -909,10 +1097,14 @@ class Worker:
         query = request["query"]
         try:
             images = self.find(query, self.images, Picture)
-            result = {"Ok": images.pixels(query["index"])}
+            plot = query.get("plot")
+            if plot is not None and isinstance(images, FigureImage):
+                result = {"Ok": images.render(plot)}
+            else:
+                result = {"Ok": images.pixels(query["index"])}
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
-        self.send({"event": "image", "id": request["id"], "pixels": result})
+        self.send({"event": "image", "id": request["id"], "content": result})
 
 
 def main() -> None:

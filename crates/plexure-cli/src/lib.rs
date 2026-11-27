@@ -7,7 +7,8 @@ pub mod stats;
 pub mod ui;
 pub mod web;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use plexure_core::agent::Agent;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -23,6 +24,11 @@ pub struct Cli {
 pub enum Command {
     /// Print the user documentation: decorators, types and examples.
     Docs,
+    /// Help AI coding agents work with plexure.
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
     /// Open the native desktop UI.
     Ui {
         /// Python file defining the nodes, imported and run with `$PLEXURE_PYTHON`
@@ -48,4 +54,37 @@ pub enum Command {
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         root: PathBuf,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Install the user documentation as a skill of a project, in the directory
+    /// where the agent looks for it.
+    Setup {
+        agent: AgentName,
+        /// The project directory.
+        #[arg(long, value_name = "DIRECTORY", default_value = ".")]
+        dir: PathBuf,
+        /// Replace a skill file that plexure did not write.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// [`Agent`], as an argument.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum AgentName {
+    /// Claude Code: `.claude/skills/`.
+    Claude,
+    /// pi: `.pi/skills/`.
+    Pi,
+}
+
+impl From<AgentName> for Agent {
+    fn from(name: AgentName) -> Self {
+        match name {
+            AgentName::Claude => Self::Claude,
+            AgentName::Pi => Self::Pi,
+        }
+    }
 }

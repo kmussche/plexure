@@ -448,6 +448,21 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
+    // Above "Eject" and "Close".
+    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _path: NodePath) {
+        if let Tab::Image(target) = tab
+            && self.app.images.get(target).is_some_and(|i| i.figure)
+        {
+            let button = ui.button("Plot settings…");
+            let entry = ("Plot settings…".to_owned(), button.rect);
+            self.app.setting_rects.push(entry);
+            if button.clicked() {
+                self.app.plot_settings = Some(target.clone());
+                ui.close();
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let app = &mut *self.app;
         match tab {
@@ -468,6 +483,8 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        let title = self.title(tab).text().to_owned();
+        self.app.tab_rects.push((title, response.rect));
         self.dragging_files |= *tab == Tab::Files && response.dragged();
     }
 

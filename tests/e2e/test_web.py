@@ -352,7 +352,7 @@ def click_at(page: Page, canvas, attribute: str, *keys: str):
     """Clicks where the (nested) entry `keys` of a JSON `data-` attribute says,
     once it is there."""
     expect(canvas).to_have_attribute(
-        attribute, re.compile(re.escape(json.dumps(keys[-1])))
+        attribute, re.compile(re.escape(json.dumps(keys[-1], ensure_ascii=False)))
     )
     page.wait_for_timeout(500)  # windows settle into their place
     value = json.loads(canvas.get_attribute(attribute))
@@ -438,6 +438,16 @@ def test_plots_are_shown(page: Page, serve_script):
     click_at(page, canvas, "data-image-buttons", "plot")
     shown = re.compile(r'"size":\[400,300\]')
     expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
+
+    # The SVG backend, chosen from the context menu of the tab, rendered by the page.
+    page.wait_for_timeout(500)
+    x, y = json.loads(canvas.get_attribute("data-tabs"))["Plot: plot"]
+    canvas.click(position={"x": x, "y": y}, button="right")
+    click_at(page, canvas, "data-plot-settings", "Plot settings…")
+    click_at(page, canvas, "data-plot-settings", "SVG (vector graphics)")
+    # 2 × 1.5 inches at 96 pixels per inch.
+    svg = re.compile(r'"size":\[192,144\],"svg":\[\d+,\d+\]')
+    expect(canvas).to_have_attribute("data-images", svg, timeout=30_000)
     assert errors == []
 
 

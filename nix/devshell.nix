@@ -15,6 +15,7 @@ let
     ps.pillow
     ps.pydantic
     ps.matplotlib
+    ps.plotnine
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''

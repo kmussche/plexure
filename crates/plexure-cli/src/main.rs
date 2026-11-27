@@ -1,7 +1,8 @@
 use clap::Parser;
 use plexure_cli::session::Session;
+use plexure_core::agent;
 use plexure_cli::source::Source;
-use plexure_cli::{Cli, Command, ui, web};
+use plexure_cli::{AgentCommand, Cli, Command, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -14,6 +15,11 @@ async fn main() -> ExitCode {
             let _ = std::io::stdout().write_all(plexure_ui::GUIDE.as_bytes());
             Ok(())
         }
+        Command::Agent {
+            command: AgentCommand::Setup { agent, dir, force },
+        } => agent::install(agent.into(), &dir, plexure_ui::GUIDE, force).map(|installed| {
+            println!("{installed}");
+        }),
         Command::Ui { script, root } => {
             let source = Source::new(script).with_root(root);
             match source.check() {

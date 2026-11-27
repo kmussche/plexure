@@ -12,6 +12,7 @@ let
     ps.pillow
     ps.pydantic
     ps.matplotlib
+    ps.plotnine
   ]);
 in
 pkgs.runCommand "wheel-check"

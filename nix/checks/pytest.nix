@@ -8,6 +8,7 @@ let
     ps.pillow
     ps.pydantic
     ps.matplotlib
+    ps.plotnine
     flake.packages.${pkgs.stdenv.hostPlatform.system}.plexure-py
   ]);
 in

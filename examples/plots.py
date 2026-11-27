@@ -1,4 +1,6 @@
-"""Matplotlib figures as node outputs.
+"""Matplotlib figures and plotnine plots as node outputs.
+
+Right-click the tab of a plot for its settings: the backend and the resolution.
 
 Run `python examples/plots.py` to open it in the native UI, or
 `python examples/plots.py --web` to serve it in the web UI.
@@ -8,6 +10,8 @@ import sys
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+import plotnine as p9
 
 import plexure
 from plexure import bind, node
@@ -41,6 +45,32 @@ def several(data: dict) -> dict[str, plt.Figure]:
         axes.hist(data[name], bins=30)
         axes.set_title(f"distribution of {name}")
     return figures
+
+
+@node()
+@bind(data=waves)
+def lines(data: dict) -> p9.ggplot:
+    "A plotnine plot, which is shown like a figure"
+    table = pd.DataFrame(data).melt(id_vars="x", var_name="wave", value_name="y")
+    return (
+        p9.ggplot(table, p9.aes("x", "y", color="wave"))
+        + p9.geom_line()
+        + p9.labs(title="waves")
+    )
+
+
+@node()
+def scatter(points: int = 200, groups: int = 3) -> p9.ggplot:
+    "Facets, and shapes without a color of their own, which follow dark mode"
+    rng = np.random.default_rng(0)
+    table = pd.DataFrame(
+        {
+            "x": rng.normal(size=points),
+            "y": rng.normal(size=points),
+            "group": [f"group {i % max(groups, 1)}" for i in range(points)],
+        }
+    )
+    return p9.ggplot(table, p9.aes("x", "y")) + p9.geom_point() + p9.facet_wrap("group")
 
 
 if __name__ == "__main__":

@@ -289,7 +289,7 @@ mod web {
         fn request_image(&mut self, ctx: &Context, q: ImageQuery) {
             query(ctx, "/image", q, self.images.clone(), |query, error| ImageData {
                 query,
-                pixels: Err(error),
+                content: Err(error),
             });
         }
 
@@ -390,7 +390,10 @@ mod web {
     /// results: the "Show value" buttons as `data-value-buttons` and the open trees
     /// as `data-values` (JSON, node name to the texts of the `rows` and where to
     /// click to open or close them, `toggles`, by label). Tables and images inside a
-    /// tree are listed by their label, such as `node['a']`. For choosing
+    /// tree are listed by their label, such as `node['a']`. Images also say the size
+    /// an SVG was rendered at (`svg`) and whether they are of an earlier result
+    /// (`updating`). The tabs are `data-tabs`, and the controls of plot settings
+    /// `data-plot-settings` (JSON, text to `[x, y]`). For choosing
     /// files: the chosen one as `data-file`
     /// and the rows of the file browser as `data-files` (JSON, path to
     /// `[x, y]`; directories end in `/`).
@@ -454,10 +457,21 @@ mod web {
                         "size": i.size,
                         "rect": [r.min.x, r.min.y, r.width(), r.height()],
                         "hover": i.hover,
+                        "svg": i.svg,
+                        "updating": i.updating,
                     });
                     (i.node, value)
                 })
                 .collect();
+            let centers = |rects: &[(String, eframe::egui::Rect)]| {
+                let centers: BTreeMap<_, _> = rects
+                    .iter()
+                    .map(|(name, r)| (name.clone(), [r.center().x, r.center().y]))
+                    .collect();
+                serde_json::to_string(&centers).ok()
+            };
+            set("data-tabs", centers(app.tab_rects()));
+            set("data-plot-settings", centers(app.setting_rects()));
             set("data-file", app.snapshot().file.clone());
             let files: BTreeMap<_, _> = app
                 .file_rows()

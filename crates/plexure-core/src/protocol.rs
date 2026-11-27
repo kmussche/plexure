@@ -2,7 +2,7 @@
 //! JSON document per line.
 
 use crate::graph::Graph;
-use crate::image::{ImageInfo, ImageQuery, Pixels};
+use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::table::{PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ pub enum Event {
     /// The answer to [`Request::Image`].
     Image {
         id: u64,
-        pixels: Result<Pixels, String>,
+        content: Result<ImageContent, String>,
     },
     /// The answer to [`Request::Value`].
     Value {

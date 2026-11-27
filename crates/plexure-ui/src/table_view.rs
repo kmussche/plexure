@@ -3,9 +3,12 @@
 //!
 //! The rows are scrolled by row number with a scroll bar of our own: egui scrolls
 //! by `f32` points, which cannot tell millions of rows apart.
+//!
+//! While a result is computed again, the rows of the one before stay, until those
+//! of the new one are there.
 
-use crate::PlexureApp;
-use crate::value_view::{Target, target_item};
+use crate::value_view::{NotThere, Target, target_item};
+use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
     Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
@@ -33,12 +36,12 @@ pub(crate) struct TableView {
     hidden: BTreeSet<String>,
     /// The first row in view; fractional while scrolling.
     top: f64,
-    /// The latest rows received.
+    /// The latest rows received, and the shape of their data frame.
     #[serde(skip)]
-    page: Option<Page>,
-    /// The latest query that was not answered yet.
+    page: Option<(TableInfo, Page)>,
+    /// The latest query that was not answered yet, with the shape.
     #[serde(skip)]
-    pending: Option<PageQuery>,
+    pending: Option<(PageQuery, TableInfo)>,
     #[serde(skip)]
     shown: Option<ShownTable>,
 }
@@ -55,10 +58,17 @@ pub struct ShownTable {
 
 impl TableView {
     pub(crate) fn receive(&mut self, page: &Page) {
-        if self.pending.as_ref() == Some(&page.query) {
-            self.pending = None;
-            self.page = Some(page.clone());
+        if self.pending.as_ref().is_some_and(|(q, _)| *q == page.query)
+            && let Some((_, info)) = self.pending.take()
+        {
+            self.page = Some((info, page.clone()));
         }
+    }
+
+    /// Drops the rows.
+    pub(crate) fn unload(&mut self) {
+        self.page = None;
+        self.pending = None;
     }
 
     pub(crate) fn shown(&self) -> Option<&ShownTable> {
@@ -101,14 +111,14 @@ impl TableView {
         let covers = |q: &PageQuery| {
             q.run == run && q.sort == sort && q.offset <= first && q.offset + u64::from(q.limit) >= end
         };
-        if self.page.as_ref().is_some_and(|p| covers(&p.query)) {
+        if self.page.as_ref().is_some_and(|(_, p)| covers(&p.query)) {
             return None;
         }
         // One at a time while scrolling; a new order or result does not wait.
         if self
             .pending
             .as_ref()
-            .is_some_and(|q| q.run == run && q.sort == sort)
+            .is_some_and(|(q, _)| q.run == run && q.sort == sort)
         {
             return None;
         }
@@ -132,12 +142,20 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
         return;
     };
     let table = target_item(app, target).and_then(|(run, item)| {
-        let info = item.table.ok_or("this is not a data frame (any more)")?;
+        let info = item
+            .table
+            .ok_or_else(|| NotThere::Gone("this is not a data frame (any more)".into()))?;
         Ok((run, info))
     });
     match table {
-        Ok((run, info)) => contents(app, ui, target, &mut view, run, &info),
-        Err(why) => {
+        Ok(current) => contents(app, ui, target, &mut view, Some(current)),
+        // What there was stays while it is computed again.
+        Err(NotThere::Computing(_)) if view.page.is_some() => {
+            view.pending = None;
+            contents(app, ui, target, &mut view, None);
+        }
+        Err(NotThere::Computing(why) | NotThere::Gone(why)) => {
+            view.unload();
             ui.weak(why);
         }
     }
@@ -149,22 +167,37 @@ fn column_width(name: &str, dtype: &str) -> f32 {
     (chars as f32 * 8.0).clamp(90.0, 240.0)
 }
 
+/// `current` is the run and its data frame; `None` while there is none, when what
+/// was loaded before is shown.
 fn contents(
     app: &mut PlexureApp,
     ui: &mut Ui,
     target: &Target,
     view: &mut TableView,
-    run: u64,
-    info: &TableInfo,
+    current: Option<(u64, TableInfo)>,
 ) {
     let node = target.label.as_str();
+    // The new result once rows of it are there, else the one before, if that has
+    // anything to show.
+    let before = view.page.as_ref().filter(|(info, page)| {
+        current.as_ref().is_none_or(|(run, _)| {
+            page.query.run != *run && info.columns.iter().any(|c| !view.hidden.contains(&c.name))
+        })
+    });
+    let stale = before.map(|(info, page)| (page.query.run, info.clone(), page.query.sort));
+    let updating = stale.is_some();
+    let (run, info, sort) = match (stale, &current) {
+        (Some(before), _) => before,
+        (None, Some((run, info))) => (*run, info.clone(), view.sort_of(info)),
+        (None, None) => return,
+    };
     ui.horizontal(|ui| {
         ui.label(format!(
             "{} rows × {} columns",
             info.rows,
             info.columns.len()
         ));
-        columns_menu(ui, view, info);
+        columns_menu(ui, view, &info);
         if view.pending.is_some() {
             ui.spinner();
         }
@@ -172,7 +205,7 @@ fn contents(
     let columns: Vec<usize> = (0..info.columns.len())
         .filter(|&i| !view.hidden.contains(&info.columns[i].name))
         .collect();
-    if columns.is_empty() {
+    if columns.is_empty() && !updating {
         ui.weak(if info.columns.is_empty() {
             "no columns"
         } else {
@@ -198,12 +231,16 @@ fn contents(
 
     let first = view.top.round() as u64;
     let end = (first + in_view).min(info.rows);
-    let sort = view.sort_of(info);
-    if let Some(query) = view.missing(run, &target.path, sort, first, end)
-        && let Some(backend) = &mut app.backend
-    {
-        view.pending = Some(query.clone());
-        backend.request_page(ui.ctx(), query);
+    if let Some((run, info)) = &current {
+        // The new result may have fewer rows than the one still shown.
+        let first = first.min(info.rows.saturating_sub(in_view));
+        let end = (first + in_view).min(info.rows);
+        if let Some(query) = view.missing(*run, &target.path, view.sort_of(info), first, end)
+            && let Some(backend) = &mut app.backend
+        {
+            view.pending = Some((query.clone(), info.clone()));
+            backend.request_page(ui.ctx(), query);
+        }
     }
 
     let mut child = ui.new_child(
@@ -212,7 +249,25 @@ fn contents(
             .layout(Layout::top_down(Align::Min)),
     );
     child.shrink_clip_rect(body);
-    grid(&mut child, node, view, info, &columns, run, first..end);
+    let drawn = Drawn {
+        run,
+        info: &info,
+        sort,
+        updating,
+    };
+    grid(&mut child, node, view, &drawn, &columns, first..end);
+    if updating {
+        updating_overlay(ui, rect, node);
+    }
+}
+
+/// Which rows of which data frame are drawn.
+struct Drawn<'a> {
+    run: u64,
+    info: &'a TableInfo,
+    sort: Option<Sort>,
+    /// It is an earlier result than the node's.
+    updating: bool,
 }
 
 /// A menu to hide and unhide columns.
@@ -350,11 +405,16 @@ fn grid(
     ui: &mut Ui,
     node: &str,
     view: &mut TableView,
-    info: &TableInfo,
+    drawn: &Drawn<'_>,
     columns: &[usize],
-    run: u64,
     rows: std::ops::Range<u64>,
 ) {
+    let &Drawn {
+        run,
+        info,
+        sort,
+        updating,
+    } = drawn;
     let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
     let widths: Vec<f32> = columns
         .iter()
@@ -364,11 +424,11 @@ fn grid(
         number_width + widths.iter().sum::<f32>(),
         ui.available_height(),
     );
-    let sort = view.sort_of(info);
-    // Rows of an earlier result or order are not shown.
+    // Rows of another result or order are not shown.
     let page = view
         .page
         .as_ref()
+        .map(|(_, p)| p)
         .filter(|p| p.query.run == run && p.query.sort == sort);
     let error = page.and_then(|p| p.rows.as_ref().err()).cloned();
     let mut shown = ShownTable {
@@ -481,7 +541,8 @@ fn grid(
         );
     }
     view.shown = Some(shown);
-    if let Some(column) = clicked {
+    // The order of what is on its way is not changed.
+    if let Some(column) = clicked.filter(|_| !updating) {
         view.cycle_sort(&column);
         ui.ctx().request_repaint();
     }

@@ -8,7 +8,7 @@ let
   common = import ../common.nix { inherit inputs pkgs; };
   licenses = import ./plexure-licenses.nix { inherit inputs pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
-  # Polars, numpy, Pillow, pydantic and matplotlib, for scripts with data frames,
+  # Polars, numpy, Pillow, pydantic, matplotlib and plotnine, for scripts with data frames,
   # images, models and plots (optional for plexure itself).
   python = common.python.withPackages (ps: [
     (import ./plexure-py.nix { inherit inputs pkgs; })
@@ -17,6 +17,7 @@ let
     ps.pillow
     ps.pydantic
     ps.matplotlib
+    ps.plotnine
   ]);
 in
 common.craneLib.buildPackage (

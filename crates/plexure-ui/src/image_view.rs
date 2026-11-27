@@ -1,21 +1,93 @@
 //! Tabs showing images, which can be zoomed and panned, with the exact values of
 //! the pixel under the pointer in a tooltip. Only the image shown (one of a batch)
 //! is fetched (see [`plexure_core::image`]).
+//!
+//! Plots are images too. How they are drawn can be chosen (see [`PlotSettings`]);
+//! those drawn by the SVG backend are rendered here, at the size they are viewed.
+//! While a result is computed again, the one before stays, with a spinner on top.
 
-use crate::PlexureApp;
-use crate::value_view::{Target, target_item};
+use crate::value_view::{NotThere, Target, target_item};
+use crate::{PlexureApp, updating_overlay};
 use egui::{
     Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
     Vec2,
 };
 use plexure_core::tree::Path;
-use plexure_core::{ImageData, ImageInfo, ImageQuery, Pixels};
+use plexure_core::{
+    ImageContent, ImageData, ImageInfo, ImageQuery, Pixels, PlotBackend, PlotRender, RenderSize,
+};
+use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 
 /// Images larger than this (or than the GPU takes) are split into several textures.
 const MAX_TILE: usize = 2048;
 /// The most one image pixel is magnified, in points.
 const MAX_ZOOM: f32 = 128.0;
+/// The sizes a plot can be drawn at, in pixels.
+const PLOT_SIZES: std::ops::RangeInclusive<u32> = 50..=8192;
+/// The resolution of plots drawn at a fixed size, in percent of the figure's dpi:
+/// that of plots drawn at their own size.
+const FIXED_DPI_PERCENT: u32 = 200;
+
+/// The size of the plots of the agg backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Resolution {
+    /// The figure's own size, at twice its dpi.
+    #[default]
+    Figure,
+    /// [`PlotSettings::width`] × [`PlotSettings::height`] pixels.
+    Fixed,
+    /// As large as the plot is shown, to the pixels of the screen.
+    PlotArea,
+}
+
+/// How a plot is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PlotSettings {
+    pub backend: PlotBackend,
+    pub resolution: Resolution,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for PlotSettings {
+    fn default() -> Self {
+        Self {
+            backend: PlotBackend::Agg,
+            resolution: Resolution::Figure,
+            width: 1280,
+            height: 960,
+        }
+    }
+}
+
+impl PlotSettings {
+    /// How to ask for a plot shown in `area` (in points), with `ppp` pixels per
+    /// point; `None` for the picture drawn when the node ran.
+    fn render(&self, area: Vec2, ppp: f32) -> Option<PlotRender> {
+        let clamp = |n: u32| n.clamp(*PLOT_SIZES.start(), *PLOT_SIZES.end());
+        let size = match (self.backend, self.resolution) {
+            (PlotBackend::Svg, _) => None,
+            (PlotBackend::Agg, Resolution::Figure) => return None,
+            (PlotBackend::Agg, Resolution::Fixed) => Some(RenderSize {
+                width: clamp(self.width),
+                height: clamp(self.height),
+                dpi_percent: FIXED_DPI_PERCENT,
+            }),
+            (PlotBackend::Agg, Resolution::PlotArea) => Some(RenderSize {
+                width: clamp((area.x * ppp).round() as u32),
+                height: clamp((area.y * ppp).round() as u32),
+                dpi_percent: (ppp * 100.0).round() as u32,
+            }),
+        };
+        Some(PlotRender {
+            backend: self.backend,
+            size,
+        })
+    }
+}
 
 /// How the images of one node are viewed. The index, zoom and position are kept
 /// across recomputations, reloads and restarts.
@@ -27,12 +99,14 @@ pub(crate) struct ImageView {
     pub figure: bool,
     /// Which image of a batch is wanted.
     index: u64,
+    /// How it is drawn, if it is a plot.
+    pub plot: PlotSettings,
     /// The latest answer received.
     #[serde(skip)]
     loaded: Option<Loaded>,
-    /// The query that was not answered yet.
+    /// The query that was not answered yet, with what it is about.
     #[serde(skip)]
-    pending: Option<ImageQuery>,
+    pending: Option<(ImageQuery, ImageInfo)>,
     /// `None` fits the image into the tab.
     zoom: Option<Zoom>,
     /// Width and height of the image last drawn.
@@ -51,9 +125,71 @@ struct Zoom {
 
 struct Loaded {
     query: ImageQuery,
-    pixels: Result<Pixels, String>,
-    /// Where each part of the image goes (in pixels), made when first drawn.
-    textures: Vec<(Rect, TextureHandle)>,
+    info: ImageInfo,
+    content: Content,
+}
+
+enum Content {
+    Raster {
+        pixels: Pixels,
+        /// Where each part of the image goes (in pixels), made when first drawn.
+        textures: Vec<(Rect, TextureHandle)>,
+    },
+    Svg(Box<Svg>),
+    Error(String),
+}
+
+struct Svg {
+    tree: usvg::Tree,
+    /// The part drawn last, and what it was drawn for.
+    drawn: Option<(SvgView, TextureHandle)>,
+}
+
+/// Which part of an SVG is drawn, and how.
+#[derive(Clone, Copy, PartialEq)]
+struct SvgView {
+    /// In screen pixels.
+    size: [u32; 2],
+    /// Screen pixels per unit of the SVG.
+    scale: f32,
+    /// Where the SVG's origin is, in pixels from the corner of the part.
+    offset: [f32; 2],
+}
+
+impl Content {
+    fn new(content: Result<ImageContent, String>) -> Self {
+        let parsed = content.and_then(|content| match content {
+            ImageContent::Raster(pixels) => pixels.validate().map(|()| Self::Raster {
+                pixels,
+                textures: Vec::new(),
+            }),
+            ImageContent::Svg { svg } => {
+                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+                    .map_err(|e| format!("cannot read the SVG: {e}"))?;
+                Ok(Self::Svg(Box::new(Svg { tree, drawn: None })))
+            }
+        });
+        parsed.unwrap_or_else(Self::Error)
+    }
+
+    /// The width and height in image coordinates; `None` for an error.
+    fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::Raster { pixels, .. } => Some((pixels.width, pixels.height)),
+            Self::Svg(svg) => {
+                let size = svg.tree.size();
+                Some((size.width().ceil() as u32, size.height().ceil() as u32))
+            }
+            Self::Error(_) => None,
+        }
+    }
+
+    fn pixels(&self) -> Option<&Pixels> {
+        match self {
+            Self::Raster { pixels, .. } => Some(pixels),
+            _ => None,
+        }
+    }
 }
 
 /// What an image tab showed last frame.
@@ -62,8 +198,12 @@ pub struct ShownImage {
     pub node: String,
     /// Which image of a batch.
     pub index: u64,
-    /// Width and height in pixels.
+    /// Width and height in pixels, or of an SVG in its own units.
     pub size: [u32; 2],
+    /// For an SVG: the size in screen pixels of the part last rendered.
+    pub svg: Option<[u32; 2]>,
+    /// It is being computed again: this is what it was before.
+    pub updating: bool,
     /// Where the tab shows images.
     pub view: Rect,
     /// Where the whole image is, which may extend beyond [`Self::view`].
@@ -74,16 +214,13 @@ pub struct ShownImage {
 
 impl ImageView {
     pub(crate) fn receive(&mut self, data: &ImageData) {
-        if self.pending.as_ref() == Some(&data.query) {
-            self.pending = None;
-            let pixels = data
-                .pixels
-                .clone()
-                .and_then(|p| p.validate().map(|()| p));
+        if self.pending.as_ref().is_some_and(|(q, _)| *q == data.query)
+            && let Some((query, info)) = self.pending.take()
+        {
             self.loaded = Some(Loaded {
-                query: data.query.clone(),
-                pixels,
-                textures: Vec::new(),
+                query,
+                info,
+                content: Content::new(data.content.clone()),
             });
         }
     }
@@ -104,19 +241,16 @@ impl ImageView {
     }
 
     /// The query to send for the wanted image of `run`, unless it is there or one is
-    /// on the way (one at a time while stepping through a batch).
-    fn missing(&mut self, run: u64, path: &Path) -> Option<ImageQuery> {
-        // Images of an earlier result are not shown.
-        if self.loaded.as_ref().is_some_and(|l| l.query.run != run) {
-            self.loaded = None;
-        }
+    /// on the way (one at a time while stepping through a batch or resizing).
+    fn missing(&self, run: u64, path: &Path, plot: Option<PlotRender>) -> Option<ImageQuery> {
         let query = ImageQuery {
             run,
             path: path.clone(),
             index: self.index,
+            plot,
         };
         let there = self.loaded.as_ref().is_some_and(|l| l.query == query);
-        let busy = self.pending.as_ref().is_some_and(|p| p.run == run);
+        let busy = self.pending.as_ref().is_some_and(|(p, _)| p.run == run);
         (!there && !busy).then_some(query)
     }
 }
@@ -127,12 +261,20 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
         return;
     };
     let image = target_item(app, target).and_then(|(run, item)| {
-        let info = item.image.ok_or("this is not an image (any more)")?;
+        let info = item
+            .image
+            .ok_or_else(|| NotThere::Gone("this is not an image (any more)".into()))?;
         Ok((run, *info))
     });
     match image {
-        Ok((run, info)) => contents(app, ui, target, &mut view, run, &info),
-        Err(why) => {
+        Ok(current) => contents(app, ui, target, &mut view, Some(current)),
+        // What there was stays while it is computed again.
+        Err(NotThere::Computing(_)) if view.loaded.is_some() => {
+            view.pending = None;
+            contents(app, ui, target, &mut view, None);
+        }
+        Err(NotThere::Computing(why) | NotThere::Gone(why)) => {
+            view.unload();
             ui.weak(why);
         }
     }
@@ -140,9 +282,16 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
 }
 
 /// E.g. `64 × 48 pixels · RGB · uint8 · values 0 to 255`.
-fn summary(info: &ImageInfo, pixels: Option<&Pixels>) -> String {
+fn summary(info: &ImageInfo, content: Option<&Content>) -> String {
+    let pixels = content.and_then(Content::pixels);
     if info.figure {
-        return format!("plot drawn at {} × {} pixels", info.width, info.height);
+        let (width, height) = content
+            .and_then(Content::size)
+            .unwrap_or((info.width, info.height));
+        return match content {
+            Some(Content::Svg(_)) => format!("plot drawn as SVG, {width} × {height}"),
+            _ => format!("plot drawn at {width} × {height} pixels"),
+        };
     }
     let channels = match info.channels {
         1 => "gray",
@@ -164,51 +313,152 @@ fn summary(info: &ImageInfo, pixels: Option<&Pixels>) -> String {
     text
 }
 
+/// `current` is the run and its image; `None` while there is none, when what was
+/// loaded before is shown.
 fn contents(
     app: &mut PlexureApp,
     ui: &mut Ui,
     target: &Target,
     view: &mut ImageView,
-    run: u64,
-    info: &ImageInfo,
+    current: Option<(u64, ImageInfo)>,
 ) {
     let node = target.label.as_str();
+    let info = current.as_ref().map(|(_, info)| info);
+    let Some(info) = info.or(view.loaded.as_ref().map(|l| &l.info)).cloned() else {
+        return;
+    };
     let count = info.batch.unwrap_or(1);
     view.index = view.index.min(count.saturating_sub(1));
     if info.batch.is_some() {
         batch_controls(ui, node, view, count);
     }
-    if let Some(query) = view.missing(run, &target.path)
-        && let Some(backend) = &mut app.backend
-    {
-        view.pending = Some(query.clone());
-        backend.request_image(ui.ctx(), query);
-    }
-    let pixels = view.loaded.as_ref().and_then(|l| l.pixels.as_ref().ok());
     view.figure = info.figure;
-    ui.add(egui::Label::new(summary(info, pixels)).truncate());
+    let text = match &view.loaded {
+        Some(loaded) => summary(&loaded.info, Some(&loaded.content)),
+        None => summary(&info, None),
+    };
+    ui.add(egui::Label::new(text).truncate());
     ui.horizontal(|ui| {
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
         if fit.on_hover_text("Also: double click the image").clicked() {
             view.zoom = None;
         }
-        ui.weak("scroll to zoom, drag to pan");
+        let hint = if info.figure {
+            "scroll to zoom, drag to pan, right-click the tab for settings"
+        } else {
+            "scroll to zoom, drag to pan"
+        };
+        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
         if view.pending.is_some() {
             ui.spinner();
         }
     });
+    let area = ui.available_size().max(Vec2::splat(32.0));
+    if let Some((run, info)) = &current {
+        let plot = info
+            .figure
+            .then(|| view.plot.render(area, ui.ctx().pixels_per_point()))
+            .flatten();
+        if let Some(query) = view.missing(*run, &target.path, plot)
+            && let Some(backend) = &mut app.backend
+        {
+            view.pending = Some((query.clone(), info.clone()));
+            backend.request_image(ui.ctx(), query);
+        }
+    }
+    let updating = view
+        .loaded
+        .as_ref()
+        .is_some_and(|l| current.as_ref().is_none_or(|(run, _)| *run != l.query.run));
+    let shown_at = ui.available_rect_before_wrap();
     match &view.loaded {
         Some(Loaded {
-            pixels: Err(error), ..
+            content: Content::Error(error),
+            ..
         }) => {
             ui.colored_label(ui.visuals().error_fg_color, error);
             ui.allocate_space(ui.available_size());
         }
-        Some(_) => canvas(ui, node, view, info),
+        Some(_) => canvas(ui, node, view, updating),
         None => {
             ui.weak("loading…");
             ui.allocate_space(ui.available_size());
         }
+    }
+    if updating {
+        updating_overlay(ui, shown_at, node);
+    }
+}
+
+/// The window choosing how a plot is drawn, while it is open.
+pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
+    let Some(target) = app.plot_settings.clone() else {
+        return;
+    };
+    let Some(view) = app.images.get_mut(&target).filter(|v| v.open) else {
+        app.plot_settings = None;
+        return;
+    };
+    let settings = &mut view.plot;
+    let before = *settings;
+    let mut open = true;
+    // Where the choices are, to be found by the browser tests.
+    let mut rects = Vec::new();
+    egui::Window::new(format!("Plot settings: {}", target.label))
+        .id(egui::Id::unique("plot-settings"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(ctx.content_rect().center() - egui::vec2(150.0, 120.0))
+        .show(ctx, |ui| {
+            ui.strong("Matplotlib backend");
+            for (backend, text) in [
+                (PlotBackend::Agg, "Agg (pixels)"),
+                (PlotBackend::Svg, "SVG (vector graphics)"),
+            ] {
+                let radio = ui.radio_value(&mut settings.backend, backend, text);
+                rects.push((text.to_owned(), radio.rect));
+            }
+            ui.separator();
+            ui.strong("Resolution");
+            if settings.backend == PlotBackend::Svg {
+                ui.label("SVG is sharp at any zoom, at the figure's own size.");
+                return;
+            }
+            for (resolution, text) in [
+                (Resolution::Figure, "Figure size, at twice its dpi"),
+                (Resolution::PlotArea, "Size of the plot area"),
+                (Resolution::Fixed, "Fixed size in pixels"),
+            ] {
+                let radio = ui.radio_value(&mut settings.resolution, resolution, text);
+                rects.push((text.to_owned(), radio.rect));
+            }
+            let fixed = settings.resolution == Resolution::Fixed;
+            ui.add_enabled_ui(fixed, |ui| {
+                ui.horizontal(|ui| {
+                    let side = |ui: &mut Ui, value: &mut u32, name: &str| {
+                        let drag = egui::DragValue::new(value)
+                            .range(PLOT_SIZES)
+                            .update_while_editing(false);
+                        ui.add(drag).widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::SpinButton, fixed, name)
+                        });
+                    };
+                    side(ui, &mut settings.width, "plot width");
+                    ui.label("×");
+                    side(ui, &mut settings.height, "plot height");
+                });
+            });
+        });
+    if *settings != before {
+        // The new drawing is another size, to be fitted.
+        view.zoom = None;
+        ctx.request_repaint();
+    }
+    app.setting_rects.extend(rects);
+    if !open {
+        app.plot_settings = None;
+        ctx.request_repaint();
     }
 }
 
@@ -250,7 +500,7 @@ fn batch_controls(ui: &mut Ui, node: &str, view: &mut ImageView, count: u64) {
 }
 
 /// The textures of an image, in tiles the GPU takes.
-fn textures(
+fn tiles(
     ctx: &Context,
     pixels: &Pixels,
     range: (f64, f64),
@@ -307,27 +557,27 @@ fn describe(info: &ImageInfo, pixels: &Pixels, index: u64, x: u32, y: u32) -> Op
 }
 
 /// The image itself: scrolling or pinching zooms around the pointer, dragging pans.
-fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
+fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
     let Some(loaded) = &mut view.loaded else {
         return;
     };
-    let Ok(pixels) = &loaded.pixels else {
+    let Some((width, height)) = loaded.content.size() else {
         return;
     };
+    let info = &loaded.info;
     let size = ui.available_size().max(Vec2::splat(32.0));
     let (area, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, format!("image of {node}"))
     });
-    if loaded.textures.is_empty() {
-        loaded.textures = textures(ui.ctx(), pixels, info.range(pixels.dtype), info.figure);
-    }
-
-    if view.size != (pixels.width, pixels.height) {
-        view.size = (pixels.width, pixels.height);
+    if view.size != (width, height) {
+        view.size = (width, height);
         view.zoom = None;
     }
-    let full = egui::vec2(pixels.width as f32, pixels.height as f32);
+    let full = match &loaded.content {
+        Content::Svg(svg) => egui::vec2(svg.tree.size().width(), svg.tree.size().height()),
+        _ => egui::vec2(width as f32, height as f32),
+    };
     let fit = (area.width() / full.x).min(area.height() / full.y);
     let mut zoom = view.zoom.unwrap_or(Zoom {
         scale: fit,
@@ -378,8 +628,23 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
     // Gray, so that black and white edges of images stand out.
     painter.rect_filled(area, 0.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
-    for (rect, texture) in &loaded.textures {
-        painter.image(texture.id(), on_screen(*rect), uv, Color32::WHITE);
+    let image_rect = on_screen(Rect::from_min_size(Pos2::ZERO, full));
+    let mut svg_pixels = None;
+    match &mut loaded.content {
+        Content::Raster { pixels, textures } => {
+            if textures.is_empty() {
+                let range = info.range(pixels.dtype);
+                *textures = tiles(ui.ctx(), pixels, range, info.figure);
+            }
+            for (rect, texture) in textures {
+                painter.image(texture.id(), on_screen(*rect), uv, Color32::WHITE);
+            }
+        }
+        Content::Svg(svg) => {
+            let visible = image_rect.intersect(area);
+            svg_pixels = draw_svg(ui.ctx(), &painter, svg, visible, origin, zoom.scale);
+        }
+        Content::Error(_) => {}
     }
 
     let index = loaded.query.index;
@@ -389,7 +654,10 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
         .map(|p| (p - origin) / zoom.scale)
         .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < full.x && p.y < full.y)
         .map(|p| (p.x as u32, p.y as u32));
-    let hover = pixel.and_then(|(x, y)| describe(info, pixels, index, x, y));
+    let pixels = loaded.content.pixels();
+    let hover = pixel
+        .zip(pixels)
+        .and_then(|((x, y), pixels)| describe(info, pixels, index, x, y));
     if let Some((x, y)) = pixel
         && zoom.scale >= 4.0
     {
@@ -417,9 +685,61 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, info: &ImageInfo) {
     view.shown = Some(ShownImage {
         node: node.to_owned(),
         index,
-        size: [pixels.width, pixels.height],
+        size: [width, height],
+        svg: svg_pixels,
+        updating,
         view: area,
-        image_rect: on_screen(Rect::from_min_size(Pos2::ZERO, full)),
+        image_rect,
         hover,
     });
+}
+
+/// Paints the part of an SVG in `visible`, where its origin is at `origin` and one
+/// unit is `scale` points. It is rendered anew whenever that changes, so that it is
+/// sharp at any zoom. Returns the size rendered, in pixels.
+fn draw_svg(
+    ctx: &Context,
+    painter: &egui::Painter,
+    svg: &mut Svg,
+    visible: Rect,
+    origin: Pos2,
+    scale: f32,
+) -> Option<[u32; 2]> {
+    if !visible.is_positive() {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point();
+    let max = ctx.input(|i| i.max_texture_side) as f32;
+    // Whole pixels, so that nothing is resampled.
+    let min = (visible.min.to_vec2() * ppp).floor();
+    let size = ((visible.max.to_vec2() * ppp).ceil() - min).min(Vec2::splat(max));
+    let offset = origin.to_vec2() * ppp - min;
+    let view = SvgView {
+        size: [size.x as u32, size.y as u32],
+        scale: scale * ppp,
+        offset: offset.into(),
+    };
+    if svg.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != view) {
+        let mut pixmap = tiny_skia::Pixmap::new(view.size[0], view.size[1])?;
+        let transform = tiny_skia::Transform::from_row(
+            view.scale,
+            0.0,
+            0.0,
+            view.scale,
+            offset.x,
+            offset.y,
+        );
+        resvg::render(&svg.tree, transform, &mut pixmap.as_mut());
+        let image = egui::ColorImage::from_rgba_premultiplied(
+            [view.size[0] as usize, view.size[1] as usize],
+            pixmap.data(),
+        );
+        let texture = ctx.load_texture("plexure-svg", image, TextureOptions::LINEAR);
+        svg.drawn = Some((view, texture));
+    }
+    let (_, texture) = svg.drawn.as_ref()?;
+    let rect = Rect::from_min_size((min / ppp).to_pos2(), size / ppp);
+    let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+    painter.image(texture.id(), rect, uv, Color32::WHITE);
+    Some(view.size)
 }

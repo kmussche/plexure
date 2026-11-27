@@ -98,9 +98,14 @@ def img() -> np.ndarray: ...
 Images can be zoomed and panned, hovering shows pixel values, and batches can be stepped
 through. See `examples/images.py`; numpy and Pillow come with `plexure[image]`.
 
-A node annotated `-> plt.Figure` shows its matplotlib figure with "Show plot", as a
-zoomable picture. Nodes returning figures run one at a time, so they can use `pyplot`. See
-`examples/plots.py`; matplotlib comes with `plexure[plot]`.
+A node annotated `-> plt.Figure` (matplotlib) or `-> plotnine.ggplot` shows its plot with
+"Show plot", as a zoomable picture. Right-click its tab to choose the backend (Agg or SVG)
+and the resolution. Nodes returning plots run one at a time, so they can use `pyplot`. See
+`examples/plots.py`; matplotlib comes with `plexure[plot]`, plotnine with
+`plexure[plotnine]`.
+
+For AI coding agents, `plexure agent setup claude` (or `pi`) installs the documentation as
+a skill of the project in the current directory.
 
 Known problem with the nix packages (`nix run`, `nix develop`): a script that imports Polars
 before numpy crashes Python (nixpkgs' Polars and numpy clash, without plexure too). Import
@@ -122,8 +127,8 @@ The file is loaded once at startup. Use the **Reload** button to load it again, 
 it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
-**Dark mode** in the toolbar switches the theme, of matplotlib plots too (which runs the
-nodes drawing them again).
+**Dark mode** in the toolbar switches the theme, of plots too (which runs the nodes
+drawing them again).
 
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the
 graph layout, the docking layout and the open tabs. After a restart only the values are computed again. The

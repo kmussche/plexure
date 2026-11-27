@@ -6,7 +6,7 @@
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
-    PIL_IMAGE, ParamId, ValueType,
+    PIL_IMAGE, PLOTNINE, ParamId, ValueType,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -192,12 +192,13 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
         // Told apart from other libraries' data frames, images and figures.
-        if name == "DataFrame" || name == "Image" || name == "Figure" {
+        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot") {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
                 ("Image", Some("PIL")) => return Ok(PIL_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
+                ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
                 _ => {}
             }
         }

@@ -46,3 +46,21 @@ def test_images_example_declares_how_to_show_its_arrays():
         None,
     ]
     assert nodes[2]["returns"] == "PIL.Image.Image"
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")
+def test_plots_example_declares_matplotlib_and_plotnine_plots():
+    for module in ["matplotlib", "plotnine"]:
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    source = (
+        "import json, runpy, sys, plexure; "
+        "runpy.run_path(sys.argv[1], run_name='example'); "
+        "print(json.dumps(plexure.graph()))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    command = [sys.executable, "-c", source, str(EXAMPLES / "plots.py")]
+    nodes = json.loads(subprocess.check_output(command, env=env))["nodes"]
+    returns = {n["name"]: n["returns"] for n in nodes}
+    assert returns["plot"] == "matplotlib.figure.Figure"
+    assert returns["lines"] == returns["scatter"] == "plotnine.ggplot"

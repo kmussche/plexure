@@ -6,7 +6,8 @@ use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
-use plexure_core::{Dtype, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
+use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
+use plexure_core::{PlotBackend, PlotRender, RenderSize};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -192,15 +193,29 @@ impl Backend for Mock {
         state.image_queries.push(query.clone());
         let index = query.index as u8;
         let data = (0..8).flat_map(|i| [i * 10, index, 255]).collect();
+        let (width, height) = match query.plot.and_then(|p| p.size) {
+            Some(size) => (size.width, size.height),
+            None => (4, 2),
+        };
+        let content = match query.plot {
+            Some(PlotRender {
+                backend: PlotBackend::Svg,
+                ..
+            }) => ImageContent::Svg { svg: SVG.into() },
+            plot => ImageContent::Raster(Pixels {
+                dtype: Dtype::Uint8,
+                width,
+                height,
+                channels: 3,
+                data: match plot.and_then(|p| p.size) {
+                    Some(_) => vec![0; width as usize * height as usize * 3],
+                    None => data,
+                },
+            }),
+        };
         state.images.push(ImageData {
             query,
-            pixels: Ok(Pixels {
-                dtype: Dtype::Uint8,
-                width: 4,
-                height: 2,
-                channels: 3,
-                data,
-            }),
+            content: Ok(content),
         });
     }
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
@@ -793,6 +808,10 @@ fn the_initial_view_shows_every_box() {
     }
 }
 
+/// What [`Mock`] draws with the SVG backend.
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+<rect width="40" height="20" fill="#ff0000"/></svg>"##;
+
 const ROWS: u64 = 10_000_000;
 
 /// A session with a computed data frame of [`ROWS`] rows, its table open.
@@ -1362,7 +1381,9 @@ fn a_tree_is_fetched_again_for_a_new_result() {
     });
     steps(&mut harness);
     harness.get_by_label_contains("Value: config");
-    assert!(harness.state().shown_tables().is_empty());
+    // What there was stays while it is computed.
+    assert_eq!(harness.state().shown_tables()[0].rows[0], ["c0 r0", "c1 r0"]);
+    harness.get_by_label("updating config['frame']");
     let next = mock.run_of(0);
     assert_ne!(next, run);
     mock.0.borrow_mut().value_queries.clear();
@@ -1460,13 +1481,14 @@ fn long_type_names_are_shortened() {
     assert!(has(&harness, "Literal['alpha', '…"));
 }
 
-#[test]
-fn plots_have_their_own_button_and_no_pixel_tooltip() {
+fn plot_graph() -> Graph {
     let mut g = Graph::new();
     g.add_node("plot", None, vec![], plexure_core::FIGURE)
         .unwrap();
-    let (mock, mut harness) = connected(g);
-    let run = mock.run_of(0);
+    g
+}
+
+fn finish_plot(mock: &Mock, run: u64) {
     mock.update(|s| {
         s.engine.done(
             run,
@@ -1489,15 +1511,226 @@ fn plots_have_their_own_button_and_no_pixel_tooltip() {
             },
         )
     });
+}
+
+/// A computed plot, its tab open.
+fn with_plot() -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = connected(plot_graph());
+    let run = mock.run_of(0);
+    finish_plot(&mock, run);
     steps(&mut harness);
-    assert!(!has(&harness, "show image of plot"));
     harness.get_by_label("show plot of plot").click();
     steps(&mut harness);
+    (mock, harness)
+}
+
+#[test]
+fn plots_have_their_own_button_and_no_pixel_tooltip() {
+    let (mock, mut harness) = with_plot();
+    assert!(!has(&harness, "show image of plot"));
     assert!(has(&harness, "plot drawn at 4 × 2 pixels"));
+    // By default, as drawn when the node ran.
+    assert_eq!(mock.0.borrow().image_queries.last().unwrap().plot, None);
     let shown = harness.state().shown_images()[0].clone();
     harness.hover_at(shown.image_rect.center());
     steps(&mut harness);
     assert_eq!(harness.state().shown_images()[0].hover, None);
+}
+
+fn open_plot_settings(harness: &mut Harness<'static, PlexureApp>) {
+    harness
+        .get_by_role_and_label(Role::Tab, "Plot: plot")
+        .click_secondary();
+    steps(harness);
+    harness.get_by_label("Plot settings…").click();
+    steps(harness);
+}
+
+fn choose(harness: &mut Harness<'static, PlexureApp>, label: &str) {
+    harness.get_by_label(label).click();
+    steps(harness);
+}
+
+fn last_plot(mock: &Mock) -> Option<PlotRender> {
+    mock.0.borrow().image_queries.last().unwrap().plot
+}
+
+#[test]
+fn plot_settings_choose_how_the_plot_is_drawn() {
+    let (mock, mut harness) = with_plot();
+    open_plot_settings(&mut harness);
+
+    choose(&mut harness, "Fixed size in pixels");
+    let fixed = PlotRender {
+        backend: PlotBackend::Agg,
+        size: Some(RenderSize {
+            width: 1280,
+            height: 960,
+            dpi_percent: 200,
+        }),
+    };
+    assert_eq!(last_plot(&mock), Some(fixed));
+    assert!(has(&harness, "plot drawn at 1280 × 960 pixels"));
+
+    choose(&mut harness, "Size of the plot area");
+    let size = last_plot(&mock).unwrap().size.unwrap();
+    let view = harness.state().shown_images()[0].view;
+    let ppp = harness.ctx.pixels_per_point();
+    assert_eq!(size.width, (view.width() * ppp).round() as u32);
+    assert_eq!(size.height, (view.height() * ppp).round() as u32);
+    assert_eq!(size.dpi_percent, (ppp * 100.0).round() as u32);
+    // Resizing draws it again.
+    harness.set_size(egui::vec2(900.0, 700.0));
+    steps(&mut harness);
+    steps(&mut harness);
+    assert_ne!(last_plot(&mock).unwrap().size.unwrap(), size);
+
+    choose(&mut harness, "SVG (vector graphics)");
+    assert_eq!(
+        last_plot(&mock),
+        Some(PlotRender {
+            backend: PlotBackend::Svg,
+            size: None
+        })
+    );
+    assert!(has(&harness, "plot drawn as SVG, 40 × 20"));
+    let shown = harness.state().shown_images()[0].clone();
+    assert_eq!(shown.size, [40, 20]);
+    // Rendered at the size it is seen.
+    let [width, _] = shown.svg.unwrap();
+    let ppp = harness.ctx.pixels_per_point();
+    assert!((width as f32 - shown.image_rect.width() * ppp).abs() <= 2.0);
+
+    choose(&mut harness, "Agg (pixels)");
+    choose(&mut harness, "Figure size, at twice its dpi");
+    assert_eq!(last_plot(&mock), None);
+}
+
+#[test]
+fn images_have_no_plot_settings() {
+    let (_mock, mut harness) = with_open_image();
+    harness
+        .get_by_role_and_label(Role::Tab, "Image: img")
+        .click_secondary();
+    steps(&mut harness);
+    assert!(!has(&harness, "Plot settings…"));
+    harness.get_by_label("Close");
+}
+
+#[test]
+fn plot_settings_are_as_they_were_after_a_restart() {
+    let mock = of_file(plot_graph());
+    let memory = Memory::default();
+    let mut harness = started(&mock, &memory);
+    let run = mock.run_of(0);
+    finish_plot(&mock, run);
+    steps(&mut harness);
+    harness.get_by_label("show plot of plot").click();
+    steps(&mut harness);
+    open_plot_settings(&mut harness);
+    choose(&mut harness, "SVG (vector graphics)");
+    drop(harness);
+
+    mock.0.borrow_mut().image_queries.clear();
+    let mut harness = started(&mock, &memory);
+    steps(&mut harness);
+    assert_eq!(last_plot(&mock).map(|p| p.backend), Some(PlotBackend::Svg));
+}
+
+/// Computes node `node` of the same graph again, as on a reload; returns its run.
+fn compute_again(mock: &Mock, harness: &mut Harness<'static, PlexureApp>) -> u64 {
+    mock.update(|s| {
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let run = mock.run_of(0);
+    steps(harness);
+    run
+}
+
+#[test]
+fn an_image_stays_until_the_new_one_is_there() {
+    let (mock, mut harness) = with_plot();
+    let run = compute_again(&mock, &mut harness);
+    let shown = shown_image(&harness);
+    assert!(shown.updating);
+    assert_eq!(shown.size, [4, 2]);
+    harness.get_by_label("updating plot");
+    let asked = mock.0.borrow().image_queries.len();
+
+    finish_plot(&mock, run);
+    steps(&mut harness);
+    assert!(!shown_image(&harness).updating);
+    assert!(!has(&harness, "updating plot"));
+    let state = mock.0.borrow();
+    assert_eq!(state.image_queries.len(), asked + 1);
+    assert_eq!(state.image_queries.last().unwrap().run, run);
+}
+
+#[test]
+fn a_failure_replaces_what_was_shown() {
+    let (mock, mut harness) = with_plot();
+    let run = compute_again(&mock, &mut harness);
+    mock.update(|s| {
+        s.engine.failed(
+            run,
+            Failure {
+                message: "ValueError: boom".into(),
+                details: "trace".into(),
+            },
+        )
+    });
+    steps(&mut harness);
+    assert!(harness.state().shown_images().is_empty());
+}
+
+#[test]
+fn rows_stay_until_the_new_ones_are_there() {
+    let (mock, mut harness) = with_table();
+    let run = compute_again(&mock, &mut harness);
+    harness.get_by_label("updating frame");
+    assert_eq!(harness.state().shown_tables()[0].rows[0], ["c0 r0", "c1 r0"]);
+    // Nothing is asked of a result that is not there.
+    assert!(mock.0.borrow().queries.iter().all(|q| q.run != run));
+
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                table: Some(TableInfo {
+                    rows: 3,
+                    columns: vec![Column {
+                        name: "a".into(),
+                        dtype: "Int64".into(),
+                    }],
+                }),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    assert!(!has(&harness, "updating frame"));
+    harness.get_by_label("3 rows × 1 columns");
+    assert_eq!(mock.0.borrow().queries.last().unwrap().run, run);
+}
+
+#[test]
+fn a_tree_stays_until_the_new_one_is_there() {
+    let (mock, mut harness, _) = structured();
+    let before = harness.state().shown_values()[0].rows.clone();
+    mock.0.borrow_mut().value_queries.clear();
+    let run = compute_again(&mock, &mut harness);
+    harness.get_by_label("updating config");
+    assert_eq!(harness.state().shown_values()[0].rows, before);
+    assert!(mock.0.borrow().value_queries.is_empty());
+
+    finish(&mock, run, true);
+    steps(&mut harness);
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(!has(&harness, "updating config"));
+    assert_eq!(harness.state().shown_values()[0].rows, before);
+    assert!(mock.0.borrow().value_queries.iter().all(|q| q.run == run));
 }
 
 // --- Keeping state -----------------------------------------------------------

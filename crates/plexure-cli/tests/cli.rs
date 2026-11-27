@@ -690,3 +690,31 @@ fn the_memory_of_plexure_and_its_worker_is_measured() {
     assert!(session.stats().python.unwrap() > 1 << 20);
 }
 
+
+#[test]
+fn agent_setup_installs_the_documentation_as_a_skill() {
+    let dir = tempdir();
+    let setup = |args: &[&str]| {
+        let mut command = Command::cargo_bin("plexure").unwrap();
+        command.current_dir(&dir).args(["agent", "setup"]).args(args);
+        command.output().unwrap()
+    };
+    for (agent, path) in [
+        ("claude", ".claude/skills/plexure/SKILL.md"),
+        ("pi", ".pi/skills/plexure/SKILL.md"),
+    ] {
+        let out = setup(&[agent]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("SKILL.md"));
+        let skill = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert!(skill.starts_with("---\nname: plexure\n"));
+        assert!(skill.ends_with(plexure_ui::GUIDE));
+    }
+    let other = tempdir();
+    let out = setup(&["pi", "--dir", other.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(other.join(".pi/skills/plexure/SKILL.md").is_file());
+    assert!(!setup(&["unknown"]).status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(other).unwrap();
+}

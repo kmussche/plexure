@@ -27,6 +27,23 @@ file.
   elsewhere. `--root` does not change how that argument or the working directory of the
   worker are interpreted.
 
+## Skills for AI agents
+`plexure agent setup claude|pi` installs the user documentation (see "Help,
+documentation and licenses") as a skill of a project, so that an AI coding agent working
+there knows how to write plexure files. It writes a `SKILL.md` in the Agent Skills format
+(a `name`, a `description` of when to use it, then the documentation) where the agent
+looks for the skills of a project:
+
+| Agent | File |
+|---|---|
+| `claude` (Claude Code) | `.claude/skills/plexure/SKILL.md` |
+| `pi` | `.pi/skills/plexure/SKILL.md` |
+
+`--dir DIRECTORY` is the project directory (default: the current one); it must exist.
+Running it again updates the file after an upgrade of plexure, and says whether anything
+changed. A file there that plexure did not write is left alone, with an error, unless
+`--force` is given.
+
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges
 represent data dependencies. An initial compute graph can be created as follows:
@@ -216,6 +233,7 @@ Kept per file (by its full path), also while another file is shown:
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open;
+- how each plot is drawn (its "Plot settings");
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
@@ -251,7 +269,12 @@ value (nodes without parameters run on load).
   prefilled if the defaults of the inputs bound to it agree.
 
 The user interface remains responsive during computation. While a computation is in
-progress its previous output is cleared and a visual indication shows it is underway.
+progress its previous output is cleared in the output table and a visual indication shows
+it is underway. Tabs showing the result (data frames, images, plots and values) instead
+keep showing the previous one, with a spinner on top, until the new one is there to be
+drawn. Nothing more is fetched of the previous result meanwhile (rows or parts of a tree
+not fetched yet show as "…"). The previous result goes away if the computation fails or
+cannot run, such as when an input is unset.
 Independent nodes run in parallel threads. If an input changes during a run, that run
 cannot be stopped: it stays listed as *stale* until it finishes, its result is
 discarded and nothing downstream of it is started.
@@ -269,7 +292,8 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
 supported, plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), arrays of
-nodes decorated with `image`, matplotlib figures and structured values (see below). The graph view works with any type. In the live
+nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
+below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
 
@@ -401,8 +425,11 @@ Only the image in view is transferred to the UI; the data stays in the Python wo
 
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is
-what `plt.Figure` is). It cannot be a parameter. matplotlib is an optional dependency
-(`plexure[plot]`).
+what `plt.Figure` is), or a plotnine plot, annotated `-> plotnine.ggplot`. Neither can be a
+parameter. matplotlib and plotnine are optional dependencies (`plexure[plot]`,
+`plexure[plotnine]`). plotnine plots are drawn with matplotlib, and everything below holds
+for both, "figure" meaning either. Plot compositions (`p1 | p2`) are not supported. As
+plotnine itself, a plot of a Polars data frame needs pyarrow.
 ```python
 import matplotlib.pyplot as plt
 from plexure import node
@@ -413,12 +440,43 @@ def plot() -> plt.Figure:
     axes.plot([1, 3, 2])
     return fig
 ```
-The figure is drawn as `savefig` would (PNG, at twice the figure's dpi) and the "Show
-plot" button opens it in an image tab, which zooms and pans but shows no pixel values.
-It is a picture: matplotlib's own interactivity is not available, and resizing the tab
-scales the picture rather than laying out the plot again. Figures inside structured
-values have their own "Show plot" button.
+The figure is drawn as `savefig` would (by default as PNG, at twice the figure's dpi) and
+the "Show plot" button opens it in an image tab, which zooms and pans but shows no pixel
+values. It is a picture: matplotlib's own interactivity is not available. Figures inside
+structured values have their own "Show plot" button.
 
+### Plot settings
+The context menu (right-click) of a plot's tab has "Plot settings…", which opens a window
+choosing how that plot is drawn. Changes apply at once. Each plot tab has its own settings,
+which are kept (see "Keeping state").
+
+- **Matplotlib backend**:
+  - **Agg** (default): the worker draws pixels.
+  - **SVG**: the worker draws an SVG (text as outlines), which plexure renders itself, at
+    the resolution it is viewed at, so it is sharp at any zoom. It has the figure's own
+    size. SVGs over 32 MiB (such as of very many points) are refused, saying to use Agg.
+- **Resolution** (Agg only):
+  - **Figure size** (default): the figure's size at twice its dpi, such as 1280 × 960 for
+    matplotlib's default figure.
+  - **Size of the plot area**: as many pixels as the tab has for the plot, at the dpi of
+    the figure times the scaling of the screen, so that text has its natural size. The
+    plot is laid out again, and drawn again when the area is resized. Without this,
+    resizing the tab only scales the picture.
+  - **Fixed size**: a width and height in pixels (50 to 8192), at twice the figure's dpi,
+    laid out for that size.
+
+Drawing with other settings than the defaults happens when a tab asks for it, in the
+worker, which takes a moment and waits while a node returning figures is running. It
+draws a copy of the figure as the node returned it, so changes made downstream do not show.
+A figure that cannot be pickled (such as with a `lambda` as formatter) is drawn from the
+object itself instead.
+
+- plotnine plots in dark mode get a dark theme on top of plotnine's current theme (as set
+  with `theme_set`), and shapes plotnine would draw black or dark gray by default are
+  drawn in light colors. A plot that replaces the theme (such as with `+ theme_bw()`) stays
+  as that says; adding to it with `+ theme(...)` keeps it dark otherwise. The same caveats
+  as below apply for plots made while the script is imported, or when only a node imports
+  plotnine.
 - In dark mode the settings of matplotlib's `dark_background` style are applied on top
   of what the script set up; colors a node gives explicitly stay. Matplotlib fixes colors
   when things are created, so switching the theme runs the nodes whose results had figures
@@ -430,6 +488,9 @@ values have their own "Show plot" button.
 - Nodes whose return annotation is or contains a figure type run one at a time, so they
   can use `pyplot`'s global state. Other nodes still run in parallel and should not use
   `pyplot`.
+- Drawing a plotnine plot does not change the `ggplot` object, which is passed downstream.
+  If it cannot be drawn (such as naming a column that is not there), the node still
+  succeeds, with a warning in the output table saying why.
 - A returned figure is closed in `pyplot` once drawn, so figures do not pile up. The
   figure object is passed downstream and remains usable (not through `plt.gcf()`).
 - A node changing a figure it receives does not change the picture already drawn.
