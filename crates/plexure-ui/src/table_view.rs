@@ -7,6 +7,7 @@
 //! While a result is computed again, the rows of the one before stay, until those
 //! of the new one are there.
 
+use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
@@ -199,7 +200,7 @@ fn contents(
         ));
         columns_menu(ui, view, &info);
         if view.pending.is_some() {
-            ui.spinner();
+            spinner(ui);
         }
     });
     let columns: Vec<usize> = (0..info.columns.len())

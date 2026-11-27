@@ -8,6 +8,7 @@
 //! While a result is computed again, the tree of the one before stays, until all
 //! that is open of the new one is there.
 
+use crate::spinner::spinner;
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
@@ -298,7 +299,7 @@ impl Tree<'_> {
         if self.stale {
             ui.weak("…");
         } else {
-            ui.spinner();
+            spinner(ui);
         }
     }
 }

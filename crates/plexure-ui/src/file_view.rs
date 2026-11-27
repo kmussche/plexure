@@ -1,6 +1,7 @@
 //! The file browser: a panel with the tree of directories and Python files below
 //! the root, to choose the file to show. A directory is listed when it is opened.
 
+use crate::spinner::spinner;
 use crate::PlexureApp;
 use egui::collapsing_header::CollapsingState;
 use egui::{CollapsingHeader, Rect, RichText, Ui};
@@ -100,11 +101,11 @@ fn directory(
     let entries = match browser.dirs.get(path) {
         None => {
             actions.list.push(path.to_owned());
-            ui.spinner();
+            spinner(ui);
             return;
         }
         Some(None) => {
-            ui.spinner();
+            spinner(ui);
             return;
         }
         Some(Some(Err(error))) => {

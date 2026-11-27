@@ -19,6 +19,7 @@ mod live_view;
 mod persist;
 mod pyodide_icon;
 mod reload_settings;
+mod spinner;
 mod status;
 mod table_view;
 mod value_view;
@@ -891,7 +892,7 @@ impl PlexureApp {
                 ..self.toolbar
             };
             if self.snapshot.loading {
-                ui.spinner();
+                spinner::spinner(ui);
             }
             ui.separator();
             // Last, as it is what can best be cut off in a narrow window.
@@ -1029,7 +1030,7 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     let backdrop = ui.visuals().window_fill.gamma_multiply(0.85);
     ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
-    egui::Spinner::new().paint_at(ui, rect);
+    spinner::paint_at(ui, rect);
     let id = egui::Id::unique(("updating", label, ui.scope_id()));
     let response = ui.interact(rect, id, egui::Sense::hover());
     response.widget_info(|| {

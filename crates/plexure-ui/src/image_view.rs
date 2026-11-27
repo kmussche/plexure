@@ -6,6 +6,7 @@
 //! those drawn by the SVG backend are rendered here, at the size they are viewed.
 //! While a result is computed again, the one before stays, with a spinner on top.
 
+use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::{
@@ -350,7 +351,7 @@ fn contents(
         };
         ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
         if view.pending.is_some() {
-            ui.spinner();
+            spinner(ui);
         }
     });
     let area = ui.available_size().max(Vec2::splat(32.0));

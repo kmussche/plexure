@@ -258,7 +258,8 @@ the session: all browser tabs show the same one. It is also used for matplotlib 
 ### Framerate and memory
 The right end of the toolbar shows the memory used and the framerate.
 - The **framerate** counts the frames drawn in the last second. The UI only draws when
-  needed, so it is low while nothing happens.
+  needed, so it is low while nothing happens. Spinners ask for some 30 frames a second,
+  not as many as the screen could show, to leave the time to the computations.
 - The **memory** is the RAM of the parts below together; hovering over it shows them, and
   they are updated every second:
   - plexure itself (Rust): the native app, or for the web UI the server;

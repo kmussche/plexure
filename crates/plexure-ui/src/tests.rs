@@ -304,7 +304,7 @@ fn connected(graph: Graph) -> (Mock, Harness<'static, PlexureApp>) {
     (mock, harness(app))
 }
 
-/// Spinners repaint forever, so step instead of running until idle.
+/// Spinners keep repainting, so step instead of running until idle.
 fn steps(harness: &mut Harness<'static, PlexureApp>) {
     harness.run_steps(4);
 }
@@ -446,6 +446,17 @@ fn the_toolbar_shows_frame_rate_and_memory() {
     harness.run_steps(120);
     let asked = mock.0.borrow().stats_asked - before;
     assert!((1..=40).contains(&asked), "{asked}");
+}
+
+#[test]
+fn spinners_do_not_ask_for_every_frame() {
+    let (_, mut harness) = connected(sample());
+    harness.run_steps(20);
+    // `compute` is running.
+    assert!(has(&harness, "computing…"));
+    let delay = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let wanted = std::time::Duration::from_millis(1)..=std::time::Duration::from_millis(50);
+    assert!(wanted.contains(&delay), "{delay:?}");
 }
 
 #[test]

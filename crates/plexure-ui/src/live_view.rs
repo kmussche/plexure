@@ -1,5 +1,6 @@
 //! The live view (parameter and output tables) and the running computations.
 
+use crate::spinner::spinner;
 use crate::dock::Tab;
 use crate::highlight::tint;
 use crate::value_view::Target;
@@ -361,7 +362,7 @@ fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let mut value_of = None;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => {
-            ui.spinner();
+            spinner(ui);
             ui.weak(short);
         }
         Some(NodeState::Failed { failure }) => {
@@ -524,7 +525,7 @@ pub(crate) fn running(app: &PlexureApp, ui: &mut Ui) {
             .map_or("?", |n| n.name.as_str());
         let stale = if run.stale { " (stale)" } else { "" };
         ui.horizontal(|ui| {
-            ui.spinner();
+            spinner(ui);
             ui.label(format!("{name}{stale} · {:.1} s", run.elapsed_secs + since));
         });
     }
