@@ -474,6 +474,15 @@ fn hovering_the_version_shows_the_commit() {
 }
 
 #[test]
+fn hovering_the_name_shows_what_the_word_means() {
+    let mut harness = harness(PlexureApp::default());
+    assert!(!has(&harness, "weaving together"));
+    harness.get_by_label("plexure").hover();
+    steps(&mut harness);
+    assert!(has(&harness, "weaving together"));
+}
+
+#[test]
 fn the_title_names_the_file() {
     let mut snapshot = Snapshot::default();
     assert_eq!(window_title(&snapshot), "plexure");

@@ -402,8 +402,9 @@ The right end of the toolbar shows the memory used and the framerate.
     "of which" parts of a measured browser page, and otherwise add to the total.
 
 The toolbar starts with the symbol of plexure (∑, also the icon of the web page), its name
-and version; hovering over the version shows
-the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
+and version. Hovering over the name shows what the word means ("Plexure: the act or process
+of weaving together, or interweaving; that which is woven together."); hovering over the
+version shows the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
 "plexure - " followed by the name of the chosen file (without directories), or just
 "plexure" without one.
 

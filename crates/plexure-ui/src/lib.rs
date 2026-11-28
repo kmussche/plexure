@@ -56,6 +56,10 @@ use value_view::Target;
 /// Window / page title.
 pub const APP_TITLE: &str = "plexure";
 
+/// What the word means, the tooltip of the name in the toolbar.
+const DEFINITION: &str = "Plexure: the act or process of weaving together, or interweaving; \
+    that which is woven together.";
+
 /// The symbol of plexure, also the favicon of the web page (`index.html`).
 const LOGO: &str = "∑";
 
@@ -924,7 +928,7 @@ impl PlexureApp {
         ui.horizontal(|ui| {
             // Said by the name next to it.
             ui.add(egui::Label::new(egui::RichText::new(LOGO).heading().strong()));
-            ui.heading(APP_TITLE);
+            ui.heading(APP_TITLE).on_hover_text(DEFINITION);
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
             ui.separator();
