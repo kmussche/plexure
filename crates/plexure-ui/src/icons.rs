@@ -9,6 +9,7 @@ pub(crate) const LOGGING: &str = "📜";
 
 pub(crate) const UPSTREAM: &str = "⬅";
 pub(crate) const DOWNSTREAM: &str = "➡";
+pub(crate) const DEFINITIONS: &str = "🔗";
 pub(crate) const RESET_VIEW: &str = "↺";
 
 pub(crate) const TABLE: &str = "📋";
@@ -32,6 +33,6 @@ pub(crate) const ZOOM: &str = "🔍";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, RESET_VIEW, TABLE, PLOT, IMAGE,
+    FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, DEFINITIONS, RESET_VIEW, TABLE, PLOT, IMAGE,
     VALUE, OPEN, RECOMPUTE, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
 ];

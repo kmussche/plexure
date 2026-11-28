@@ -59,6 +59,9 @@ def test_the_example_computes_every_node(source, tmp_path):
         assert loaded["event"] == "loaded", loaded
         graph = loaded["graph"]
         assert graph["nodes"]
+        parameters = graph["parameters"]
+        # What the nodes defining parameters returned, by node.
+        returned = {}
         for run, node in enumerate(graph["nodes"]):
             args = []
             for input in node["inputs"]:
@@ -71,6 +74,27 @@ def test_the_example_computes_every_node(source, tmp_path):
                 elif binding["kind"] == "query":
                     data = no_results(graph["nodes"][binding["node"]])
                     args.append({"kind": "query", "name": input["name"], "data": data})
+                elif binding["kind"] == "parameter":
+                    parameter = parameters[binding["parameter"]]
+                    source = parameter.get("source")
+                    limits = (
+                        parameter.get("limits", {})
+                        if source is None
+                        else returned[source]
+                    )
+                    text = limits.get("default", "2")
+                    # Of choices, the value and not the label is passed.
+                    for choice in limits.get("choices", []):
+                        if choice["label"] == text:
+                            text = choice["value"]
+                    args.append(
+                        {
+                            "kind": "value",
+                            "name": input["name"],
+                            "ty": parameter["ty"],
+                            "text": text,
+                        }
+                    )
                 elif input.get("default") is None:
                     # A parameter to fill in: here only floats.
                     args.append(
@@ -84,6 +108,7 @@ def test_the_example_computes_every_node(source, tmp_path):
             while event["event"] == "log":
                 event = json.loads(worker.stdout.readline())
             assert event["event"] == "done", (node["name"], event)
+            returned[node["id"]] = event["output"].get("parameter")
             assert not event["output"]["mismatch"], (node["name"], event)
             assert "image_error" not in event["output"], (node["name"], event)
     finally:

@@ -1,6 +1,7 @@
 //! The data types the live view supports, and checking what the user enters.
 
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 /// A fully supported data type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,9 +119,305 @@ impl Kind<'_> {
     }
 }
 
+/// One of the choices of a parameter of a primitive type: what is shown, and the
+/// value the function gets, as [`ValueType::parse`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueChoice {
+    pub label: String,
+    pub value: String,
+}
+
+/// What `Parameter()` may say about its values beyond their type. Numbers are
+/// text, as Python's integers are unbounded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    /// The least an `int` or `float` may be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
+    /// What the arrows of an `int` or `float` add and subtract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// The least number of characters of a `str`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u64>,
+    /// What can be chosen, instead of typing it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<ValueChoice>>,
+    /// The value until one is entered, as it would be entered (for choices, the
+    /// label).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+/// The order of two numbers of type `ty`, as [`ValueType::parse`] takes them;
+/// `None` if they have none, such as for NaN.
+pub fn compare(ty: ValueType, a: &str, b: &str) -> Option<Ordering> {
+    match ty {
+        ValueType::Float => {
+            let number = |text: &str| text.trim().parse::<f64>().ok();
+            number(a)?.partial_cmp(&number(b)?)
+        }
+        ValueType::Int => {
+            // Whether it is negative, and its digits.
+            fn parts(text: &str) -> (bool, &str) {
+                let text = text.trim();
+                let negative = text.starts_with('-');
+                let digits = text.trim_start_matches(['+', '-']).trim_start_matches('0');
+                (negative && !digits.is_empty(), digits)
+            }
+            let ((negative_a, a), (negative_b, b)) = (parts(a), parts(b));
+            let size = a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+            Some(match (negative_a, negative_b) {
+                (false, false) => size,
+                (true, true) => size.reverse(),
+                (false, true) => Ordering::Greater,
+                (true, false) => Ordering::Less,
+            })
+        }
+        ValueType::Bool | ValueType::Str => None,
+    }
+}
+
+/// The digits after the point of a number written without an exponent.
+fn decimals(text: &str) -> Option<usize> {
+    let plain = text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'));
+    plain.then(|| text.split_once('.').map_or(0, |(_, after)| after.len()))
+}
+
+impl Limits {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("limits are always serializable")
+    }
+
+    /// The labels of the choices, if there are choices.
+    pub fn labels(&self) -> Option<Choices> {
+        let choices = self.choices.as_ref()?;
+        Some(Choices {
+            options: choices.iter().map(|c| c.label.clone()).collect(),
+            multiple: false,
+        })
+    }
+
+    /// Like [`Kind::parse`], also refusing what the limits do not allow.
+    pub fn parse(&self, kind: Kind<'_>, text: &str) -> Result<String, String> {
+        if let Some(choices) = &self.choices {
+            return match choices.iter().any(|c| c.label == text) {
+                true => Ok(text.to_owned()),
+                false => Err(format!("`{text}` is not one of the choices")),
+            };
+        }
+        let text = kind.parse(text)?;
+        let Kind::Value(ty) = kind else {
+            return Ok(text);
+        };
+        if ty == ValueType::Str {
+            let length = text.chars().count() as u64;
+            if let Some(min) = self.min_length.filter(|&min| length < min) {
+                return Err(format!("it needs at least {min} characters, not {length}"));
+            }
+            if let Some(max) = self.max_length.filter(|&max| length > max) {
+                return Err(format!("it can have {max} characters at most, not {length}"));
+            }
+        }
+        // NaN has no order, so is refused where there are limits.
+        if let Some(min) = &self.min
+            && !matches!(compare(ty, &text, min), Some(Ordering::Greater | Ordering::Equal))
+        {
+            return Err(format!("`{text}` is not at least {min}"));
+        }
+        if let Some(max) = &self.max
+            && !matches!(compare(ty, &text, max), Some(Ordering::Less | Ordering::Equal))
+        {
+            return Err(format!("`{text}` is not at most {max}"));
+        }
+        Ok(text)
+    }
+
+    /// What a function gets for entered `text`, whether or not it is within the
+    /// limits: the value of a chosen label, else the text. `None` if it stands
+    /// for nothing.
+    pub fn value(&self, kind: Kind<'_>, text: &str) -> Option<String> {
+        match &self.choices {
+            Some(choices) => {
+                let choice = choices.iter().find(|c| c.label == text)?;
+                Some(choice.value.clone())
+            }
+            None => kind.parse(text).ok().map(|_| text.to_owned()),
+        }
+    }
+
+    /// What is to be entered for the value `value` (of a Python default).
+    pub fn entry(&self, ty: ValueType, value: &str) -> Option<String> {
+        let Some(choices) = &self.choices else {
+            return Some(value.to_owned());
+        };
+        let same = |other: &str| match ty {
+            ValueType::Float | ValueType::Int => compare(ty, other, value) == Some(Ordering::Equal),
+            ValueType::Bool | ValueType::Str => other == value,
+        };
+        let choice = choices.iter().find(|c| same(&c.value))?;
+        Some(choice.label.clone())
+    }
+
+    /// The limits in words, if there are any.
+    pub fn describe(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        let said = |name: &str, value: &Option<String>| {
+            value.as_ref().map(|v| format!("{name} {v}"))
+        };
+        parts.extend(said("min", &self.min));
+        parts.extend(said("max", &self.max));
+        parts.extend(said("step", &self.step));
+        parts.extend(self.min_length.map(|n| format!("at least {n} characters")));
+        parts.extend(self.max_length.map(|n| format!("at most {n} characters")));
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// The number an arrow turns `from` into: one step up or down, but not beyond
+    /// the limits. Without a number to start from, the limit the arrow points
+    /// away from, else zero (or what is nearest). `None` without a step, or for
+    /// what cannot be computed.
+    pub fn stepped(&self, ty: ValueType, from: Option<&str>, up: bool) -> Option<String> {
+        let step = self.step.as_deref()?;
+        let from = from
+            .map(str::trim)
+            .filter(|text| ty.parse(text).is_ok());
+        let next = match from {
+            None => {
+                let start = if up { &self.min } else { &self.max };
+                match start {
+                    Some(start) => start.clone(),
+                    None if ty == ValueType::Float => "0.0".into(),
+                    None => "0".into(),
+                }
+            }
+            Some(from) => match ty {
+                ValueType::Int => {
+                    let number: i128 = from.parse().ok()?;
+                    let step: i128 = step.parse().ok()?;
+                    let next = if up {
+                        number.checked_add(step)
+                    } else {
+                        number.checked_sub(step)
+                    };
+                    next?.to_string()
+                }
+                ValueType::Float => {
+                    let number: f64 = from.parse().ok()?;
+                    let size: f64 = step.parse().ok()?;
+                    let next = if up { number + size } else { number - size };
+                    // Rounded as the two are written, so that 0.2 and 0.1 are 0.3.
+                    match decimals(from).zip(decimals(step)) {
+                        Some((a, b)) if next.is_finite() => format!("{next:.*}", a.max(b)),
+                        _ => format!("{next:?}"),
+                    }
+                }
+                ValueType::Bool | ValueType::Str => return None,
+            },
+        };
+        let beyond = |limit: &Option<String>, way| {
+            let limit = limit.as_ref()?;
+            (compare(ty, &next, limit) == Some(way)).then(|| limit.clone())
+        };
+        Some(
+            beyond(&self.min, Ordering::Less)
+                .or_else(|| beyond(&self.max, Ordering::Greater))
+                .unwrap_or(next),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn limits(min: &str, max: &str, step: &str) -> Limits {
+        let given = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        Limits {
+            min: given(min),
+            max: given(max),
+            step: given(step),
+            ..Limits::default()
+        }
+    }
+
+    #[test]
+    fn limits_are_inclusive() {
+        let int = Kind::Value(ValueType::Int);
+        let big = "100000000000000000000000000000000000000000";
+        let within = limits("-5", big, "3");
+        for text in ["-5", "0", "-0", "+7", "007", big] {
+            assert!(within.parse(int, text).is_ok(), "{text}");
+        }
+        assert!(within.parse(int, "-6").is_err());
+        assert!(within.parse(int, &format!("{big}0")).is_err());
+        let float = Kind::Value(ValueType::Float);
+        let within = limits("0.0", "", "");
+        assert!(within.parse(float, "-0.0").is_ok());
+        assert!(within.parse(float, "inf").is_ok());
+        assert!(within.parse(float, "nan").is_err());
+        assert!(within.parse(float, "-1e-9").is_err());
+        assert!(Limits::default().parse(float, "nan").is_ok());
+        let length = Limits {
+            min_length: Some(2),
+            max_length: Some(3),
+            ..Limits::default()
+        };
+        let text = Kind::Value(ValueType::Str);
+        assert!(length.parse(text, "éé").is_ok());
+        assert!(length.parse(text, "é").is_err());
+        assert!(length.parse(text, "abcd").is_err());
+    }
+
+    #[test]
+    fn steps_stop_at_the_limits() {
+        let float = ValueType::Float;
+        let within = limits("0.0", "1.0", "0.1");
+        let up = |from| within.stepped(float, from, true).unwrap();
+        let down = |from| within.stepped(float, from, false).unwrap();
+        assert_eq!(up(Some("0.2")), "0.3");
+        // No snapping to a grid.
+        assert_eq!(up(Some("0.25")), "0.35");
+        assert_eq!(up(Some("0.95")), "1.0");
+        assert_eq!(down(Some("0.05")), "0.0");
+        assert_eq!(up(Some("7")), "1.0");
+        assert_eq!(up(None), "0.0");
+        assert_eq!(down(None), "1.0");
+        assert_eq!(up(Some("x")), "0.0");
+        let int = ValueType::Int;
+        assert_eq!(limits("", "", "5").stepped(int, Some("3"), false), Some("-2".into()));
+        assert_eq!(limits("", "", "5").stepped(int, None, true), Some("0".into()));
+        assert_eq!(limits("", "", "").stepped(int, Some("3"), true), None);
+    }
+
+    #[test]
+    fn choices_stand_for_their_values() {
+        let choices = Limits {
+            choices: Some(vec![ValueChoice {
+                label: "Fast".into(),
+                value: "0.5".into(),
+            }]),
+            ..Limits::default()
+        };
+        let float = Kind::Value(ValueType::Float);
+        assert_eq!(choices.parse(float, "Fast"), Ok("Fast".into()));
+        assert!(choices.parse(float, "0.5").is_err());
+        assert_eq!(choices.value(float, "Fast"), Some("0.5".into()));
+        assert_eq!(choices.value(float, "Slow"), None);
+        assert_eq!(choices.entry(ValueType::Float, "5e-1"), Some("Fast".into()));
+        assert_eq!(choices.entry(ValueType::Float, "1.0"), None);
+    }
 
     #[test]
     fn parses_by_type() {

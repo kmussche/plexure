@@ -52,7 +52,7 @@ pub use state::{ChangeRoot, NodeAction, StoredTable, Storing, OpenFile, OpenSess
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
-pub use value::{Choices, Kind, ValueType};
+pub use value::{Choices, Kind, Limits, ValueChoice, ValueType};
 
 /// Returns the plexure version.
 pub fn version() -> &'static str {

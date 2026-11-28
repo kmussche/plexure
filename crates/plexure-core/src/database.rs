@@ -779,8 +779,8 @@ mod tests {
 
         let key = |scale: &str, n: &str| {
             Key::of(&g, TOTAL, |param| match param {
-                ParamKey::Explicit { .. } => Some(scale),
-                _ => Some(n),
+                ParamKey::Explicit { .. } => Some(scale.to_owned()),
+                _ => Some(n.to_owned()),
             })
             .unwrap()
         };

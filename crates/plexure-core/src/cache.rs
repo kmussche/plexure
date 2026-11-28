@@ -70,16 +70,16 @@ pub struct Key {
 impl Key {
     /// The key of `node` for the values `text` says parameters have; `None` while
     /// one of them has none. [`Self::data`] is for the caller to add.
-    pub fn of<'a>(
+    pub fn of(
         graph: &Graph,
         node: NodeId,
-        text: impl Fn(ParamKey) -> Option<&'a str>,
+        text: impl Fn(ParamKey) -> Option<String>,
     ) -> Option<Self> {
         graph
             .parameter_set(node)
             .into_iter()
             .filter_map(|param| Some((param, graph.parameter_kind(param)?)))
-            .map(|(param, kind)| Some((param, Value::of(kind, text(param)?)?)))
+            .map(|(param, kind)| Some((param, Value::of(kind, &text(param)?)?)))
             .collect::<Option<_>>()
             .map(|params| Self {
                 params,

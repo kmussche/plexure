@@ -5,16 +5,17 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
-    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind,
-    Storage, ValueType,
+    Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
+    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, Storage, ValueChoice,
+    ValueType,
 };
 use plexure_core::database::check_mode;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
+use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
 /// created before are recognised as stale instead of aliasing new ones.
@@ -70,6 +71,10 @@ struct Choice {
 }
 
 impl Choice {
+    fn clone_values(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.values.iter().map(|v| v.clone_ref(py)).collect()
+    }
+
     /// The choices of an `enum.Enum`, `enum.Flag` or `typing.Literal` annotation.
     fn of(annotation: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
         let py = annotation.py();
@@ -307,36 +312,270 @@ fn db_mode(db: Option<&Bound<'_, PyAny>>) -> PyResult<Option<DbMode>> {
 }
 
 /// An explicitly defined parameter, which can be bound to inputs of several nodes.
-/// All of them then see the same value.
+/// All of them then see the same value. A node can also return one, to say what
+/// its parameter is like.
 #[pyclass(module = "plexure", frozen)]
 struct Parameter {
-    id: ParamId,
-    epoch: u64,
     #[pyo3(get)]
     name: Option<String>,
     ty: String,
+    choice: Option<Choice>,
+    limits: Limits,
+    epoch: u64,
+    /// Set once something is bound to it, which adds it to the graph.
+    id: Mutex<Option<ParamId>>,
+}
+
+/// The keyword arguments of `Parameter` which say what its values have to be.
+struct Given<'a, 'py> {
+    min: Option<&'a Bound<'py, PyAny>>,
+    max: Option<&'a Bound<'py, PyAny>>,
+    step: Option<&'a Bound<'py, PyAny>>,
+    min_length: Option<&'a Bound<'py, PyAny>>,
+    max_length: Option<&'a Bound<'py, PyAny>>,
+    choices: Option<&'a Bound<'py, PyAny>>,
+    default: Option<&'a Bound<'py, PyAny>>,
+}
+
+/// `value` of type `ty` as it would be entered; `what` names it in errors.
+fn entered(ty: ValueType, value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
+    let py = value.py();
+    let wrong = |expected: &str| -> PyResult<String> {
+        Err(PyTypeError::new_err(format!(
+            "{what} must be {expected}, not {}",
+            value.get_type().qualname()?
+        )))
+    };
+    let is_bool = value.is_instance_of::<PyBool>();
+    match ty {
+        ValueType::Int => {
+            // Also the integers of numpy.
+            let index = py.import("operator")?.getattr("index")?;
+            match index.call1((value,)) {
+                Ok(number) if !is_bool => number.str()?.extract(),
+                _ => wrong("an int"),
+            }
+        }
+        ValueType::Float => {
+            let text = value.is_instance_of::<PyString>();
+            match value.extract::<f64>() {
+                Ok(number) if !is_bool && !text => {
+                    if number.is_nan() {
+                        return Err(PyValueError::new_err(format!("{what} must not be NaN")));
+                    }
+                    PyFloat::new(py, number).repr()?.extract()
+                }
+                _ => wrong("a float"),
+            }
+        }
+        ValueType::Bool => match value.extract::<bool>() {
+            Ok(flag) => Ok(flag.to_string()),
+            Err(_) => wrong("a bool"),
+        },
+        ValueType::Str => match value.cast::<PyString>() {
+            Ok(text) => text.extract(),
+            Err(_) => wrong("a str"),
+        },
+    }
+}
+
+/// The labels and values of `choices`: a list of values, or a dict from labels
+/// to them.
+fn value_choices(ty: ValueType, choices: &Bound<'_, PyAny>) -> PyResult<Vec<ValueChoice>> {
+    if let Ok(dict) = choices.cast::<PyDict>() {
+        return dict
+            .iter()
+            .map(|(label, value)| {
+                let label = label
+                    .cast::<PyString>()
+                    .map_err(|_| PyTypeError::new_err("the keys of choices must be str"))?
+                    .extract()?;
+                let value = entered(ty, &value, "a choice")?;
+                Ok(ValueChoice { label, value })
+            })
+            .collect();
+    }
+    if !choices.is_instance_of::<PyList>() && !choices.is_instance_of::<PyTuple>() {
+        return Err(PyTypeError::new_err("choices must be a list or a dict"));
+    }
+    let values = choices
+        .try_iter()?
+        .map(|value| entered(ty, &value?, "a choice"))
+        .collect::<PyResult<Vec<_>>>()?;
+    if values.iter().collect::<HashSet<_>>().len() != values.len() {
+        return Err(PyValueError::new_err("the choices must be different"));
+    }
+    // As plain as can be, like those of a `Literal`.
+    let repr = |value: &String| -> PyResult<String> {
+        let py = choices.py();
+        match ty {
+            ValueType::Str => PyString::new(py, value).repr()?.extract(),
+            ValueType::Bool => Ok(if value == "true" { "True" } else { "False" }.into()),
+            ValueType::Float | ValueType::Int => Ok(value.clone()),
+        }
+    };
+    let mut labels = values
+        .iter()
+        .map(|value| match ty {
+            ValueType::Str if !value.is_empty() => Ok(value.clone()),
+            _ => repr(value),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    if labels.iter().collect::<HashSet<_>>().len() != labels.len() {
+        labels = values.iter().map(repr).collect::<PyResult<_>>()?;
+    }
+    Ok(labels
+        .into_iter()
+        .zip(values)
+        .map(|(label, value)| ValueChoice { label, value })
+        .collect())
+}
+
+/// What `given` says about a parameter of type `ty` (as text).
+fn limits_of(ty: &str, choice: Option<&Choice>, given: &Given<'_, '_>) -> PyResult<Limits> {
+    let value_type = ValueType::from_annotation(ty).filter(|_| choice.is_none());
+    let ranged = [
+        ("min", given.min),
+        ("max", given.max),
+        ("step", given.step),
+    ];
+    let lengths = [
+        ("min_length", given.min_length),
+        ("max_length", given.max_length),
+    ];
+    let allowed = |name: &str, types: &[ValueType]| match value_type {
+        Some(t) if types.contains(&t) => Ok(t),
+        _ => Err(PyTypeError::new_err(format!(
+            "{name} cannot be used with a parameter of type {ty}"
+        ))),
+    };
+    let mut limits = Limits::default();
+
+    if let Some(choices) = given.choices {
+        if let Some((name, _)) = ranged.iter().chain(&lengths).find(|(_, v)| v.is_some()) {
+            return Err(PyTypeError::new_err(format!(
+                "choices cannot be combined with {name}"
+            )));
+        }
+        use ValueType::{Bool, Float, Int, Str};
+        let t = allowed("choices", &[Float, Int, Bool, Str])?;
+        limits.choices = Some(value_choices(t, choices)?);
+    }
+
+    for (name, value) in ranged {
+        let Some(value) = value else { continue };
+        let t = allowed(name, &[ValueType::Float, ValueType::Int])?;
+        let text = entered(t, value, name)?;
+        match name {
+            "min" => limits.min = Some(text),
+            "max" => limits.max = Some(text),
+            _ => {
+                let positive = plexure_core::value::compare(t, &text, "0") == Some(Ordering::Greater);
+                if !positive || text == "inf" {
+                    return Err(PyValueError::new_err("step must be positive"));
+                }
+                limits.step = Some(text);
+            }
+        }
+    }
+    if let (Some(min), Some(max), Some(t)) = (&limits.min, &limits.max, value_type)
+        && plexure_core::value::compare(t, min, max) == Some(Ordering::Greater)
+    {
+        return Err(PyValueError::new_err("min must not be more than max"));
+    }
+
+    for (name, value) in lengths {
+        let Some(value) = value else { continue };
+        allowed(name, &[ValueType::Str])?;
+        let length = entered(ValueType::Int, value, name)?
+            .parse::<u64>()
+            .map_err(|_| PyValueError::new_err(format!("{name} must not be negative")))?;
+        match name {
+            "min_length" => limits.min_length = Some(length),
+            _ => limits.max_length = Some(length),
+        }
+    }
+    if limits.min_length.zip(limits.max_length).is_some_and(|(a, b)| a > b) {
+        return Err(PyValueError::new_err(
+            "min_length must not be more than max_length",
+        ));
+    }
+
+    if let Some(default) = given.default {
+        let refused = |why: String| PyValueError::new_err(format!("default: {why}"));
+        limits.default = Some(match (choice, value_type) {
+            (Some(choice), _) => choice
+                .default_text(default)?
+                .ok_or_else(|| refused(format!("it is not a value of {ty}")))?,
+            (None, Some(t)) => {
+                let value = entered(t, default, "default")?;
+                if limits.choices.is_some() {
+                    limits
+                        .entry(t, &value)
+                        .ok_or_else(|| refused("it is not one of the choices".into()))?
+                } else {
+                    limits.parse(Kind::Value(t), &value).map_err(refused)?
+                }
+            }
+            (None, None) => {
+                return Err(PyTypeError::new_err(format!(
+                    "default cannot be used with a parameter of type {ty}"
+                )));
+            }
+        });
+    }
+    Ok(limits)
 }
 
 #[pymethods]
 impl Parameter {
     #[new]
-    #[pyo3(signature = (ty, name=None))]
-    fn new(ty: &Bound<'_, PyAny>, name: Option<String>) -> PyResult<Self> {
+    #[pyo3(signature = (
+        ty, name=None, *, min=None, max=None, step=None, min_length=None, max_length=None,
+        choices=None, default=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ty: &Bound<'_, PyAny>,
+        name: Option<String>,
+        min: Option<&Bound<'_, PyAny>>,
+        max: Option<&Bound<'_, PyAny>>,
+        step: Option<&Bound<'_, PyAny>>,
+        min_length: Option<&Bound<'_, PyAny>>,
+        max_length: Option<&Bound<'_, PyAny>>,
+        choices: Option<&Bound<'_, PyAny>>,
+        default: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let choice = Choice::of(ty)?;
         let ty = annotation_text(ty)?;
-        let mut g = global();
-        let id = g.graph.add_parameter(ty.clone(), name.clone());
-        let values = choice.map(|choice| {
-            g.graph.set_parameter_choices(id, choice.choices);
-            choice.values
-        });
-        g.parameter_values.push(values);
+        let given = Given {
+            min,
+            max,
+            step,
+            min_length,
+            max_length,
+            choices,
+            default,
+        };
+        let limits = limits_of(&ty, choice.as_ref(), &given)?;
         Ok(Self {
-            id,
-            epoch: g.epoch,
             name,
             ty,
+            choice,
+            limits,
+            epoch: global().epoch,
+            id: Mutex::new(None),
         })
+    }
+
+    /// `Parameter[int]`, to annotate nodes returning one.
+    #[classmethod]
+    fn __class_getitem__<'py>(
+        cls: &Bound<'py, PyType>,
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let alias = cls.py().import("types")?.getattr("GenericAlias")?;
+        alias.call1((cls, item))
     }
 
     /// The parameter's type, as text.
@@ -346,11 +585,58 @@ impl Parameter {
         &self.ty
     }
 
-    fn __repr__(&self) -> String {
-        match &self.name {
-            Some(name) => format!("Parameter({}, name={name:?})", self.ty),
-            None => format!("Parameter({})", self.ty),
+    /// What it is like, as JSON, being what a node annotated to return
+    /// `annotation` returned (used by the worker).
+    fn _returned(&self, annotation: &str) -> PyResult<String> {
+        if self.name.is_some() {
+            return Err(PyValueError::new_err(
+                "a returned Parameter cannot have a name: it has that of its node",
+            ));
         }
+        if format!("Parameter[{}]", self.ty) != annotation {
+            return Err(PyTypeError::new_err(format!(
+                "the node is annotated to return {annotation}, but returned Parameter[{}]",
+                self.ty
+            )));
+        }
+        Ok(self.limits.to_json())
+    }
+
+    fn __repr__(&self) -> String {
+        let mut parts = vec![self.ty.clone()];
+        parts.extend(self.name.as_ref().map(|name| format!("name={name:?}")));
+        let limits = &self.limits;
+        let said = |name: &str, value: &Option<String>| {
+            value.as_ref().map(|v| format!("{name}={v}"))
+        };
+        parts.extend(said("min", &limits.min));
+        parts.extend(said("max", &limits.max));
+        parts.extend(said("step", &limits.step));
+        parts.extend(limits.min_length.map(|n| format!("min_length={n}")));
+        parts.extend(limits.max_length.map(|n| format!("max_length={n}")));
+        if let Some(choices) = &limits.choices {
+            let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+            parts.push(format!("choices={labels:?}"));
+        }
+        parts.extend(said("default", &limits.default));
+        format!("Parameter({})", parts.join(", "))
+    }
+}
+
+impl Parameter {
+    /// Its place in the graph, adding it if it is not there yet.
+    fn register(&self, py: Python<'_>, g: &mut Global) -> ParamId {
+        let mut id = self.id.lock().unwrap_or_else(PoisonError::into_inner);
+        *id.get_or_insert_with(|| {
+            let id = g.graph.add_parameter(self.ty.clone(), self.name.clone());
+            let values = self.choice.as_ref().map(|choice| {
+                g.graph.set_parameter_choices(id, choice.choices.clone());
+                choice.clone_values(py)
+            });
+            g.graph.set_parameter_limits(id, self.limits.clone());
+            g.parameter_values.push(values);
+            id
+        })
     }
 }
 
@@ -363,6 +649,8 @@ struct Node {
     func: Py<PyAny>,
     #[pyo3(get)]
     name: String,
+    /// The parameter it says what is like, if it returns one.
+    parameter: Option<ParamId>,
 }
 
 #[pymethods]
@@ -734,25 +1022,30 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        // Of an explicit parameter, its type says what can be chosen.
-        let parameter = bindings.iter().find_map(|(n, source)| match source {
-            Source::Parameter(p) if *n == pname => Some(p.get()),
+        let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);
+        // What the type of the parameter it is bound to is, if it is bound to
+        // one: that says what can be chosen.
+        let parameter = match bound {
+            Some(Source::Parameter(p)) => {
+                let p = p.get();
+                let choice = p.choice.as_ref().map(|c| Choice {
+                    choices: c.choices.clone(),
+                    values: c.clone_values(py),
+                });
+                Some((p.ty.clone(), choice))
+            }
+            Some(Source::Node(n)) => n.get().parameter.and_then(|id| defined(py, n.get(), id)),
             _ => None,
-        });
-        let choice = match parameter {
-            Some(p) => parameter_choice(py, p),
-            None => Choice::of(&annotation)?,
         };
         // Whether a node feeds it, and else whether a value can be given.
-        let from_node = bindings
-            .iter()
-            .any(|(n, source)| {
-                *n == pname && matches!(source, Source::Node(_) | Source::Query(_))
-            });
-        let fillable = match parameter {
-            Some(p) => choice.is_some() || ValueType::from_annotation(&p.ty).is_some(),
-            None => choice.is_some() || ValueType::from_annotation(&ty).is_some(),
+        let from_node = parameter.is_none()
+            && matches!(bound, Some(Source::Node(_) | Source::Query(_)));
+        let (fed, choice) = match parameter {
+            Some((fed, choice)) => (Some(fed), choice),
+            None => (None, Choice::of(&annotation)?),
         };
+        let fillable = choice.is_some()
+            || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
         let default = param.getattr("default")?;
         let default = if default.is(&empty) {
             None
@@ -777,11 +1070,31 @@ fn register(
             "node `{name}` needs a return type annotation"
         )));
     }
+    let defines = returned_parameter(&name, &returns)?;
+    if defines.is_some() {
+        let refused = |why: &str| {
+            Err(PyValueError::new_err(format!(
+                "node `{name}`: a node returning a Parameter {why}"
+            )))
+        };
+        if pyodide {
+            return refused("cannot have pyodide=True");
+        }
+        if storage.db {
+            return refused("cannot have db");
+        }
+        if decorations.image.is_some() || decorations.plot.is_some() {
+            return refused("cannot have `image` or `plot`");
+        }
+    }
     let choice = Choice::of(&returns)?.is_some();
-    let displayable = choice || is_structured(&returns)?;
+    let displayable = defines.is_some() || choice || is_structured(&returns)?;
     // Choices can be tuples, but are single values.
     let stored_as = if choice { None } else { stored_as(&returns)? };
-    let returns = annotation_text(&returns)?;
+    let returns = match &defines {
+        Some((ty, _)) => format!("Parameter[{ty}]"),
+        None => annotation_text(&returns)?,
+    };
     if storage.db {
         let image = decorations.image.is_some();
         check_mode(&returns, stored_as, image, storage.db_mode)
@@ -810,7 +1123,10 @@ fn register(
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                Binding::Node { node: n.id }
+                match n.parameter {
+                    Some(parameter) => Binding::Parameter { parameter },
+                    None => Binding::Node { node: n.id },
+                }
             }
             Some((_, Source::Query(n))) => {
                 let n = n.get();
@@ -827,7 +1143,10 @@ fn register(
                 if p.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                Binding::Parameter { parameter: p.id }
+                // Added to the graph below, once nothing can be refused.
+                Binding::Parameter {
+                    parameter: p.register(py, &mut g),
+                }
             }
         };
         graph_inputs.push(Input {
@@ -869,6 +1188,16 @@ fn register(
     if displayable {
         g.graph.set_displayable(id);
     }
+    let parameter = defines.map(|(ty, choice)| {
+        let parameter = g.graph.add_parameter(ty, Some(name.clone()));
+        let values = choice.map(|choice| {
+            g.graph.set_parameter_choices(parameter, choice.choices);
+            choice.values
+        });
+        g.graph.set_parameter_source(parameter, id);
+        g.parameter_values.push(values);
+        parameter
+    });
     g.functions.push(func.clone().unbind());
     g.input_values.push(input_values);
     Ok(Node {
@@ -876,22 +1205,59 @@ fn register(
         epoch,
         func: func.clone().unbind(),
         name,
+        parameter,
     })
 }
 
-/// What can be chosen for a parameter, if it is one with choices.
-fn parameter_choice(py: Python<'_>, parameter: &Parameter) -> Option<Choice> {
+/// The type of the parameter `node` defines, and what can be chosen for it.
+fn defined(py: Python<'_>, node: &Node, parameter: ParamId) -> Option<(String, Option<Choice>)> {
     let g = global();
     // From before `clear_graph`: reported when binding to it.
-    if parameter.epoch != g.epoch {
+    if node.epoch != g.epoch {
         return None;
     }
-    let choices = g.graph.parameter(parameter.id)?.choices.clone()?;
-    let values = g.parameter_values.get(parameter.id.0)?.as_ref()?;
-    Some(Choice {
+    let found = g.graph.parameter(parameter)?;
+    let values = g.parameter_values.get(parameter.0)?.as_ref();
+    let choice = found.choices.clone().zip(values).map(|(choices, values)| Choice {
         choices,
         values: values.iter().map(|v| v.clone_ref(py)).collect(),
-    })
+    });
+    Some((found.ty.clone(), choice))
+}
+
+/// For a return annotation of `Parameter[T]`: `T` as text, and what can be chosen
+/// for it. `None` for other annotations.
+fn returned_parameter(
+    node: &str,
+    returns: &Bound<'_, PyAny>,
+) -> PyResult<Option<(String, Option<Choice>)>> {
+    let py = returns.py();
+    let typing = py.import("typing")?;
+    let class = py.get_type::<Parameter>();
+    let refused = || {
+        Err(PyTypeError::new_err(format!(
+            "node `{node}`: to return a parameter, annotate it with Parameter[T], T being \
+             float, int, bool, str, an enum, a flag or a Literal"
+        )))
+    };
+    if returns.is(&class) {
+        return refused();
+    }
+    if !typing.call_method1("get_origin", (returns,))?.is(&class) {
+        return Ok(None);
+    }
+    let args = typing.call_method1("get_args", (returns,))?;
+    let args = args.cast::<PyTuple>()?;
+    if args.len() != 1 {
+        return refused();
+    }
+    let ty = args.get_item(0)?;
+    let choice = Choice::of(&ty)?;
+    let ty = annotation_text(&ty)?;
+    if choice.is_none() && ValueType::from_annotation(&ty).is_none() {
+        return refused();
+    }
+    Ok(Some((ty, choice)))
 }
 
 fn stale(input: &str) -> PyErr {

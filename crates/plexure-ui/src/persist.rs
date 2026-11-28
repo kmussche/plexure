@@ -57,6 +57,7 @@ struct Global {
     pyodide: PyodideMode,
     upstream: bool,
     downstream: bool,
+    definitions: bool,
     /// What the log panel shows.
     log: LogFilter,
     /// The roots there were, the latest first.
@@ -178,6 +179,7 @@ impl PlexureApp {
             }
             self.upstream = global.upstream;
             self.downstream = global.downstream;
+            self.definitions = global.definitions;
             self.log.filter = global.log;
             self.recent_roots = global.recent_roots;
             self.note_root();
@@ -277,6 +279,7 @@ impl PlexureApp {
             pyodide: self.pyodide_mode,
             upstream: self.upstream,
             downstream: self.downstream,
+            definitions: self.definitions,
             log: self.log.filter.clone(),
             recent_roots: self.recent_roots.clone(),
             dark: self.theme,
@@ -312,6 +315,8 @@ impl PlexureApp {
                         label: graph.parameter_label(p.key),
                         ty: graph.parameter_type(p.key).to_owned(),
                         text: p.state.text.clone(),
+                        entered: p.state.entered,
+                        limits: graph.parameter_source(p.key).and(p.limits.clone()),
                     })
                     .collect()
             } else {

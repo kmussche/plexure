@@ -2,13 +2,14 @@
 //! stores it (together with how things are viewed, which only it knows about) and
 //! gives it back to a new session with a [`Restore`].
 
+use crate::value::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// The value of one parameter, identified such that it survives restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,12 @@ pub struct SavedValue {
     pub ty: String,
     /// What was entered; `None` is unset.
     pub text: Option<String>,
+    /// Whether the user chose that: else it is the default, and follows it.
+    #[serde(default)]
+    pub entered: bool,
+    /// Of a parameter defined by a node, what it was last like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
 }
 
 /// Brings a new session back to where an earlier one was: the body of

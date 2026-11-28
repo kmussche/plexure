@@ -8,6 +8,7 @@ use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
+use crate::value::Limits;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -138,6 +139,9 @@ pub struct Output {
     /// The result is structured: it can be seen as a tree (see [`crate::tree`]).
     #[serde(default)]
     pub tree: bool,
+    /// Of a node defining a parameter: what that is like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<Box<Limits>>,
     /// Figures were drawn for it, in the colors of the run.
     #[serde(default)]
     pub figures: bool,

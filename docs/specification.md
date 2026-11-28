@@ -149,7 +149,77 @@ it as `y` while also depending on `bar`. So `z = 2*param` and `baz` returns
 `3*param + 2*param`.
 
 An explicit parameter can be given a name: `Parameter(float, name="scale")`. Unnamed ones
-are shown as `parameter N`, implicit ones as `node.input`.
+are shown as `parameter N`, implicit ones as `node.input`. An explicit parameter is part of
+the graph once an input is bound to it.
+
+### Limits, choices and defaults
+`Parameter()` takes keyword arguments which say more about its values than the type. Only
+explicit parameters have them.
+
+| Argument | Types | Meaning |
+|---|---|---|
+| `min`, `max` | `float`, `int` | the least and most a value may be, inclusive; either or both |
+| `step` | `float`, `int` | what the arrows add and subtract; positive |
+| `min_length`, `max_length` | `str` | the number of characters (Unicode code points); either or both |
+| `choices` | `float`, `int`, `bool`, `str` | what can be chosen: a list of values, or a dict from labels (`str`) to values. Not with any of the above |
+| `default` | all that can be entered | the value until one is entered |
+
+Values are of the parameter's type (an `int` is fine for a `float`; also what numpy's
+numbers convert to). These raise: an argument for a type it is not for, a value of another
+type, NaN, `min` above `max`, `min_length` above `max_length`, equal values in a list of
+choices, and a `default` which the limits or choices do not allow.
+
+- A value outside the limits, or not one of the choices, is **invalid**: the text stays,
+  marked, and counts as unset. It is valid again when the limits allow it. Nothing is
+  clamped or replaced.
+- `step` does not limit what can be typed: it need not be a multiple of anything. With it,
+  the field has up and down arrows, as buttons and as the arrow keys while it has focus.
+  They add or subtract the step from the value there (without snapping to a grid) and stop
+  at the limits. Without a value they start at `min` (up) or `max` (down), else at 0.
+- With choices the value is chosen from a dropdown, which also has "unset", by label. In a
+  list the label of a `str` is the string itself and of other values their `repr` (if that
+  makes two look the same, all are `repr`s). The function gets the value. Results are kept
+  by the value (see "Caching and persistence"), while what is restored after a reload or
+  restart is the label.
+- `default` takes precedence over the Python defaults of the inputs bound to the parameter.
+  A Python default which the limits or choices do not allow does not prefill.
+
+### Parameters defined by nodes
+A node can return a `Parameter`, so that what it is like depends on data:
+
+```python
+@node()
+@bind(frame=load)
+def threshold(frame: pl.DataFrame) -> Parameter[float]:
+    return Parameter(float, min=frame["x"].min(), max=frame["x"].max())
+
+@node()
+@bind(t=threshold)
+def select(t: float) -> int: ...   # receives the value entered
+```
+- The return annotation must be `Parameter[T]`, `T` being `float`, `int`, `bool`, `str`,
+  an enum, a flag or a `Literal`. The function must return a `Parameter` of that type,
+  without a name; anything else fails the node. It takes all the arguments above.
+- The parameter has the name of the node. Inputs bound to the node are bound to the
+  parameter: they get the value entered, not the `Parameter`. A parameter returned this
+  way is not added to the graph; there is one per node.
+- Such a node cannot have `db`, `pyodide=True`, `image` or `plot`. It can have `cache`, be
+  bound to anything (other parameters, also defined ones) and be bound to by pyodide nodes.
+- While the node has no current result (waiting, running or failed), the input field is
+  disabled and the nodes bound to the parameter wait (or show which node failed). Results
+  they already have stay while the value stays the same, and a stored result (`cache`,
+  `db`) for the entered value is used right away, without checking it against limits
+  which are not known yet. Choices are taken to be as they were last.
+- When the node returns, the value is checked against the new limits. Nodes bound to the
+  parameter are only computed again if what they get changed: another value (such as the
+  same label of choices now standing for another one), or one no longer allowed.
+- Until a value is entered, it follows `default` when the node returns another one.
+  Entering a value, also "unset", ends that.
+- It is **no data dependency**: for caching and persistence only the value counts, and
+  neither the node nor what is upstream of it is upstream of the nodes bound to the
+  parameter. So 🔄 and 🗑 do not pass this way, and highlighting only when asked to (see
+  "User interface").
+- The output of the node is the `Parameter` as text.
 
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
@@ -248,7 +318,8 @@ the oldest Arrow layout (`compat_level=pl.CompatLevel.oldest()`).
 ## User interface
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
-  editor). Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
+  editor): an edge goes from a node to the parameter it defines, whose box is between the
+  node and those bound to it. Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
   row a parameter input, and below it an output table (see "Output table").
@@ -277,6 +348,10 @@ again after panning or zooming.
   indirectly: nodes and parameters. A parameter has nothing upstream.
 - **Highlight downstream** (➡, violet): every node that depends on the selection, directly or
   indirectly.
+- **Highlight through parameter definitions** (🔗, off at first): the two also follow the
+  edges from nodes to the parameters they define (see "Parameters defined by nodes"). Then a
+  defined parameter has its node and what that depends on upstream, and what depends on a
+  node includes the parameter it defines and what is bound to that.
 
 ### Output table
 Per node a row, in four aligned columns:
@@ -452,7 +527,8 @@ Nothing has to be saved by hand.
 Kept for plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
-- "Highlight upstream", "Highlight downstream", "Watch for changes", the choice for
+- "Highlight upstream", "Highlight downstream", "Highlight through parameter
+  definitions", "Watch for changes", the choice for
   pyodide nodes and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
@@ -466,7 +542,9 @@ Kept per root directory:
 
 Kept per file (by its full path), also while another file is shown:
 - the values of the parameters, including "unset" and invalid text, matched by name and
-  type as on reload. A stored value wins over a Python default, also over a changed one;
+  type as on reload. A value which was entered wins over defaults, also changed ones; one
+  which was not follows the default. For a parameter defined by a node, also what that last
+  returned, until it returns again;
 - where boxes were moved to, the visible part of the graph and the selection;
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
@@ -505,7 +583,10 @@ value (nodes without parameters run on load).
 - Every input has an explicit *unset* state; a `str` can also be set to `""`.
 - Invalid input (such as `abc` for a `float`) marks the row red and counts as unset.
 - Inputs with a Python default value are prefilled with it. A shared parameter is
-  prefilled if the defaults of the inputs bound to it agree.
+  prefilled if the defaults of the inputs bound to it agree. The `default` of a parameter
+  goes first. A value which was never entered follows its default, also after a reload.
+- Explicit parameters may limit their values or offer choices (see "Limits, choices and
+  defaults").
 
 The user interface remains responsive during computation. While a computation is in
 progress its previous output is cleared in the output table and a visual indication shows

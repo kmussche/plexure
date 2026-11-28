@@ -1,5 +1,6 @@
 //! Layered layout of a compute graph: one column per layer, explicit parameters in
-//! the first column, in front of the nodes.
+//! the first column, in front of the nodes. Those a node defines are in the column
+//! after it.
 
 use egui::{Pos2, Rect, Vec2};
 use plexure_core::Graph;
@@ -31,23 +32,30 @@ impl Layout {
         let layers = graph
             .layers()
             .unwrap_or_else(|_| vec![0; graph.nodes.len()]);
-        let layer_count = layers.iter().max().map_or(0, |l| l + 1);
+        // A parameter a node defines goes in the column after it.
+        let defined = graph.parameters.iter().filter_map(|p| p.source);
+        let layer_count = layers
+            .iter()
+            .map(|l| l + 1)
+            .chain(defined.map(|source| layers[source.0] + 2))
+            .max()
+            .unwrap_or(0);
         let column_width = NODE_WIDTH.max(PARAM_WIDTH);
         let mut cursors = vec![0.0_f32; layer_count.max(1)];
         let x = |layer: usize| layer as f32 * (column_width + COLUMN_GAP);
 
-        let parameters = graph
-            .parameters
-            .iter()
-            .map(|_| {
-                let rect = Rect::from_min_size(
-                    Pos2::new(x(0), cursors[0]),
-                    Vec2::new(PARAM_WIDTH, PARAM_HEIGHT),
-                );
-                cursors[0] += PARAM_HEIGHT + ROW_GAP;
-                rect
-            })
-            .collect();
+        let size = Vec2::new(PARAM_WIDTH, PARAM_HEIGHT);
+        let mut place = |layer: usize, size: Vec2| {
+            let rect = Rect::from_min_size(Pos2::new(x(layer), cursors[layer]), size);
+            cursors[layer] += size.y + ROW_GAP;
+            rect
+        };
+        let mut parameters = vec![Rect::NOTHING; graph.parameters.len()];
+        for (rect, parameter) in parameters.iter_mut().zip(&graph.parameters) {
+            if parameter.source.is_none() {
+                *rect = place(0, size);
+            }
+        }
 
         let nodes = graph
             .nodes
@@ -55,11 +63,12 @@ impl Layout {
             .zip(&layers)
             .map(|(node, &layer)| {
                 let height = node_height(node.doc_summary().is_some(), node.inputs.len());
-                let rect = Rect::from_min_size(
-                    Pos2::new(x(layer), cursors[layer]),
-                    Vec2::new(NODE_WIDTH, height),
-                );
-                cursors[layer] += height + ROW_GAP;
+                let rect = place(layer, Vec2::new(NODE_WIDTH, height));
+                for (rect, parameter) in parameters.iter_mut().zip(&graph.parameters) {
+                    if parameter.source == Some(node.id) {
+                        *rect = place(layer + 1, size);
+                    }
+                }
                 rect
             })
             .collect();

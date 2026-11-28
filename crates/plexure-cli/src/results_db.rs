@@ -699,7 +699,7 @@ mod tests {
     }
 
     fn row(table: &Table, graph: &Graph, text: &str) -> Vec<Cell> {
-        let key = Key::of(graph, NodeId(0), |_| Some(text)).unwrap();
+        let key = Key::of(graph, NodeId(0), |_| Some(text.to_owned())).unwrap();
         table.row(&key).unwrap()
     }
 

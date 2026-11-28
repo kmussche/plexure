@@ -703,3 +703,135 @@ def test_arrays_frames_and_images_are_recognised():
             pytest.skip(f"{module} is not installed")
     env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
     subprocess.run([sys.executable, "-c", KINDS], check=True, env=env)
+
+
+def test_limits_and_choices_of_explicit_parameters():
+    scale = Parameter(float, name="scale", min=0, max=2.5, step=0.1, default=1)
+    text = Parameter(str, min_length=1, max_length=3)
+    mode = Parameter(int, choices={"Fast": 1, "Exact": 100}, default=100)
+    letters = Parameter(str, choices=["", "a"])
+    colour = Parameter(Literal["a", "b"], default="b")
+
+    @node()
+    @bind(a=scale, b=text, c=mode, d=letters, e=colour)
+    def f(a: float, b: str, c: int, d: str, e: str) -> int:
+        return 0
+
+    parameters = plexure.graph()["parameters"]
+    assert [p.get("limits") for p in parameters] == [
+        {"min": "0.0", "max": "2.5", "step": "0.1", "default": "1.0"},
+        {"min_length": 1, "max_length": 3},
+        {
+            "choices": [
+                {"label": "Fast", "value": "1"},
+                {"label": "Exact", "value": "100"},
+            ],
+            "default": "Exact",
+        },
+        {"choices": [{"label": "''", "value": ""}, {"label": "a", "value": "a"}]},
+        {"default": "b"},
+    ]
+
+
+def test_parameters_are_in_the_graph_once_bound():
+    p = Parameter(int, name="p")
+    assert plexure.graph()["parameters"] == []
+
+    @node()
+    @bind(x=p)
+    def f(x: int) -> int:
+        return x
+
+    @node()
+    @bind(x=p)
+    def g(x: int) -> int:
+        return x
+
+    assert [q["name"] for q in plexure.graph()["parameters"]] == ["p"]
+
+
+@pytest.mark.parametrize(
+    ("ty", "arguments", "error", "message"),
+    [
+        (int, {"min": 3, "max": 1}, ValueError, "min must not be more than max"),
+        (int, {"step": 0}, ValueError, "step must be positive"),
+        (int, {"min": 1.5}, TypeError, "min must be an int"),
+        (float, {"max": "1"}, TypeError, "max must be a float"),
+        (float, {"min": float("nan")}, ValueError, "NaN"),
+        (str, {"min": 1}, TypeError, "min cannot be used"),
+        (int, {"min_length": 1}, TypeError, "min_length cannot be used"),
+        (str, {"min_length": -1}, ValueError, "must not be negative"),
+        (str, {"min_length": 2, "max_length": 1}, ValueError, "min_length must not"),
+        (int, {"choices": [1], "min": 0}, TypeError, "cannot be combined"),
+        (int, {"choices": [1, 1]}, ValueError, "must be different"),
+        (int, {"choices": ["a"]}, TypeError, "a choice must be an int"),
+        (int, {"choices": {1: 1}}, TypeError, "keys of choices"),
+        (int, {"choices": {1}}, TypeError, "a list or a dict"),
+        (Literal["a"], {"choices": ["a"]}, TypeError, "choices cannot be used"),
+        (int, {"min": 1, "default": 0}, ValueError, "default: `0` is not at least 1"),
+        (int, {"choices": [1], "default": 2}, ValueError, "not one of the choices"),
+        (Literal["a"], {"default": "b"}, ValueError, "not a value of"),
+        (list, {"default": []}, TypeError, "default cannot be used"),
+    ],
+)
+def test_wrong_limits_are_rejected(ty, arguments, error, message):
+    with pytest.raises(error, match=message):
+        Parameter(ty, **arguments)
+
+
+def test_nodes_returning_parameters():
+    @node()
+    def size() -> int:
+        return 3
+
+    @node(cache=True)
+    @bind(n=size)
+    def threshold(n: int) -> Parameter[float]:
+        return Parameter(float, max=n)
+
+    @node()
+    def choice() -> "Parameter[Literal['a', 'b']]":
+        return Parameter(Literal["a", "b"])
+
+    @node()
+    @bind(t=threshold, c=choice)
+    def select(t: float, c: str) -> str:
+        return f"{t} {c}"
+
+    g = plexure.graph()
+    assert g["parameters"] == [
+        {"id": 0, "ty": "float", "name": "threshold", "source": 1},
+        {
+            "id": 1,
+            "ty": "Literal['a', 'b']",
+            "name": "choice",
+            "choices": {"options": ["a", "b"], "multiple": False},
+            "source": 2,
+        },
+    ]
+    assert by_name(g, "threshold")["returns"] == "Parameter[float]"
+    t, c = by_name(g, "select")["inputs"]
+    assert t["binding"] == {"kind": "parameter", "parameter": 0}
+    assert c["choices"]["options"] == ["a", "b"]
+    # Calling it gives the parameter, and adds nothing to the graph.
+    assert repr(threshold(3)) == "Parameter(float, max=3.0)"
+    assert len(plexure.graph()["parameters"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("returns", "options", "message"),
+    [
+        (Parameter, {}, "annotate it with Parameter"),
+        (Parameter[list], {}, "annotate it with Parameter"),
+        (Parameter[int], {"pyodide": True}, "cannot have pyodide"),
+        (Parameter[int], {"db": True, "version": "1"}, "cannot have db"),
+    ],
+)
+def test_what_nodes_returning_parameters_cannot_be(returns, options, message):
+    def f():
+        pass
+
+    f.__annotations__ = {"return": returns}
+    with pytest.raises((TypeError, ValueError), match=message):
+        node(**options)(f)
+    assert plexure.graph()["nodes"] == []

@@ -601,6 +601,8 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         label: "double.x".into(),
         ty: "int".into(),
         text: Some("5".into()),
+        entered: true,
+        limits: None,
     };
     Restore {
         file: Some(file.into()),
@@ -1340,4 +1342,64 @@ fn arrays_frames_and_images_survive_the_session() {
         after.ty = before.ty.clone();
         assert_eq!(after, before, "{name}");
     }
+}
+
+const PARAMETERS: &str = "
+from plexure import Parameter, bind, node
+
+mode = Parameter(float, name='mode', choices={'Half': 0.5, 'Double': 2.0}, default=2.0)
+
+@node()
+def size(n: int = 10) -> int:
+    return n
+
+@node(cache=True)
+@bind(n=size)
+def threshold(n: int) -> Parameter[int]:
+    return Parameter(int, min=0, max=n, step=1, default=n // 2)
+
+@node()
+@bind(t=threshold, factor=mode)
+def select(t: int, factor: float) -> str:
+    return f'{t * factor}'
+
+@node()
+def wrong() -> Parameter[int]:
+    return Parameter(float)
+";
+
+#[test]
+fn nodes_say_what_their_parameters_are_like() {
+    let session = session(&script(PARAMETERS));
+    assert_eq!(session.snapshot().error, None);
+    assert_eq!(result(&session, "select"), ("10.0".into(), false));
+
+    set(&session, "mode", "Half");
+    wait_until(&session, |s| {
+        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "2.5")
+    });
+
+    // The value stays within what the node says.
+    set(&session, "threshold", "8");
+    wait_until(&session, |s| {
+        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0")
+    });
+    set(&session, "size.n", "6");
+    let snapshot = wait_until(&session, |s| {
+        *node(s, "select") == NodeState::Waiting && finished(s, "threshold")
+    });
+    let at = key(&snapshot, "threshold");
+    let param = snapshot.params.iter().find(|p| p.key == at).unwrap();
+    assert!(param.state.error.is_some(), "{param:?}");
+    // The cached limits of the earlier size allow it again.
+    set(&session, "size.n", "10");
+    wait_until(&session, |s| {
+        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0")
+    });
+
+    let snapshot = wait_until(&session, |s| finished(s, "wrong"));
+    let NodeState::Failed { failure } = node(&snapshot, "wrong") else {
+        panic!("{snapshot:#?}");
+    };
+    assert!(failure.message.contains("returned Parameter[float]"), "{failure:?}");
 }

@@ -5,6 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
+use plexure_core::{Limits, ValueChoice};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
@@ -3149,4 +3150,177 @@ fn failing_callbacks_and_timers_of_interactive_plots() {
     harness.get_by_label("dismiss the error of plot").click();
     steps(&mut harness);
     assert!(!has(&harness, "ValueError: in a callback"));
+}
+
+/// k (an int with a step), mode (choices of floats); n(k, mode); bounds(n)
+/// -> Parameter[float]; select(bounds)
+fn limited() -> Graph {
+    let mut g = Graph::new();
+    let k = g.add_parameter("int", Some("k".into()));
+    g.set_parameter_limits(
+        k,
+        Limits {
+            min: Some("1".into()),
+            max: Some("9".into()),
+            step: Some("2".into()),
+            default: Some("3".into()),
+            ..Limits::default()
+        },
+    );
+    let mode = g.add_parameter("float", Some("mode".into()));
+    g.set_parameter_limits(
+        mode,
+        Limits {
+            choices: Some(vec![
+                ValueChoice {
+                    label: "Fast".into(),
+                    value: "0.1".into(),
+                },
+                ValueChoice {
+                    label: "Exact".into(),
+                    value: "0.001".into(),
+                },
+            ]),
+            ..Limits::default()
+        },
+    );
+    let n = g
+        .add_node(
+            "n",
+            None,
+            vec![
+                input("k", "int", Binding::Parameter { parameter: k }),
+                input("mode", "float", Binding::Parameter { parameter: mode }),
+            ],
+            "int",
+        )
+        .unwrap();
+    let x = input("x", "int", Binding::Node { node: n });
+    let bounds = g
+        .add_node("bounds", None, vec![x], "Parameter[str]")
+        .unwrap();
+    let p = g.add_parameter("str", Some("bounds".into()));
+    g.set_parameter_source(p, bounds);
+    let t = input("t", "str", Binding::Parameter { parameter: p });
+    g.add_node("select", None, vec![t], "int").unwrap();
+    g
+}
+
+fn value_of(mock: &Mock, label: &str) -> Option<String> {
+    let state = mock.0.borrow();
+    let graph = state.engine.graph();
+    let params = state.engine.params();
+    let param = params.iter().find(|p| graph.parameter_label(p.key) == label);
+    param.expect("there is such a parameter").state.text.clone()
+}
+
+#[test]
+fn a_step_has_arrows_as_buttons_and_keys() {
+    let (mock, mut harness) = connected(limited());
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("3"));
+    harness.get_by_label("increase k").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("5"));
+    harness.get_by_label("decrease k").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("3"));
+    // Only a step gives arrows.
+    assert!(!has(&harness, "increase mode"));
+
+    harness.get_by_label("value of k").focus();
+    steps(&mut harness);
+    for expected in ["5", "7", "9", "9"] {
+        harness.key_press(egui::Key::ArrowUp);
+        steps(&mut harness);
+        assert_eq!(value_of(&mock, "k").as_deref(), Some(expected));
+        let field = harness.get_by_label("value of k");
+        assert_eq!(field.accesskit_node().value().as_deref(), Some(expected));
+        assert!(field.accesskit_node().is_focused());
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("7"));
+}
+
+#[test]
+fn what_is_not_a_multiple_of_the_step_can_be_typed() {
+    let (mock, mut harness) = connected(limited());
+    harness.get_by_label("value of k").focus();
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("value of k").type_text("4");
+    steps(&mut harness);
+    // An arrow steps from what is typed.
+    harness.key_press(egui::Key::ArrowUp);
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("6"));
+}
+
+#[test]
+fn value_choices_are_made_in_a_dropdown_by_their_labels() {
+    let (mock, mut harness) = connected(limited());
+    harness.get_by_label("value of mode").click();
+    steps(&mut harness);
+    harness.get_by_label("mode: Exact").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["set mode Some(\"Exact\")"]);
+}
+
+#[test]
+fn a_defined_parameter_waits_for_its_node() {
+    let (mock, mut harness) = connected(limited());
+    let disabled = |harness: &Harness<'static, PlexureApp>| {
+        let field = harness.get_by_label("value of bounds");
+        field.accesskit_node().is_disabled()
+    };
+    assert!(disabled(&harness));
+    harness.get_by_label("value of mode").click();
+    steps(&mut harness);
+    harness.get_by_label("mode: Fast").click();
+    steps(&mut harness);
+    let run = mock.run_of(0);
+    mock.update(|s| s.engine.done(run, Output::default()));
+    let run = mock.run_of(1);
+    let limits = Limits {
+        max_length: Some(3),
+        ..Limits::default()
+    };
+    mock.update(|s| {
+        let output = Output {
+            parameter: Some(Box::new(limits)),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    assert!(!disabled(&harness));
+    assert!(!has(&harness, "invalid"));
+    type_into(&mut harness, "bounds", "long");
+    assert!(has(&harness, "invalid"));
+}
+
+#[test]
+fn highlighting_goes_through_definitions_when_asked() {
+    use Relation::{Selected, Upstream};
+    let (_, mut harness) = connected(limited());
+    click_name(&mut harness, "select");
+    toggle(&mut harness, "Highlight upstream");
+    let bounds = ParamKey::Explicit {
+        parameter: ParamId(2),
+    };
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(bounds, Upstream)], &[(2, Selected)])
+    );
+    toggle(&mut harness, "Highlight through parameter definitions");
+    let explicit = |i| ParamKey::Explicit {
+        parameter: ParamId(i),
+    };
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(
+            &[(explicit(0), Upstream), (explicit(1), Upstream), (bounds, Upstream)],
+            &[(0, Upstream), (1, Upstream), (2, Selected)]
+        )
+    );
 }

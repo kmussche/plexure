@@ -10,7 +10,7 @@ use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, 
 use crate::saved::SavedValue;
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
-use crate::value::{Kind, ValueType};
+use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -21,6 +21,9 @@ pub struct ParamState {
     pub text: Option<String>,
     /// Why `text` is not usable (it then counts as unset).
     pub error: Option<String>,
+    /// Whether the user chose `text`: else it is the default, and follows it.
+    #[serde(default)]
+    pub entered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +31,13 @@ pub struct Param {
     pub key: ParamKey,
     #[serde(flatten)]
     pub state: ParamState,
+    /// What the values have to be beyond their type; of a parameter a node
+    /// defines, what it last returned, `None` if it never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+    /// The node defining it has no current result, so no value can be entered.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// Where the computation of a node stands.
@@ -119,6 +129,8 @@ pub struct Engine {
     place: Place,
     graph: Graph,
     params: BTreeMap<ParamKey, ParamState>,
+    /// See [`Param::limits`]; those without any are not there.
+    limits: BTreeMap<ParamKey, Limits>,
     nodes: Vec<NodeState>,
     /// Unfinished runs, by id.
     active: BTreeMap<RunId, Active>,
@@ -191,14 +203,13 @@ impl Engine {
         if states.len() != self.nodes.len() {
             return;
         }
-        let mut changed = BTreeSet::new();
-        for param in params {
-            let old = self.params.get(&param.key).and_then(usable);
-            if old != usable(&param.state) {
-                changed.extend(self.graph.downstream_set(param.key));
-            }
-        }
+        let before = self.resolved_all();
         self.params = params.iter().map(|p| (p.key, p.state.clone())).collect();
+        self.limits = params
+            .iter()
+            .filter_map(|p| Some((p.key, p.limits.clone()?)))
+            .collect();
+        let mut changed = BTreeSet::new();
         for (i, state) in states.iter().enumerate() {
             if !self.owns(NodeId(i)) && self.nodes[i] != *state {
                 // Only a result can have been used.
@@ -206,6 +217,11 @@ impl Engine {
                     changed.extend(self.graph.downstream_nodes(NodeId(i)));
                 }
                 self.nodes[i] = state.clone();
+            }
+        }
+        for (key, value) in self.resolved_all() {
+            if before.get(&key).is_some_and(|old| *old != value) {
+                changed.extend(self.graph.downstream_set(key));
             }
         }
         self.held = held;
@@ -275,8 +291,77 @@ impl Engine {
             .map(|key| Param {
                 key,
                 state: self.params.get(&key).cloned().unwrap_or_default(),
+                limits: self.limits.get(&key).cloned(),
+                pending: self.pending(key),
             })
             .collect()
+    }
+
+    /// Whether the node defining a parameter has no current result.
+    fn pending(&self, key: ParamKey) -> bool {
+        self.graph.parameter_source(key).is_some_and(|source| {
+            !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. }))
+        })
+    }
+
+    /// What functions get for a parameter, if it has a value. While what it is
+    /// like is not known, as it was last, without checking the limits.
+    fn resolved(&self, key: ParamKey) -> Option<String> {
+        let state = self.params.get(&key)?;
+        if self.pending(key) {
+            return self.last_resolved(key);
+        }
+        if state.error.is_some() {
+            return None;
+        }
+        self.last_resolved(key)
+    }
+
+    /// What the entered text stands for by what was last known.
+    fn last_resolved(&self, key: ParamKey) -> Option<String> {
+        let text = self.params.get(&key)?.text.as_deref()?;
+        let kind = self.graph.parameter_kind(key)?;
+        match self.limits.get(&key) {
+            Some(limits) => limits.value(kind, text),
+            // It might be one of choices which are not known yet.
+            None if self.graph.parameter_source(key).is_some() => None,
+            None => kind.parse(text).ok().map(|_| text.to_owned()),
+        }
+    }
+
+    fn resolved_all(&self) -> BTreeMap<ParamKey, Option<String>> {
+        let keys = self.params.keys();
+        keys.map(|&key| (key, self.resolved(key))).collect()
+    }
+
+    /// Takes over what the node `node` returned for the parameter it defines.
+    fn apply(&mut self, node: NodeId) {
+        let Some(key) = self.graph.defined_parameter(node) else {
+            return;
+        };
+        let Some(NodeState::Done { output, .. }) = self.nodes.get(node.0) else {
+            return;
+        };
+        let limits = output.parameter.as_deref().cloned().unwrap_or_default();
+        // What may have been computed with meanwhile.
+        let before = self.last_resolved(key);
+        self.limits.insert(key, limits);
+        let Some(state) = self.params.get(&key) else {
+            return;
+        };
+        let new = if state.entered {
+            let kind = self.graph.parameter_kind(key);
+            let limits = self.limits.get(&key);
+            kind.map(|kind| checked(kind, limits, state.text.clone()))
+        } else {
+            Some(prefill(&self.graph, key, self.limits.get(&key)))
+        };
+        if let Some(new) = new {
+            self.params.insert(key, new);
+        }
+        if before != self.resolved(key) {
+            self.invalidate(self.graph.downstream_set(key));
+        }
     }
 
     /// Unfinished runs of functions, oldest first.
@@ -312,6 +397,7 @@ impl Engine {
     pub fn forget_values(&mut self) {
         self.graph = Graph::new();
         self.params.clear();
+        self.limits.clear();
         self.nodes.clear();
         self.active.clear();
         self.requests.clear();
@@ -450,10 +536,13 @@ impl Engine {
             .iter()
             .map(|(&key, state)| {
                 let (label, ty) = identity(&self.graph, key);
+                let defined = self.graph.parameter_source(key).is_some();
                 SavedValue {
                     label,
                     ty,
                     text: state.text.clone(),
+                    entered: state.entered,
+                    limits: self.limits.get(&key).filter(|_| defined).cloned(),
                 }
             })
             .collect()
@@ -472,10 +561,19 @@ impl Engine {
             return;
         }
         let saved = by_identity(saved);
-        for (&key, state) in &mut self.params {
-            let old = saved.get(&identity(&self.graph, key));
-            if let Some(restored) = old.and_then(|s| restored(&self.graph, key, s.clone())) {
-                *state = restored;
+        let keys: Vec<ParamKey> = self.params.keys().copied().collect();
+        for key in keys {
+            let Some((old, limits)) = saved.get(&identity(&self.graph, key)) else {
+                continue;
+            };
+            if let Some(limits) = limits
+                && self.graph.parameter_source(key).is_some()
+            {
+                self.limits.entry(key).or_insert_with(|| limits.clone());
+            }
+            let limits = self.limits.get(&key);
+            if let Some(state) = restored(&self.graph, key, limits, old.clone()) {
+                self.params.insert(key, state);
             }
         }
         self.schedule();
@@ -490,23 +588,38 @@ impl Engine {
     /// Like [`Self::set_graph`], with the values in `saved` taking precedence over
     /// the current ones.
     pub fn set_graph_with(&mut self, graph: Graph, saved: &[SavedValue]) {
-        let mut old: HashMap<(String, String), ParamState> = self
+        let mut old: HashMap<(String, String), Remembered> = self
             .params
             .iter()
-            .map(|(&key, state)| (identity(&self.graph, key), state.clone()))
-            .collect();
-        old.extend(by_identity(saved));
-        self.params = graph
-            .parameter_keys()
-            .into_iter()
-            .map(|key| {
-                let state = old
-                    .remove(&identity(&graph, key))
-                    .and_then(|s| restored(&graph, key, s))
-                    .unwrap_or_else(|| prefill(&graph, key));
-                (key, state)
+            .map(|(&key, state)| {
+                let limits = self.limits.get(&key).cloned();
+                (identity(&self.graph, key), (state.clone(), limits))
             })
             .collect();
+        for (identity, (state, limits)) in by_identity(saved) {
+            let current = old.remove(&identity).and_then(|(_, limits)| limits);
+            old.insert(identity, (state, limits.or(current)));
+        }
+        self.params.clear();
+        self.limits.clear();
+        for key in graph.parameter_keys() {
+            let (state, last) = old.remove(&identity(&graph, key)).unzip();
+            let limits = match key {
+                _ if graph.parameter_source(key).is_some() => last.flatten(),
+                ParamKey::Explicit { parameter } => graph
+                    .parameter(parameter)
+                    .map(|p| p.limits.clone())
+                    .filter(|limits| !limits.is_empty()),
+                ParamKey::Implicit { .. } => None,
+            };
+            let state = state
+                .and_then(|s| restored(&graph, key, limits.as_ref(), s))
+                .unwrap_or_else(|| prefill(&graph, key, limits.as_ref()));
+            self.params.insert(key, state);
+            if let Some(limits) = limits {
+                self.limits.insert(key, limits);
+            }
+        }
         self.nodes = vec![NodeState::Waiting; graph.nodes.len()];
         self.graph = graph;
         self.active.clear();
@@ -525,13 +638,13 @@ impl Engine {
         let Some(old) = self.params.get(&key) else {
             return;
         };
-        let new = checked(kind, text);
+        let new = checked(kind, self.limits.get(&key), text);
         if *old == new {
             return;
         }
-        let changed = usable(old) != usable(&new);
+        let before = self.resolved(key);
         self.params.insert(key, new);
-        if !changed {
+        if before == self.resolved(key) {
             return;
         }
         self.invalidate(self.graph.downstream_set(key));
@@ -655,10 +768,7 @@ impl Engine {
         if !self.graph.node(node)?.storage.any() {
             return None;
         }
-        let mut key = Key::of(&self.graph, node, |param| {
-            let state = self.params.get(&param)?;
-            state.text.as_deref().filter(|_| state.error.is_none())
-        })?;
+        let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
         for queried in self.graph.query_set(node) {
             let digest = self.digests.get(&queried)?.clone();
             key.data.push((queried, digest));
@@ -764,6 +874,7 @@ impl Engine {
                     origin,
                 }
             };
+            self.apply(active.node);
         }
         self.forget_unused(unused);
         self.schedule();
@@ -973,6 +1084,8 @@ impl Engine {
                 continue;
             }
             self.nodes[id.0] = self.next_state(id);
+            // A kept result of a node defining a parameter.
+            self.apply(id);
         }
     }
 
@@ -1106,7 +1219,23 @@ impl Engine {
                 waiting |= !all_default;
                 continue;
             };
-            let Some(text) = self.params.get(&key).and_then(usable) else {
+            if let Some(source) = self.graph.parameter_source(key)
+                && self.pending(key)
+            {
+                // A value the user took away is missing whatever the node says.
+                let unset = |s: &ParamState| s.entered && s.text.is_none();
+                if self.params.get(&key).is_some_and(unset) {
+                    waiting = true;
+                }
+                match &self.nodes[source.0] {
+                    NodeState::Pending | NodeState::Running { .. } => pending = true,
+                    NodeState::Failed { .. } => failed = Some(source),
+                    NodeState::UpstreamFailed { node } => failed = Some(*node),
+                    _ => waiting = true,
+                }
+                continue;
+            }
+            let Some(text) = self.resolved(key) else {
                 waiting = true;
                 continue;
             };
@@ -1170,67 +1299,95 @@ fn identity(graph: &Graph, key: ParamKey) -> (String, String) {
     )
 }
 
-fn by_identity(saved: &[SavedValue]) -> HashMap<(String, String), ParamState> {
+/// The state a parameter had, and what it was like.
+type Remembered = (ParamState, Option<Limits>);
+
+fn by_identity(saved: &[SavedValue]) -> HashMap<(String, String), Remembered> {
     saved
         .iter()
         .map(|s| {
             let state = ParamState {
                 text: s.text.clone(),
                 error: None,
+                entered: s.entered,
             };
-            ((s.label.clone(), s.ty.clone()), state)
+            ((s.label.clone(), s.ty.clone()), (state, s.limits.clone()))
         })
         .collect()
 }
 
 /// An earlier state of a parameter, for `key` in `graph`; `None` if it no longer
-/// applies, as when the choices have changed.
-fn restored(graph: &Graph, key: ParamKey, old: ParamState) -> Option<ParamState> {
-    match graph.parameter_kind(key) {
-        Some(kind @ Kind::Choice(_)) => old
-            .text
-            .as_deref()
-            .is_none_or(|text| kind.parse(text).is_ok())
-            .then(|| checked(kind, old.text.clone())),
-        // Checked again: whether text is valid is not stored.
-        Some(kind) => Some(checked(kind, old.text)),
-        None => Some(old),
+/// applies: it was the default, or the choices have changed.
+fn restored(
+    graph: &Graph,
+    key: ParamKey,
+    limits: Option<&Limits>,
+    old: ParamState,
+) -> Option<ParamState> {
+    if !old.entered {
+        return None;
+    }
+    let Some(kind) = graph.parameter_kind(key) else {
+        return Some(old);
+    };
+    // Of a parameter a node defines, the choices are still to come.
+    let fixed = graph.parameter_source(key).is_none()
+        && (matches!(kind, Kind::Choice(_)) || limits.is_some_and(|l| l.choices.is_some()));
+    // Checked again: whether text is valid is not stored.
+    let state = checked(kind, limits, old.text);
+    (!fixed || state.error.is_none()).then_some(state)
+}
+
+/// The state for text the user entered.
+fn checked(kind: Kind<'_>, limits: Option<&Limits>, text: Option<String>) -> ParamState {
+    let chosen = matches!(kind, Kind::Choice(_)) || limits.is_some_and(|l| l.choices.is_some());
+    // An empty field is unset, except where the empty text is a value.
+    let text = text.filter(|t| match kind {
+        Kind::Value(ty) => chosen || ty == ValueType::Str || !t.trim().is_empty(),
+        Kind::Choice(_) => true,
+    });
+    let error = text.as_deref().and_then(|t| match limits {
+        Some(limits) => limits.parse(kind, t).err(),
+        None => kind.parse(t).err(),
+    });
+    ParamState {
+        text,
+        error,
+        entered: true,
     }
 }
 
-/// The state for entered text.
-fn checked(kind: Kind<'_>, text: Option<String>) -> ParamState {
-    // An empty field is unset, except where the empty text is a value.
-    let text = text.filter(|t| match kind {
-        Kind::Value(ty) => ty == ValueType::Str || !t.trim().is_empty(),
-        Kind::Choice(_) => true,
-    });
-    let error = text.as_deref().and_then(|t| kind.parse(t).err());
-    ParamState { text, error }
-}
-
-/// The value to compute with, if any.
-fn usable(state: &ParamState) -> Option<String> {
-    state.text.clone().filter(|_| state.error.is_none())
-}
-
-/// The initial state: the Python default, if all inputs with one agree.
-fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
-    let Some(kind) = graph.parameter_kind(key) else {
-        return ParamState::default();
+/// The state until a value is entered: the default of the parameter, else the
+/// Python default if all inputs with one agree.
+fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState {
+    let state = |text| ParamState {
+        text,
+        error: None,
+        entered: false,
     };
+    let Some(kind) = graph.parameter_kind(key) else {
+        return state(None);
+    };
+    if let Some(default) = limits.and_then(|l| l.default.clone()) {
+        return state(Some(default));
+    }
     let mut defaults = graph
         .parameter_inputs(key)
         .filter_map(|(n, i)| graph.nodes[n.0].inputs[i].default.as_ref())
         .map(|d| d.text.as_deref());
     let Some(Some(first)) = defaults.next() else {
-        return ParamState::default();
+        return state(None);
     };
-    if defaults.all(|d| d == Some(first)) && kind.parse(first).is_ok() {
-        checked(kind, Some(first.to_owned()))
-    } else {
-        ParamState::default()
+    if !defaults.all(|d| d == Some(first)) {
+        return state(None);
     }
+    let text = match (limits, kind) {
+        (Some(limits), Kind::Value(ty)) => limits
+            .entry(ty, first)
+            .filter(|text| limits.parse(kind, text).is_ok()),
+        _ => kind.parse(first).is_ok().then(|| first.to_owned()),
+    };
+    state(text)
 }
 
 #[cfg(test)]
@@ -1400,7 +1557,11 @@ mod tests {
         assert_eq!(e.node_states()[1], NodeState::Waiting);
         assert_eq!(e.node_states()[3], NodeState::Waiting);
         e.set_parameter(P, Some("".into()));
-        assert_eq!(e.params()[0].state, ParamState::default());
+        let unset = ParamState {
+            entered: true,
+            ..ParamState::default()
+        };
+        assert_eq!(e.params()[0].state, unset);
     }
 
     #[test]
@@ -1534,6 +1695,8 @@ mod tests {
             label: label.into(),
             ty: ty.into(),
             text: text.map(str::to_owned),
+            entered: true,
+            limits: None,
         }
     }
 
@@ -2601,5 +2764,163 @@ mod tests {
         let state = fake.0.lock().unwrap();
         assert_eq!(state.discarded.last(), Some(&Stored::File("late".into())));
         assert!(state.rows.is_empty());
+    }
+
+    /// load(); bounds(load) -> Parameter[float]; select(t: bounds); show(select)
+    fn defined(cache: bool) -> Graph {
+        let mut g = Graph::new();
+        let load = g.add_node("load", None, vec![], "float").unwrap();
+        let x = input("x", "float", Binding::Node { node: load });
+        let bounds = g
+            .add_node("bounds", None, vec![x], "Parameter[float]")
+            .unwrap();
+        let p = g.add_parameter("float", Some("bounds".into()));
+        g.set_parameter_source(p, bounds);
+        let t = input("t", "float", Binding::Parameter { parameter: p });
+        let select = g.add_node("select", None, vec![t], "float").unwrap();
+        g.set_storage(
+            select,
+            Storage {
+                cache,
+                ..Storage::default()
+            },
+        );
+        let v = input("v", "float", Binding::Node { node: select });
+        g.add_node("show", None, vec![v], "float").unwrap();
+        g.validate().unwrap();
+        g
+    }
+
+    /// Finishes the run of a node defining a parameter.
+    fn bounds(e: &mut Engine, run: RunId, max: &str, default: Option<&str>) {
+        let limits = Limits {
+            min: Some("0.0".into()),
+            max: Some(max.into()),
+            default: default.map(str::to_owned),
+            ..Limits::default()
+        };
+        let output = Output {
+            parameter: Some(Box::new(limits)),
+            ..Output::default()
+        };
+        e.done(run, output);
+    }
+
+    /// Runs `load` and `bounds` (anew); returns the run of `bounds`.
+    fn run_bounds(e: &mut Engine) -> RunId {
+        let [(load, 0)] = runs(e)[..] else {
+            panic!("load runs first");
+        };
+        e.done(load, Output::default());
+        let [(run, 1)] = runs(e)[..] else {
+            panic!("then bounds");
+        };
+        run
+    }
+
+    #[test]
+    fn a_value_waits_for_the_node_saying_what_it_may_be() {
+        let mut e = engine(defined(false));
+        e.set_parameter(P, Some("2".into()));
+        assert!(e.params()[0].pending);
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "3.0", None);
+        assert!(!e.params()[0].pending);
+        let [(select, 2)] = runs(&mut e)[..] else {
+            panic!("select runs");
+        };
+        e.done(select, Output::default());
+        let [(_, 3)] = runs(&mut e)[..] else {
+            panic!("show runs");
+        };
+
+        // The node runs again: the result of the same value stays.
+        e.recompute(NodeId(0));
+        assert!(e.params()[0].pending);
+        assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "5.0", None);
+        assert!(runs(&mut e).is_empty());
+        assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+
+        // Until the value is not allowed any more, and again once it is.
+        e.recompute(NodeId(0));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "1.0", None);
+        assert!(e.params()[0].state.error.is_some());
+        assert_eq!(e.node_states()[2], NodeState::Waiting);
+        assert_eq!(e.node_states()[3], NodeState::Waiting);
+        e.recompute(NodeId(0));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "2.0", None);
+        assert_eq!(e.params()[0].state.error, None);
+        assert!(matches!(runs(&mut e)[..], [(_, 2)]));
+    }
+
+    #[test]
+    fn a_default_is_followed_until_a_value_is_entered() {
+        let mut e = engine(defined(false));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "9.0", Some("4.0"));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("4.0"));
+        e.take_requests();
+        e.recompute(NodeId(0));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "9.0", Some("5.0"));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("5.0"));
+        e.take_requests();
+
+        e.set_parameter(P, Some("1".into()));
+        e.take_requests();
+        e.recompute(NodeId(0));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "9.0", Some("6.0"));
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("1"));
+
+        // What is saved restores both.
+        let saved = e.saved_values();
+        let mut e = Engine::default();
+        e.set_graph_with(defined(false), &saved);
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("1"));
+        assert!(e.params()[0].limits.is_some() && e.params()[0].pending);
+    }
+
+    #[test]
+    fn kept_results_do_not_wait_for_the_limits() {
+        let mut e = engine(defined(true));
+        e.set_parameter(P, Some("2".into()));
+        let run = run_bounds(&mut e);
+        bounds(&mut e, run, "3.0", None);
+        let [(select, 2)] = runs(&mut e)[..] else {
+            panic!("select runs");
+        };
+        e.done(select, Output::default());
+        e.take_requests();
+        e.set_parameter(P, Some("1".into()));
+        e.take_requests();
+        // The limits are being found again: what was kept is still shown.
+        e.recompute(NodeId(0));
+        e.set_parameter(P, Some("2".into()));
+        assert!(e.params()[0].pending);
+        assert!(matches!(
+            e.node_states()[2],
+            NodeState::Done {
+                origin: Origin::Cache,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_failed_node_defining_a_parameter_fails_what_needs_it() {
+        let mut e = engine(defined(false));
+        e.set_parameter(P, Some("2".into()));
+        let run = run_bounds(&mut e);
+        e.failed(run, failure());
+        assert_eq!(
+            e.node_states()[2],
+            NodeState::UpstreamFailed { node: NodeId(1) }
+        );
     }
 }

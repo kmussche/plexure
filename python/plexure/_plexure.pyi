@@ -1,8 +1,9 @@
 from collections.abc import Callable
-from typing import Any, Generic, Literal, ParamSpec, TypeVar
+from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 P = ParamSpec("P")
 R = TypeVar("R")
+T = TypeVar("T")
 
 def version() -> str:
     """Return the plexure version."""
@@ -10,13 +11,46 @@ def version() -> str:
 def add(a: int, b: int) -> int:
     """Add two integers (placeholder)."""
 
-class Parameter:
-    """An explicit parameter; one value is shared by every input bound to it."""
+class Parameter(Generic[T]):
+    """An explicit parameter; one value is shared by every input bound to it.
+
+    ``min`` and ``max`` (inclusive) limit ``float`` and ``int`` values, and
+    ``step`` gives them arrows adding and subtracting it. ``min_length`` and
+    ``max_length`` limit the characters of a ``str``. ``choices`` (of ``float``,
+    ``int``, ``bool`` and ``str``, and not with the former) is a list of values,
+    or a dict from what is shown to the value. ``default`` is the value until one
+    is entered.
+
+    A node can also return one, annotated ``Parameter[T]``, to say what its
+    parameter is like: ``@bind`` inputs to that node to give them the value. It
+    then has the name of the node.
+    """
 
     name: str | None
     @property
     def type(self) -> str: ...
-    def __init__(self, ty: Any, name: str | None = None) -> None: ...
+    @overload
+    def __init__(
+        self,
+        ty: type[T],
+        name: str | None = None,
+        *,
+        min: float | None = None,
+        max: float | None = None,
+        step: float | None = None,
+        min_length: int | None = None,
+        max_length: int | None = None,
+        choices: list[T] | tuple[T, ...] | dict[str, T] | None = None,
+        default: T | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: Parameter[Any],
+        ty: Any,
+        name: str | None = None,
+        *,
+        default: Any = None,
+    ) -> None: ...
 
 class Node(Generic[P, R]):
     """A node of the compute graph. Calling it calls the decorated function."""
@@ -78,8 +112,11 @@ def query(node: Node[..., Any]) -> _Query:
     changes what is stored.
     """
 
-def bind(**bindings: Node[..., Any] | Parameter | _Query) -> _Bind:
+def bind(**bindings: Node[..., Any] | Parameter[Any] | _Query) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters or queries.
+
+    Bound to a node returning a ``Parameter``, an input gets the value of that
+    parameter.
 
     Apply below ``@node()``.
     """

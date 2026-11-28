@@ -12,7 +12,9 @@ use egui::{
     TextStyle, TextWrapMode, Ui, UiBuilder,
 };
 use plexure_core::database::unversioned;
-use plexure_core::{Choices, Kind, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType};
+use plexure_core::{
+    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType,
+};
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -98,7 +100,14 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 let key = param.key;
                 let label = app.snapshot.graph.parameter_label(key);
                 let ty = app.snapshot.graph.parameter_type(key).to_owned();
-                let supported = app.snapshot.graph.parameter_kind(key).map(Supported::from);
+                let limits = param.limits.clone().unwrap_or_default();
+                let supported = app.snapshot.graph.parameter_kind(key).map(|kind| {
+                    // Values to choose from, whatever the type.
+                    match limits.labels() {
+                        Some(choices) => Supported::Choices(choices),
+                        None => Supported::from(kind),
+                    }
+                });
                 let relation = highlight.params.get(&key).copied();
                 name(
                     app,
@@ -108,27 +117,54 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
-                type_name(ui, &ty);
-                match supported {
+                type_name(ui, &ty, limits.describe());
+                // The node saying what can be entered has not said.
+                let waiting = app
+                    .snapshot
+                    .graph
+                    .parameter_source(key)
+                    .filter(|_| param.pending)
+                    .and_then(|source| app.snapshot.graph.node(source))
+                    .map(|node| format!("waiting for the node `{}`", node.name));
+                let response = ui.add_enabled_ui(waiting.is_none(), |ui| match supported {
                     None => {
                         ui.weak(format!("unsupported data type: {ty}"));
                     }
                     Some(Supported::Choices(choices)) => {
-                        let rect = choice_input(app, ui, key, &label, &choices, &param.state);
-                        app.input_rects.push((label, rect));
+                        let rect = ui
+                            .horizontal(|ui| {
+                                let state = &param.state;
+                                let rect = choice_input(app, ui, key, &label, &choices, state);
+                                invalid(ui, state);
+                                rect
+                            })
+                            .inner;
+                        app.input_rects.push((label.clone(), rect));
                     }
                     Some(Supported::Value(ValueType::Bool)) => {
                         let rect = bool_input(app, ui, key, &param.state);
-                        app.input_rects.push((label, rect));
+                        app.input_rects.push((label.clone(), rect));
                     }
                     Some(Supported::Value(ty)) => {
-                        let rect = text_input(app, ui, key, &label, ty, &param.state);
-                        app.input_rects.push((label, rect));
+                        let state = &param.state;
+                        let rect = text_input(app, ui, key, &label, ty, state, &limits);
+                        app.input_rects.push((label.clone(), rect));
                     }
+                });
+                if let Some(waiting) = waiting {
+                    response.response.on_hover_text(waiting);
                 }
                 ui.end_row();
             }
         });
+}
+
+/// Says that what was entered cannot be used, and why.
+fn invalid(ui: &mut Ui, state: &ParamState) {
+    if let Some(error) = &state.error {
+        let color = ui.visuals().error_fg_color;
+        ui.colored_label(color, "invalid").on_hover_text(error);
+    }
 }
 
 /// [`Kind`], owned.
@@ -146,14 +182,21 @@ impl From<Kind<'_>> for Supported {
     }
 }
 
-/// A type annotation, shortened if long (as `Literal`s can be).
-fn type_name(ui: &mut Ui, ty: &str) {
+/// A type annotation, shortened if long (as `Literal`s can be). Hovering it also
+/// says what `limits` the values have.
+fn type_name(ui: &mut Ui, ty: &str, limits: Option<String>) {
     const MAX: usize = 18;
-    if ty.chars().count() <= MAX {
-        ui.weak(ty);
-    } else {
+    let long = ty.chars().count() > MAX;
+    let response = if long {
         let short: String = ty.chars().take(MAX).collect();
-        ui.weak(format!("{short}…")).on_hover_text(ty);
+        ui.weak(format!("{short}…"))
+    } else {
+        ui.weak(ty)
+    };
+    let mut hint: Vec<String> = long.then(|| ty.to_owned()).into_iter().collect();
+    hint.extend(limits);
+    if !hint.is_empty() {
+        response.on_hover_text(hint.join("\n"));
     }
 }
 
@@ -264,7 +307,45 @@ fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamSta
     rect
 }
 
+/// A pair of small arrows, as of a spinner; which one was clicked (up is `true`).
+fn arrows(ui: &mut Ui, label: &str) -> Option<bool> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), Sense::hover());
+    let half = egui::vec2(rect.width(), rect.height() / 2.0);
+    let mut clicked = None;
+    for (up, min, what) in [
+        (true, rect.min, "increase"),
+        (false, rect.min + egui::vec2(0.0, half.y), "decrease"),
+    ] {
+        let area = Rect::from_min_size(min, half);
+        let id = ui.scope_id().with((what, label));
+        let response = ui.interact(area, id, Sense::click());
+        response.widget_info(|| {
+            let name = format!("{what} {label}");
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
+        });
+        let visuals = ui.style().interact(&response);
+        ui.painter()
+            .rect_filled(area.shrink(0.5), 2.0, visuals.weak_bg_fill);
+        let center = area.center();
+        let (tip, base) = if up { (-2.5, 2.0) } else { (2.5, -2.0) };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                center + egui::vec2(0.0, tip),
+                center + egui::vec2(3.5, base),
+                center + egui::vec2(-3.5, base),
+            ],
+            visuals.fg_stroke.color,
+            Stroke::NONE,
+        ));
+        if response.clicked() {
+            clicked = Some(up);
+        }
+    }
+    clicked
+}
+
 /// A text field, committed on Enter or when it loses focus, and a button to unset.
+/// With a step, also arrows, as buttons and as keys while the field has focus.
 fn text_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -272,6 +353,7 @@ fn text_input(
     label: &str,
     ty: ValueType,
     state: &ParamState,
+    limits: &Limits,
 ) -> Rect {
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
@@ -286,19 +368,38 @@ fn text_input(
             Some(_) => "empty string",
         };
         let error_color = ui.visuals().error_fg_color;
+        let id = Id::unique(("parameter-input", key));
+        let stepping = limits.step.is_some();
+        // Taken before the field, which would move the cursor.
+        let mut step = None;
+        if stepping && ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                    step = Some(true);
+                }
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                    step = Some(false);
+                }
+            });
+        }
         let mut edit = egui::TextEdit::singleline(&mut text)
-            .id(Id::unique(("parameter-input", key)))
+            .id(id)
             .hint_text(hint)
             .desired_width(120.0);
         if state.error.is_some() {
             edit = edit.text_color(error_color);
         }
-        let response = ui.add(edit);
+        let mut response = ui.add(edit);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("value of {label}"))
         });
         rect = response.rect;
         edited |= response.changed();
+        if let Some(hint) = limits.describe() {
+            response = response.on_hover_text(hint);
+        }
+        // What an arrow steps from.
+        let mut current = state.text.clone();
 
         if response.lost_focus() {
             app.drafts.remove(&key);
@@ -308,12 +409,35 @@ fn text_input(
             let empty_string = ty == ValueType::Str && enter && state.text.is_none();
             if !escape && (edited || empty_string) {
                 let value = (ty == ValueType::Str || !text.trim().is_empty()).then_some(text);
+                current.clone_from(&value);
                 app.set_parameter(ui.ctx(), key, value);
             }
         } else if response.has_focus() {
+            if edited {
+                current = Some(text.clone());
+            }
             app.drafts.insert(key, Draft { text, edited });
         } else {
             app.drafts.remove(&key);
+        }
+
+        if stepping {
+            step = arrows(ui, label).or(step);
+        }
+        if let Some(up) = step
+            && let Some(next) = limits.stepped(ty, current.as_deref(), up)
+        {
+            // The field keeps showing it while it has focus.
+            if response.has_focus() {
+                let draft = Draft {
+                    text: next.clone(),
+                    edited: false,
+                };
+                app.drafts.insert(key, draft);
+            } else {
+                app.drafts.remove(&key);
+            }
+            app.set_parameter(ui.ctx(), key, Some(next));
         }
 
         let unset = ui.add_enabled(state.text.is_some(), egui::Button::new("×").small());
@@ -324,9 +448,7 @@ fn text_input(
             app.drafts.remove(&key);
             app.set_parameter(ui.ctx(), key, None);
         }
-        if let Some(error) = &state.error {
-            ui.colored_label(error_color, "invalid").on_hover_text(error);
-        }
+        invalid(ui, state);
     });
     rect
 }

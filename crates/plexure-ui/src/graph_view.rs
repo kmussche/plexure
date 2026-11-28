@@ -8,7 +8,7 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use plexure_core::{Binding, Graph, Node, ParamKey};
 
-const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
+pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 
 /// A box that was dragged, and how far.
 #[derive(Clone, Copy, Debug)]
@@ -151,6 +151,16 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
+    // From the node which says what a parameter is like.
+    for parameter in &graph.parameters {
+        if let Some(source) = parameter.source {
+            let from = layout.nodes[source.0];
+            let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
+            let p = layout.parameters[parameter.id.0];
+            curve(ui, port, Pos2::new(p.left(), p.center().y), param_stroke);
+        }
+    }
+
     for parameter in &graph.parameters {
         let i = parameter.id.0;
         let rect = layout.parameters[i];
@@ -193,6 +203,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             ),
             egui::RichText::new(&parameter.ty).weak().small(),
         );
+        if parameter.source.is_some() {
+            let port = Pos2::new(rect.left(), rect.center().y);
+            ui.painter().circle_filled(port, 3.5, param_stroke.color);
+        }
     }
 
     for node in &graph.nodes {

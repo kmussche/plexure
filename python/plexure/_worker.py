@@ -990,6 +990,8 @@ class Worker:
         self.trees: dict[int, Struct] = {}
         self.functions: list = []
         self.returns: list[str] = []
+        # Which nodes say what a parameter is like.
+        self.defines: set[int] = set()
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
         # How to check each node's return annotation, where that takes more than
@@ -1135,6 +1137,7 @@ class Worker:
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
+            self.defines = {p["source"] for p in graph["parameters"] if "source" in p}
             self.stored = [node.get("db", False) for node in graph["nodes"]]
             self.objects = [
                 {
@@ -1227,6 +1230,8 @@ class Worker:
 
     def describe(self, node: int, result: object) -> tuple:
         """What is said about a result of ``node``, and what its views show."""
+        if node in self.defines:
+            return self.describe_parameter(node, result), None, None, None
         spec = self.specs[node]
         table = images = image_error = tree = None
         if spec is not None or _is_pil_image(result) or _is_plot(result):
@@ -1276,6 +1281,20 @@ class Worker:
         ):
             output["figures"] = True
         return output, table, images, tree
+
+    def describe_parameter(self, node: int, result: object) -> dict:
+        """What is said about the ``Parameter`` a node returned."""
+        if not isinstance(result, plexure.Parameter):
+            raise TypeError(
+                f"the node is annotated to return {self.returns[node]}, but "
+                f"returned {type(result).__qualname__}"
+            )
+        return {
+            "text": _text(result),
+            "ty": "Parameter",
+            "mismatch": False,
+            "parameter": json.loads(result._returned(self.returns[node])),
+        }
 
     def report(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.

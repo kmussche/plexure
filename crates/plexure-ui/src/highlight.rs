@@ -56,30 +56,52 @@ impl Highlight {
         selection: Option<Selection>,
         upstream: bool,
         downstream: bool,
+        // Also through the nodes which define parameters.
+        definitions: bool,
     ) -> Self {
         let mut highlight = Self::default();
         let (params, nodes) = (&mut highlight.params, &mut highlight.nodes);
         match selection {
             None => {}
-            // Nothing is upstream of a parameter.
             Some(Selection::Parameter(key)) => {
                 params.insert(key, Relation::Selected);
+                let source = graph.parameter_source(key).filter(|_| definitions);
+                // Else nothing is upstream of a parameter.
+                if upstream && let Some(source) = source {
+                    let (found, of) = graph.upstream_through_definitions(source);
+                    nodes.extend(found.into_iter().map(|n| (n, Relation::Upstream)));
+                    nodes.insert(source, Relation::Upstream);
+                    params.extend(of.into_iter().map(|p| (p, Relation::Upstream)));
+                }
                 if downstream {
-                    let found = graph.downstream_set(key).into_iter();
-                    nodes.extend(found.map(|n| (n, Relation::Downstream)));
+                    let found = graph.downstream_set(key);
+                    if definitions {
+                        let (more, of) = graph.downstream_through_definitions(found.clone());
+                        nodes.extend(more.into_iter().map(|n| (n, Relation::Downstream)));
+                        params.extend(of.into_iter().map(|p| (p, Relation::Downstream)));
+                    }
+                    nodes.extend(found.into_iter().map(|n| (n, Relation::Downstream)));
                 }
             }
             Some(Selection::Node(node)) => {
                 nodes.insert(node, Relation::Selected);
                 if upstream {
-                    let found = graph.parameter_set(node).into_iter();
-                    params.extend(found.map(|p| (p, Relation::Upstream)));
-                    let found = graph.upstream_nodes(node).into_iter();
-                    nodes.extend(found.map(|n| (n, Relation::Upstream)));
+                    let (found, of) = if definitions {
+                        graph.upstream_through_definitions(node)
+                    } else {
+                        (graph.upstream_nodes(node), graph.parameter_set(node))
+                    };
+                    params.extend(of.into_iter().map(|p| (p, Relation::Upstream)));
+                    nodes.extend(found.into_iter().map(|n| (n, Relation::Upstream)));
                 }
                 if downstream {
-                    let found = graph.downstream_nodes(node).into_iter();
-                    nodes.extend(found.map(|n| (n, Relation::Downstream)));
+                    let (found, of) = if definitions {
+                        graph.downstream_through_definitions([node])
+                    } else {
+                        (graph.downstream_nodes(node), Default::default())
+                    };
+                    params.extend(of.into_iter().map(|p| (p, Relation::Downstream)));
+                    nodes.extend(found.into_iter().map(|n| (n, Relation::Downstream)));
                 }
             }
         }

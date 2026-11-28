@@ -81,6 +81,61 @@ def total(items: list, factor: float, offset: float = 0.0) -> float:
 `Parameter(type, name=None)` has one value, shared by all inputs bound to it. Above,
 `scale` has no value until you enter one, and `offset` is a parameter of `total` alone.
 
+### Parameter(type, name=None, ...): limits and choices
+
+```python
+from plexure import Parameter, bind, node
+
+count = Parameter(int, name="count", min=1, max=100, step=5, default=10)
+label = Parameter(str, name="label", min_length=1, max_length=20, default="run")
+# Choices as a list show the values; as a dict they show the keys.
+method = Parameter(str, name="method", choices=["linear", "cubic"], default="linear")
+speed = Parameter(float, name="speed", choices={"Fast": 0.1, "Exact": 0.001}, default=0.1)
+
+@node()
+@bind(n=count, title=label, kind=method, tolerance=speed)
+def describe(n: int, title: str, kind: str, tolerance: float) -> str:
+    return f"{title}: {n} {kind} at {tolerance}"
+```
+
+- `min` and `max` (inclusive, `float` and `int`), `min_length` and `max_length` (`str`).
+  A value outside them is marked invalid and counts as unset; it is not clamped.
+- `step` adds up and down arrows (also the arrow keys). Any value can still be typed.
+- `choices` (`float`, `int`, `bool`, `str`), a list or a dict from labels to values, makes
+  a dropdown; the function gets the value. Not together with the above.
+- `default` is the value until one is entered; it goes before Python defaults.
+
+### Parameters defined by nodes
+
+When the limits or choices depend on data, return the `Parameter` from a node, annotated
+`Parameter[type]`, and bind inputs to that node. They get the value entered.
+
+```python
+from plexure import Parameter, bind, node
+
+@node()
+def measurements(count: int = 20) -> list:
+    return [n * 0.5 for n in range(count)]
+
+@node()
+@bind(values=measurements)
+def threshold(values: list) -> Parameter[float]:
+    return Parameter(float, min=0.0, max=max(values), step=0.5, default=max(values) / 2)
+
+@node()
+@bind(values=measurements, least=threshold)
+def above(values: list, least: float) -> int:
+    return sum(value >= least for value in values)
+```
+
+- The parameter has the node's name; do not give it a `name`.
+- `type` is `float`, `int`, `bool`, `str`, an enum, a flag or a `Literal`.
+- `above` also binds `measurements` itself: a parameter is not the data it was made from.
+  Only the value entered is passed on, and only it counts for `cache` and `db`.
+- Until you enter a value it follows `default`. A value no longer allowed is marked invalid.
+- `above` waits while `threshold` is computed, and only runs again if the value changes.
+- Not with `db` or `pyodide=True`.
+
 ### @image(dims, vmin=None, vmax=None)
 
 Shows the arrays a node returns as images. It goes below `@node()`.
@@ -475,7 +530,8 @@ def answer(question: float) -> float:
 
 - The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
-  table show what it depends on and what depends on it. Drag boxes to rearrange the graph.
+  table show what it depends on and what depends on it, with 🔗 also through the nodes
+  which define parameters. Drag boxes to rearrange the graph.
 - The top right shows the memory used (hover for the parts) and the framerate.
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.

@@ -10,7 +10,7 @@
 
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
-use crate::value::{Choices, Kind, ValueType};
+use crate::value::{Choices, Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -198,6 +198,13 @@ pub struct Parameter {
     /// Set if the type has a fixed set of values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choices: Option<Choices>,
+    /// What else `Parameter()` said about the values; empty if [`Self::source`]
+    /// says it.
+    #[serde(default, skip_serializing_if = "Limits::is_empty")]
+    pub limits: Limits,
+    /// The node which returns what the parameter is like, if one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<NodeId>,
 }
 
 impl Parameter {
@@ -226,6 +233,8 @@ pub enum GraphError {
         from: String,
     },
     UnknownParameter(ParamId),
+    /// A node which cannot say what a parameter is like does so.
+    BadSource(String),
     /// A node which runs in the browser queries the database.
     BrowserQuery(String),
     Cycle,
@@ -246,6 +255,7 @@ impl fmt::Display for GraphError {
                  bound to pyodide nodes"
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
+            Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BrowserQuery(node) => write!(
                 f,
                 "node `{node}` cannot use `query`: a pyodide node has no database"
@@ -301,6 +311,8 @@ impl Graph {
             ty: ty.into(),
             name,
             choices: None,
+            limits: Limits::default(),
+            source: None,
         });
         id
     }
@@ -407,7 +419,8 @@ impl Graph {
     /// and documentation may be written differently, as by another version of
     /// Python.
     pub fn same_shape(&self, other: &Graph) -> bool {
-        self.parameters.len() == other.parameters.len()
+        let sources = |graph: &Graph| graph.parameters.iter().map(|p| p.source).collect::<Vec<_>>();
+        sources(self) == sources(other)
             && self.nodes.len() == other.nodes.len()
             && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
                 a.name == b.name
@@ -423,6 +436,44 @@ impl Graph {
     pub fn set_parameter_choices(&mut self, parameter: ParamId, choices: Choices) {
         if let Some(parameter) = self.parameters.get_mut(parameter.0) {
             parameter.choices = Some(choices);
+        }
+    }
+
+    /// Says what else the values of an explicit parameter have to be.
+    pub fn set_parameter_limits(&mut self, parameter: ParamId, limits: Limits) {
+        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
+            parameter.limits = limits;
+        }
+    }
+
+    /// Has `node` say what `parameter` is like.
+    pub fn set_parameter_source(&mut self, parameter: ParamId, node: NodeId) {
+        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
+            parameter.source = Some(node);
+        }
+    }
+
+    /// The node which says what a parameter is like, if one does.
+    pub fn parameter_source(&self, key: ParamKey) -> Option<NodeId> {
+        match key {
+            ParamKey::Explicit { parameter } => self.parameter(parameter)?.source,
+            ParamKey::Implicit { .. } => None,
+        }
+    }
+
+    /// The parameter `node` says what is like, if it does.
+    pub fn defined_parameter(&self, node: NodeId) -> Option<ParamKey> {
+        let found = self.parameters.iter().find(|p| p.source == Some(node))?;
+        Some(ParamKey::Explicit {
+            parameter: found.id,
+        })
+    }
+
+    /// The node defining the parameter an input is bound to.
+    fn defining(&self, binding: Binding) -> Option<NodeId> {
+        match binding {
+            Binding::Parameter { parameter } => self.parameter(parameter)?.source,
+            _ => None,
         }
     }
 
@@ -471,6 +522,13 @@ impl Graph {
                 Binding::Parameter { parameter } if parameter.0 >= self.parameters.len() => {
                     return Err(GraphError::UnknownParameter(parameter));
                 }
+                Binding::Parameter { .. } => {
+                    if let Some(source) = self.defining(input.binding)
+                        && source.0 >= node_limit
+                    {
+                        return Err(GraphError::UnknownNode(source));
+                    }
+                }
                 _ => {}
             }
         }
@@ -483,6 +541,13 @@ impl Graph {
         for (i, p) in self.parameters.iter().enumerate() {
             if p.id.0 != i {
                 return Err(GraphError::BadId(format!("parameter {i}")));
+            }
+            if let Some(source) = p.source {
+                let node = self.node(source).ok_or(GraphError::UnknownNode(source))?;
+                let again = self.parameters[..i].iter().any(|q| q.source == p.source);
+                if again || node.pyodide {
+                    return Err(GraphError::BadSource(node.name.clone()));
+                }
             }
         }
         for (i, n) in self.nodes.iter().enumerate() {
@@ -673,16 +738,66 @@ impl Graph {
         })
     }
 
-    /// Nodes ordered so that every node comes after the nodes it depends on.
+    /// The nodes and parameters `start` depends on, also through the nodes which
+    /// define parameters; for highlighting. `start` is not part of it.
+    pub fn upstream_through_definitions(
+        &self,
+        start: NodeId,
+    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
+        let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
+        let mut todo = vec![start];
+        while let Some(id) = todo.pop() {
+            let Some(n) = self.node(id) else { continue };
+            for (i, input) in n.inputs.iter().enumerate() {
+                params.extend(self.input_parameter(id, i));
+                let from = match input.binding {
+                    Binding::Node { node } => Some(node),
+                    binding => self.defining(binding),
+                };
+                if let Some(from) = from
+                    && nodes.insert(from)
+                {
+                    todo.push(from);
+                }
+            }
+        }
+        (nodes, params)
+    }
+
+    /// The nodes and parameters depending on the nodes in `start`, also through
+    /// the nodes which define parameters; for highlighting.
+    pub fn downstream_through_definitions(
+        &self,
+        start: impl IntoIterator<Item = NodeId>,
+    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
+        let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
+        let mut todo: Vec<NodeId> = start.into_iter().collect();
+        while let Some(id) = todo.pop() {
+            let mut next = self.downstream_nodes(id);
+            if let Some(key) = self.defined_parameter(id) {
+                params.insert(key);
+                next.extend(self.downstream_set(key));
+            }
+            todo.extend(next.into_iter().filter(|&n| nodes.insert(n)));
+        }
+        (nodes, params)
+    }
+
+    /// Nodes ordered so that every node comes after the nodes it depends on,
+    /// also on those defining its parameters.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
         let mut pending: Vec<usize> = vec![0; self.nodes.len()];
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        for e in self.edges() {
-            if e.from.0 >= self.nodes.len() {
-                return Err(GraphError::UnknownNode(e.from));
+        let defined = self.nodes.iter().flat_map(|n| {
+            let sources = n.inputs.iter().filter_map(|i| self.defining(i.binding));
+            sources.map(move |from| (from, n.id))
+        });
+        for (from, to) in self.edges().map(|e| (e.from, e.to)).chain(defined) {
+            if from.0 >= self.nodes.len() {
+                return Err(GraphError::UnknownNode(from));
             }
-            pending[e.to.0] += 1;
-            dependents[e.from.0].push(e.to.0);
+            pending[to.0] += 1;
+            dependents[from.0].push(to.0);
         }
         let mut ready: Vec<usize> = (0..self.nodes.len()).filter(|&i| pending[i] == 0).collect();
         let mut order = Vec::with_capacity(self.nodes.len());
@@ -705,7 +820,8 @@ impl Graph {
     /// The layer of every node (indexed by node id): 0 for nodes that depend on
     /// nothing, otherwise one more than the deepest node dependency. Nodes bound to
     /// an explicit parameter are at least in layer 1, so parameters can be drawn in
-    /// a column before them. Fails if the graph has a cycle.
+    /// a column before them; for one a node defines, that column is between the two.
+    /// Fails if the graph has a cycle.
     pub fn layers(&self) -> Result<Vec<usize>, GraphError> {
         let mut layers = vec![0; self.nodes.len()];
         for id in self.topological_order()? {
@@ -715,7 +831,9 @@ impl Graph {
                 .iter()
                 .map(|input| match input.binding {
                     Binding::Node { node } | Binding::Query { node } => layers[node.0] + 1,
-                    Binding::Parameter { .. } => 1,
+                    Binding::Parameter { .. } => self
+                        .defining(input.binding)
+                        .map_or(1, |source| layers[source.0] + 2),
                     Binding::Implicit => 0,
                 })
                 .max()
@@ -969,5 +1087,39 @@ mod tests {
         assert!(g.same_shape(&other));
         other.nodes[1].inputs[0].binding = Binding::Implicit;
         assert!(!g.same_shape(&other));
+    }
+
+    #[test]
+    fn a_node_can_define_a_parameter() {
+        let mut g = Graph::new();
+        let load = g.add_node("load", None, vec![], "int").unwrap();
+        let x = input("x", Binding::Node { node: load });
+        let n = input("n", Binding::Implicit);
+        let bounds = g
+            .add_node("bounds", None, vec![x, n], "Parameter[int]")
+            .unwrap();
+        let p = g.add_parameter("int", Some("bounds".into()));
+        g.set_parameter_source(p, bounds);
+        let t = input("t", Binding::Parameter { parameter: p });
+        let select = g.add_node("select", None, vec![t], "int").unwrap();
+        g.validate().unwrap();
+        let key = ParamKey::Explicit { parameter: p };
+
+        // No data dependency: only for the order and the layout.
+        assert_eq!(g.parameter_set(select), BTreeSet::from([key]));
+        assert!(g.upstream_nodes(select).is_empty());
+        assert!(g.downstream_nodes(load) == BTreeSet::from([bounds]));
+        assert_eq!(g.layers().unwrap(), [0, 1, 3]);
+        let (nodes, params) = g.upstream_through_definitions(select);
+        assert_eq!(nodes, BTreeSet::from([load, bounds]));
+        assert_eq!(params.len(), 2);
+        let (nodes, params) = g.downstream_through_definitions([load]);
+        assert_eq!(nodes, BTreeSet::from([bounds, select]));
+        assert_eq!(params, BTreeSet::from([key]));
+
+        // Whose own parameter the node cannot use.
+        let mut cyclic = g.clone();
+        cyclic.nodes[bounds.0].inputs[1].binding = Binding::Parameter { parameter: p };
+        assert_eq!(cyclic.validate(), Err(GraphError::Cycle));
     }
 }

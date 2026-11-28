@@ -196,8 +196,8 @@ struct Request {
     figure: bool,
 }
 
-/// The selection, and whether upstream and downstream highlighting are on.
-type HighlightKey = (Option<Selection>, bool, bool);
+/// The selection, and which of the highlight toggles are on.
+type HighlightKey = (Option<Selection>, bool, bool, bool);
 
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (bool, String, String);
@@ -220,6 +220,8 @@ pub struct PlexureApp {
     upstream: bool,
     /// Whether to also highlight what depends on the selection.
     downstream: bool,
+    /// Whether the two also go through the nodes defining parameters.
+    definitions: bool,
     backend: Option<Box<dyn Backend>>,
     watch: bool,
     /// What was chosen for pyodide nodes in the browser.
@@ -296,6 +298,7 @@ impl Default for PlexureApp {
             highlighted: None,
             upstream: false,
             downstream: false,
+            definitions: false,
             backend: None,
             watch: false,
             pyodide_mode: PyodideMode::default(),
@@ -505,19 +508,30 @@ impl PlexureApp {
         (self.upstream, self.downstream)
     }
 
+    /// Whether highlighting also goes through the nodes defining parameters.
+    pub fn highlighting_definitions(&self) -> bool {
+        self.definitions
+    }
+
     pub fn highlight(&self) -> Highlight {
         Highlight::of(
             &self.snapshot.graph,
             self.selection,
             self.upstream,
             self.downstream,
+            self.definitions,
         )
     }
 
     /// [`Self::highlight`], only found again when something else is asked: with
     /// many nodes it is too much work for every frame. A new graph forgets it.
     fn current_highlight(&mut self) -> Rc<Highlight> {
-        let key = (self.selection, self.upstream, self.downstream);
+        let key = (
+            self.selection,
+            self.upstream,
+            self.downstream,
+            self.definitions,
+        );
         match &self.highlighted {
             Some((found_for, highlight)) if *found_for == key => highlight.clone(),
             _ => {
@@ -579,7 +593,7 @@ impl PlexureApp {
     }
 
     /// Where the highlight toggles were drawn last frame: `graph upstream`,
-    /// `graph downstream`, `outputs upstream` and `outputs downstream`.
+    /// `graph downstream`, `graph definitions` and the same for `outputs`.
     pub fn highlight_button_rects(&self) -> &[(String, Rect)] {
         &self.highlight_buttons
     }
@@ -642,6 +656,7 @@ impl PlexureApp {
         if let Some(param) = self.snapshot.params.iter_mut().find(|p| p.key == key) {
             param.state.text = text.clone();
             param.state.error = None;
+            param.state.entered = true;
         }
         if let Some(backend) = &mut self.backend {
             backend.set_parameter(ctx, key, text);
@@ -1156,9 +1171,18 @@ pub(crate) fn highlight_bar(app: &mut PlexureApp, ui: &mut Ui, place: &'static s
                     DOWNSTREAM_COLOR,
                     "also highlight what depends on the selection",
                 );
+                let definitions = relation_toggle(
+                    ui,
+                    &mut app.definitions,
+                    icons::DEFINITIONS,
+                    "Highlight through parameter definitions",
+                    graph_view::PARAM_COLOR,
+                    "also follow the edges from nodes to the parameters they define",
+                );
                 app.highlight_buttons.extend([
                     (format!("{place} upstream"), upstream),
                     (format!("{place} downstream"), downstream),
+                    (format!("{place} definitions"), definitions),
                 ]);
                 // Panning and zooming are only of the graph.
                 if place == "graph" {
