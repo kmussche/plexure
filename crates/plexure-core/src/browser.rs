@@ -415,9 +415,15 @@ impl Follower {
                 following.started.remove(&run);
                 following.engine.failed(run, failure);
             }
-            Ok(Event::Page { id, rows }) => {
+            // Pyodide nodes have nothing to select in.
+            Ok(Event::Row { .. }) => {}
+            Ok(Event::Page { id, rows, marked }) => {
                 if let Some(Query::Page(query)) = self.queries.remove(&id) {
-                    self.pages.push(Page { query, rows });
+                    self.pages.push(Page {
+                        query,
+                        rows,
+                        marked,
+                    });
                 }
             }
             Ok(Event::Image { id, content }) => {
@@ -691,6 +697,7 @@ impl Follower {
             Query::Page(query) => self.pages.push(Page {
                 query,
                 rows: Err(GONE.into()),
+                marked: None,
             }),
             Query::Image(query) => self.images.push(ImageData {
                 query,
@@ -975,6 +982,7 @@ mod tests {
             sort: None,
             offset: 0,
             limit: 1,
+            mark: None,
         });
         assert!(follower.take_pages()[0].rows.is_err());
 

@@ -835,3 +835,76 @@ def test_what_nodes_returning_parameters_cannot_be(returns, options, message):
     with pytest.raises((TypeError, ValueError), match=message):
         node(**options)(f)
     assert plexure.graph()["nodes"] == []
+
+
+def test_select_maps_columns_to_parameters():
+    pl = pytest.importorskip("polars")
+    sample = plexure.Parameter(int, name="sample")
+
+    @plexure.node()
+    def limit() -> plexure.Parameter[float]:
+        return plexure.Parameter(float)
+
+    @plexure.node()
+    @plexure.select(id=sample)
+    @plexure.select(**{"the limit": limit})
+    def overview() -> pl.DataFrame:
+        return pl.DataFrame()
+
+    g = plexure.graph()
+    # A parameter nothing is bound to is part of the graph all the same.
+    assert [p["name"] for p in g["parameters"]] == ["limit", "sample"]
+    selectors = g["nodes"][1]["select"]
+    assert sorted((s["column"], s["parameter"]) for s in selectors) == [
+        ("id", 1),
+        ("the limit", 0),
+    ]
+
+
+def test_select_refuses_what_cannot_be_selected():
+    pl = pytest.importorskip("polars")
+    sample = plexure.Parameter(int, name="sample")
+    other = plexure.Parameter(int, name="other")
+
+    @plexure.node()
+    @plexure.bind(x=sample)
+    def uses(x: int) -> pl.DataFrame:
+        return pl.DataFrame()
+
+    before = plexure.graph()
+
+    def refused(match, decorate):
+        with pytest.raises((TypeError, ValueError), match=match):
+            decorate()
+        assert plexure.graph() == before
+
+    def frame() -> pl.DataFrame:
+        return pl.DataFrame()
+
+    def downstream(x: pl.DataFrame) -> pl.DataFrame:
+        return pl.DataFrame()
+
+    refused(
+        "upstream",
+        lambda: plexure.node()(
+            plexure.bind(x=uses)(plexure.select(id=sample)(downstream))
+        ),
+    )
+
+    def text() -> str:
+        return ""
+
+    refused("data frame", lambda: plexure.node()(plexure.select(id=other)(text)))
+    refused(
+        "pyodide",
+        lambda: plexure.node(pyodide=True)(plexure.select(id=other)(frame)),
+    )
+    refused("can only set", lambda: plexure.select(id=uses))
+    refused("can only set", lambda: plexure.select(id=3))
+    refused("at least one", lambda: plexure.select())
+    refused("already sets", lambda: plexure.select(a=other, b=other))
+    refused(
+        "more than once",
+        lambda: plexure.select(a=other)(plexure.select(a=sample)(frame)),
+    )
+    refused("before `node`", lambda: plexure.select(id=other)(uses))

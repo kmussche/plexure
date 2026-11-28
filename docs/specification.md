@@ -150,7 +150,8 @@ it as `y` while also depending on `bar`. So `z = 2*param` and `baz` returns
 
 An explicit parameter can be given a name: `Parameter(float, name="scale")`. Unnamed ones
 are shown as `parameter N`, implicit ones as `node.input`. An explicit parameter is part of
-the graph once an input is bound to it.
+the graph once an input is bound to it, or selecting sets it (see "Selecting from
+results").
 
 ### Limits, choices and defaults
 `Parameter()` takes keyword arguments which say more about its values than the type. Only
@@ -1219,7 +1220,7 @@ figure the node returned, since copies lose callbacks and widgets. So:
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
 ## Selecting from results
-*Not implemented yet.*
+*`select` on data frames is implemented; tables of stored results and `setter` are not yet.*
 
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
 by selecting something in its result: with `select` for what plexure knows how to select

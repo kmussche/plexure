@@ -1513,3 +1513,58 @@ def surface() -> plt.Figure:
     finally:
         worker.process.kill()
         worker.process.wait()
+
+
+SELECTING = """
+import polars as pl
+import plexure
+
+sample = plexure.Parameter(int, name="sample")
+
+@plexure.node()
+@plexure.select(n=sample)
+def frame() -> pl.DataFrame:
+    return pl.DataFrame(
+        {"n": [3, 1, 2, 1], "x": [0.5, float("nan"), None, float("inf")]}
+    )
+"""
+
+
+def test_selected_rows_are_read_and_found_again(start):
+    pytest.importorskip("polars")
+    worker, loaded = start(SELECTING)
+    assert loaded["graph"]["nodes"][0]["select"] == [{"column": "n", "parameter": 0}]
+    send(worker, op="run", run=1, node=0, args=[])
+    receive(worker)
+
+    def row(position, sort=None):
+        table = {"node": 0, "path": [], "stored": False}
+        query = {"table": table, "run": 1, "sort": sort, "position": position}
+        send(worker, op="row", id=7, query=query, columns=["n", "x"])
+        reply = receive(worker)
+        assert (reply["event"], reply["id"]) == ("row", 7)
+        return reply["row"]
+
+    ascending = {"column": 0, "descending": False}
+    assert row(0) == {"Ok": {"row": 0, "values": [3, 0.5]}}
+    assert row(3, ascending) == {"Ok": {"row": 0, "values": [3, 0.5]}}
+    assert row(1) == {"Ok": {"row": 1, "values": [1, "nan"]}}
+    assert row(2) == {"Ok": {"row": 2, "values": [2, None]}}
+    assert row(3) == {"Ok": {"row": 3, "values": [1, "inf"]}}
+    assert "Err" in row(4)
+
+    def marked(mark, sort=None):
+        query = {"run": 1, "sort": sort, "offset": 0, "limit": 1, "mark": mark}
+        send(worker, op="page", id=8, query=query)
+        return receive(worker)["marked"]
+
+    # The row which was selected, though others have its values.
+    assert marked({"run": 1, "row": 3, "values": [["n", 1]]}) == 3
+    # Of another run the first with the values.
+    assert marked({"run": 0, "row": 3, "values": [["n", 1]]}) == 1
+    assert marked({"run": 0, "row": None, "values": [["n", 3]]}, ascending) == 3
+    for x, found in [("nan", 1), (None, 2), ("inf", 3), (0.5, 0)]:
+        assert marked({"run": 0, "row": None, "values": [["x", x]]}) == found
+    assert marked({"run": 0, "row": None, "values": [["n", 9]]}) is None
+    assert marked({"run": 0, "row": None, "values": [["gone", 1]]}) is None
+    assert marked(None) is None

@@ -2,6 +2,7 @@
 
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
+use crate::select::Selected;
 use crate::table::TableInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -178,6 +179,9 @@ pub struct Snapshot {
     pub flushes: Flushes,
     #[serde(default)]
     pub storing: Storing,
+    /// The selected rows of data frames.
+    #[serde(default)]
+    pub selected: Vec<Selected>,
 }
 
 impl Snapshot {

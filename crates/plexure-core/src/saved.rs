@@ -2,6 +2,7 @@
 //! stores it (together with how things are viewed, which only it knows about) and
 //! gives it back to a new session with a [`Restore`].
 
+use crate::select::SavedSelection;
 use crate::value::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// The value of one parameter, identified such that it survives restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,9 @@ pub struct Restore {
     pub file: Option<String>,
     /// The parameter values of files, by [`file_key`].
     pub values: BTreeMap<String, Vec<SavedValue>>,
+    /// The selected rows of files, likewise.
+    #[serde(default)]
+    pub selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Whether the UI is dark.
     #[serde(default)]
     pub dark: Option<bool>,

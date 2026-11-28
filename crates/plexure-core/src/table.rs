@@ -5,6 +5,7 @@
 use crate::graph::NodeId;
 use crate::image::{FIGURE, PIL_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
+use crate::select::Mark;
 use crate::tree::Path;
 use crate::value::ValueType;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,9 @@ pub struct PageQuery {
     pub offset: u64,
     /// At most [`MAX_PAGE`] rows are returned.
     pub limit: u32,
+    /// The selected row, to be told where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
 }
 
 /// The most rows one query returns.
@@ -74,4 +78,7 @@ pub type Rows = Vec<Vec<Option<String>>>;
 pub struct Page {
     pub query: PageQuery,
     pub rows: Result<Rows, String>,
+    /// Where the row of [`PageQuery::mark`] is, counted after sorting.
+    #[serde(default)]
+    pub marked: Option<u64>,
 }

@@ -6,8 +6,8 @@
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
-    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, Storage, ValueChoice,
-    ValueType,
+    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, Selector, Storage,
+    ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -744,11 +744,51 @@ impl Source {
     }
 }
 
-/// A function with `bind`, `image` or `plot` decorations applied, waiting for `node`.
+/// What selecting a column of a data frame sets.
+enum Target {
+    /// The parameter a node defines.
+    Node(Py<Node>),
+    Parameter(Py<Parameter>),
+}
+
+impl Target {
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        match self {
+            Self::Node(n) => Self::Node(n.clone_ref(py)),
+            Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Node(a), Self::Node(b)) => a.is(b),
+            (Self::Parameter(a), Self::Parameter(b)) => a.is(b),
+            _ => false,
+        }
+    }
+
+    /// `value`, given for `what`.
+    fn of(what: &str, value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(parameter) = value.cast::<Parameter>() {
+            return Ok(Self::Parameter(parameter.clone().unbind()));
+        }
+        match value.cast::<Node>() {
+            Ok(node) if node.get().parameter.is_some() => Ok(Self::Node(node.clone().unbind())),
+            _ => Err(PyTypeError::new_err(format!(
+                "{what} can only set a Parameter or a node returning one, not {}",
+                value.repr()?
+            ))),
+        }
+    }
+}
+
+/// A function with `bind`, `select`, `image` or `plot` decorations applied, waiting
+/// for `node`.
 #[pyclass(module = "plexure", frozen)]
 struct BoundFunction {
     func: Py<PyAny>,
     bindings: Vec<(String, Source)>,
+    select: Vec<(String, Target)>,
     image: Option<ImageSpec>,
     plot: Option<PlotSettings>,
 }
@@ -773,6 +813,11 @@ impl BoundFunction {
                     .iter()
                     .map(|(n, s)| (n.clone(), s.clone_ref(py)))
                     .collect(),
+                select: bound
+                    .select
+                    .iter()
+                    .map(|(n, t)| (n.clone(), t.clone_ref(py)))
+                    .collect(),
                 image: bound.image.clone(),
                 plot: bound.plot,
             });
@@ -785,6 +830,7 @@ impl BoundFunction {
         Ok(Self {
             func: target.clone().unbind(),
             bindings: Vec::new(),
+            select: Vec::new(),
             image: None,
             plot: None,
         })
@@ -824,6 +870,55 @@ impl Bind {
         }
         Ok(function)
     }
+}
+
+/// The decorator returned by `select(...)`.
+#[pyclass(module = "plexure", frozen)]
+struct SelectDecorator {
+    columns: Vec<(String, Target)>,
+}
+
+#[pymethods]
+impl SelectDecorator {
+    fn __call__(&self, py: Python<'_>, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
+        let mut function = BoundFunction::from_target(target, "select")?;
+        for (column, to) in &self.columns {
+            if function.select.iter().any(|(c, _)| c == column) {
+                return Err(PyValueError::new_err(format!(
+                    "column `{column}` is selected more than once"
+                )));
+            }
+            if function.select.iter().any(|(_, t)| t.same(to)) {
+                return Err(PyValueError::new_err(format!(
+                    "column `{column}` sets a parameter another column already sets"
+                )));
+            }
+            function.select.push((column.clone(), to.clone_ref(py)));
+        }
+        Ok(function)
+    }
+}
+
+/// Has selecting a row of the data frames the decorated node returns set
+/// parameters: `@select(column=parameter)`. Apply it below `@node()`.
+#[pyfunction]
+#[pyo3(signature = (**columns))]
+fn select(columns: Option<&Bound<'_, PyDict>>) -> PyResult<SelectDecorator> {
+    let mut out: Vec<(String, Target)> = Vec::new();
+    for (column, value) in columns.into_iter().flat_map(|d| d.iter()) {
+        let column: String = column.extract()?;
+        let target = Target::of(&format!("column `{column}`"), &value)?;
+        if out.iter().any(|(_, t)| t.same(&target)) {
+            return Err(PyValueError::new_err(format!(
+                "column `{column}` sets a parameter another column already sets"
+            )));
+        }
+        out.push((column, target));
+    }
+    if out.is_empty() {
+        return Err(PyTypeError::new_err("`select` needs at least one column"));
+    }
+    Ok(SelectDecorator { columns: out })
 }
 
 /// The decorator returned by `image(...)`.
@@ -942,7 +1037,7 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, image, plot) = match target.cast::<BoundFunction>() {
+        let (func, bindings, select, image, plot) = match target.cast::<BoundFunction>() {
             Ok(bound) => {
                 let bound = bound.get();
                 (
@@ -952,23 +1047,33 @@ impl NodeDecorator {
                         .iter()
                         .map(|(n, s)| (n.as_str(), s))
                         .collect::<Vec<_>>(),
+                    bound
+                        .select
+                        .iter()
+                        .map(|(n, t)| (n.as_str(), t))
+                        .collect::<Vec<_>>(),
                     bound.image.clone(),
                     bound.plot,
                 )
             }
-            Err(_) => (target.clone(), Vec::new(), None, None),
+            Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None),
         };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
-        let decorations = Decorations { image, plot };
+        let decorations = Decorations {
+            select,
+            image,
+            plot,
+        };
         let storage = self.storage.clone();
         register(py, &func, &bindings, decorations, self.pyodide, storage)
     }
 }
 
-/// How the results of a node are to be shown.
-struct Decorations {
+/// How the results of a node are to be shown, and what selecting in them sets.
+struct Decorations<'a> {
+    select: Vec<(&'a str, &'a Target)>,
     image: Option<ImageSpec>,
     plot: Option<PlotSettings>,
 }
@@ -978,7 +1083,7 @@ fn register(
     py: Python<'_>,
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
-    decorations: Decorations,
+    decorations: Decorations<'_>,
     pyodide: bool,
     storage: Storage,
 ) -> PyResult<Node> {
@@ -1095,6 +1200,21 @@ fn register(
         Some((ty, _)) => format!("Parameter[{ty}]"),
         None => annotation_text(&returns)?,
     };
+    if !decorations.select.is_empty() {
+        let frames = matches!(
+            stored_as,
+            Some(ResultKind::Frame | ResultKind::Structured)
+        );
+        if pyodide {
+            return Err(graph_error(GraphError::BrowserSelect(name)));
+        }
+        if !frames {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}`: `select` needs a return annotation of a data frame or of a \
+                 structured value, not {returns}"
+            )));
+        }
+    }
     if storage.db {
         let image = decorations.image.is_some();
         check_mode(&returns, stored_as, image, storage.db_mode)
@@ -1157,7 +1277,26 @@ fn register(
             choices,
         });
     }
-    // Before adding it, so that nothing is added if it is refused.
+    // Before adding it, so that nothing is added if it is refused. Parameters not
+    // in the graph yet cannot be upstream of anything.
+    let mut existing = Vec::new();
+    for (column, target) in &decorations.select {
+        let (target_epoch, id) = match target {
+            Target::Node(n) => (n.get().epoch, n.get().parameter),
+            Target::Parameter(p) => {
+                let p = p.get();
+                (p.epoch, *p.id.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+        };
+        if target_epoch != epoch {
+            return Err(stale(column));
+        }
+        existing.extend(id);
+    }
+    let bindings_of: Vec<Binding> = graph_inputs.iter().map(|i| i.binding).collect();
+    g.graph
+        .check_targets(&name, &bindings_of, &existing)
+        .map_err(graph_error)?;
     if !pyodide
         && let Some(from) = g
             .graph
@@ -1174,6 +1313,20 @@ fn register(
         .map_err(graph_error)?;
     if pyodide {
         g.graph.set_pyodide(id).map_err(graph_error)?;
+    }
+    let mut selectors = Vec::new();
+    for (column, target) in &decorations.select {
+        let parameter = match target {
+            Target::Node(n) => n.get().parameter,
+            Target::Parameter(p) => Some(p.get().register(py, &mut g)),
+        };
+        selectors.extend(parameter.map(|parameter| Selector {
+            column: (*column).to_owned(),
+            parameter,
+        }));
+    }
+    if !selectors.is_empty() {
+        g.graph.set_select(id, selectors).map_err(graph_error)?;
     }
     g.graph.set_storage(id, storage);
     if let Some(kind) = stored_as {
@@ -1419,6 +1572,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(query, m)?)?;
     m.add_class::<Query>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
+    m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;

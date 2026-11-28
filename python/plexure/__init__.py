@@ -1,7 +1,8 @@
 """plexure: structure Python code as a parameterized compute graph.
 
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to all
-stored results of one, with :func:`query`), show arrays
+stored results of one, with :func:`query`), set parameters by selecting rows with
+:func:`select`, show arrays
 with :func:`image` and choose how plots are drawn with :func:`plot`, then run ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
@@ -24,6 +25,7 @@ from ._plexure import (
     node,
     plot,
     query,
+    select,
     version,
 )
 
@@ -40,6 +42,7 @@ __all__ = [
     "node",
     "plot",
     "query",
+    "select",
     "show",
     "version",
 ]

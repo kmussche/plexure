@@ -6,6 +6,7 @@ use crate::graph::Graph;
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
+use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
 use crate::value::Limits;
@@ -109,6 +110,13 @@ pub enum Request {
     Import { run: RunId, data: String },
     /// Fetch rows of the data frame a run returned; answered with [`Event::Page`].
     Page { id: u64, query: PageQuery },
+    /// Fetch the `columns` of the row which was selected; answered with
+    /// [`Event::Row`].
+    Row {
+        id: u64,
+        query: RowQuery,
+        columns: Vec<String>,
+    },
     /// Fetch an image a run returned; answered with [`Event::Image`].
     Image { id: u64, query: ImageQuery },
     /// Deal with what was done with an interactive plot and draw it; answered
@@ -198,7 +206,17 @@ pub enum Event {
         data: Result<String, String>,
     },
     /// The answer to [`Request::Page`].
-    Page { id: u64, rows: Result<Rows, String> },
+    Page {
+        id: u64,
+        rows: Result<Rows, String>,
+        #[serde(default)]
+        marked: Option<u64>,
+    },
+    /// The answer to [`Request::Row`].
+    Row {
+        id: u64,
+        row: Result<PickedRow, String>,
+    },
     /// The answer to [`Request::Image`].
     Image {
         id: u64,

@@ -15,7 +15,7 @@ use egui::{
     Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
 };
 use plexure_core::tree::Path;
-use plexure_core::{Page, PageQuery, Sort, TableInfo};
+use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -35,6 +35,9 @@ pub(crate) struct TableView {
     sort: Option<(String, bool)>,
     /// Names of the hidden columns.
     hidden: BTreeSet<String>,
+    /// A click on a row, or on "Unselect", to be passed on.
+    #[serde(skip)]
+    clicked: Option<Clicked>,
     /// The first row in view; fractional while scrolling.
     top: f64,
     /// The latest rows received, and the shape of their data frame.
@@ -47,6 +50,18 @@ pub(crate) struct TableView {
     shown: Option<ShownTable>,
 }
 
+/// What the user did to select.
+#[derive(Debug)]
+enum Clicked {
+    /// A row, by its position in the sorted order.
+    Row {
+        run: u64,
+        sort: Option<Sort>,
+        position: u64,
+    },
+    Unselect,
+}
+
 /// What a data frame tab showed last frame.
 #[derive(Clone, Debug)]
 pub struct ShownTable {
@@ -55,6 +70,12 @@ pub struct ShownTable {
     pub headers: Vec<(String, Rect)>,
     /// The cell texts of the rows in view, of the columns in view.
     pub rows: Vec<Vec<String>>,
+    /// Which of those is highlighted as selected.
+    pub selected: Option<usize>,
+    /// Where the rows in view were drawn.
+    pub row_rects: Vec<Rect>,
+    /// Where "Unselect" was drawn, if rows can be selected.
+    pub unselect: Option<Rect>,
 }
 
 impl TableView {
@@ -106,11 +127,16 @@ impl TableView {
         run: u64,
         path: &Path,
         sort: Option<Sort>,
+        mark: Option<&Mark>,
         first: u64,
         end: u64,
     ) -> Option<PageQuery> {
         let covers = |q: &PageQuery| {
-            q.run == run && q.sort == sort && q.offset <= first && q.offset + u64::from(q.limit) >= end
+            q.run == run
+                && q.sort == sort
+                && q.mark.as_ref() == mark
+                && q.offset <= first
+                && q.offset + u64::from(q.limit) >= end
         };
         if self.page.as_ref().is_some_and(|(_, p)| covers(&p.query)) {
             return None;
@@ -119,7 +145,7 @@ impl TableView {
         if self
             .pending
             .as_ref()
-            .is_some_and(|(q, _)| q.run == run && q.sort == sort)
+            .is_some_and(|(q, _)| q.run == run && q.sort == sort && q.mark.as_ref() == mark)
         {
             return None;
         }
@@ -130,6 +156,7 @@ impl TableView {
             run,
             path: path.clone(),
             sort,
+            mark: mark.cloned(),
             offset,
             limit: u32::try_from(limit)
                 .unwrap_or(u32::MAX)
@@ -161,7 +188,53 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
             ui.weak(why);
         }
     }
+    let clicked = view.clicked.take();
     app.tables.insert(target.clone(), view);
+    let table = table_ref(app, target);
+    if let (Some(clicked), Some(table), Some(backend)) = (clicked, table, &mut app.backend) {
+        match clicked {
+            Clicked::Row {
+                run,
+                sort,
+                position,
+            } => backend.select_row(
+                ui.ctx(),
+                RowQuery {
+                    table,
+                    run,
+                    sort,
+                    position,
+                },
+            ),
+            Clicked::Unselect => backend.unselect(ui.ctx(), table),
+        }
+    }
+}
+
+/// Which data frame the tab of `target` shows.
+fn table_ref(app: &PlexureApp, target: &Target) -> Option<TableRef> {
+    let mut nodes = app.snapshot.graph.nodes.iter();
+    let node = nodes.find(|n| n.name == target.node)?.id;
+    Some(TableRef {
+        node,
+        path: target.path.clone(),
+        stored: target.stored,
+    })
+}
+
+/// Of a data frame with these columns: `None` if its rows cannot be selected,
+/// else which one is, if any.
+fn selection(app: &PlexureApp, target: &Target, info: &TableInfo) -> Option<Option<Mark>> {
+    let table = table_ref(app, target)?;
+    let graph = &app.snapshot.graph;
+    if table.stored
+        || select::targets(graph, table.node).is_empty()
+        || select::problem(graph, table.node, &info.columns).is_some()
+    {
+        return None;
+    }
+    let mut selected = app.snapshot.selected.iter();
+    Some(selected.find(|s| s.table == table).map(|s| s.mark.clone()))
 }
 
 fn column_width(name: &str, dtype: &str) -> f32 {
@@ -193,6 +266,10 @@ fn contents(
         (None, Some((run, info))) => (*run, info.clone(), view.sort_of(info)),
         (None, None) => return,
     };
+    let selection = selection(app, target, &info);
+    let selectable = selection.is_some();
+    let mark = selection.flatten();
+    let mut unselect = None;
     ui.horizontal(|ui| {
         ui.label(format!(
             "{} rows × {} columns",
@@ -200,6 +277,20 @@ fn contents(
             info.columns.len()
         ));
         columns_menu(ui, view, &info);
+        if selectable {
+            let button = ui.add_enabled(mark.is_some(), egui::Button::new("✖"));
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    mark.is_some(),
+                    format!("unselect row of {node}"),
+                )
+            });
+            unselect = Some(button.rect);
+            if button.on_hover_text("Unselect").clicked() {
+                view.clicked = Some(Clicked::Unselect);
+            }
+        }
         if view.pending.is_some() {
             spinner(ui);
         }
@@ -237,7 +328,9 @@ fn contents(
         // The new result may have fewer rows than the one still shown.
         let first = first.min(info.rows.saturating_sub(in_view));
         let end = (first + in_view).min(info.rows);
-        if let Some(mut query) = view.missing(*run, &target.path, view.sort_of(info), first, end)
+        let sort = view.sort_of(info);
+        if let Some(mut query) =
+            view.missing(*run, &target.path, sort, mark.as_ref(), first, end)
             && let Some(backend) = &mut app.backend
         {
             if target.stored {
@@ -260,8 +353,14 @@ fn contents(
         info: &info,
         sort,
         updating,
+        // What is being computed anew is not to be selected in.
+        selectable: selectable && !updating,
+        mark: mark.as_ref(),
     };
     grid(&mut child, node, view, &drawn, &columns, first..end);
+    if let Some(shown) = &mut view.shown {
+        shown.unselect = unselect;
+    }
     if updating {
         updating_overlay(ui, rect, node);
     }
@@ -274,6 +373,10 @@ struct Drawn<'a> {
     sort: Option<Sort>,
     /// It is an earlier result than the node's.
     updating: bool,
+    /// Clicking a row selects it.
+    selectable: bool,
+    /// The selected row.
+    mark: Option<&'a Mark>,
 }
 
 /// A menu to hide and unhide columns.
@@ -420,6 +523,8 @@ fn grid(
         info,
         sort,
         updating,
+        selectable,
+        mark,
     } = drawn;
     let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
     let widths: Vec<f32> = columns
@@ -441,8 +546,16 @@ fn grid(
         node: node.to_owned(),
         headers: Vec::new(),
         rows: vec![Vec::new(); (rows.end - rows.start) as usize],
+        selected: None,
+        row_rects: Vec::new(),
+        unselect: None,
     };
     let mut clicked = None;
+    // Where the selected row is, once a page was asked for with it.
+    let marked = page
+        .filter(|p| mark.is_some() && p.query.mark.as_ref() == mark)
+        .and_then(|p| p.marked);
+    let mut picked = None;
 
     egui::ScrollArea::horizontal()
         .id_salt(("table-columns", node))
@@ -456,8 +569,36 @@ fn grid(
                     egui::pos2(area.left(), row_top(i)),
                     egui::vec2(area.width(), ROW_HEIGHT),
                 );
-                if row % 2 == 1 {
+                if marked == Some(row) {
+                    let color = ui.visuals().selection.bg_fill;
+                    ui.painter().rect_filled(line, 0.0, color);
+                    shown.selected = Some(i);
+                } else if row % 2 == 1 {
                     ui.painter().rect_filled(line, 0.0, stripe);
+                }
+                shown.row_rects.push(line.intersect(ui.clip_rect()));
+                // Only rows which are there can be clicked.
+                if selectable && page.is_some_and(|p| p.rows.is_ok()) {
+                    let id = Id::unique(("table-row", node, row));
+                    let response = ui
+                        .interact(line, id, Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            marked == Some(row),
+                            format!("row {} of {node}", row + 1),
+                        )
+                    });
+                    if response.hovered() && marked != Some(row) {
+                        let color = ui.visuals().widgets.hovered.weak_bg_fill;
+                        ui.painter().rect_filled(line, 0.0, color.gamma_multiply(0.5));
+                    }
+                    // Clicking the selected row again does nothing.
+                    if response.clicked() && marked != Some(row) {
+                        picked = Some(row);
+                    }
                 }
                 let number = Rect::from_min_size(line.min, egui::vec2(number_width, ROW_HEIGHT));
                 cell(ui, number, Layout::left_to_right(Align::Center), |ui| {
@@ -531,7 +672,8 @@ fn grid(
                         if weak {
                             text = text.weak();
                         }
-                        ui.add(egui::Label::new(text).truncate());
+                        // Else a click would not reach the row.
+                        ui.add(egui::Label::new(text).truncate().selectable(!selectable));
                     });
                 }
             }
@@ -547,6 +689,13 @@ fn grid(
         );
     }
     view.shown = Some(shown);
+    if let Some(position) = picked {
+        view.clicked = Some(Clicked::Row {
+            run,
+            sort,
+            position,
+        });
+    }
     // The order of what is on its way is not changed.
     if let Some(column) = clicked.filter(|_| !updating) {
         view.cycle_sort(&column);

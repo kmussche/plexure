@@ -8,6 +8,7 @@ use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
     LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
+    RowQuery, SavedSelection, SelectRow, Unselect,
     SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -110,6 +111,8 @@ struct State {
     pyodide: Option<PyodideMode>,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
+    /// Their selected rows, likewise.
+    selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
     /// Which nodes engines compute.
@@ -140,6 +143,8 @@ enum Query {
     Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
+    /// A row which was selected, with the columns wanted.
+    Row(RowQuery, Vec<String>),
 }
 
 impl Query {
@@ -162,6 +167,11 @@ impl Query {
                 query: query.clone(),
             },
             Self::Export(run, _) => Request::Export { id, run: *run },
+            Self::Row(query, columns) => Request::Row {
+                id,
+                query: query.clone(),
+                columns: columns.clone(),
+            },
         }
     }
 
@@ -171,6 +181,7 @@ impl Query {
             Self::Page(query, reply) => reply(Page {
                 query,
                 rows: Err(error.into()),
+                marked: None,
             }),
             Self::Image(query, reply) => reply(ImageData {
                 query,
@@ -182,6 +193,8 @@ impl Query {
                 page: Err(error.into()),
             }),
             Self::Export(_, reply) => reply(DataReply::Gone),
+            // Nothing gets selected.
+            Self::Row(..) => {}
         }
     }
 }
@@ -222,9 +235,18 @@ impl State {
     /// does something.
     fn release(&mut self) {
         if std::mem::take(&mut self.awaiting_restore) {
-            let values = self.recalled(self.shown.path().as_deref());
+            let path = self.shown.path();
+            let values = self.recalled(path.as_deref());
+            let selections = self.recalled_selections(path.as_deref());
             self.shown.engine.release(&values);
+            self.shown.engine.restore_selections(&selections);
         }
+    }
+
+    /// What was selected in the file at `path`.
+    fn recalled_selections(&self, path: Option<&Path>) -> Vec<SavedSelection> {
+        path.and_then(|path| self.selections.get(&key_of(path)).cloned())
+            .unwrap_or_default()
     }
 
     /// Answers every outstanding query of `worker`: it is gone.
@@ -390,6 +412,7 @@ impl Session {
             return;
         }
         state.values = restore.values;
+        state.selections = restore.selections;
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
@@ -579,6 +602,35 @@ impl Session {
         state.release();
         state.shown.engine.set_parameter(key, text);
         self.inner.publish(&mut state);
+    }
+
+    /// Selects a row of a data frame, setting what `@select` maps its columns to.
+    /// The worker is asked for the row, so that this happens a little later.
+    pub fn select(&self, action: SelectRow) {
+        let columns = {
+            let mut state = self.lock();
+            if action.graph_version != state.shown.graph_version {
+                return;
+            }
+            state.release();
+            let node = action.row.table.node;
+            let targets = plexure_core::select::targets(state.shown.engine.graph(), node);
+            self.inner.publish(&mut state);
+            targets.into_iter().map(|(column, _)| column).collect::<Vec<_>>()
+        };
+        if !columns.is_empty() {
+            self.ask(Query::Row(action.row, columns));
+        }
+    }
+
+    /// Unsets what selecting in a data frame set.
+    pub fn unselect(&self, action: Unselect) {
+        let mut state = self.lock();
+        if action.graph_version == state.shown.graph_version {
+            state.release();
+            state.shown.engine.unselect(&action.table);
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Chooses the dark or light theme, which figures are drawn for.
@@ -804,6 +856,7 @@ impl Session {
             dark: state.dark,
             pyodide: state.pyodide,
             params: shown.engine.params(),
+            selected: shown.engine.selected().to_vec(),
             nodes: shown.engine.node_states().to_vec(),
             flushes: shown.engine.flushes().clone(),
             storing: Storing {
@@ -813,7 +866,16 @@ impl Session {
                     .as_ref()
                     .map(|p| p.display().to_string()),
                 disabled: shown.engine.disabled(),
-                warnings: shown.engine.warnings().clone(),
+                warnings: {
+                    let mut warnings = shown.engine.warnings().clone();
+                    for (node, why) in shown.engine.selection_warnings() {
+                        warnings
+                            .entry(node)
+                            .and_modify(|old| *old = format!("{old}\n{why}"))
+                            .or_insert(why);
+                    }
+                    warnings
+                },
                 tables: shown.engine.stored_tables().clone(),
                 digests: shown.engine.digests().clone(),
             },
@@ -868,6 +930,7 @@ impl Inner {
     fn publish(&self, state: &mut State) {
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();
+        let mut selections = Vec::new();
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(&mut state.shown).chain(parked) {
             computed.send();
@@ -875,9 +938,11 @@ impl Inner {
                 && let Some(path) = computed.path()
             {
                 values.push((key_of(&path), computed.engine.saved_values()));
+                selections.push((key_of(&path), computed.engine.saved_selections()));
             }
         }
         state.values.extend(values);
+        state.selections.extend(selections);
         state.revision += 1;
         self.revisions.send_if_modified(|revision| {
             let subscribed = revision.is_some();
@@ -938,6 +1003,7 @@ impl Inner {
             let mut engine = state.new_engine();
             engine.set_database(database);
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
+            engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.engine = engine;
         }
         state.shown.graph_version = state.graph_version;
@@ -1012,9 +1078,24 @@ impl Inner {
                 computed.started.remove(&run);
                 computed.engine.failed(run, failure);
             }
-            Some(Ok(Event::Page { id: page, rows })) if running => {
+            Some(Ok(Event::Row { id: asked, row })) if running => {
+                let (Some(Query::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {
+                    return;
+                };
+                let computed = computed(&mut state, &parked);
+                computed.engine.select_row(query.table, query.run, row);
+            }
+            Some(Ok(Event::Page {
+                id: page,
+                rows,
+                marked,
+            })) if running => {
                 if let Some(Query::Page(query, reply)) = state.answered(page) {
-                    reply(Page { query, rows });
+                    reply(Page {
+                        query,
+                        rows,
+                        marked,
+                    });
                 }
                 // Nothing a snapshot shows changed.
                 return;

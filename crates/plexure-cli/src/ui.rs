@@ -6,7 +6,7 @@ use eframe::egui::Context;
 use plexure_core::{
     DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
-    ValueData, Restore, Stats, ValueQuery,
+    ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{Backend, LogUpdate, PlexureApp, Window};
@@ -53,6 +53,20 @@ impl Backend for LocalBackend {
 
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.session.set_parameter(key, text);
+    }
+
+    fn select_row(&mut self, _: &Context, row: RowQuery) {
+        self.session.select(SelectRow {
+            graph_version: self.graph_version,
+            row,
+        });
+    }
+
+    fn unselect(&mut self, _: &Context, table: TableRef) {
+        self.session.unselect(Unselect {
+            graph_version: self.graph_version,
+            table,
+        });
     }
 
     fn recompute(&mut self, _: &Context, node: NodeId) {

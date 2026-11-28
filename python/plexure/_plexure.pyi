@@ -121,6 +121,17 @@ def bind(**bindings: Node[..., Any] | Parameter[Any] | _Query) -> _Bind:
     Apply below ``@node()``.
     """
 
+class _SelectDecorator:
+    def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
+
+def select(**columns: Node[..., Any] | Parameter[Any]) -> _SelectDecorator:
+    """Have the user set parameters by selecting a row of the data frames a node
+    returns: ``@select(id=sample)`` sets ``sample`` to the row's ``id``.
+
+    A target is an explicit parameter or a node returning a ``Parameter``, and not
+    one upstream of the node. Apply below ``@node()``.
+    """
+
 class _ImageDecorator:
     def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
 

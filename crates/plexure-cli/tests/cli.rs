@@ -605,6 +605,7 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         limits: None,
     };
     Restore {
+        selections: Default::default(),
         file: Some(file.into()),
         values: [(key, vec![value])].into(),
         dark: None,

@@ -16,6 +16,7 @@ pub mod logs;
 pub mod mirror;
 pub mod protocol;
 pub mod saved;
+pub mod select;
 pub mod state;
 pub mod stats;
 pub mod table;
@@ -33,9 +34,12 @@ pub use engine::{Active, Engine, Flushes, NodeState, Origin, Param, ParamState, 
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use graph::{
     Binding, DbMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
-    Parameter, ResultKind, Storage,
+    Parameter, ResultKind, Selector, Storage,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
+pub use select::{
+    CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
+};
 pub use interact::{
     AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,
     ToolMode, Transform,

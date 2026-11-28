@@ -291,6 +291,44 @@ of unusual modes or of several frames, and classes defined inside functions. Of 
 images, EXIF and other `info` besides transparency is not kept; a value used twice
 inside a structured value comes back twice. Nothing is pickled.
 
+## Selecting
+
+Instead of typing a value, the user can select it.
+
+### @select(column=parameter): rows of data frames
+
+Clicking a row of the node's table sets each parameter to the row's value in that
+column. It goes below `@node()`.
+
+```python
+import polars as pl
+from plexure import Parameter, bind, node, select
+
+sample = Parameter(int, name="sample")
+
+@node()
+@select(id=sample)
+def overview(count: int = 20) -> pl.DataFrame:
+    return pl.DataFrame({"id": range(count), "square": [n * n for n in range(count)]})
+
+@node()
+@bind(which=sample)
+def detail(which: int) -> str:
+    return f"sample {which}"
+```
+
+- A target is a `Parameter` or a node returning one, and not one upstream of the node.
+  Nodes using the value bind the parameter as usual. Names which are not identifiers:
+  `@select(**{"my column": parameter})`.
+- All columns of one click are set together. A null unsets. For enums and flags the column
+  holds the member name.
+- The selected row is highlighted until one of its parameters gets another value, and
+  found again by its values when the node is computed again. ✖ above the table unsets its
+  parameters.
+- It also applies to data frames inside a returned dict, list, tuple or model. A table
+  lacking a column, or with one of a type which does not fit, cannot be selected in; for a
+  returned data frame the node warns about it.
+
 ## Nodes in the browser
 
 With `@node(pyodide=True)` the web UI computes the node in the browser, with Pyodide:

@@ -15,8 +15,7 @@ use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery,
-};
+    Folders, ImageQuery, LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -399,7 +398,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
-/// pyodide nodes. `POST /recompute` computes a node and what depends on it again,
+/// pyodide nodes. `POST /select` sets parameters from a row of a data frame and
+/// `POST /unselect` unsets them. `POST /recompute` computes a node and what depends on it again,
 /// and `POST /clear` removes what is stored of them. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
 /// it stored of an earlier one. For computing pyodide nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
@@ -415,6 +415,24 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<SetParameter>| async move {
                     s.set_parameter(body.key, body.text);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/select",
+            post(
+                |State(s): State<Session>, Json(body): Json<SelectRow>| async move {
+                    s.select(body);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/unselect",
+            post(
+                |State(s): State<Session>, Json(body): Json<Unselect>| async move {
+                    s.unselect(body);
                     state(&s)
                 },
             ),

@@ -15,7 +15,7 @@ use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
-use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key};
+use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key, SavedSelection, Selected};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -90,6 +90,8 @@ struct Root {
 #[serde(bound(serialize = "T: Serialize, I: Serialize, V: Serialize"))]
 struct File<T, I, V> {
     values: Vec<SavedValue>,
+    /// The selected rows of data frames.
+    selections: Vec<SavedSelection>,
     /// Where boxes were moved to.
     moved: Vec<(BoxIdentity, [f32; 2])>,
     /// The visible part of the graph.
@@ -107,6 +109,7 @@ impl<T, I, V> Default for File<T, I, V> {
     fn default() -> Self {
         Self {
             values: Vec::new(),
+            selections: Vec::new(),
             moved: Vec::new(),
             view: None,
             selection: None,
@@ -225,14 +228,21 @@ impl PlexureApp {
 
     /// What a new session is to restore.
     pub(crate) fn restore_request(&self) -> Restore {
-        let values = self.persistence.entries.keys().filter_map(|key| {
-            let file = key.strip_prefix(FILE)?;
-            let stored: StoredFile = parse(&self.persistence.entries, key)?;
-            Some((file.to_owned(), stored.values))
-        });
+        let mut values = BTreeMap::new();
+        let mut selections = BTreeMap::new();
+        for key in self.persistence.entries.keys() {
+            let Some(file) = key.strip_prefix(FILE) else {
+                continue;
+            };
+            if let Some(stored) = parse::<StoredFile>(&self.persistence.entries, key) {
+                values.insert(file.to_owned(), stored.values);
+                selections.insert(file.to_owned(), stored.selections);
+            }
+        }
         Restore {
             file: self.stored_root().and_then(|r| r.file),
-            values: values.collect(),
+            values,
+            selections,
             // How the app looks, also when that follows the system.
             dark: self.theme.or(self.dark),
             // Only of interest where browsers compute.
@@ -324,6 +334,21 @@ impl PlexureApp {
                     .map(|f| f.values)
                     .unwrap_or_default()
             };
+            let selections = if restored {
+                let saved = |selected: &Selected| {
+                    Some(SavedSelection {
+                        node: graph.node(selected.table.node)?.name.clone(),
+                        path: selected.table.path.clone(),
+                        stored: selected.table.stored,
+                        values: selected.mark.values.clone(),
+                    })
+                };
+                self.snapshot.selected.iter().filter_map(saved).collect()
+            } else {
+                parse::<StoredFile>(&self.persistence.entries, &key)
+                    .map(|f| f.selections)
+                    .unwrap_or_default()
+            };
             let mut moved: Vec<_> = self
                 .moved
                 .iter()
@@ -334,6 +359,7 @@ impl PlexureApp {
             let view = self.scene_rect;
             let file = File {
                 values,
+                selections,
                 moved,
                 view: (view != Rect::ZERO && view.is_finite())
                     .then_some([view.min.x, view.min.y, view.max.x, view.max.y]),

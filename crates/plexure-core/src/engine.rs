@@ -8,6 +8,7 @@ use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
+use crate::select::{self, Mark, PickedRow, SavedSelection, Selected, TableRef};
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::{Kind, Limits, ValueType};
@@ -132,6 +133,8 @@ pub struct Engine {
     /// See [`Param::limits`]; those without any are not there.
     limits: BTreeMap<ParamKey, Limits>,
     nodes: Vec<NodeState>,
+    /// The selected rows of data frames.
+    selected: Vec<Selected>,
     /// Unfinished runs, by id.
     active: BTreeMap<RunId, Active>,
     next_run: RunId,
@@ -362,6 +365,7 @@ impl Engine {
         if before != self.resolved(key) {
             self.invalidate(self.graph.downstream_set(key));
         }
+        self.prune_selections();
     }
 
     /// Unfinished runs of functions, oldest first.
@@ -398,6 +402,7 @@ impl Engine {
         self.graph = Graph::new();
         self.params.clear();
         self.limits.clear();
+        self.selected.clear();
         self.nodes.clear();
         self.active.clear();
         self.requests.clear();
@@ -506,7 +511,11 @@ impl Engine {
     /// Rows of the stored results of a node, see [`PageQuery::stored`].
     pub fn stored_page(&mut self, query: PageQuery) -> Page {
         let rows = self.stored_rows(&query);
-        Page { query, rows }
+        Page {
+            query,
+            rows,
+            marked: None,
+        }
     }
 
     fn stored_rows(&mut self, query: &PageQuery) -> Result<Rows, String> {
@@ -577,6 +586,8 @@ impl Engine {
             }
         }
         self.schedule();
+        // A default which changed may have made one outdated.
+        self.prune_selections();
     }
 
     /// Switches to a (re)loaded graph with a fresh worker: values are kept for
@@ -600,6 +611,9 @@ impl Engine {
             let current = old.remove(&identity).and_then(|(_, limits)| limits);
             old.insert(identity, (state, limits.or(current)));
         }
+        // By name: the graph they are of is about to go.
+        let selected = self.saved_selections();
+        self.selected.clear();
         self.params.clear();
         self.limits.clear();
         for key in graph.parameter_keys() {
@@ -628,6 +642,7 @@ impl Engine {
         self.forget_stored();
         self.refresh_all();
         self.schedule();
+        self.restore_selections(&selected);
     }
 
     /// Gives a parameter a value (`None` unsets it) and recomputes what it affects.
@@ -645,10 +660,189 @@ impl Engine {
         let before = self.resolved(key);
         self.params.insert(key, new);
         if before == self.resolved(key) {
+            self.prune_selections();
             return;
         }
         self.invalidate(self.graph.downstream_set(key));
+        self.prune_selections();
         self.schedule();
+    }
+
+    /// Gives several parameters a value at once, so that what depends on them is
+    /// only computed once.
+    pub fn set_parameters(&mut self, changes: Vec<(ParamKey, Option<String>)>) {
+        let mut changed = Vec::new();
+        for (key, text) in changes {
+            let Some(kind) = self.graph.parameter_kind(key) else {
+                continue;
+            };
+            if !self.params.contains_key(&key) {
+                continue;
+            }
+            let before = self.resolved(key);
+            let new = checked(kind, self.limits.get(&key), text);
+            self.params.insert(key, new);
+            changed.push((key, before));
+        }
+        // Compared once all are there: what defines one may depend on another.
+        let mut nodes = BTreeSet::new();
+        for (key, before) in &changed {
+            if *before != self.resolved(*key) {
+                nodes.extend(self.graph.downstream_set(*key));
+            }
+        }
+        self.invalidate(nodes);
+        // What a node about to run again says is what counts.
+        for (key, _) in changed {
+            if self.graph.parameter_source(key).is_some()
+                && self.pending(key)
+                && let Some(state) = self.params.get_mut(&key)
+            {
+                state.error = None;
+            }
+        }
+        self.prune_selections();
+        self.schedule();
+    }
+
+    /// The selected rows of data frames.
+    pub fn selected(&self) -> &[Selected] {
+        &self.selected
+    }
+
+    /// Selects the row of `table`, as the worker answered for run `run`: `row`
+    /// has the values of the mapped columns (see [`select::targets`]).
+    pub fn select_row(&mut self, table: TableRef, run: RunId, row: PickedRow) {
+        let targets = select::targets(&self.graph, table.node);
+        // The node may have been computed again meanwhile.
+        let current = matches!(
+            self.nodes.get(table.node.0),
+            Some(NodeState::Done { run: done, .. }) if *done == run
+        );
+        if !current || targets.is_empty() || targets.len() != row.values.len() {
+            return;
+        }
+        let columns = targets.iter().map(|(column, _)| column.clone());
+        let values: Vec<_> = columns.zip(row.values).collect();
+        let changes = self.entries(&targets, &values);
+        let mark = Mark {
+            run,
+            row: Some(row.row),
+            values,
+        };
+        self.choose(table, mark, changes);
+    }
+
+    /// What selecting these values enters.
+    fn entries(
+        &self,
+        targets: &[(String, ParamKey)],
+        values: &[(String, select::CellValue)],
+    ) -> Vec<(ParamKey, Option<String>)> {
+        let entry = |(column, key): &(String, ParamKey)| {
+            let (_, value) = values.iter().find(|(c, _)| c == column)?;
+            let kind = self.graph.parameter_kind(*key)?;
+            let text = select::entry(kind, self.limits.get(key), value);
+            Some((*key, text))
+        };
+        targets.iter().filter_map(entry).collect()
+    }
+
+    /// Enters `changes` and notes that `mark` of `table` was selected.
+    fn choose(&mut self, table: TableRef, mark: Mark, changes: Vec<(ParamKey, Option<String>)>) {
+        let keys: Vec<ParamKey> = changes.iter().map(|(key, _)| *key).collect();
+        self.selected.retain(|s| s.table != table);
+        self.set_parameters(changes);
+        let set = self.texts(&keys);
+        self.selected.push(Selected { table, mark, set });
+    }
+
+    fn texts(&self, keys: &[ParamKey]) -> Vec<(ParamKey, Option<String>)> {
+        let text = |key| self.params.get(key).and_then(|s| s.text.clone());
+        keys.iter().map(|key| (*key, text(key))).collect()
+    }
+
+    /// Unsets the parameters selecting in `table` sets.
+    pub fn unselect(&mut self, table: &TableRef) {
+        let Some(found) = self.selected.iter().position(|s| s.table == *table) else {
+            return;
+        };
+        let selected = self.selected.remove(found);
+        let unset = selected.set.into_iter().map(|(key, _)| (key, None));
+        self.set_parameters(unset.collect());
+    }
+
+    /// Drops the selections whose parameters no longer have what they set.
+    fn prune_selections(&mut self) {
+        let params = &self.params;
+        self.selected.retain(|selected| {
+            selected
+                .set
+                .iter()
+                .all(|(key, text)| params.get(key).is_some_and(|s| s.text == *text))
+        });
+    }
+
+    /// The selected rows, to be kept across restarts.
+    pub fn saved_selections(&self) -> Vec<SavedSelection> {
+        let saved = |selected: &Selected| {
+            let node = self.graph.node(selected.table.node)?;
+            Some(SavedSelection {
+                node: node.name.clone(),
+                path: selected.table.path.clone(),
+                stored: selected.table.stored,
+                values: selected.mark.values.clone(),
+            })
+        };
+        self.selected.iter().filter_map(saved).collect()
+    }
+
+    /// Selects again what was selected, where the parameters still have the
+    /// values it set.
+    pub fn restore_selections(&mut self, saved: &[SavedSelection]) {
+        if self.held {
+            return;
+        }
+        for selection in saved {
+            let mut nodes = self.graph.nodes.iter();
+            let Some(node) = nodes.find(|n| n.name == selection.node).map(|n| n.id) else {
+                continue;
+            };
+            let table = TableRef {
+                node,
+                path: selection.path.clone(),
+                stored: selection.stored,
+            };
+            let targets = select::targets(&self.graph, node);
+            if targets.is_empty() || self.selected.iter().any(|s| s.table == table) {
+                continue;
+            }
+            let set = self.entries(&targets, &selection.values);
+            if set.len() != targets.len() {
+                continue;
+            }
+            // Of a run there never was: the row is looked for.
+            let mark = Mark {
+                run: 0,
+                row: None,
+                values: selection.values.clone(),
+            };
+            self.selected.push(Selected { table, mark, set });
+        }
+        self.prune_selections();
+    }
+
+    /// What to say about results nothing can be selected in, by node.
+    pub fn selection_warnings(&self) -> BTreeMap<NodeId, String> {
+        let warning = |(i, state): (usize, &NodeState)| {
+            let NodeState::Done { output, .. } = state else {
+                return None;
+            };
+            let columns = &output.table.as_ref()?.columns;
+            let problem = select::problem(&self.graph, NodeId(i), columns)?;
+            Some((NodeId(i), problem))
+        };
+        self.nodes.iter().enumerate().filter_map(warning).collect()
     }
 
     /// Draws figures in dark or light colors from now on, computing those drawn in
@@ -2922,5 +3116,98 @@ mod tests {
             e.node_states()[2],
             NodeState::UpstreamFailed { node: NodeId(1) }
         );
+    }
+
+    /// `frame`, whose column `id` sets `sample`, and `detail` computed from that.
+    fn selecting() -> Engine {
+        let mut graph = Graph::new();
+        let sample = graph.add_parameter("int", Some("sample".into()));
+        let frame = graph
+            .add_node("frame", None, vec![], "polars.DataFrame")
+            .unwrap();
+        let selector = crate::graph::Selector {
+            column: "id".into(),
+            parameter: sample,
+        };
+        graph.set_select(frame, vec![selector]).unwrap();
+        let which = input("which", "int", Binding::Parameter { parameter: sample });
+        graph.add_node("detail", None, vec![which], "int").unwrap();
+        engine(graph)
+    }
+
+    fn table_of(column: &str, dtype: &str) -> Output {
+        Output {
+            table: Some(TableInfo {
+                rows: 3,
+                columns: [Column {
+                    name: column.into(),
+                    dtype: dtype.into(),
+                }]
+                .into(),
+            }),
+            ..Output::default()
+        }
+    }
+
+    #[test]
+    fn selecting_a_row_sets_parameters_until_they_change() {
+        let mut e = selecting();
+        let sample = ParamKey::Explicit {
+            parameter: ParamId(0),
+        };
+        let table = TableRef {
+            node: NodeId(0),
+            path: Vec::new(),
+            stored: false,
+        };
+        let frame = runs(&mut e)[0].0;
+        e.done(frame, table_of("id", "Int64"));
+        assert!(e.selection_warnings().is_empty());
+        let picked = |row: u64, value: u64| PickedRow {
+            row,
+            values: vec![value.into()],
+        };
+        e.select_row(table.clone(), frame, picked(1, 5));
+        let detail = runs(&mut e);
+        assert_eq!(detail.iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
+        assert_eq!(e.selected()[0].mark.row, Some(1));
+
+        // The same value by hand keeps it, another one does not.
+        e.set_parameter(sample, Some("5".into()));
+        assert_eq!(e.selected().len(), 1);
+        let saved = e.saved_selections();
+        let values = e.saved_values();
+        e.set_parameter(sample, Some("6".into()));
+        assert!(e.selected().is_empty());
+
+        // A new session selects it again if the values are still those.
+        let mut again = selecting();
+        again.restore_selections(&saved);
+        assert!(again.selected().is_empty());
+        again.set_graph_with(again.graph().clone(), &values);
+        again.restore_selections(&saved);
+        assert_eq!(again.selected()[0].mark.row, None);
+
+        e.select_row(table.clone(), frame, picked(2, 7));
+        e.unselect(&table);
+        assert_eq!(e.params()[0].state.text, None);
+        assert!(e.selected().is_empty());
+        // Of a run which is gone.
+        e.select_row(table, frame + 100, picked(0, 1));
+        assert!(e.selected().is_empty());
+    }
+
+    #[test]
+    fn columns_which_cannot_set_their_parameter_are_warned_about() {
+        for (output, warning) in [
+            (table_of("name", "Int64"), "no column `id`"),
+            (table_of("id", "String"), "does not fit"),
+        ] {
+            let mut e = selecting();
+            let frame = runs(&mut e)[0].0;
+            e.done(frame, output);
+            assert!(e.selection_warnings()[&NodeId(0)].contains(warning));
+        }
     }
 }

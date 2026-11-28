@@ -107,6 +107,18 @@ def _cell(value: object) -> str | None:
     return text if len(text) <= MAX_CELL else text[:MAX_CELL] + "…"
 
 
+def _selected(value: object) -> object:
+    """A cell of a selected row as it is sent: ``CellValue``."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        # What JSON numbers cannot hold exactly is text.
+        return value if -(2**63) <= value < 2**64 else str(value)
+    if isinstance(value, float):
+        return value if value - value == 0 else str(value)
+    return _clean(str(value))
+
+
 class Table:
     """A data frame a node returned, from which the UI fetches pages of rows."""
 
@@ -138,6 +150,62 @@ class Table:
             while len(self.orders) > MAX_ORDERS:
                 del self.orders[next(iter(self.orders))]
             return order
+
+    def column(self, name: str):
+        """The column the UI knows as ``name``."""
+        for i, found in enumerate(self.frame.columns):
+            if _clean(found) == name:
+                return self.frame.to_series(i)
+        raise LookupError(f"there is no column `{name}`")
+
+    def pick(self, sort: dict | None, position: int, columns: list) -> dict:
+        """The row at ``position`` of the sorted rows (``PickedRow``)."""
+        if not 0 <= position < self.frame.height:
+            raise LookupError("there is no such row")
+        row = position
+        if sort is not None:
+            row = self.order(sort["column"], sort["descending"])[position]
+        values = [_selected(self.column(name)[row]) for name in columns]
+        return {"row": row, "values": values}
+
+    def find_row(self, values: list) -> int | None:
+        """The first row with these values, by column."""
+        import polars
+
+        mask = polars.Series([True] * self.frame.height, dtype=polars.Boolean)
+        for name, value in values:
+            series = self.column(name)
+            if value is None:
+                found = series.is_null()
+            elif series.dtype.is_float():
+                number = float(value)
+                found = series.is_nan() if number != number else series == number
+            elif series.dtype.is_integer():
+                found = series == int(value)
+            else:
+                found = series == value
+            mask = mask & found.fill_null(False)
+        found = mask.arg_true()
+        return found[0] if len(found) else None
+
+    def marked(self, query: dict) -> int | None:
+        """Where the row of ``query["mark"]`` is after sorting."""
+        mark = query.get("mark")
+        if mark is None:
+            return None
+        try:
+            row = mark["row"] if mark["run"] == query["run"] else None
+            if row is None:
+                row = self.find_row(mark["values"])
+            sort = query["sort"]
+            if row is None or sort is None:
+                return row
+            order = self.order(sort["column"], sort["descending"])
+            found = (order == row).arg_true()
+            return found[0] if len(found) else None
+        except Exception:
+            # Such as columns or categories it no longer has.
+            return None
 
     def rows(self, sort: dict | None, offset: int, limit: int) -> list:
         limit = min(limit, MAX_PAGE)
@@ -1027,6 +1095,8 @@ class Worker:
                 request["value"],
                 request.get("data"),
             )
+        elif op == "row":
+            self.row(request)
         elif op == "page":
             self.page(request)
         elif op == "image":
@@ -1362,13 +1432,34 @@ class Worker:
 
     def send_page(self, request: dict) -> None:
         query = request["query"]
+        marked = None
         try:
-            table = self.find(query, self.tables, Table)
+            table = self.find(
+                {"run": query["run"], "path": query.get("path")}, self.tables, Table
+            )
             rows = table.rows(query["sort"], query["offset"], query["limit"])
+            marked = table.marked(query)
             result = {"Ok": rows}
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
-        self.send({"event": "page", "id": request["id"], "rows": result})
+        self.send(
+            {"event": "page", "id": request["id"], "rows": result, "marked": marked}
+        )
+
+    def row(self, request: dict) -> None:
+        """Answers on a thread, as it may have to sort."""
+        self.spawn(self.send_row, request)
+
+    def send_row(self, request: dict) -> None:
+        query = request["query"]
+        try:
+            of = {"run": query["run"], "path": query["table"]["path"]}
+            table = self.find(of, self.tables, Table)
+            columns = request["columns"]
+            result = {"Ok": table.pick(query["sort"], query["position"], columns)}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "row", "id": request["id"], "row": result})
 
     def interact(self, request: dict) -> None:
         """Answers on a thread: it waits while a node returning figures runs."""

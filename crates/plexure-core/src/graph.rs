@@ -140,6 +140,14 @@ impl Storage {
     }
 }
 
+/// A column of the data frames of a node whose rows set a parameter when
+/// selected (`@select`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selector {
+    pub column: String,
+    pub parameter: ParamId,
+}
+
 /// An operation in the graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -167,6 +175,9 @@ pub struct Node {
     /// [`ResultKind`]; `returns` alone does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_as: Option<ResultKind>,
+    /// What selecting in its result sets. No data dependency.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<Selector>,
     #[serde(flatten)]
     pub storage: Storage,
 }
@@ -237,6 +248,13 @@ pub enum GraphError {
     BadSource(String),
     /// A node which runs in the browser queries the database.
     BrowserQuery(String),
+    /// A node which runs in the browser lets the user select.
+    BrowserSelect(String),
+    /// A node sets a parameter which is upstream of it.
+    SelectUpstream {
+        node: String,
+        parameter: String,
+    },
     Cycle,
     Json(String),
 }
@@ -259,6 +277,14 @@ impl fmt::Display for GraphError {
             Self::BrowserQuery(node) => write!(
                 f,
                 "node `{node}` cannot use `query`: a pyodide node has no database"
+            ),
+            Self::BrowserSelect(node) => {
+                write!(f, "node `{node}` cannot use `select`: it is a pyodide node")
+            }
+            Self::SelectUpstream { node, parameter } => write!(
+                f,
+                "node `{node}` cannot set `{parameter}`, which is upstream of it: selecting \
+                 would compute anew what was selected in"
             ),
             Self::Cycle => write!(f, "the compute graph contains a cycle"),
             Self::Json(e) => write!(f, "invalid graph JSON: {e}"),
@@ -338,6 +364,7 @@ impl Graph {
             displayable: false,
             pyodide: false,
             stored_as: None,
+            select: Vec::new(),
             storage: Storage::default(),
         };
         self.check_node(&node, id.0)?;
@@ -373,6 +400,78 @@ impl Graph {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.plot = Some(plot);
         }
+    }
+
+    /// Has selecting in the results of `node` set parameters.
+    pub fn set_select(&mut self, node: NodeId, select: Vec<Selector>) -> Result<(), GraphError> {
+        let found = self.node(node).ok_or(GraphError::UnknownNode(node))?;
+        if found.pyodide {
+            return Err(GraphError::BrowserSelect(found.name.clone()));
+        }
+        let name = found.name.clone();
+        let bindings: Vec<Binding> = found.inputs.iter().map(|i| i.binding).collect();
+        let parameters: Vec<ParamId> = select.iter().map(|s| s.parameter).collect();
+        self.check_targets(&name, &bindings, &parameters)?;
+        self.nodes[node.0].select = select;
+        Ok(())
+    }
+
+    /// That a node `name` with these bindings may set `parameters`: they exist
+    /// and none is upstream of it, counting all edges, those of setting among
+    /// them.
+    pub fn check_targets(
+        &self,
+        name: &str,
+        bindings: &[Binding],
+        parameters: &[ParamId],
+    ) -> Result<(), GraphError> {
+        if let Some(&unknown) = parameters.iter().find(|p| self.parameter(**p).is_none()) {
+            return Err(GraphError::UnknownParameter(unknown));
+        }
+        let upstream = self.upstream_of_bindings(bindings);
+        match parameters.iter().find(|p| upstream.contains(p)) {
+            Some(&parameter) => Err(GraphError::SelectUpstream {
+                node: name.to_owned(),
+                parameter: self.parameters[parameter.0].display_name(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The explicit parameters upstream of a node with these bindings along any
+    /// edge.
+    fn upstream_of_bindings(&self, bindings: &[Binding]) -> BTreeSet<ParamId> {
+        let mut found = BTreeSet::new();
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::new();
+        let mut todo: Vec<Binding> = bindings.to_vec();
+        loop {
+            match todo.pop() {
+                Some(Binding::Node { node } | Binding::Query { node }) => nodes.push(node),
+                Some(Binding::Parameter { parameter }) if found.insert(parameter) => {
+                    // What says what it is like, and what sets it.
+                    nodes.extend(self.parameter(parameter).and_then(|p| p.source));
+                    nodes.extend(self.selecting(parameter));
+                }
+                Some(_) => {}
+                None => {
+                    let Some(node) = nodes.pop() else {
+                        return found;
+                    };
+                    if seen.insert(node)
+                        && let Some(node) = self.node(node)
+                    {
+                        todo.extend(node.inputs.iter().map(|i| i.binding));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The nodes in whose results selecting sets `parameter`.
+    pub fn selecting(&self, parameter: ParamId) -> impl Iterator<Item = NodeId> + '_ {
+        let sets = move |n: &&Node| n.select.iter().any(|s| s.parameter == parameter);
+        self.nodes.iter().filter(sets).map(|n| n.id)
     }
 
     /// Has `node` computed in the browser by the web UI. Fails if a node that is
@@ -424,6 +523,7 @@ impl Graph {
             && self.nodes.len() == other.nodes.len()
             && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
                 a.name == b.name
+                    && a.select == b.select
                     && a.pyodide == b.pyodide
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
@@ -556,7 +656,17 @@ impl Graph {
             }
             self.check_node(n, self.nodes.len())?;
             self.check_browser(n)?;
+            if !n.select.is_empty() {
+                if n.pyodide {
+                    return Err(GraphError::BrowserSelect(n.name.clone()));
+                }
+                let unknown = n.select.iter().find(|s| self.parameter(s.parameter).is_none());
+                if let Some(selector) = unknown {
+                    return Err(GraphError::UnknownParameter(selector.parameter));
+                }
+            }
         }
+        // Setting a parameter upstream of the node would be a cycle.
         self.topological_order().map(|_| ())
     }
 
@@ -784,7 +894,7 @@ impl Graph {
     }
 
     /// Nodes ordered so that every node comes after the nodes it depends on,
-    /// also on those defining its parameters.
+    /// also on those defining its parameters and those setting them.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
         let mut pending: Vec<usize> = vec![0; self.nodes.len()];
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
@@ -792,7 +902,16 @@ impl Graph {
             let sources = n.inputs.iter().filter_map(|i| self.defining(i.binding));
             sources.map(move |from| (from, n.id))
         });
-        for (from, to) in self.edges().map(|e| (e.from, e.to)).chain(defined) {
+        let set = self.nodes.iter().flat_map(|n| {
+            let used = n.inputs.iter().filter_map(|i| match i.binding {
+                Binding::Parameter { parameter } => Some(parameter),
+                _ => None,
+            });
+            used.flat_map(|p| self.selecting(p))
+                .map(move |from| (from, n.id))
+        });
+        let edges = self.edges().map(|e| (e.from, e.to));
+        for (from, to) in edges.chain(defined).chain(set) {
             if from.0 >= self.nodes.len() {
                 return Err(GraphError::UnknownNode(from));
             }
@@ -819,8 +938,8 @@ impl Graph {
 
     /// The layer of every node (indexed by node id): 0 for nodes that depend on
     /// nothing, otherwise one more than the deepest node dependency. Nodes bound to
-    /// an explicit parameter are at least in layer 1, so parameters can be drawn in
-    /// a column before them; for one a node defines, that column is between the two.
+    /// an explicit parameter come after its column (see
+    /// [`Self::parameter_layer`]).
     /// Fails if the graph has a cycle.
     pub fn layers(&self) -> Result<Vec<usize>, GraphError> {
         let mut layers = vec![0; self.nodes.len()];
@@ -831,15 +950,23 @@ impl Graph {
                 .iter()
                 .map(|input| match input.binding {
                     Binding::Node { node } | Binding::Query { node } => layers[node.0] + 1,
-                    Binding::Parameter { .. } => self
-                        .defining(input.binding)
-                        .map_or(1, |source| layers[source.0] + 2),
+                    Binding::Parameter { parameter } => {
+                        self.parameter_layer(parameter, &layers) + 1
+                    }
                     Binding::Implicit => 0,
                 })
                 .max()
                 .unwrap_or(0);
         }
         Ok(layers)
+    }
+
+    /// The column of an explicit parameter, given those of the nodes: the first,
+    /// but after the node defining it and those setting it.
+    pub fn parameter_layer(&self, parameter: ParamId, layers: &[usize]) -> usize {
+        let source = self.parameter(parameter).and_then(|p| p.source);
+        let before = source.into_iter().chain(self.selecting(parameter));
+        before.map(|node| layers[node.0] + 1).max().unwrap_or(0)
     }
 
     /// Serializes to JSON (the transport format towards the UI).
@@ -858,6 +985,47 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_node_cannot_set_what_is_upstream_of_it() {
+        use super::*;
+        let input = |binding| Input {
+            name: "x".into(),
+            ty: "int".into(),
+            binding,
+            default: None,
+            choices: None,
+        };
+        let selector = |parameter| Selector {
+            column: "x".into(),
+            parameter,
+        };
+        let mut graph = Graph::new();
+        let p = graph.add_parameter("int", None);
+        let q = graph.add_parameter("int", None);
+        let uses = |graph: &mut Graph, name: &str, binding| {
+            graph
+                .add_node(name, None, vec![input(binding)], "int")
+                .unwrap()
+        };
+        let a = uses(&mut graph, "a", Binding::Parameter { parameter: q });
+        let b = uses(&mut graph, "b", Binding::Parameter { parameter: p });
+        assert!(matches!(
+            graph.set_select(a, vec![selector(q)]),
+            Err(GraphError::SelectUpstream { .. })
+        ));
+        graph.set_select(b, vec![selector(q)]).unwrap();
+        // `a` would set `p`, which `b` uses, which sets `q`, which `a` uses.
+        assert!(matches!(
+            graph.set_select(a, vec![selector(p)]),
+            Err(GraphError::SelectUpstream { .. })
+        ));
+        graph.validate().unwrap();
+        // The parameter comes after what sets it, and so does what uses it.
+        assert_eq!(graph.layers().unwrap(), [3, 1]);
+        assert_eq!(graph.topological_order().unwrap(), [b, a]);
+        assert_eq!(graph.parameter_set(b).len(), 1);
+    }
+
     use super::*;
 
     fn input(name: &str, binding: Binding) -> Input {

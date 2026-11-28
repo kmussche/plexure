@@ -39,7 +39,7 @@ pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
     DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page,
-    PageQuery, ParamKey, Restore, Snapshot, Stats, ValueData, ValueQuery, file_key,
+    PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
 use plexure_core::PyodideMode;
@@ -95,6 +95,10 @@ pub trait Backend {
     /// The latest snapshot, if it is new. Called every frame; an implementation has
     /// to get a repaint requested when there is something new.
     fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
+    /// Sets what `@select` maps the columns of a data frame to, from a row.
+    fn select_row(&mut self, _ctx: &Context, _row: RowQuery) {}
+    /// Unsets what selecting in a data frame set.
+    fn unselect(&mut self, _ctx: &Context, _table: TableRef) {}
     /// Computes a node, and what depends on it, again.
     fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Removes everything stored of a node and what depends on it.

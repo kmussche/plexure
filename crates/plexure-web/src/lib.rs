@@ -11,7 +11,8 @@ mod web {
         Listing, LogBatch, OpenFile, Page, PageAction,
         NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
+        ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
+        Unselect,
     };
     use js_sys::{Array, Uint8Array};
     use plexure_ui::{Backend, LogUpdate, PlexureApp, Store, window_title};
@@ -727,6 +728,24 @@ mod web {
             self.node_action("/clear", node, ctx);
         }
 
+        fn select_row(&mut self, ctx: &Context, row: RowQuery) {
+            let action = SelectRow {
+                graph_version: self.graph_version,
+                row,
+            };
+            let body = serde_json::to_string(&action).expect("serializable");
+            self.request("/select", Some(body), ctx);
+        }
+
+        fn unselect(&mut self, ctx: &Context, table: TableRef) {
+            let action = Unselect {
+                graph_version: self.graph_version,
+                table,
+            };
+            let body = serde_json::to_string(&action).expect("serializable");
+            self.request("/unselect", Some(body), ctx);
+        }
+
         fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
             let body = serde_json::to_string(&SetParameter { key, text }).expect("serializable");
             self.request("/parameter", Some(body), ctx);
@@ -742,6 +761,7 @@ mod web {
             query(ctx, "/table", q, self.pages.clone(), |query, error| Page {
                 query,
                 rows: Err(error),
+                marked: None,
             });
         }
 

@@ -4,7 +4,8 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use plexure_core::protocol::{Failure, Output, Request};
-use plexure_core::{Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
+use plexure_core::{
+    PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{Limits, ValueChoice};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
@@ -141,6 +142,7 @@ impl Mock {
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             flushes: state.engine.flushes().clone(),
+            selected: state.engine.selected().to_vec(),
             storing: plexure_core::Storing {
                 database: state.database.clone(),
                 data_storage: state.data_storage.clone(),
@@ -207,6 +209,28 @@ impl Backend for Mock {
             s.engine.recompute(node);
         });
     }
+    /// Row `i` of a data frame has `i` in every column.
+    fn select_row(&mut self, _: &Context, row: RowQuery) {
+        self.update(|s| {
+            s.calls.push(format!("select {}", row.position));
+            let columns = plexure_core::select::targets(s.engine.graph(), row.table.node);
+            let index = match row.sort {
+                Some(sort) if sort.descending => ROWS - 1 - row.position,
+                _ => row.position,
+            };
+            let picked = PickedRow {
+                row: index,
+                values: columns.iter().map(|_| index.into()).collect(),
+            };
+            s.engine.select_row(row.table, row.run, picked);
+        });
+    }
+    fn unselect(&mut self, _: &Context, table: TableRef) {
+        self.update(|s| {
+            s.calls.push("unselect".into());
+            s.engine.unselect(&table);
+        });
+    }
     fn clear_results(&mut self, _: &Context, node: NodeId) {
         self.update(|s| {
             s.calls.push(format!("clear {}", node.0));
@@ -240,9 +264,17 @@ impl Backend for Mock {
                 (0..2).map(|c| Some(format!("c{c} r{i}"))).collect()
             })
             .collect();
+        let marked = query.mark.as_ref().and_then(|mark| {
+            let row = mark.row?;
+            Some(match query.sort {
+                Some(s) if s.descending => ROWS - 1 - row,
+                _ => row,
+            })
+        });
         state.pages.push(Page {
             query,
             rows: Ok(rows),
+            marked,
         });
     }
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
@@ -3323,4 +3355,92 @@ fn highlighting_goes_through_definitions_when_asked() {
             &[(0, Upstream), (1, Upstream), (2, Selected)]
         )
     );
+}
+
+/// A node whose rows set `sample` (column `a`) and `other` (column `b`).
+fn with_selectable_table() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = Graph::new();
+    let frame = g
+        .add_node("frame", None, vec![], "polars.DataFrame")
+        .unwrap();
+    let selectors = ["a", "b"].map(|column| plexure_core::Selector {
+        column: column.into(),
+        parameter: g.add_parameter("int", Some(format!("sample {column}"))),
+    });
+    g.set_select(frame, selectors.into()).unwrap();
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    let column = |name: &str| Column {
+        name: name.into(),
+        dtype: "Int64".into(),
+    };
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: format!("{ROWS} rows × 2 columns"),
+                ty: "DataFrame".into(),
+                table: Some(TableInfo {
+                    rows: ROWS,
+                    columns: [column("a"), column("b")].into(),
+                }),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show table of frame").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn values(mock: &Mock) -> Vec<Option<String>> {
+    let params = mock.0.borrow().engine.params();
+    params.into_iter().map(|p| p.state.text).collect()
+}
+
+fn selected_row(harness: &Harness<'static, PlexureApp>) -> Option<usize> {
+    harness.state().shown_tables()[0].selected
+}
+
+#[test]
+fn selecting_a_row_sets_its_parameters_and_highlights_it() {
+    let (mock, mut harness) = with_selectable_table();
+    assert_eq!(selected_row(&harness), None);
+    harness.get_by_label("row 3 of frame").click();
+    steps(&mut harness);
+    assert_eq!(values(&mock), [Some("2".into()), Some("2".into())]);
+    assert_eq!(selected_row(&harness), Some(2));
+
+    // Clicking it again does nothing.
+    harness.get_by_label("row 3 of frame").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["select 2"]);
+
+    harness.get_by_label("row 5 of frame").click();
+    steps(&mut harness);
+    assert_eq!(values(&mock), [Some("4".into()), Some("4".into())]);
+    assert_eq!(selected_row(&harness), Some(4));
+
+    harness.get_by_label("unselect row of frame").click();
+    steps(&mut harness);
+    assert_eq!(values(&mock), [None, None]);
+    assert_eq!(selected_row(&harness), None);
+}
+
+#[test]
+fn typing_another_value_removes_the_highlight() {
+    let (mock, mut harness) = with_selectable_table();
+    harness.get_by_label("row 3 of frame").click();
+    steps(&mut harness);
+    type_into(&mut harness, "sample a", "7");
+    assert_eq!(values(&mock), [Some("27".into()), Some("2".into())]);
+    assert_eq!(selected_row(&harness), None);
+}
+
+#[test]
+fn tables_of_nodes_without_select_cannot_be_selected_in() {
+    let (_, harness) = with_table();
+    assert!(harness.query_by_label("row 1 of frame").is_none());
+    assert!(harness.query_by_label("unselect row of frame").is_none());
 }

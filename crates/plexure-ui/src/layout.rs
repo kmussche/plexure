@@ -32,12 +32,16 @@ impl Layout {
         let layers = graph
             .layers()
             .unwrap_or_else(|_| vec![0; graph.nodes.len()]);
-        // A parameter a node defines goes in the column after it.
-        let defined = graph.parameters.iter().filter_map(|p| p.source);
+        // Parameters a node defines or sets are in a column after it.
+        let columns: Vec<usize> = graph
+            .parameters
+            .iter()
+            .map(|p| graph.parameter_layer(p.id, &layers))
+            .collect();
         let layer_count = layers
             .iter()
+            .chain(&columns)
             .map(|l| l + 1)
-            .chain(defined.map(|source| layers[source.0] + 2))
             .max()
             .unwrap_or(0);
         let column_width = NODE_WIDTH.max(PARAM_WIDTH);
@@ -50,9 +54,10 @@ impl Layout {
             cursors[layer] += size.y + ROW_GAP;
             rect
         };
+        // Those at the start first, above the nodes there.
         let mut parameters = vec![Rect::NOTHING; graph.parameters.len()];
-        for (rect, parameter) in parameters.iter_mut().zip(&graph.parameters) {
-            if parameter.source.is_none() {
+        for (rect, &column) in parameters.iter_mut().zip(&columns) {
+            if column == 0 {
                 *rect = place(0, size);
             }
         }
@@ -63,15 +68,14 @@ impl Layout {
             .zip(&layers)
             .map(|(node, &layer)| {
                 let height = node_height(node.doc_summary().is_some(), node.inputs.len());
-                let rect = place(layer, Vec2::new(NODE_WIDTH, height));
-                for (rect, parameter) in parameters.iter_mut().zip(&graph.parameters) {
-                    if parameter.source == Some(node.id) {
-                        *rect = place(layer + 1, size);
-                    }
-                }
-                rect
+                place(layer, Vec2::new(NODE_WIDTH, height))
             })
             .collect();
+        for (rect, &column) in parameters.iter_mut().zip(&columns) {
+            if column > 0 {
+                *rect = place(column, size);
+            }
+        }
 
         Self { nodes, parameters }
     }

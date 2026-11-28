@@ -161,6 +161,20 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
+    // Dotted: from a node to what selecting in its result sets.
+    for node in &graph.nodes {
+        let from = layout.nodes[node.id.0];
+        let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
+        for selector in &node.select {
+            let p = layout.parameters[selector.parameter.0];
+            let to = Pos2::new(p.left(), p.center().y);
+            let points = bezier(port, to, param_stroke).flatten(Some(0.5));
+            ui.painter()
+                .extend(egui::Shape::dashed_line(&points, param_stroke, 2.0, 4.0));
+            ui.painter().circle_filled(to, 3.5, param_stroke.color);
+        }
+    }
+
     for parameter in &graph.parameters {
         let i = parameter.id.0;
         let rect = layout.parameters[i];
@@ -203,7 +217,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             ),
             egui::RichText::new(&parameter.ty).weak().small(),
         );
-        if parameter.source.is_some() {
+        if parameter.source.is_some() || graph.selecting(parameter.id).next().is_some() {
             let port = Pos2::new(rect.left(), rect.center().y);
             ui.painter().circle_filled(port, 3.5, param_stroke.color);
         }
