@@ -1,9 +1,9 @@
-# `plexure-pyodide` for PyPI: the Pyodide distribution as a Python package, which
+# The `plexure-pyodide` wheel: the Pyodide distribution as a Python package, which
 # `plexure[pyodide]` installs. Separate, to keep the plexure wheel small.
 { inputs, pkgs, ... }:
 let
   common = import ../common.nix { inherit inputs pkgs; };
-  inherit (common) version;
+  version = common.pythonPackageVersion;
   dist = import ./plexure-pyodide.nix { inherit inputs pkgs; };
   python = pkgs.python3.withPackages (ps: [ ps.wheel ]);
   pyproject = pkgs.lib.importTOML ../../pyproject.toml;

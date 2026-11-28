@@ -27,17 +27,64 @@ plexure is MIT licensed. The notices of what it includes are generated with `car
 at build time; see **Help → About plexure** in the UI, or
 `plexure/THIRD_PARTY_LICENSES.txt` in the installed wheel.
 
-## Python package (PyPI)
-`nix build .#plexure-wheel` builds a manylinux `abi3` wheel (`cp311-abi3`, works on
-every Python >= 3.11, no compiler needed on install) and an sdist into `result/`.
-The wheel also bundles the `plexure` executable (CLI, `plexure ui`, `plexure web`) and
-installs a `plexure` console script that launches it; the sdist contains only the library.
+## Python packages
+plexure is published to the PyPI registry of Forgejo Packages (a private registry), not to PyPI:
+
+- **Dev snapshots** `X.Y.Z.devN`: every state of `main` which passes the checks, N being the
+  number of commits. Only the last 5 are kept.
+- **Releases** `X.Y.Z`: all are kept. There is none yet.
+
+Only x86_64 Linux wheels are built for now (for every Python >= 3.11).
+
+### Using it with uv
+Downloading needs no token. In the `pyproject.toml` of your project:
+
+```toml
+[project]
+dependencies = [
+  "plexure[pyodide]>=0.1.0.dev0",
+  "plexure-pyodide",
+]
+
+[[tool.uv.index]]
+name = "forgejo"
+url = "https://forgejo.example.org/api/packages/OWNER/pypi/simple/"
+explicit = true # only for the packages sent here below
+
+[tool.uv.sources]
+plexure = { index = "forgejo" }
+plexure-pyodide = { index = "forgejo" }
+```
+
+- `>=0.1.0.dev0` allows dev snapshots; to use releases only, leave it out. Avoid
+  `--prerelease allow`, which allows pre-releases of every dependency.
+- `plexure-pyodide` is only needed with the `pyodide` extra (for nodes run in the browser).
+  It has to be listed itself, or uv looks for it on PyPI.
+- `uv lock --upgrade-package plexure --upgrade-package plexure-pyodide` takes the newest.
+  `uv.lock` names an exact version, and a dev snapshot is gone after 5 newer ones, so
+  upgrade then, or use a release if it has to stay installable.
+
+Without a project, for instance to try the newest snapshot:
+
+```sh
+uvx --index https://forgejo.example.org/api/packages/OWNER/pypi/simple/ \
+  --from 'plexure[pyodide]>=0.1.0.dev0' plexure web
+```
+
+### Building and publishing
+`nix build .#plexure-wheel` builds a manylinux `abi3` wheel (`cp311-abi3`, no compiler
+needed on install) and an sdist into `result/`. The wheel also bundles the `plexure`
+executable (CLI, `plexure ui`, `plexure web`) and installs a `plexure` console script that
+launches it; the sdist contains only the library.
 `nix flake check` installs that wheel offline and runs the Python tests against it.
 `nix build .#plexure-pyodide-wheel` builds `plexure-pyodide`, which `plexure[pyodide]`
 installs for running nodes in the browser: Pyodide, the packages usable there and plexure
 built for it. It is separate to keep the plexure wheel small.
-Pushing a `v*` tag runs `.forgejo/workflows/release-pypi.yml`, which uploads them to
-PyPI (needs the `PYPI_TOKEN` secret). Only x86_64 Linux wheels are built for now.
+
+CI publishes with `scripts/publish.py`, using the Actions secret `PACKAGES_TOKEN` (an access
+token with the `write:package` scope). To release, push a tag `vX.Y.Z` matching the version
+in `Cargo.toml`. Then raise that version (also in `Cargo.lock` and the `plexure-pyodide` pin
+in `pyproject.toml`): dev snapshots of a released version count as older than the release.
 
 ## Compute graphs
 The user documentation comes with plexure: `plexure docs`, or **Help → Documentation** in

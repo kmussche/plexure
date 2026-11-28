@@ -13,9 +13,19 @@ rec {
   # The root Cargo.toml is a virtual workspace, so crane can't infer these.
   version = (fromTOML (builtins.readFile (root + "/Cargo.toml"))).workspace.package.version;
 
+  # `version` as Python spells it: dev snapshots are `X.Y.Z-dev.N` to Cargo (see
+  # scripts/publish.py).
+  pythonPackageVersion = builtins.replaceStrings [ "-dev." ] [ ".dev" ] version;
+
   # The commit being built, which the web page and server compare. Only given to the
   # final builds, so that dependencies are not rebuilt for every commit.
-  commit = inputs.self.rev or inputs.self.dirtyRev or "unknown";
+  # $PLEXURE_COMMIT (only seen with `--impure`) is for CI, which edits the version
+  # before building and thereby makes the tree dirty.
+  commit =
+    let
+      given = builtins.getEnv "PLEXURE_COMMIT";
+    in
+    if given != "" then given else inputs.self.rev or inputs.self.dirtyRev or "unknown";
 
   # Rust sources plus the non-rust files the build needs.
   src = lib.fileset.toSource {

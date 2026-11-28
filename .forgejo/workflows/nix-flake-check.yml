@@ -9,3 +9,28 @@ jobs:
       - uses: https://data.forgejo.org/actions/checkout@v4
       # Show the logs of what fails, and every failure rather than the first.
       - run: nix flake check -L --keep-going
+
+  # A snapshot of every state of main which passes the checks, in Forgejo Packages.
+  publish-dev:
+    needs: flake-check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version counts the commits
+      - name: set the dev version
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#git -c python3 scripts/publish.py version dev
+      # Setting the version makes the tree dirty, so tell the build its commit.
+      - name: build
+        env:
+          PLEXURE_COMMIT: ${{ github.sha }}
+        run: |
+          nix build -L --impure .#plexure-wheel -o dist
+          nix build -L --impure .#plexure-pyodide-wheel -o dist-pyodide
+      - name: upload
+        env:
+          FORGEJO_URL: ${{ github.server_url }}
+          FORGEJO_OWNER: ${{ github.repository_owner }}
+          FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist-pyodide dist

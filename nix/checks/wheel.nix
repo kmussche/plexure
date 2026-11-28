@@ -1,4 +1,4 @@
-# Installs the built wheel offline (as a user of PyPI would, without any
+# Installs the built wheel offline (as a user of the package index would, without any
 # compilation) and runs the Python tests against it.
 { flake, pkgs, ... }:
 let

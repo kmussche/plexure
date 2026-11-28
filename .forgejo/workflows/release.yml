@@ -1,0 +1,20 @@
+name: release
+on:
+  push:
+    tags: [ "v*" ]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: check that the tag is the version
+        run: nix shell --inputs-from . nixpkgs#python3 -c python3 scripts/publish.py version "${{ github.ref_name }}"
+      - run: nix flake check -L
+      - run: nix build -L .#plexure-wheel -o dist
+      - run: nix build -L .#plexure-pyodide-wheel -o dist-pyodide
+      - name: upload
+        env:
+          FORGEJO_URL: ${{ github.server_url }}
+          FORGEJO_OWNER: ${{ github.repository_owner }}
+          FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist-pyodide dist
