@@ -145,6 +145,7 @@ impl Mock {
                 data_storage: state.data_storage.clone(),
                 disabled: state.engine.disabled(),
                 warnings: state.engine.warnings().clone(),
+                tables: state.engine.stored_tables().clone(),
             },
             error: state.error.clone(),
             root: state.root.clone(),
@@ -222,6 +223,11 @@ impl Backend for Mock {
     fn request_page(&mut self, _: &Context, query: PageQuery) {
         let mut state = self.0.borrow_mut();
         state.queries.push(query.clone());
+        if query.stored.is_some() {
+            let page = state.engine.stored_page(query);
+            state.pages.push(page);
+            return;
+        }
         let end = (query.offset + u64::from(query.limit)).min(ROWS);
         let rows = (query.offset..end)
             .map(|i| {
@@ -2814,6 +2820,114 @@ impl plexure_core::Results for NoResults {
     fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
         Ok(())
     }
+    fn count(&mut self, _: &plexure_core::database::Table) -> Result<u64, String> {
+        Ok(0)
+    }
+    fn read(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: Option<(usize, bool)>,
+        _: u64,
+        _: Option<u64>,
+    ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// A database with two rows of whatever table, until it is cleared.
+#[derive(Debug, Default)]
+struct TwoRows {
+    cleared: bool,
+}
+
+impl plexure_core::Results for TwoRows {
+    fn load(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: &[plexure_core::database::Cell],
+    ) -> Result<Option<plexure_core::database::Stored>, String> {
+        Ok(None)
+    }
+    fn save(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: &[plexure_core::database::Cell],
+        _: &plexure_core::database::Stored,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn discard(&mut self, _: &plexure_core::database::Table, _: &plexure_core::database::Stored) {}
+    fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
+        self.cleared = true;
+        Ok(())
+    }
+    fn count(&mut self, _: &plexure_core::database::Table) -> Result<u64, String> {
+        Ok(if self.cleared { 0 } else { 2 })
+    }
+    fn read(
+        &mut self,
+        table: &plexure_core::database::Table,
+        _: Option<(usize, bool)>,
+        offset: u64,
+        _: Option<u64>,
+    ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
+        use plexure_core::ValueType;
+        use plexure_core::database::Cell;
+        let rows = if self.cleared { 0 } else { 2 };
+        Ok((offset..rows)
+            .map(|row| {
+                let cell = |ty| match ty {
+                    ValueType::Float => Cell::Real(row as f64 + 0.5),
+                    ValueType::Int | ValueType::Bool => Cell::Int(row as i64),
+                    ValueType::Str => Cell::Text(format!("row {row}")),
+                };
+                table.fields.iter().map(|f| cell(f.ty)).collect()
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn the_stored_results_of_db_nodes_are_shown_as_tables() {
+    let mut graph = sample();
+    let storage = plexure_core::Storage {
+        db: true,
+        version: Some("1".into()),
+        ..plexure_core::Storage::default()
+    };
+    let node = NodeId(1);
+    graph.set_storage(node, storage);
+    graph.nodes[1].returns = "int".into();
+    let table = plexure_core::database::table(&graph, node, "a.py").unwrap();
+    let columns: Vec<String> = table.fields.iter().map(|f| f.name.clone()).collect();
+    let mock = Mock::new(graph);
+    mock.update(|s| {
+        s.engine.set_database(Some(plexure_core::Database {
+            results: Box::<TwoRows>::default(),
+            tables: [(node, Ok(table))].into(),
+            data: None,
+        }));
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness.get_by_label("show stored results of answer").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let shown = harness.state().shown_tables();
+    assert_eq!(shown[0].node, "answer (stored)");
+    let headers: Vec<&str> = shown[0].headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(headers, columns);
+    assert_eq!(shown[0].rows.len(), 2);
+    assert_eq!(shown[0].rows[1].last().unwrap(), "1");
+
+    // Clearing empties it.
+    mock.update(|s| s.engine.clear_results(node));
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label_contains("0 rows");
 }
 
 /// A plot of a node which says nothing: interactive.

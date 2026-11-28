@@ -968,6 +968,7 @@ mod tests {
 
         // Queries have no one to answer them.
         follower.page(PageQuery {
+            stored: None,
             run: FIRST_BROWSER_RUN,
             path: Vec::new(),
             sort: None,

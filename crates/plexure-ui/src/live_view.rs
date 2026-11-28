@@ -326,11 +326,11 @@ fn text_input(
 }
 
 /// A row per node. Everything has a column of its own, so that the rows line up
-/// whatever a node has: its name, type, "Recompute", "Clear", information and
-/// warnings, what shows more, and the value.
+/// whatever a node has: its name, type, "Recompute", "Clear", the stored
+/// results, information and warnings, what shows more, and the value.
 fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     egui::Grid::new("outputs")
-        .num_columns(7)
+        .num_columns(8)
         // Columns which no node uses take no room.
         .min_col_width(0.0)
         .striped(true)
@@ -344,6 +344,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 type_name(ui, &returns);
                 recompute_button(app, ui, id);
                 clear_button(app, ui, id);
+                stored_button(app, ui, id);
                 ui.horizontal(|ui| marks(app, ui, id));
                 ui.horizontal(|ui| offer(app, ui, id));
                 ui.horizontal(|ui| value(app, ui, id));
@@ -405,6 +406,28 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     {
         backend.recompute(ui.ctx(), id);
         ui.ctx().request_repaint();
+    }
+}
+
+/// Where the database has results which can be seen as a table, the button
+/// showing them; else an empty cell.
+fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let stored = app.snapshot.storing.tables.contains_key(&id);
+    let Some(node) = app.snapshot.graph.node(id).filter(|_| stored) else {
+        ui.horizontal(|_| {});
+        return;
+    };
+    let target = Target::stored(&node.name);
+    let open = app.tables.get(&target).is_some_and(|t| t.open);
+    let button = ui.add(egui::Button::new(icons::STORED).small().selected(open));
+    let label = format!("show stored results of {}", node.name);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    app.table_buttons.push((target.label.clone(), button.rect));
+    if button.on_hover_text("Show stored results").clicked() {
+        app.requests.push(Request {
+            tab: Tab::Table(target),
+            figure: false,
+        });
     }
 }
 

@@ -19,6 +19,7 @@ pub(crate) const VALUE: &str = "🔍";
 pub(crate) const RECOMPUTE: &str = "🔄";
 pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const INFO: &str = "ℹ";
+pub(crate) const STORED: &str = "💾";
 
 // The navigation of interactive plots.
 pub(crate) const HOME: &str = "🏠";
@@ -30,5 +31,5 @@ pub(crate) const ZOOM: &str = "🔍";
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, RECOMPUTE, CLEAR, INFO, HOME, BACK, FORWARD, PAN, ZOOM,
+    VALUE, RECOMPUTE, CLEAR, INFO, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
 ];

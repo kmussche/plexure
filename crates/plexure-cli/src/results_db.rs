@@ -420,7 +420,79 @@ impl SqliteResults {
     }
 }
 
+impl SqliteResults {
+    fn rows(
+        &self,
+        table: &Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> rusqlite::Result<Vec<Vec<Option<Cell>>>> {
+        let selected: Vec<String> = table.fields.iter().map(|f| quote(&f.column)).collect();
+        let chosen = sort.and_then(|(column, descending)| {
+            let direction = if descending { " DESC" } else { "" };
+            Some(format!("{}{direction}", quote(&table.fields.get(column)?.column)))
+        });
+        let order: Vec<String> = chosen
+            .into_iter()
+            .chain(table.columns.iter().map(|c| quote(&c.name)))
+            .chain([quote(RESULT)])
+            .collect();
+        let query = format!(
+            "SELECT {} FROM {} ORDER BY {} LIMIT ?1 OFFSET ?2",
+            selected.join(", "),
+            quote(&table.name),
+            order.join(", ")
+        );
+        // A negative limit is none.
+        let limit = limit.map_or(-1, |l| i64::try_from(l).unwrap_or(i64::MAX));
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare_cached(&query)?;
+        let rows = statement.query_map([limit, offset], |row| {
+            (0..table.fields.len())
+                .map(|i| {
+                    Ok(match row.get_ref(i)? {
+                        ValueRef::Integer(number) => Some(Cell::Int(number)),
+                        ValueRef::Real(number) => Some(Cell::Real(number)),
+                        ValueRef::Text(text) => std::str::from_utf8(text)
+                            .ok()
+                            .map(|t| Cell::Text(t.to_owned())),
+                        ValueRef::Null | ValueRef::Blob(_) => None,
+                    })
+                })
+                .collect()
+        })?;
+        rows.collect()
+    }
+}
+
 impl Results for SqliteResults {
+    fn count(&mut self, table: &Table) -> Result<u64, String> {
+        let query = format!("SELECT count(*) FROM {}", quote(&table.name));
+        self.connection
+            .query_row(&query, [], |row| row.get::<_, i64>(0))
+            .map(|count| u64::try_from(count).unwrap_or_default())
+            .map_err(|e| e.to_string())
+    }
+
+    fn read(
+        &mut self,
+        table: &Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String> {
+        let rows = self
+            .rows(table, sort, offset, limit)
+            .map_err(|e| e.to_string())?;
+        rows.into_iter()
+            .map(|row| {
+                let cells: Option<Vec<Cell>> = row.into_iter().collect();
+                cells.ok_or_else(|| "a stored result cannot be read".into())
+            })
+            .collect()
+    }
+
     fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
         let found = self.stored(table, row).map_err(|e| e.to_string())?;
         match found.into_iter().next() {
@@ -475,6 +547,20 @@ impl Results for SqliteResults {
 struct Unusable;
 
 impl Results for Unusable {
+    fn count(&mut self, _: &Table) -> Result<u64, String> {
+        Ok(0)
+    }
+
+    fn read(
+        &mut self,
+        _: &Table,
+        _: Option<(usize, bool)>,
+        _: u64,
+        _: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String> {
+        Ok(Vec::new())
+    }
+
     fn load(&mut self, _: &Table, _: &[Cell]) -> Result<Option<Stored>, String> {
         Ok(None)
     }
@@ -639,6 +725,38 @@ mod tests {
         assert_eq!(results.load(&table, &one), Ok(Some(int(11))));
         results.clear(&table).unwrap();
         assert_eq!(results.load(&table, &row(&table, &graph, "2")), Ok(None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rows_are_counted_and_read_in_order() {
+        let dir = scratch("read");
+        let graph = graph("int", "x");
+        let table = database::table(&graph, NodeId(0), "a.py").unwrap();
+        let mut results = SqliteResults::open(&dir.join("r.sqlite3")).unwrap();
+        results.prepare(&table).unwrap();
+        assert_eq!(results.count(&table), Ok(0));
+        assert_eq!(results.read(&table, None, 0, None), Ok(vec![]));
+        for (x, result) in [("3", 1), ("1", 3), ("2", 2)] {
+            results
+                .save(&table, &row(&table, &graph, x), &int(result))
+                .unwrap();
+        }
+        assert_eq!(results.count(&table), Ok(3));
+        let line = |x: f64, result| vec![Cell::Real(x), Cell::Int(result)];
+        assert_eq!(
+            results.read(&table, None, 0, None),
+            Ok(vec![line(1.0, 3), line(2.0, 2), line(3.0, 1)])
+        );
+        // By the result, one row of the middle.
+        assert_eq!(
+            results.read(&table, Some((1, false)), 1, Some(1)),
+            Ok(vec![line(2.0, 2)])
+        );
+        assert_eq!(
+            results.read(&table, Some((1, true)), 0, Some(1)),
+            Ok(vec![line(1.0, 3)])
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

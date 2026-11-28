@@ -628,6 +628,12 @@ impl Session {
     /// Fetches rows of a data frame; `reply` gets them later, from another thread.
     /// It must not call back into the session.
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
+        // Stored results are read here, without the worker.
+        if query.stored.is_some() {
+            let page = self.lock().shown.engine.stored_page(query);
+            reply(page);
+            return;
+        }
         self.ask(Query::Page(query, Box::new(reply)));
     }
 
@@ -808,6 +814,7 @@ impl Session {
                     .map(|p| p.display().to_string()),
                 disabled: shown.engine.disabled(),
                 warnings: shown.engine.warnings().clone(),
+                tables: shown.engine.stored_tables().clone(),
             },
             running: shown
                 .engine

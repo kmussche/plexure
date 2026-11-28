@@ -126,6 +126,7 @@ impl TableView {
         let offset = first / BLOCK * BLOCK;
         let limit = (end - offset).max(1).div_ceil(BLOCK) * BLOCK;
         Some(PageQuery {
+            stored: None,
             run,
             path: path.clone(),
             sort,
@@ -236,9 +237,13 @@ fn contents(
         // The new result may have fewer rows than the one still shown.
         let first = first.min(info.rows.saturating_sub(in_view));
         let end = (first + in_view).min(info.rows);
-        if let Some(query) = view.missing(*run, &target.path, view.sort_of(info), first, end)
+        if let Some(mut query) = view.missing(*run, &target.path, view.sort_of(info), first, end)
             && let Some(backend) = &mut app.backend
         {
+            if target.stored {
+                let mut nodes = app.snapshot.graph.nodes.iter();
+                query.stored = nodes.find(|n| n.name == target.node).map(|n| n.id);
+            }
             view.pending = Some((query.clone(), info.clone()));
             backend.request_page(ui.ctx(), query);
         }

@@ -153,6 +153,9 @@ For the database:
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
   file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
   clones of a git repository with the same `origin`. The tooltip of ℹ shows its path.
+- For `float`, `int`, `bool` and `str` results, 💾 in the node's row shows all stored
+  results of its current version as a table: the parameters, the versions upstream and
+  `result`.
 - Rewiring what is upstream of a node without changing its version disables its database,
   with a warning in its row. Change the version then.
 

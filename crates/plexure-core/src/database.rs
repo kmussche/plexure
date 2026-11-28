@@ -96,6 +96,54 @@ enum Source {
     Version(String),
 }
 
+/// A column of the stored results as a data frame has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// Its name in the data frame.
+    pub name: String,
+    /// Its column in the table.
+    pub column: String,
+    pub ty: ValueType,
+}
+
+impl Field {
+    /// Name of the Polars data type.
+    pub fn dtype(&self) -> &'static str {
+        match self.ty {
+            ValueType::Float => "Float64",
+            ValueType::Int => "Int64",
+            ValueType::Bool => "Boolean",
+            ValueType::Str => "String",
+        }
+    }
+
+    /// A cell of it as a table shows it; `Err` if it holds something else.
+    pub fn text(&self, cell: &Cell) -> Result<String, String> {
+        typed_text(self.ty, cell)
+    }
+}
+
+fn typed_text(ty: ValueType, cell: &Cell) -> Result<String, String> {
+    Ok(match (ty, cell) {
+        (ValueType::Float, Cell::Real(number)) => format!("{number:?}"),
+        (ValueType::Int, Cell::Int(number)) => number.to_string(),
+        (ValueType::Bool, Cell::Int(number @ (0 | 1))) => (*number == 1).to_string(),
+        (ValueType::Str, Cell::Text(text)) => text.clone(),
+        _ => return Err("a stored result is not of the annotated type".into()),
+    })
+}
+
+/// `names`, in order, with a number added to those which were there already.
+fn unique_names(taken: &mut HashSet<String>, name: String) -> String {
+    let mut unique = name.clone();
+    let mut number = 1;
+    while !taken.insert(unique.clone()) {
+        number += 1;
+        unique = format!("{name}_{number}");
+    }
+    unique
+}
+
 /// The table of one version of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -109,6 +157,10 @@ pub struct Table {
     pub folder: String,
     /// What the node and everything upstream of it are made of.
     pub fingerprint: String,
+    /// The columns of the stored results seen as a data frame: parameters,
+    /// versions and the result. Empty if they cannot be seen as one, as they
+    /// are not primitive.
+    pub fields: Vec<Field>,
 }
 
 impl Table {
@@ -188,13 +240,7 @@ impl Table {
         let ResultType::Value(ty) = self.result else {
             return Err("a stored result is not of the annotated type".into());
         };
-        Ok(match (ty, cell) {
-            (ValueType::Float, Cell::Real(number)) => format!("{number:?}"),
-            (ValueType::Int, Cell::Int(number)) => number.to_string(),
-            (ValueType::Bool, Cell::Int(number @ (0 | 1))) => (*number == 1).to_string(),
-            (ValueType::Str, Cell::Text(text)) => text.clone(),
-            _ => return Err("a stored result is not of the annotated type".into()),
-        })
+        typed_text(ty, cell)
     }
 }
 
@@ -209,6 +255,18 @@ pub trait Results: Debug + Send {
     fn discard(&mut self, table: &Table, result: &Stored);
     /// Removes all rows, and their files.
     fn clear(&mut self, table: &Table) -> Result<(), String>;
+    /// How many rows there are.
+    fn count(&mut self, table: &Table) -> Result<u64, String>;
+    /// Rows of a table with [`Table::fields`], in the order of those. They are
+    /// sorted by the field `sort` names (descending if so), then by what they
+    /// are found by.
+    fn read(
+        &mut self,
+        table: &Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String>;
 }
 
 /// The database of a loaded file.
@@ -354,6 +412,8 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
 
     let mut columns = Vec::new();
     let mut sources = Vec::new();
+    let mut fields = Vec::new();
+    let mut taken = HashSet::from([RESULT.to_owned()]);
     for (&key, label) in params.iter().zip(labels) {
         let (ty, choices) = match graph.parameter_kind(key) {
             Some(crate::value::Kind::Value(ty)) => (ColumnType::of(ty), None),
@@ -362,10 +422,23 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             }
             None => continue,
         };
-        columns.push(Column {
-            name: format!("p:{}", encode(&label)),
-            ty,
+        let column = format!("p:{}", encode(&label));
+        // The node's own inputs are called as in its function.
+        let own = match key {
+            ParamKey::Implicit { node: of, input } if of == id => {
+                node.inputs.get(input).map(|i| i.name.clone())
+            }
+            _ => None,
+        };
+        fields.push(Field {
+            name: unique_names(&mut taken, own.unwrap_or_else(|| label.clone())),
+            column: column.clone(),
+            ty: match graph.parameter_kind(key) {
+                Some(crate::value::Kind::Value(ty)) => ty,
+                _ => ValueType::Str,
+            },
         });
+        columns.push(Column { name: column, ty });
         sources.push(Source::Parameter {
             key,
             label,
@@ -376,12 +449,26 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         if n.id != id
             && let Some(version) = &n.storage.version
         {
+            let column = format!("v:{}", encode(&n.name));
+            fields.push(Field {
+                name: unique_names(&mut taken, format!("{}.version", n.name)),
+                column: column.clone(),
+                ty: ValueType::Str,
+            });
             columns.push(Column {
-                name: format!("v:{}", encode(&n.name)),
+                name: column,
                 ty: ColumnType::Text,
             });
             sources.push(Source::Version(version.clone()));
         }
+    }
+    match result {
+        ResultType::Value(ty) => fields.push(Field {
+            name: RESULT.into(),
+            column: RESULT.into(),
+            ty,
+        }),
+        ResultType::Object => fields.clear(),
     }
     let name = format!(
         "{}@{}@{}",
@@ -396,6 +483,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         sources,
         result,
         fingerprint: Json::Array(made_of).to_string(),
+        fields,
     })
 }
 
@@ -642,6 +730,27 @@ mod tests {
         assert!(table.row(&key("nan", "3")).unwrap_err().contains("NaN"));
         let huge = table.row(&key("1", "99999999999999999999"));
         assert!(huge.unwrap_err().contains("64 bits"));
+    }
+
+    #[test]
+    fn stored_results_have_readable_columns() {
+        let named = |g: &Graph| -> Vec<(String, &str)> {
+            let fields = table(g, TOTAL, "a.py").unwrap().fields;
+            fields.into_iter().map(|f| (f.name.clone(), f.dtype())).collect()
+        };
+        let expected = |names: [&str; 4]| -> Vec<(String, &str)> {
+            let types = ["Float64", "Int64", "String", "Int64"];
+            names.map(str::to_owned).into_iter().zip(types).collect()
+        };
+        let mut g = graph();
+        assert_eq!(named(&g), expected(["Scale", "n", "Load.version", "result"]));
+        g.parameters[0].name = Some("result".into());
+        assert_eq!(named(&g), expected(["result_2", "n", "Load.version", "result"]));
+        g.parameters[0].name = Some("n".into());
+        assert_eq!(named(&g), expected(["n", "n_2", "Load.version", "result"]));
+        g.nodes[1].returns = "numpy.ndarray".into();
+        g.set_stored_as(TOTAL, ResultKind::Array);
+        assert_eq!(named(&g), []);
     }
 
     #[test]

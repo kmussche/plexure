@@ -33,6 +33,9 @@ pub(crate) struct Target {
     pub path: Path,
     /// How it is called, such as `node['a'][0]`.
     pub label: String,
+    /// The stored results of the node instead, as a table.
+    #[serde(default)]
+    pub stored: bool,
 }
 
 impl Target {
@@ -42,6 +45,16 @@ impl Target {
             node: node.to_owned(),
             path: Path::new(),
             label: node.to_owned(),
+            stored: false,
+        }
+    }
+
+    /// What the database has of the node.
+    pub fn stored(node: &str) -> Self {
+        Self {
+            label: format!("{node} (stored)"),
+            stored: true,
+            ..Self::result(node)
         }
     }
 }
@@ -247,6 +260,22 @@ pub(crate) fn target_item(
         .find(|n| n.name == target.node)
         .map(|n| n.id)
         .ok_or_else(|| gone("no such node"))?;
+    if target.stored {
+        let storing = &app.snapshot.storing;
+        let Some(stored) = storing.tables.get(&id) else {
+            let why = storing.disabled.get(&id).map_or_else(
+                || "there are no stored results to show".to_owned(),
+                |why| format!("results are not kept in the database: {why}"),
+            );
+            return Err(NotThere::Gone(why));
+        };
+        let info = stored.info.clone().map_err(NotThere::Gone)?;
+        let item = Item {
+            table: Some(info),
+            ..Item::default()
+        };
+        return Ok((stored.revision, item));
+    }
     let Some((run, output)) = done(app, &target.node) else {
         return Err(not_done(app, id));
     };
@@ -549,6 +578,7 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
         node: tree.node.to_owned(),
         path,
         label: label.to_owned(),
+        stored: false,
     };
     if item.table.is_some() {
         let target = target();

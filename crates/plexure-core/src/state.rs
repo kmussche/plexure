@@ -2,6 +2,7 @@
 
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
+use crate::table::TableInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -101,6 +102,18 @@ pub struct Storing {
     /// Why the result of a node was not stored, or what went wrong with it.
     #[serde(default)]
     pub warnings: BTreeMap<NodeId, String>,
+    /// The stored results of the `db` nodes which can be seen as a data frame.
+    #[serde(default)]
+    pub tables: BTreeMap<NodeId, StoredTable>,
+}
+
+/// What the database has of a node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredTable {
+    /// Different whenever the rows may be.
+    pub revision: u64,
+    /// The shape of the data frame, or why it cannot be read.
+    pub info: Result<TableInfo, String>,
 }
 
 /// Everything about a session at one moment.

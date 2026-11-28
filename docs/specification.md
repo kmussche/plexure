@@ -728,6 +728,28 @@ failed: it gets a warning, waits for its inputs, computes and replaces the row.
 Files of older versions stay, as their tables do, as do files left by a crash or a killed
 worker. There is no limit to their size.
 
+### Stored results as a table
+For every `db` node returning `float`, `int`, `bool` or `str`, its row of the output table
+has a button (💾) which opens a tab with the results the database has of it, whether or not
+anything is computed. Arrays and structured values are not offered, also with `"inline"`.
+The tab is called `<node> (stored)` and works like one of a data frame (see "Data
+frames"). It does not need Polars, and the file needs nothing but `db`.
+
+- **Rows** are those of the table of the node's *current* version, with whatever versions
+  upstream they were computed with. Other versions of the node are not included. Clones
+  sharing the database show up.
+- **Columns**: the parameters upstream, then the versions of the versioned nodes upstream,
+  then `result`. The node's own inputs are named as in the function (`a`), other
+  parameters as in the user interface (`Scale`, `load.x`), versions `<node>.version`. A name
+  which is taken gets a number: `result_2`.
+- **Types**: `Float64`, `Int64`, `Boolean` and `String`; choices are their names.
+- Rows are sorted by the parameter columns, unless sorted by a column.
+- The rows follow what plexure writes and clears. What others write shows after 🔄 of the
+  node or a reload.
+
+Without the button, persistence is disabled for the node (see above) or its type cannot be
+shown.
+
 ### Origin, recomputing and clearing
 In the output table, nodes with `cache` or `db` have an ℹ whose tooltip says whether the
 shown result was **computed**, or came from the **cache** or the **database**. Its rows

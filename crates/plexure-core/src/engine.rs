@@ -8,6 +8,8 @@ use crate::database::{Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
+use crate::state::StoredTable;
+use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::{Kind, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -144,6 +146,10 @@ pub struct Engine {
     saved: HashMap<(NodeId, Key), RunId>,
     /// About the results of nodes and the database.
     warnings: BTreeMap<NodeId, String>,
+    /// What the database has of the nodes whose results can be seen as a table.
+    tables: BTreeMap<NodeId, StoredTable>,
+    /// The revision given to those last; apart between engines, like run ids.
+    revision: u64,
 }
 
 impl Engine {
@@ -220,6 +226,7 @@ impl Engine {
     /// engines.
     pub fn number_from(&mut self, first_run: RunId) {
         self.next_run = self.next_run.max(first_run);
+        self.revision = self.revision.max(first_run);
     }
 
     /// The next run id that has not been used.
@@ -316,6 +323,75 @@ impl Engine {
         self.missed.clear();
         self.saved.clear();
         self.warnings.clear();
+        self.tables.clear();
+    }
+
+    /// The stored results which can be seen as tables.
+    pub fn stored_tables(&self) -> &BTreeMap<NodeId, StoredTable> {
+        &self.tables
+    }
+
+    /// Looks at what the database has of `node` again.
+    fn refresh(&mut self, node: NodeId) {
+        let Some(database) = &mut self.database else {
+            return;
+        };
+        let Some(Ok(table)) = database.tables.get(&node) else {
+            return;
+        };
+        if table.fields.is_empty() {
+            return;
+        }
+        let columns = table.fields.iter().map(|f| Column {
+            name: f.name.clone(),
+            dtype: f.dtype().to_owned(),
+        });
+        let columns: Vec<Column> = columns.collect();
+        let info = database
+            .results
+            .count(table)
+            .map(|rows| TableInfo {
+                rows,
+                columns: columns.into(),
+            })
+            .map_err(|error| format!("cannot read the database: {error}"));
+        self.revision += 1;
+        let revision = self.revision;
+        self.tables.insert(node, StoredTable { revision, info });
+    }
+
+    fn refresh_all(&mut self) {
+        let nodes = self.database.iter().flat_map(|d| d.tables.keys());
+        for node in nodes.copied().collect::<Vec<_>>() {
+            self.refresh(node);
+        }
+    }
+
+    /// Rows of the stored results of a node, see [`PageQuery::stored`].
+    pub fn stored_page(&mut self, query: PageQuery) -> Page {
+        let rows = self.stored_rows(&query);
+        Page { query, rows }
+    }
+
+    fn stored_rows(&mut self, query: &PageQuery) -> Result<Rows, String> {
+        let none = || "there are no stored results to show".to_owned();
+        let database = self.database.as_mut().ok_or_else(none)?;
+        let table = query.stored.and_then(|node| database.tables.get(&node));
+        let Some(Ok(table)) = table else {
+            return Err(none());
+        };
+        let sort = query.sort.map(|s| (s.column, s.descending));
+        let limit = u64::from(query.limit.min(MAX_PAGE));
+        let rows = database
+            .results
+            .read(table, sort, query.offset, Some(limit))
+            .map_err(|error| format!("cannot read the database: {error}"))?;
+        rows.iter()
+            .map(|row| {
+                let cells = table.fields.iter().zip(row);
+                cells.map(|(field, cell)| field.text(cell).map(Some)).collect()
+            })
+            .collect()
     }
 
     /// The values of all parameters, to be kept across restarts.
@@ -387,6 +463,7 @@ impl Engine {
         self.requests.clear();
         self.broken = None;
         self.forget_stored();
+        self.refresh_all();
         self.schedule();
     }
 
@@ -554,7 +631,11 @@ impl Engine {
                 *self.flushes.recomputed.entry(node).or_default() += 1;
             }
         }
-        let owned = nodes.into_iter().filter(|&n| self.owns(n)).collect();
+        let owned: BTreeSet<NodeId> = nodes.into_iter().filter(|&n| self.owns(n)).collect();
+        // Others may have written to the database meanwhile.
+        for &node in &owned {
+            self.refresh(node);
+        }
         let dropped = self.redo(&owned);
         self.invalidate(owned);
         self.forget_unused(dropped);
@@ -580,6 +661,7 @@ impl Engine {
                     self.warnings.insert(node, warning);
                 }
                 self.saved.retain(|(saved, _), _| *saved != node);
+                self.refresh(node);
             }
         }
         let dropped = self.drop_memory(nodes);
@@ -729,6 +811,7 @@ impl Engine {
         self.saved.insert(at, run);
         // It may be what the node is waiting for.
         self.missed.remove(&node);
+        self.refresh(node);
         None
     }
 
@@ -1970,6 +2053,31 @@ mod tests {
 
         fn discard(&mut self, _: &Table, result: &Stored) {
             self.0.lock().unwrap().discarded.push(result.clone());
+        }
+
+        fn count(&mut self, table: &Table) -> Result<u64, String> {
+            let state = self.check()?;
+            let rows = state.rows.iter().filter(|(name, ..)| *name == table.name);
+            Ok(rows.count() as u64)
+        }
+
+        fn read(
+            &mut self,
+            table: &Table,
+            _: Option<(usize, bool)>,
+            offset: u64,
+            limit: Option<u64>,
+        ) -> Result<Vec<Vec<Cell>>, String> {
+            let state = self.check()?;
+            let rows = state.rows.iter().filter(|(name, ..)| *name == table.name);
+            let rows = rows.filter_map(|(_, row, result)| {
+                let Stored::Value(cell) = result else {
+                    return None;
+                };
+                Some(row.iter().chain([cell]).cloned().collect())
+            });
+            let limit = limit.map_or(usize::MAX, |l| l as usize);
+            Ok(rows.skip(offset as usize).take(limit).collect())
         }
 
         fn clear(&mut self, table: &Table) -> Result<(), String> {

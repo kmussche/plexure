@@ -2,6 +2,7 @@
 //! a [`TableInfo`] describes one, and a UI fetches just the rows it shows with a
 //! [`PageQuery`], so the number of rows does not matter to it.
 
+use crate::graph::NodeId;
 use crate::image::{FIGURE, PIL_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
 use crate::tree::Path;
@@ -50,6 +51,10 @@ pub struct PageQuery {
     /// Where in the result the data frame is; empty if it is the result.
     #[serde(default)]
     pub path: Path,
+    /// Set to ask for the stored results of a `db` node instead, with the
+    /// revision of those as `run` (see [`crate::state::StoredTable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<NodeId>,
     /// `None` keeps the order of the data frame. Nulls always sort last.
     pub sort: Option<Sort>,
     /// First row, counted after sorting.
