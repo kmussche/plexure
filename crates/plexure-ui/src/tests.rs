@@ -723,7 +723,10 @@ fn failures_and_unexpected_types_are_shown() {
     });
     steps(&mut harness);
     harness.get_by_label("four");
+    assert!(harness.query_by_label("warning").is_none());
+    open_details(&mut harness, "compute, with warnings");
     harness.get_by_label("warning");
+    harness.get_by_label_contains("The type is not as expected");
 }
 
 #[test]
@@ -1186,13 +1189,8 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
 #[test]
 fn data_frames_are_shown_as_tables_fetching_only_what_is_in_view() {
     let (mock, harness) = with_table();
-    // In the output table and in the window.
-    assert_eq!(
-        harness
-            .query_all_by_label("10000000 rows × 2 columns")
-            .count(),
-        2
-    );
+    // In the window; the output table has only the button.
+    harness.get_by_label("10000000 rows × 2 columns");
     harness.get_by_label("c0 r0");
     harness.get_by_label("c1 r5");
     assert!(harness.query_by_label("c0 r500").is_none());
@@ -1455,8 +1453,17 @@ fn arrays_that_cannot_be_shown_as_images_say_why() {
         ..Output::default()
     });
     harness.get_by_label("[1 2 3]");
-    harness.get_by_label("warning");
     assert!(harness.query_by_label("show image of img").is_none());
+    let mut harness = harness;
+    open_details(&mut harness, "img, with warnings");
+    harness.get_by_label_contains("Cannot show this as an image: ValueError: wrong shape");
+}
+
+/// Opens the menu of a node in the output table; `of` is its name, followed by
+/// ", with warnings" if it has any.
+fn open_details(harness: &mut Harness<'static, PlexureApp>, of: &str) {
+    harness.get_by_label(&format!("details of {of}")).click();
+    harness.run_steps(3);
 }
 
 /// Ticks or unticks an entry of the "View" menu.
@@ -1985,9 +1992,15 @@ fn any_number_of_flags_can_be_ticked() {
 fn long_type_names_are_shortened() {
     let ty = "Literal['alpha', 'beta', 'gamma', 'delta']";
     let mut g = Graph::new();
-    g.add_node("n", None, vec![], ty).unwrap();
-    let (_, harness) = connected(g);
+    g.add_node("n", None, vec![input("x", ty, Binding::Implicit)], ty)
+        .unwrap();
+    let (_, mut harness) = connected(g);
     assert!(has(&harness, "Literal['alpha', '…"));
+    // The menu of a node has all of it.
+    let full = format!("Type: {ty}");
+    assert!(harness.query_by_label(&full).is_none());
+    open_details(&mut harness, "n");
+    harness.get_by_label(&full);
 }
 
 fn plot_graph() -> Graph {
@@ -2701,26 +2714,30 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     // Only of nodes which keep results.
     assert_eq!(origin(&harness, 0), None);
     assert_eq!(origin(&harness, 1), Some("computed"));
-    // Said by the information icon, not in the row.
-    assert!(harness.query_by_label("computed").is_none());
-    assert!(harness.query_by_label("information of bar").is_none());
+    // Said by the menu, not in the row.
+    assert!(harness.query_by_label_contains("computed").is_none());
+    assert!(harness.query_by_label("recompute answer").is_none());
     let info = live_view::results_info(harness.state(), NodeId(1)).unwrap();
     assert!(info.starts_with("computed\n"), "{info}");
-    harness.get_by_label("information of answer");
+    open_details(&mut harness, "answer");
+    harness.get_by_label(&info);
 
-    // The rows line up, also without "Clear".
+    // The buttons of the menus are in the same place, so the rows line up.
     let left = |label: &str| harness.get_by_label(label).rect().left();
-    assert_eq!(left("recompute bar"), left("recompute compute"));
-    assert_eq!(left("clear compute"), left("clear answer"));
+    assert_eq!(left("details of bar"), left("details of compute"));
+    assert_eq!(left("details of answer"), left("details of compute"));
 
     // Clearing is for these and what is upstream of them, after asking.
+    open_details(&mut harness, "bar");
     assert!(harness.query_by_label("clear bar").is_none());
+    open_details(&mut harness, "compute");
     harness.get_by_label("clear compute").click();
     harness.run();
     harness.get_by_label("Remove all stored results of answer? What is shown stays.");
     harness.get_by_label("Cancel").click();
     harness.run();
     assert!(mock.calls().is_empty());
+    open_details(&mut harness, "answer");
     harness.get_by_label("clear answer").click();
     harness.run();
     harness.get_by_label("Clear results").click();
@@ -2730,7 +2747,9 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     assert_eq!(origin(&harness, 1), Some("computed"));
 
     // Any node with values can be computed again.
+    open_details(&mut harness, "bar");
     assert!(harness.get_by_label("recompute bar").accesskit_node().is_disabled());
+    open_details(&mut harness, "compute");
     harness.get_by_label("recompute compute").click();
     harness.run_steps(3);
     assert_eq!(mock.calls(), ["clear 1", "recompute 0"]);
@@ -2763,11 +2782,10 @@ fn db_nodes_say_how_they_are_kept() {
     let mut harness = harness(app);
     harness.run_steps(3);
     assert!(harness.query_by_label_contains("results.sqlite3").is_none());
-    harness.get_by_label("information of answer").hover();
-    harness.run_steps(60);
+    open_details(&mut harness, "answer, with warnings");
     harness.get_by_label_contains("Database: /data/results.sqlite3");
     harness.get_by_label("warning");
-    assert!(harness.query_by_label("information of bar").is_none());
+    harness.get_by_label_contains("Results are not kept in the database: the return");
     assert_eq!(
         live_view::database_info(harness.state(), NodeId(1)).unwrap(),
         "Results are kept in the database, version \"3\". Changes to the code of these \
@@ -2790,8 +2808,7 @@ fn db_nodes_with_files_say_where_they_are() {
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
     harness.run_steps(3);
-    harness.get_by_label("information of answer").hover();
-    harness.run_steps(60);
+    open_details(&mut harness, "answer");
     harness.get_by_label_contains("Data storage: /data/files");
     harness.get_by_label("clear answer").click();
     harness.run_steps(3);
@@ -2914,6 +2931,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
     steps(&mut harness);
+    open_details(&mut harness, "answer");
     harness.get_by_label("show stored results of answer").click();
     steps(&mut harness);
     steps(&mut harness);

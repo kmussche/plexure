@@ -6,6 +6,7 @@ use crate::highlight::tint;
 use crate::icons;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection};
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
 use plexure_core::database::unversioned;
 use plexure_core::{Choices, Kind, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType};
@@ -325,32 +326,101 @@ fn text_input(
     rect
 }
 
-/// A row per node. Everything has a column of its own, so that the rows line up
-/// whatever a node has: its name, type, "Recompute", "Clear", the stored
-/// results, information and warnings, what shows more, and the value.
+/// A row per node: its name, the button of the menu with everything else about
+/// it, and its result. The button is before the result, so that a narrow panel
+/// cuts off neither it nor the start of the result.
 fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
     egui::Grid::new("outputs")
-        .num_columns(8)
-        // Columns which no node uses take no room.
-        .min_col_width(0.0)
+        .num_columns(3)
         .striped(true)
         .show(ui, |ui| {
             for i in 0..app.snapshot.graph.nodes.len() {
                 let node = &app.snapshot.graph.nodes[i];
-                let (id, label, returns) = (node.id, node.name.clone(), node.returns.clone());
+                let (id, label) = (node.id, node.name.clone());
                 let supported = node.has_supported_output();
                 let relation = highlight.nodes.get(&id).copied();
                 name(app, ui, &label, relation, !supported, Selection::Node(id));
-                type_name(ui, &returns);
-                recompute_button(app, ui, id);
-                clear_button(app, ui, id);
-                stored_button(app, ui, id);
-                ui.horizontal(|ui| marks(app, ui, id));
-                ui.horizontal(|ui| offer(app, ui, id));
-                ui.horizontal(|ui| value(app, ui, id));
+                details_button(app, ui, id);
+                ui.horizontal(|ui| result(app, ui, id));
                 ui.end_row();
             }
         });
+}
+
+/// The button opening the menu of a node, in the warning color if the menu has
+/// warnings.
+fn details_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let warned = !warnings(app, id).is_empty();
+    let mut label = format!("details of {}", node.name);
+    let mut text = RichText::new(icons::MORE);
+    let mut hint = "Details and actions";
+    let color = ui.visuals().warn_fg_color;
+    if warned {
+        label.push_str(", with warnings");
+        text = text.color(color).strong();
+        hint = "Warnings, details and actions";
+    }
+    let mut button = egui::Button::new(text).small();
+    // Dots alone are too small to carry a color.
+    if warned {
+        button = button.stroke(Stroke::new(1.5, color));
+    }
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    let (button, _) = MenuButton::from_button(button)
+        .config(config)
+        .ui(ui, |ui| details(app, ui, id));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    button.on_hover_text(hint);
+}
+
+/// The menu of a node: warnings, its type, what is known about its result, and
+/// what can be done with it.
+fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let returns = node.returns.clone();
+    ui.set_max_width(320.0);
+    // Not justified as the entries of menus are, which would spread out the
+    // letters of a long path.
+    ui.vertical(|ui| {
+        for warning in warnings(app, id) {
+            ui.horizontal(|ui| {
+                warning_symbol(ui);
+                ui.add(egui::Label::new(warning).wrap());
+            });
+        }
+        ui.add(egui::Label::new(format!("Type: {returns}")).wrap());
+        // The row has only the button which shows more of such a result.
+        if shows_more(app, id) {
+            let text = first_line(&output_text(app, id));
+            ui.add(egui::Label::new(format!("Result: {text}")).wrap());
+        }
+        if let Some(info) = results_info(app, id) {
+            ui.add(egui::Label::new(info).wrap());
+        }
+    });
+    ui.separator();
+    recompute_button(app, ui, id);
+    clear_button(app, ui, id);
+    stored_button(app, ui, id);
+}
+
+/// Whether the result of a node is shown by a button rather than as text.
+fn shows_more(app: &PlexureApp, id: NodeId) -> bool {
+    let supported = app
+        .snapshot
+        .graph
+        .node(id)
+        .is_some_and(|n| n.has_supported_output());
+    matches!(
+        app.snapshot.nodes.get(id.0),
+        Some(NodeState::Done { output, .. })
+            if supported && (output.table.is_some() || output.image.is_some() || output.tree)
+    )
 }
 
 /// The first line of `text`, marked if there is more.
@@ -377,11 +447,16 @@ pub(crate) fn origin_text(app: &PlexureApp, id: NodeId) -> Option<&'static str> 
     })
 }
 
-/// A small button with an icon, named after what it does to a node.
-fn node_button(ui: &mut Ui, enabled: bool, icon: &str, name: String, hint: &str) -> Response {
-    let response = ui.add_enabled(enabled, egui::Button::new(icon).small());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
-    response.on_hover_text(hint)
+/// An entry of a node's menu, named after what it does to the node. Choosing it
+/// closes the menu.
+fn menu_entry(ui: &mut Ui, enabled: bool, button: egui::Button, name: &str, hint: &str) -> bool {
+    let response = ui.add_enabled(enabled, button);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let clicked = response.on_hover_text(hint).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
 }
 
 fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
@@ -394,36 +469,33 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         app.snapshot.nodes.get(id.0),
         None | Some(NodeState::Waiting | NodeState::Browser)
     );
-    let recompute = node_button(
+    let clicked = menu_entry(
         ui,
         computable && app.backend.is_some(),
-        icons::RECOMPUTE,
-        label,
+        egui::Button::new(format!("{} Recompute", icons::RECOMPUTE)),
+        &label,
         "Recompute: this node and what depends on it, without using stored results",
     );
-    if recompute.clicked()
-        && let Some(backend) = &mut app.backend
-    {
+    if clicked && let Some(backend) = &mut app.backend {
         backend.recompute(ui.ctx(), id);
         ui.ctx().request_repaint();
     }
 }
 
-/// Where the database has results which can be seen as a table, the button
-/// showing them; else an empty cell.
+/// Where the database has results which can be seen as a table, the entry
+/// showing them.
 fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let stored = app.snapshot.storing.tables.contains_key(&id);
     let Some(node) = app.snapshot.graph.node(id).filter(|_| stored) else {
-        ui.horizontal(|_| {});
         return;
     };
     let target = Target::stored(&node.name);
     let open = app.tables.get(&target).is_some_and(|t| t.open);
-    let button = ui.add(egui::Button::new(icons::STORED).small().selected(open));
     let label = format!("show stored results of {}", node.name);
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    app.table_buttons.push((target.label.clone(), button.rect));
-    if button.on_hover_text("Show stored results").clicked() {
+    let text = format!("{} Show stored results", icons::STORED);
+    let button = egui::Button::new(text).selected(open);
+    let hint = "Show the results in the database as a table";
+    if menu_entry(ui, true, button, &label, hint) {
         app.requests.push(Request {
             tab: Tab::Table(target),
             figure: false,
@@ -431,22 +503,21 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
 }
 
-/// "Clear" where results are stored, else an empty cell.
+/// "Clear", where results are stored.
 fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let graph = &app.snapshot.graph;
     let node = graph.node(id).filter(|_| graph.keeps_results(id));
     let Some(label) = node.map(|n| format!("clear {}", n.name)) else {
-        ui.horizontal(|_| {});
         return;
     };
-    let clear = node_button(
+    let clicked = menu_entry(
         ui,
         app.backend.is_some(),
-        icons::CLEAR,
-        label,
+        egui::Button::new(format!("{} Clear stored results", icons::CLEAR)),
+        &label,
         "Clear: remove the stored results of this node and what depends on it",
     );
-    if clear.clicked() {
+    if clicked {
         app.confirm_clear = Some(id);
         ui.ctx().request_repaint();
     }
@@ -492,45 +563,37 @@ pub(crate) fn results_info(app: &PlexureApp, id: NodeId) -> Option<String> {
     Some(lines.join("\n\n"))
 }
 
-/// The information icon, and the warnings about a node and its result.
-fn marks(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+/// The warnings about a node and its result.
+fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
+    let mut warnings = Vec::new();
     let Some(node) = app.snapshot.graph.node(id) else {
-        return;
+        return warnings;
     };
-    if let Some(info) = results_info(app, id) {
-        let mark = ui.weak(icons::INFO);
-        let label = format!("information of {}", node.name);
-        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        mark.on_hover_text(info);
-    }
     // About the database, whatever the state of the node.
     if let Some(why) = app.snapshot.storing.disabled.get(&id) {
-        let why = format!("Results are not kept in the database: {why}");
-        warning_symbol(ui).on_hover_text(why);
+        warnings.push(format!("Results are not kept in the database: {why}"));
     }
-    if let Some(warning) = app.snapshot.storing.warnings.get(&id) {
-        warning_symbol(ui).on_hover_text(warning);
-    }
+    warnings.extend(app.snapshot.storing.warnings.get(&id).cloned());
     if let Some(NodeState::Done { output, .. }) = app.snapshot.nodes.get(id.0)
         && node.has_supported_output()
     {
         if output.mismatch {
-            let warning = format!(
+            warnings.push(format!(
                 "The type is not as expected: the node is annotated to return \
                  {}, but returned {}.",
                 node.returns, output.ty
-            );
-            warning_symbol(ui).on_hover_text(warning);
+            ));
         }
         if let Some(error) = &output.image_error {
-            warning_symbol(ui).on_hover_text(format!("Cannot show this as an image: {error}"));
+            warnings.push(format!("Cannot show this as an image: {error}"));
         }
     }
+    warnings
 }
 
-/// Before the value, where it is not cut off in a narrow panel: the button which
-/// shows more of a result, or that it is being computed.
-fn offer(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+/// The result of a node: the button which shows more of it, else the value as
+/// text, or why there is none.
+fn result(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
@@ -538,10 +601,10 @@ fn offer(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let output = match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => {
             spinner(ui);
-            return;
+            return value(app, ui, id);
         }
         Some(NodeState::Done { output, .. }) if supported => output,
-        _ => return,
+        _ => return value(app, ui, id),
     };
     if output.table.is_some() {
         let target = Target::result(&name);
@@ -555,6 +618,8 @@ fn offer(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         image_button(ui, open, &mut app.requests, buttons, target, figure);
     } else if output.tree {
         value_button(app, ui, name);
+    } else {
+        value(app, ui, id);
     }
 }
 
@@ -580,15 +645,10 @@ fn value(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
         Some(NodeState::UpstreamFailed { .. }) => {
             ui.colored_label(error_color, short);
         }
-        Some(NodeState::Done { output, .. }) if supported => {
+        Some(NodeState::Done { .. }) if supported => {
             let label = egui::Label::new(short).truncate();
-            // What has a button to show more needs no tooltip.
-            if output.table.is_some() || output.image.is_some() || output.tree {
-                ui.add(label);
-            } else {
-                ui.add(label.show_tooltip_when_elided(false))
-                    .on_hover_text(text);
-            }
+            ui.add(label.show_tooltip_when_elided(false))
+                .on_hover_text(text);
         }
         _ => {
             ui.weak(short);

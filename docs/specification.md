@@ -251,8 +251,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   editor). Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
-  row a parameter input, and below it an output table with per row a node with its output
-  value, in aligned columns.
+  row a parameter input, and below it an output table (see "Output table").
 - The **Running** view lists all running computations with the node name and elapsed
   time. There is no cancel button.
 - The **Logging** view shows what Python logged (see "Logging").
@@ -278,6 +277,24 @@ again after panning or zooming.
   indirectly: nodes and parameters. A parameter has nothing upstream.
 - **Highlight downstream** (➡, violet): every node that depends on the selection, directly or
   indirectly.
+
+### Output table
+Per node a row, in aligned columns, with only:
+- its name;
+- a "…" button which opens a menu with everything else;
+- its result: for a data frame, image, plot or structured value the button which shows it
+  (see "Supported data types"), else the value as text. While it is computed there is a
+  spinner, and if there is no value the row says why.
+
+The menu of a node has:
+- its warnings, each with a warning symbol. The "…" of a node with warnings is outlined and
+  drawn in the warning color;
+- its return type, in full;
+- for results shown by a button, a short preview (such as the size of a data frame);
+- for nodes with `cache` or `db`, information about the results (see "Origin, recomputing
+  and clearing");
+- the entries "Recompute", "Clear stored results" and "Show stored results", the latter two
+  only where they apply. Choosing one closes the menu, as does clicking outside it.
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
@@ -603,7 +620,7 @@ upstream are part of what a result is stored by.
 
 Nodes upstream need no version. Changes to the code of an **unversioned** one are not
 noticed, and stored results downstream of it are then outdated. The information of a `db`
-node (the tooltip of ℹ in its row of the output table) lists the unversioned nodes upstream
+node (in its menu in the output table) lists the unversioned nodes upstream
 of it, and the path of the database file.
 
 **Tables.** There is one per script, node and version, named
@@ -633,7 +650,7 @@ and the Python defaults of the inputs whose parameter cannot be given a value. I
 include code, docstrings, annotations or versions.
 
 **When persistence is disabled.** For a `db` node in these cases, with a warning in its row
-of the output table that stays and says why. The node is computed (and cached, with
+of the output table (see "Output table") that stays and says why. The node is computed (and cached, with
 `cache=True`) as usual:
 - the return annotation is none of those under "Files" and not `float`, `int`, `bool` or
   `str`;
@@ -739,8 +756,8 @@ Files of older versions stay, as their tables do, as do files left by a crash or
 worker. There is no limit to their size.
 
 ### Stored results as a table
-For every `db` node returning `float`, `int`, `bool` or `str`, its row of the output table
-has a button (💾) which opens a tab with the results the database has of it, whether or not
+For every `db` node returning `float`, `int`, `bool` or `str`, its menu in the output table
+has an entry (💾 "Show stored results") which opens a tab with the results the database has of it, whether or not
 anything is computed. Arrays and structured values are not offered, also with `"inline"`.
 The tab is called `<node> (stored)` and works like one of a data frame (see "Data
 frames"). It does not need Polars, and the file needs nothing but `db`.
@@ -757,7 +774,7 @@ frames"). It does not need Polars, and the file needs nothing but `db`.
 - The rows follow what plexure writes and clears. What others write shows after 🔄 of the
   node or a reload.
 
-Without the button, persistence is disabled for the node (see above) or its type cannot be
+Without the entry, persistence is disabled for the node (see above) or its type cannot be
 shown.
 
 ### Queries
@@ -809,9 +826,9 @@ meant for thousands of rows rather than millions.
 The graph view draws the edge of a query dashed, and says `query` at the input.
 
 ### Origin, recomputing and clearing
-In the output table, nodes with `cache` or `db` have an ℹ whose tooltip says whether the
-shown result was **computed**, or came from the **cache** or the **database**. Its rows
-have buttons for:
+In the output table, the menu of a node with `cache` or `db` says whether the shown
+result was **computed**, or came from the **cache** or the **database**. The menus have
+entries for:
 
 - **Recompute** (🔄, every node): computes the node and everything downstream of it again for
   the current values, without looking at stored results, and replaces those.
@@ -870,8 +887,8 @@ computed fields, without those with `repr=False`, and extra fields. A computed f
 raises shows its error. Pydantic is an optional dependency (`plexure[pydantic]`). Other
 objects, dataclasses among them, are shown as text.
 
-The output table shows a short preview and a "Show value" button, which opens (or closes)
-a tab with the value as a tree. Several can be open at once.
+The output table has a "Show value" button (and a short preview in the node's menu), which
+opens (or closes) a tab with the value as a tree. Several can be open at once.
 
 - Each entry shows its key (`repr` of a dict key, index, or field name), its type and its
   value; entries with children show how many there are.
@@ -893,8 +910,8 @@ values stay responsive. Deeper than 100 levels, values are shown as text.
 A node can return a Polars data frame; downstream nodes receive it like any value. It
 cannot be a parameter. Polars is an optional dependency (`plexure[polars]`).
 
-The output table shows the size of the data frame and a "Show table" button, which opens
-(or closes) a tab with the table. Several can be open at once.
+The output table has a "Show table" button (the size of the data frame is in the node's
+menu), which opens (or closes) a tab with the table. Several can be open at once.
 
 - Clicking a column header sorts by that column: ascending, then descending, then the
   original order again. Nulls come last. One column at a time.

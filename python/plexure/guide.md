@@ -138,26 +138,27 @@ def expensive(n: int = 1000) -> int:
   using random numbers may show an old result.
 - The objects themselves are kept, not copies: do not change inputs in place.
 - A successful reload empties the cache. Failures are not kept.
-- Hovering ℹ in the row of such a node says whether the result was "computed" or came
-  from the "cache" or the "database". 🔄 computes a node and everything downstream of it again, replacing
-  what is kept; 🗑 removes all that is kept of them.
+- The "…" menu of such a node's row says whether the result was "computed" or came from
+  the "cache" or the "database". Its 🔄 "Recompute" computes the node and everything
+  downstream of it again, replacing what is kept; 🗑 "Clear stored results" removes all
+  that is kept of them.
 
 For the database:
 
 - `version` is needed. **Change it whenever the node would return something else for the
   same parameters**: its code, a helper, a library or a data file changed. Plexure does
-  not notice that, also not in nodes upstream without a version (ℹ in the row of the node
+  not notice that, also not in nodes upstream without a version (the node's "…" menu
   lists them). Each version has its own table.
 - Explicit parameters upstream need names, different from each other. Pyodide nodes
   cannot use it.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
   file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
-  clones of a git repository with the same `origin`. The tooltip of ℹ shows its path.
-- For `float`, `int`, `bool` and `str` results, 💾 in the node's row shows all stored
-  results of its current version as a table: the parameters, the versions upstream and
+  clones of a git repository with the same `origin`. The "…" menu shows its path.
+- For `float`, `int`, `bool` and `str` results, 💾 "Show stored results" in the node's menu
+  shows all stored results of its current version as a table: the parameters, the versions upstream and
   `result`.
 - Rewiring what is upstream of a node without changing its version disables its database,
-  with a warning in its row. Change the version then.
+  with a warning in its menu. Change the version then.
 
 ### query(node): all stored results as an input
 
@@ -449,7 +450,8 @@ def wave() -> plt.Figure:
   the new one is there.
 - An exception is shown in place of the output (traceback on hover); downstream nodes do
   not run.
-- A result not matching the return annotation gets a warning symbol.
+- A result not matching the return annotation gets a warning: the "…" of its row is shown
+  in the warning color, and its menu says why.
 - `print` goes to the terminal plexure was started from.
 - `logging` records are shown in the Logging tab, filtered there by level and logger:
   all from `DEBUG` up of your own code (the script and the modules in its directory),
