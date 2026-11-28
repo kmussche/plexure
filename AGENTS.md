@@ -3,7 +3,7 @@
 This document provides guidelines for AI agents working on this project.
 
 ## What plexure is
-The functional specification is in `docs/specification.md`; keep it up to date. So is the user documentation in `python/plexure/guide.md` (shipped in the wheel, shown by `plexure docs` and the UI; `tests/lib/test_guide.py` runs its examples, and `plexure-ui/src/docs_view.rs` renders only the Markdown it uses). In short:
+The functional specification is in `docs/specification.md`; keep it up to date. So is the user documentation in `python/plexure/guide.md` (shipped in the wheel, shown by `plexure docs` and the UI; `tests/lib/test_guide.py` runs its examples; the UI renders it with `egui_commonmark`; Python code is highlighted by the small highlighter of `egui_extras`, so keep `better_syntax_highlighting` and `syntect` off). In short:
 - A **Python library** `plexure` and a **tool** `plexure` (CLI, native egui app, web egui app).
 - Meant to be used with Python, but as much as possible is written in Rust.
 

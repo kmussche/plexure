@@ -265,6 +265,8 @@ pub struct PlexureApp {
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
+    /// What the documentation tab remembers between frames.
+    docs: egui_commonmark::CommonMarkCache,
     status: status::Status,
     /// The theme chosen: `Some(true)` for dark, `None` to follow the system.
     theme: Option<bool>,
@@ -326,6 +328,7 @@ impl Default for PlexureApp {
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
             docking: Docking::default(),
+            docs: Default::default(),
             status: status::Status::default(),
             theme: None,
             dark: None,

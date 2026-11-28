@@ -486,7 +486,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Live => live_view::show(app, ui),
             Tab::Running => live_view::running(app, ui),
             Tab::Logging => log_view::show(app, ui),
-            Tab::Docs => docs_view::show(ui),
+            Tab::Docs => docs_view::show(ui, &mut app.docs),
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),

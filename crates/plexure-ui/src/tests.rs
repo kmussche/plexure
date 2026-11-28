@@ -585,7 +585,8 @@ fn the_help_menu_opens_the_documentation_as_a_tab() {
         1
     );
     harness.get_by_label("plexure reference");
-    harness.get_by_label("@node()");
+    // A heading, and mentioned in the text.
+    assert!(harness.query_all_by_label("@node()").next().is_some());
     click_tab(&mut harness, "Graph");
     assert!(harness.query_by_label("plexure reference").is_none());
 }
