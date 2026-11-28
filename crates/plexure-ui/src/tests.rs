@@ -88,6 +88,7 @@ struct MockState {
     calls: Vec<String>,
     /// As in snapshots.
     database: Option<String>,
+    data_storage: Option<String>,
     changed: bool,
     error: Option<String>,
     queries: Vec<PageQuery>,
@@ -141,6 +142,7 @@ impl Mock {
             flushes: state.engine.flushes().clone(),
             storing: plexure_core::Storing {
                 database: state.database.clone(),
+                data_storage: state.data_storage.clone(),
                 disabled: state.engine.disabled(),
                 warnings: state.engine.warnings().clone(),
             },
@@ -2745,6 +2747,7 @@ fn db_nodes_say_how_they_are_kept() {
         s.engine.set_database(Some(plexure_core::Database {
             results: Box::new(NoResults),
             tables: [(NodeId(1), Err(why.to_owned()))].into(),
+            data: None,
         }));
         let graph = s.engine.graph().clone();
         s.engine.set_graph(graph);
@@ -2765,6 +2768,29 @@ fn db_nodes_say_how_they_are_kept() {
     );
 }
 
+#[test]
+fn db_nodes_with_files_say_where_they_are() {
+    let mut graph = sample();
+    let storage = plexure_core::Storage {
+        db: true,
+        version: Some("1".into()),
+        ..plexure_core::Storage::default()
+    };
+    graph.set_storage(NodeId(1), storage);
+    graph.set_stored_as(NodeId(1), plexure_core::ResultKind::Array);
+    let mock = Mock::new(graph);
+    mock.update(|s| s.data_storage = Some("/data/files".into()));
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run_steps(3);
+    harness.get_by_label("information of answer").hover();
+    harness.run_steps(60);
+    harness.get_by_label_contains("Data storage: /data/files");
+    harness.get_by_label("clear answer").click();
+    harness.run_steps(3);
+    harness.get_by_label_contains("removed for all who share it, with their files.");
+}
+
 #[derive(Debug)]
 struct NoResults;
 
@@ -2773,17 +2799,18 @@ impl plexure_core::Results for NoResults {
         &mut self,
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
-    ) -> Result<Option<plexure_core::database::Cell>, String> {
+    ) -> Result<Option<plexure_core::database::Stored>, String> {
         Ok(None)
     }
     fn save(
         &mut self,
         _: &plexure_core::database::Table,
         _: &[plexure_core::database::Cell],
-        _: &plexure_core::database::Cell,
+        _: &plexure_core::database::Stored,
     ) -> Result<(), String> {
         Ok(())
     }
+    fn discard(&mut self, _: &plexure_core::database::Table, _: &plexure_core::database::Stored) {}
     fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
         Ok(())
     }

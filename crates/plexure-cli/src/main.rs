@@ -24,8 +24,10 @@ async fn main() -> ExitCode {
             script,
             root,
             database,
+            data_storage,
         } => {
-            let source = Source::new(script).with_root(root).with_database(database);
+            let source = Source::new(script).with_root(root).with_database(database)
+                .with_data_storage(data_storage);
             match source.check() {
                 Ok(()) => ui::run(source).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
@@ -38,8 +40,10 @@ async fn main() -> ExitCode {
             root,
             allow_root_change,
             database,
+            data_storage,
         } => {
-            let source = Source::new(script).with_root(root).with_database(database);
+            let source = Source::new(script).with_root(root).with_database(database)
+                .with_data_storage(data_storage);
             match source.check() {
                 Ok(()) => {
                     let session = Session::for_web(source);

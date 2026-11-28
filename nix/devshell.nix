@@ -14,6 +14,7 @@ let
     ps.polars
     ps.numpy
     ps.pillow
+    ps.tifffile
     ps.pydantic
     ps.matplotlib
     ps.plotnine

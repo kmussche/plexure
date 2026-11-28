@@ -73,6 +73,42 @@ pub enum ParamKey {
     Implicit { node: NodeId, input: usize },
 }
 
+/// What `db` says about how the database keeps results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DbMode {
+    /// `True`: what fits the type, in the database for the primitive ones and
+    /// else in a file.
+    #[default]
+    Auto,
+    /// In a file.
+    File,
+    /// In the database itself.
+    Inline,
+    /// In a compressed file.
+    Compress,
+}
+
+impl DbMode {
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+/// What a result is stored as, where that is more than a value in the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultKind {
+    /// A Polars data frame.
+    Frame,
+    /// A numpy array.
+    Array,
+    /// A PIL image.
+    Picture,
+    /// Dicts, lists, tuples and pydantic models.
+    Structured,
+}
+
 /// Which results of a node are kept on top of the current one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
@@ -85,6 +121,9 @@ pub struct Storage {
     /// In a database (see [`crate::database`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub db: bool,
+    /// How.
+    #[serde(default, skip_serializing_if = "DbMode::is_auto")]
+    pub db_mode: DbMode,
     /// Chosen by hand, to be changed when the node would return something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -120,6 +159,10 @@ pub struct Node {
     /// [`crate::browser`]). Only such nodes can be bound to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pyodide: bool,
+    /// What its results are stored as, if its return annotation names one of
+    /// [`ResultKind`]; `returns` alone does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_as: Option<ResultKind>,
     #[serde(flatten)]
     pub storage: Storage,
 }
@@ -270,6 +313,7 @@ impl Graph {
             plot: None,
             displayable: false,
             pyodide: false,
+            stored_as: None,
             storage: Storage::default(),
         };
         self.check_node(&node, id.0)?;
@@ -384,6 +428,13 @@ impl Graph {
     pub fn set_displayable(&mut self, node: NodeId) {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.displayable = true;
+        }
+    }
+
+    /// Says what the results of `node` are stored as.
+    pub fn set_stored_as(&mut self, node: NodeId, kind: ResultKind) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.stored_as = Some(kind);
         }
     }
 

@@ -29,7 +29,7 @@ are there.
   machine and when listening there, unless `--allow-root-change` is given, with which
   anyone who can reach the server can run any Python file of its machine.
 
-Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
+Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifffile),
 `plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`,
 `plexure[pyodide]` (running nodes in the browser).
 
@@ -115,8 +115,8 @@ def waves(count: int = 4) -> np.ndarray:
 A node's result is kept until a parameter it depends on changes (or the file is
 reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
 parameters upstream; `cache_size=10` keeps only the 10 last used. With
-`@node(db=True, version="1")` every result is also kept in an SQLite database, across
-reloads and restarts.
+`@node(db=True, version="1")` every result is also kept in a database, across reloads
+and restarts.
 
 ```python
 import time
@@ -148,13 +148,60 @@ For the database:
   same parameters**: its code, a helper, a library or a data file changed. Plexure does
   not notice that, also not in nodes upstream without a version (ℹ in the row of the node
   lists them). Each version has its own table.
-- Only nodes annotated `float`, `int`, `bool` or `str` can use it, and not pyodide nodes.
-  Explicit parameters upstream need names, different from each other.
+- Explicit parameters upstream need names, different from each other. Pyodide nodes
+  cannot use it.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
   file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
   clones of a git repository with the same `origin`. The tooltip of ℹ shows its path.
 - Rewiring what is upstream of a node without changing its version disables its database,
   with a warning in its row. Change the version then.
+
+What can be kept depends on the return annotation:
+
+- `float`, `int`, `bool` and `str`: in the database itself.
+- `polars.DataFrame`: a Parquet file.
+- `np.ndarray` (or `numpy.typing.NDArray[...]`): an NPY file, or with `@image` a TIFF.
+- `PIL.Image.Image`: a TIFF file.
+- dicts, lists, tuples and pydantic models: a JSON file. Arrays, data frames and images
+  inside are files of their own.
+
+```python
+import numpy as np
+from plexure import image, node
+
+@node(db=True, version="1")
+def samples(n: int = 1000) -> np.ndarray:
+    return np.random.default_rng(0).random(n)
+
+@node(db="compress", version="1")
+@image(dims="HxW", vmin=0, vmax=1)
+def noise(size: int = 64) -> np.ndarray:
+    return np.random.default_rng(0).random((size, size))
+
+@node(db="inline", version="1")
+def summary(n: int = 10) -> dict:
+    return {"n": n, "squares": [i * i for i in range(n)]}
+```
+
+`db` says how:
+
+- `True`: as listed above.
+- `"file"`: the same, for what is not `float`, `int`, `bool` or `str`.
+- `"inline"`: in the database itself, for arrays (without `@image`), structured values
+  and the primitive types. Arrays and data frames inside structured values stay files.
+- `"compress"`: a compressed file, for arrays, images and structured values (of which
+  the arrays and images are compressed).
+
+The files are in the data storage: `--data-storage DIRECTORY` of `plexure ui|web`, else
+`$PLEXURE_DATA_STORAGE`, else a directory below `~/.local/share/plexure/data/` of the
+database. Replacing and clearing results removes their files; those of older versions
+stay. Arrays and images need `plexure[image]`.
+
+A result comes back as it was, or it is not stored and its row says why: other types
+(sets, dataclasses, subclasses such as `OrderedDict`), figures, object arrays, PIL images
+of unusual modes or of several frames, and classes defined inside functions. Of PIL
+images, EXIF and other `info` besides transparency is not kept; a value used twice
+inside a structured value comes back twice. Nothing is pickled.
 
 ## Nodes in the browser
 
@@ -401,4 +448,4 @@ def answer(question: float) -> float:
   file, the theme
   for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
   for the web UI in the browser, per address. Results are computed again, but for those in
-  the database.
+  the database (and its files).

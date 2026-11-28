@@ -92,6 +92,9 @@ pub struct Storing {
     /// Its file, if there are `db` nodes.
     #[serde(default)]
     pub database: Option<String>,
+    /// The directory of the files of results, if `db` nodes have any.
+    #[serde(default)]
+    pub data_storage: Option<String>,
     /// Why `db` nodes keep nothing there.
     #[serde(default)]
     pub disabled: BTreeMap<NodeId, String>,

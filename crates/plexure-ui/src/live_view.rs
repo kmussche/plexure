@@ -451,12 +451,17 @@ pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
 /// What there is to know about the results of a node which keeps them: where the
 /// shown one came from, and how they are kept.
 pub(crate) fn results_info(app: &PlexureApp, id: NodeId) -> Option<String> {
-    app.snapshot.graph.node(id).filter(|n| n.storage.any())?;
+    let node = app.snapshot.graph.node(id).filter(|n| n.storage.any())?;
     let mut lines: Vec<String> = origin_text(app, id).map(str::to_owned).into_iter().collect();
     if let Some(info) = database_info(app, id) {
         lines.push(info);
         if let Some(database) = &app.snapshot.storing.database {
             lines.push(format!("Database: {database}"));
+        }
+        if let Some(data) = &app.snapshot.storing.data_storage
+            && node.stored_as.is_some()
+        {
+            lines.push(format!("Data storage: {data}"));
         }
     } else {
         lines.push("Results are kept in memory.".to_owned());

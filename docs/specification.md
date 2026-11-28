@@ -515,6 +515,9 @@ def c(x: int) -> float: ...                    # every result, in the database
 
 @node(cache=True, db=True, version="1")
 def d(x: int) -> float: ...                    # both
+
+@node(db=True, version="1")
+def e(x: int) -> pl.DataFrame: ...             # in a file, see "Files"
 ```
 All are keyword arguments of `node`:
 
@@ -522,12 +525,14 @@ All are keyword arguments of `node`:
 |---|---|---|---|
 | `cache` | `bool` | `False` | keep results in memory |
 | `cache_size` | `int` or `None` | `None` | at most this many results; `None` is no limit |
-| `db` | `bool` | `False` | keep results in the database |
+| `db` | `bool`, `"file"`, `"inline"` or `"compress"` | `False` | keep results in the database, see "Files" |
 | `version` | `str` or `None` | `None` | the version of the node, chosen by hand |
 
-These fail the import of the file: an argument of another type, an empty `version`,
-`cache_size` below 1 or without `cache=True`, `db=True` without `version`, and `db=True`
-with `pyodide=True`. `version` can be given without `db`.
+Below, `db` nodes are those with `db` other than `False`. These fail the import of the
+file: an argument of another type or another string for `db`, an empty `version`,
+`cache_size` below 1 or without `cache=True`, a `db` node without `version` or with
+`pyodide=True`, and a value of `db` which does not fit the type (see "Files").
+`version` can be given without `db`.
 
 ### Results that are kept
 A result is stored by the values of all parameters upstream of the node (its own among
@@ -566,8 +571,9 @@ Any result can be cached, of any type, also one that does not match the annotati
   used (see "Framerate and memory").
 
 ### Database
-`db=True` keeps results in an SQLite database. It is read and written by plexure itself,
-not by the Python worker.
+`db` keeps results in an SQLite database. It is read and written by plexure itself, not
+by the Python worker. Results which are not primitive are mostly kept in files beside it
+(see "Files").
 
 **Which file.** The first of:
 1. `--database FILE` of `plexure ui` and `plexure web`;
@@ -581,7 +587,7 @@ not by the Python worker.
 
 So clones of a repository **share** a database, whatever branch they are on. Without an
 explicit file, each script has its own; an explicit one is shared by all scripts shown.
-Missing directories and files are created, only for files with `db=True` nodes. Their path
+Missing directories and files are created, only for files with `db` nodes. Their path
 is shown in Inputs & Outputs.
 
 **Versions.** `version` is for the user to change whenever the node would return something
@@ -601,7 +607,10 @@ repository, or else its full path. It has:
 - a column `p:<name>` per parameter upstream that can be given a value, with the name as in
   the user interface;
 - a column `v:<node>` per versioned node upstream;
-- a column `result`.
+- a column `result`;
+- for results which are not primitive, a column `format` which says what is in `result`:
+  `file` (the path relative to the data storage), `npy` (the bytes of an array, a blob) or
+  `json` (the JSON text).
 
 Columns for `int` and `bool` are `INTEGER`, for `float` `REAL`, and for `str`, choices (by
 their names) and versions `TEXT`. SQLite ignores the case of names, so in table and column
@@ -616,7 +625,8 @@ include code, docstrings, annotations or versions.
 **When persistence is disabled.** For a `db` node in these cases, with a warning in its row
 of the output table that stays and says why. The node is computed (and cached, with
 `cache=True`) as usual:
-- the return annotation is not `float`, `int`, `bool` or `str`;
+- the return annotation is none of those under "Files" and not `float`, `int`, `bool` or
+  `str`;
 - an explicit parameter upstream has no name, or another one upstream has the same name;
 - the node's name is that of another node of the file, or two nodes upstream have the same
   name;
@@ -625,22 +635,98 @@ of the output table that stays and says why. The node is computed (and cached, w
 - the table exists with other columns or another fingerprint. This is fixed by changing the
   node's `version`;
 - the database cannot be opened, was written by a plexure with another format or is some
-  other database. It is left as it is.
+  other database. It is left as it is;
+- results go into files, but no data storage is given and there is no home directory.
 
-All but the last are checked when the file is loaded.
+All but the failure to open the database are checked when the file is loaded.
 
 **Results that are not stored**, with a warning in the output table, while persistence
 stays on for others:
 - the result does not match the annotation;
 - an `int` parameter or result does not fit in 64 bits (signed);
 - a `float` parameter or result is NaN;
+- it cannot be written (see "Files"), such as for a library which is not installed or a
+  full disk;
 - reading or writing the database failed.
 
-A result from the database has exactly the annotated type, such as a `float` where the
-function returned an `int`.
+A primitive result from the database has exactly the annotated type, such as a `float`
+where the function returned an `int`.
 
 Running several plexure processes on one database at once, such as `ui` and `web`, is not
 supported: it is not prevented, and what fails because of it is warned about.
+
+### Files
+Beyond `float`, `int`, `bool` and `str`, a `db` node can be annotated to return what is
+below. Results come back with the same type and value, or are not stored. Nothing is
+pickled.
+
+| Return annotation | Stored as | Not stored |
+|---|---|---|
+| `polars.DataFrame` | Parquet, compressed as Polars does by default (zstd) | what Parquet cannot hold, such as `Object` columns |
+| `numpy.ndarray`, `numpy.typing.NDArray[...]` | NPY or NPZ; with `@image` a TIFF | object arrays, subclasses such as masked arrays |
+| `PIL.Image.Image` | TIFF | modes other than `1`, `L`, `LA`, `P`, `PA`, `RGB`, `RGBA`, `CMYK`, `LAB`, `I`, `F` and `I;16`; several frames |
+| dicts, lists, tuples (and subclasses), pydantic models | JSON | see below |
+
+The values of `db`:
+
+| Value | Meaning | Allowed for |
+|---|---|---|
+| `True` | primitive results in the database, others as `"file"` | all |
+| `"file"` | an uncompressed file | all but primitive results |
+| `"inline"` | in the database itself | primitive results, arrays without `@image`, structured values |
+| `"compress"` | a compressed file: NPZ instead of NPY, deflate in TIFF | arrays, images, structured values |
+
+- For structured values `"compress"` compresses the arrays and images inside, not the
+  JSON. There is no compressed form in the database.
+- A value of more than 64 MiB which `"inline"` would put into the database goes into an
+  uncompressed file instead.
+- With `@image`, only an array which matches `dims` (with a data type images can have, and
+  not empty) is a TIFF; others are NPY or NPZ. The TIFF has the axes as (batch,) height,
+  width, channels, with a page per image; loading restores the array's own order, shape
+  and data type. Writing and reading it needs `tifffile` (`plexure[image]`).
+- Of a PIL image the mode, size, pixels, palette and transparency are kept, not EXIF or
+  other `info`. It comes back as a plain `PIL.Image.Image`.
+
+**Structured values.** What JSON can say is plain JSON; anything else is an object with a
+key `$plexure`: tuples, named tuples, enum members, `bytes`, floats which are not finite,
+`int`s beyond 64 bits, numpy scalars, pydantic models and dicts with keys which are not
+strings (or `$plexure`).
+- Arrays, data frames and PIL images inside are files of their own, referred to by name,
+  also with `"inline"`. With `@image`, it applies to the arrays inside.
+- Classes are referred to by module and name. Loading only looks in modules which have
+  been imported, and only builds enums, named tuples and pydantic models.
+- A pydantic model is built without validating it again. If its fields changed, the
+  stored result is not used. Computed fields are not stored.
+- A value used twice comes back as two equal copies.
+- It is stored whole or not at all. Not stored are values of other types (such as sets,
+  dataclasses, `OrderedDict` and figures), values containing themselves or nested over
+  100 levels deep (less for deeply nested tuples and tagged values), strings with lone
+  surrogates, pydantic models with private attributes and classes which cannot be found
+  by their module and name (such as those defined in functions).
+
+**Data storage.** The directory of the files is the first of:
+1. `--data-storage DIRECTORY` of `plexure ui` and `plexure web`;
+2. the environment variable `PLEXURE_DATA_STORAGE`;
+3. a directory below `$XDG_DATA_HOME/plexure/data/` named like the database file in
+   `plexure/db/`; with an explicit database, named after the full path of that file in
+   the same way.
+
+So every database has a directory of its own (moving an explicit database means giving
+the old directory with `--data-storage`); one given by the user can serve many. It has a
+folder per node and version, in which every result is a file with a random name, or a
+folder with several. Paths in the database are relative to it. A path which is not that
+of a result of the row's node and version is neither read nor removed. The information of
+such a node shows the directory.
+
+**Writing and loading.** The Python worker writes a result (under a temporary name, then
+renamed) before reporting the run done; plexure then writes the row, and removes the files
+of the row it replaced. The files of a result which is not stored after all are removed.
+Loading reads the whole value, without holding the worker up. If that fails (a file which
+is gone or damaged, a class which changed, not the annotated type), the node is not
+failed: it gets a warning, waits for its inputs, computes and replaces the row.
+
+Files of older versions stay, as their tables do, as do files left by a crash or a killed
+worker. There is no limit to their size.
 
 ### Origin, recomputing and clearing
 In the output table, nodes with `cache` or `db` have an ℹ whose tooltip says whether the
@@ -651,8 +737,8 @@ have buttons for:
   the current values, without looking at stored results, and replaces those.
 - **Clear** (🗑, nodes with `cache` or `db`, or with such nodes downstream): after a
   confirmation, removes all stored results of the node and everything downstream of it:
-  all of the memory cache, and all rows of the tables of their current versions. What is
-  shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones
+  all of the memory cache, and all rows of the tables of their current versions with
+  their files. What is shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones
   share the database, this affects them too.
 
 ## Supported data types

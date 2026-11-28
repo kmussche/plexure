@@ -18,6 +18,8 @@ pub struct Source {
     env: Vec<(OsString, OsString)>,
     /// The database of results given by the user, for all files.
     database: Option<PathBuf>,
+    /// The data storage given by the user, for all files.
+    data_storage: Option<PathBuf>,
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -29,17 +31,22 @@ pub type Fingerprint = Option<(SystemTime, u64)>;
 
 impl Source {
     /// Files are imported with `$PLEXURE_PYTHON`, default `python3`, which must be
-    /// able to `import plexure`. The root is the current directory, and the
-    /// database of results `$PLEXURE_DATABASE`, if that is set.
+    /// able to `import plexure`. The root is the current directory, the
+    /// database of results `$PLEXURE_DATABASE` and the data storage
+    /// `$PLEXURE_DATA_STORAGE`, if those are set.
     pub fn new(path: Option<PathBuf>) -> Self {
+        let given = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
         Self {
             path,
             root: ".".into(),
             python: std::env::var_os("PLEXURE_PYTHON").unwrap_or_else(|| "python3".into()),
             env: Vec::new(),
-            database: std::env::var_os("PLEXURE_DATABASE")
-                .filter(|file| !file.is_empty())
-                .map(PathBuf::from),
+            database: given("PLEXURE_DATABASE"),
+            data_storage: given("PLEXURE_DATA_STORAGE"),
         }
     }
 
@@ -51,6 +58,16 @@ impl Source {
 
     pub fn database(&self) -> Option<&Path> {
         self.database.as_deref()
+    }
+
+    /// Keeps the files of results in this directory instead, if one is given.
+    pub fn with_data_storage(mut self, directory: Option<PathBuf>) -> Self {
+        self.data_storage = directory.or(self.data_storage);
+        self
+    }
+
+    pub fn data_storage(&self) -> Option<&Path> {
+        self.data_storage.as_deref()
     }
 
     /// Offers the files below this directory instead.

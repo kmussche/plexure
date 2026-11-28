@@ -50,6 +50,8 @@ struct Computed {
     fingerprint: Fingerprint,
     /// The database of results, if there are `db` nodes.
     database: Option<PathBuf>,
+    /// Its data storage, if results go into files.
+    data_storage: Option<PathBuf>,
 }
 
 impl Computed {
@@ -800,6 +802,10 @@ impl Session {
             flushes: shown.engine.flushes().clone(),
             storing: Storing {
                 database: shown.database.as_ref().map(|p| p.display().to_string()),
+                data_storage: shown
+                    .data_storage
+                    .as_ref()
+                    .map(|p| p.display().to_string()),
                 disabled: shown.engine.disabled(),
                 warnings: shown.engine.warnings().clone(),
             },
@@ -902,12 +908,13 @@ impl Inner {
         let worker = state.loading.take();
         let path = state.source.file();
         state.error = None;
-        let database = path
-            .as_deref()
-            .and_then(|path| results_db::open(&graph, path, state.source.database()));
-        let (database, database_path) = match database {
-            Some((database, path)) => (Some(database), path),
-            None => (None, None),
+        let opened = path.as_deref().and_then(|path| {
+            let source = &state.source;
+            results_db::open(&graph, path, source.database(), source.data_storage())
+        });
+        let (database, database_path, data_storage) = match opened {
+            Some(opened) => (Some(opened.database), opened.path, opened.data),
+            None => (None, None, None),
         };
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
@@ -931,6 +938,7 @@ impl Inner {
         state.shown.worker = worker;
         state.shown.browser = browser;
         state.shown.database = database_path;
+        state.shown.data_storage = data_storage;
     }
 
     fn load_failed(&self, state: &mut State, error: String) {

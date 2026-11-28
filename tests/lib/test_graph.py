@@ -1,5 +1,10 @@
 import enum
+import importlib.util
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -545,14 +550,108 @@ def test_nodes_say_what_goes_into_a_database():
 @pytest.mark.parametrize(
     ("arguments", "error", "message"),
     [
-        ({"db": 1}, TypeError, "db"),
+        ({"db": 1}, TypeError, "db must be"),
+        ({"db": "yes"}, ValueError, "db must be"),
+        ({"db": "file"}, ValueError, "needs a version"),
         ({"version": 1}, TypeError, "version"),
         ({"version": ""}, ValueError, "must not be empty"),
         ({"db": True}, ValueError, "needs a version"),
         ({"db": True, "version": "1", "pyodide": True}, ValueError, "pyodide"),
+        ({"db": "inline", "version": "1", "pyodide": True}, ValueError, "pyodide"),
     ],
 )
 def test_wrong_database_arguments_are_errors(arguments, error, message):
     with pytest.raises(error, match=message):
         node(**arguments)
 
+
+
+@pytest.mark.parametrize(
+    ("mode", "annotation", "what"),
+    [
+        ("file", int, "a float, int, bool or str"),
+        ("compress", str, "a float, int, bool or str"),
+    ],
+)
+def test_db_values_which_do_not_fit_the_type_are_errors(mode, annotation, what):
+    def f():
+        return None
+
+    f.__annotations__ = {"return": annotation}
+    message = f'db="{mode}" cannot be used for {what}'
+    with pytest.raises(ValueError, match=message):
+        node(db=mode, version="1")(f)
+    assert plexure.graph()["nodes"] == []
+
+
+def test_nodes_say_what_their_results_are_stored_as():
+    @node(db=False)
+    def plain() -> int:
+        return 1
+
+    @node(db="inline", version="1")
+    def number() -> int:
+        return 1
+
+    @node(db="compress", version="1")
+    def tree() -> list[int]:
+        return []
+
+    @node()
+    def other() -> object:
+        return 1
+
+    nodes = plexure.graph()["nodes"]
+    assert "db" not in nodes[0] and "db_mode" not in nodes[0]
+    assert nodes[1]["db_mode"] == "inline" and "stored_as" not in nodes[1]
+    assert (nodes[2]["db_mode"], nodes[2]["stored_as"]) == ("compress", "structured")
+    assert "stored_as" not in nodes[3]
+
+
+# In a process of their own: numpy before polars, see test_worker.py.
+KINDS = """
+import numpy as np
+import numpy.typing as npt
+import polars as pl
+import PIL.Image
+import plexure
+from plexure import image, node
+
+def made(annotation, mode=True, decorate=None):
+    def f():
+        return None
+    f.__annotations__ = {"return": annotation}
+    if decorate is not None:
+        f = decorate(f)
+    node(db=mode, version="1")(f)
+    return plexure.graph()["nodes"][-1].get("stored_as")
+
+assert made(np.ndarray) == "array"
+assert made(npt.NDArray) == "array"
+assert made(npt.NDArray[np.float32], "inline") == "array"
+assert made(pl.DataFrame, "file") == "frame"
+assert made(PIL.Image.Image, "compress") == "picture"
+assert made(object) is None
+picture = image(dims="HxW")
+assert made(np.ndarray, "compress", picture) == "array"
+for annotation, mode, decorate, what in [
+    (pl.DataFrame, "inline", None, "a data frame"),
+    (pl.DataFrame, "compress", None, "a data frame"),
+    (PIL.Image.Image, "inline", None, "an image"),
+    (np.ndarray, "inline", picture, "an image"),
+]:
+    try:
+        made(annotation, mode, decorate)
+    except ValueError as error:
+        assert str(error).endswith(f'db="{mode}" cannot be used for {what}'), error
+    else:
+        raise AssertionError(f"{what} {mode}")
+"""
+
+
+def test_arrays_frames_and_images_are_recognised():
+    for module in ("numpy", "polars", "PIL"):
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    subprocess.run([sys.executable, "-c", KINDS], check=True, env=env)

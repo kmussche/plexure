@@ -40,7 +40,7 @@ def node(
     pyodide: bool = False,
     cache: bool = False,
     cache_size: int | None = None,
-    db: bool = False,
+    db: bool | Literal["file", "inline", "compress"] = False,
     version: str | None = None,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
@@ -52,9 +52,16 @@ def node(
     parameters upstream, and used instead of calling it again; ``cache_size`` keeps
     only that many, the least recently used one making room.
 
-    With ``db=True`` they are kept in a database, across restarts. ``version`` is
-    then needed: change it whenever the node would return something else for the
-    same parameters.
+    With ``db`` they are kept in a database, across restarts: results which are
+    ``float``, ``int``, ``bool``, ``str``, Polars data frames, numpy arrays, PIL
+    images or dicts, lists, tuples and pydantic models. ``version`` is then needed:
+    change it whenever the node would return something else for the same
+    parameters.
+
+    ``db=True`` keeps primitive results in the database and the others in files of
+    the data storage. ``"file"`` says the latter, ``"inline"`` keeps arrays and
+    structured data in the database and ``"compress"`` compresses the files of
+    arrays, images and the arrays and images in structured data.
     """
 
 def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:

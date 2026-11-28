@@ -26,7 +26,12 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         names.join(", ")
     );
     if storing.iter().any(|n| n.storage.db) {
-        question += " Those in the database are removed for all who share it.";
+        question += " Those in the database are removed for all who share it";
+        question += if storing.iter().any(|n| n.storage.db && n.stored_as.is_some()) {
+            ", with their files."
+        } else {
+            "."
+        };
     }
     let mut open = true;
     let mut answer = None;

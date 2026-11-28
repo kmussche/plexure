@@ -5,10 +5,11 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, Choices, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
-    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, Storage,
-    ValueType,
+    Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
+    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind,
+    Storage, ValueType,
 };
+use plexure_core::database::check_mode;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
@@ -246,6 +247,63 @@ fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(false);
     }
     class.is_subclass(&pydantic.getattr("BaseModel")?)
+}
+
+/// What results annotated like this are stored as by `db` nodes, beyond the
+/// primitive types: data frames, numpy arrays, PIL images and what is
+/// structured.
+fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
+    let py = annotation.py();
+    match annotation_text(annotation)?.as_str() {
+        DATAFRAME => return Ok(Some(ResultKind::Frame)),
+        PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
+        _ => {}
+    }
+    // Numpy is optional: without it having been imported there are no arrays.
+    let modules = py.import("sys")?.getattr("modules")?;
+    let numpy = modules.call_method1("get", ("numpy",))?;
+    if !numpy.is_none() {
+        // `NDArray[...]` is an alias of `ndarray[...]`, in some versions of
+        // numpy one which is only worked out on request.
+        let mut class = annotation.clone();
+        let typing = py.import("typing")?;
+        for _ in 0..4 {
+            let origin = typing.call_method1("get_origin", (&class,))?;
+            let of = if origin.is_none() { &class } else { &origin };
+            if let Ok(value) = of.getattr("__value__") {
+                class = value;
+            } else if origin.is_none() {
+                break;
+            } else {
+                class = origin;
+            }
+        }
+        if class.is(&numpy.getattr("ndarray")?) {
+            return Ok(Some(ResultKind::Array));
+        }
+    }
+    Ok(is_structured(annotation)?.then_some(ResultKind::Structured))
+}
+
+/// The `db` argument of `node`: `bool`, `"file"`, `"inline"` or `"compress"`;
+/// `None` if nothing is to be kept.
+fn db_mode(db: Option<&Bound<'_, PyAny>>) -> PyResult<Option<DbMode>> {
+    const WRONG: &str = "db must be True, False, \"file\", \"inline\" or \"compress\"";
+    let Some(db) = db else {
+        return Ok(None);
+    };
+    if let Ok(db) = db.cast::<PyBool>() {
+        return Ok(db.is_true().then_some(DbMode::Auto));
+    }
+    let Ok(text) = db.cast::<PyString>() else {
+        return Err(PyTypeError::new_err(WRONG));
+    };
+    match text.to_str()? {
+        "file" => Ok(Some(DbMode::File)),
+        "inline" => Ok(Some(DbMode::Inline)),
+        "compress" => Ok(Some(DbMode::Compress)),
+        _ => Err(PyValueError::new_err(WRONG)),
+    }
 }
 
 /// An explicitly defined parameter, which can be bound to inputs of several nodes.
@@ -662,8 +720,16 @@ fn register(
             "node `{name}` needs a return type annotation"
         )));
     }
-    let displayable = Choice::of(&returns)?.is_some() || is_structured(&returns)?;
+    let choice = Choice::of(&returns)?.is_some();
+    let displayable = choice || is_structured(&returns)?;
+    // Choices can be tuples, but are single values.
+    let stored_as = if choice { None } else { stored_as(&returns)? };
     let returns = annotation_text(&returns)?;
+    if storage.db {
+        let image = decorations.image.is_some();
+        check_mode(&returns, stored_as, image, storage.db_mode)
+            .map_err(|e| PyValueError::new_err(format!("node `{name}`: {e}")))?;
+    }
 
     for (bound_name, _) in bindings {
         if !inputs.iter().any(|(n, ..)| n == bound_name) {
@@ -724,6 +790,9 @@ fn register(
         g.graph.set_pyodide(id).map_err(graph_error)?;
     }
     g.graph.set_storage(id, storage);
+    if let Some(kind) = stored_as {
+        g.graph.set_stored_as(id, kind);
+    }
     if let Some(image) = decorations.image {
         g.graph.set_image(id, image);
     }
@@ -820,26 +889,28 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 
 /// Decorator that turns a function into a node of the global compute graph. With
 /// `pyodide=True` the web UI computes it in the browser. With `cache=True` every
-/// result (or the `cache_size` last used) is kept in memory, and with `db=True`
-/// every result is kept in a database, for which the `version` is needed.
+/// result (or the `cache_size` last used) is kept in memory, and with `db` every
+/// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=false, version=None))]
+#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None))]
 fn node(
     pyodide: bool,
     cache: bool,
     cache_size: Option<&Bound<'_, PyAny>>,
-    db: bool,
+    db: Option<&Bound<'_, PyAny>>,
     version: Option<String>,
 ) -> PyResult<NodeDecorator> {
+    let db_mode = db_mode(db)?;
+    let db = db_mode.is_some();
     if version.as_deref() == Some("") {
         return Err(PyValueError::new_err("version must not be empty"));
     }
     if db && version.is_none() {
-        return Err(PyValueError::new_err("db=True needs a version"));
+        return Err(PyValueError::new_err("db needs a version"));
     }
     if db && pyodide {
         return Err(PyValueError::new_err(
-            "db=True cannot be used with pyodide=True",
+            "db cannot be used with pyodide=True",
         ));
     }
     let cache_size = self::cache_size(cache_size)?;
@@ -850,6 +921,7 @@ fn node(
         cache,
         cache_size,
         db,
+        db_mode: db_mode.unwrap_or_default(),
         version,
     };
     Ok(NodeDecorator { pyodide, storage })

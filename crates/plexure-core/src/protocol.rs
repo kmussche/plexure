@@ -36,6 +36,32 @@ pub enum Arg {
     Result { name: String, run: RunId },
 }
 
+/// A result of a `db` node, as the worker and the database have it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Written {
+    /// A primitive one as text.
+    Value(String),
+    /// A file, by its path relative to the data storage.
+    File(String),
+    /// The bytes of an NPY file, in base64.
+    Npy(String),
+    /// Structured data as JSON, whose files are named relative to the data
+    /// storage.
+    Json(String),
+    /// Why the worker could not write it; never sent to it.
+    Error(String),
+}
+
+/// Where the worker writes the result of a run, if it is not a primitive one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreTo {
+    /// The data storage.
+    pub data: String,
+    /// The directory in it for the files.
+    pub folder: String,
+}
+
 /// Sent to the worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -47,13 +73,19 @@ pub enum Request {
         args: Vec<Arg>,
         /// Draw figures in dark colors.
         dark: bool,
+        /// Set to have the result written for the database.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        store: Option<StoreTo>,
     },
     /// Take `value`, from the database, as the result of a run of `node`; answered
     /// with [`Event::Done`].
     Load {
         run: RunId,
         node: usize,
-        value: String,
+        value: Written,
+        /// The data storage, which names of files are relative to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
     },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
@@ -101,7 +133,7 @@ pub struct Output {
     /// Of a `db` node, the result as its database takes it, if it is of the
     /// annotated type; only the engine is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+    pub value: Option<Written>,
 }
 
 /// Why a run failed.

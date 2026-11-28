@@ -42,6 +42,11 @@ pub enum Command {
         /// `$PLEXURE_DATABASE`, else one of the script's own).
         #[arg(long, value_name = "FILE")]
         database: Option<PathBuf>,
+        /// The directory for the files of `db` results (default:
+        /// `$PLEXURE_DATA_STORAGE`, else one below `$XDG_DATA_HOME` for the
+        /// database).
+        #[arg(long, value_name = "DIRECTORY")]
+        data_storage: Option<PathBuf>,
     },
     /// Serve the web UI.
     Web {
@@ -68,6 +73,11 @@ pub enum Command {
         /// `$PLEXURE_DATABASE`, else one of the script's own).
         #[arg(long, value_name = "FILE")]
         database: Option<PathBuf>,
+        /// The directory for the files of `db` results (default:
+        /// `$PLEXURE_DATA_STORAGE`, else one below `$XDG_DATA_HOME` for the
+        /// database).
+        #[arg(long, value_name = "DIRECTORY")]
+        data_storage: Option<PathBuf>,
     },
 }
 

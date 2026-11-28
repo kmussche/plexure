@@ -1172,9 +1172,9 @@ def test_results_for_a_database_are_exact_and_can_be_loaded(start):
     assert loaded["event"] == "loaded"
     send(worker, op="run", run=0, node=0, args=[], dark=False)
     output = receive(worker)["output"]
-    assert (output["text"], output["value"]) == ("3", "3.0")
+    assert (output["text"], output["value"]) == ("3", {"value": "3.0"})
 
-    send(worker, op="load", run=1, node=0, value="inf")
+    send(worker, op="load", run=1, node=0, value={"value": "inf"})
     assert receive(worker)["output"] == {"text": "inf", "ty": "float", "mismatch": False}
     arg = {"kind": "result", "name": "x", "run": 1}
     send(worker, op="run", run=2, node=1, args=[arg], dark=False)
@@ -1185,6 +1185,82 @@ def test_results_for_a_database_are_exact_and_can_be_loaded(start):
     send(worker, op="run", run=3, node=2, args=[], dark=False)
     assert "value" not in receive(worker)["output"]
 
+
+
+OBJECTS = """
+import numpy as np
+import polars as pl
+from plexure import image, node
+
+@node(db=True, version="1")
+def frame() -> pl.DataFrame:
+    return pl.DataFrame({"a": [1, 2, None]})
+
+@node(db="compress", version="1")
+@image(dims="HxWx3")
+def picture() -> np.ndarray:
+    return np.arange(24, dtype="uint8").reshape(2, 4, 3)
+
+@node(db="inline", version="1")
+def summary() -> dict:
+    return {"shape": (2, 4), "weights": np.arange(3.0)}
+
+@node(db=True, version="1")
+def odd() -> list:
+    return [object()]
+
+@node(db=True, version="1")
+def scalar() -> np.ndarray:
+    return np.array(1.5)
+
+@node(db=True, version="1")
+def wrong() -> np.ndarray:
+    return [1]
+"""
+
+
+def test_other_results_for_a_database_are_written_and_loaded(start, tmp_path):
+    for module in ("numpy", "polars", "tifffile", "PIL"):
+        require(module)
+    worker, loaded = start(OBJECTS)
+    assert loaded["event"] == "loaded", loaded
+    data = str(tmp_path / "data")
+
+    def run(number, node):
+        store = {"data": data, "folder": f"node{node}"}
+        send(worker, op="run", run=number, node=node, args=[], dark=False, store=store)
+        return receive(worker)["output"]
+
+    def load(number, node, value):
+        send(worker, op="load", run=number, node=node, value=value, data=data)
+        return receive(worker)
+
+    written = {}
+    for node, extension in [(0, "parquet"), (1, "tiff"), (4, "npy")]:
+        output = run(node, node)
+        written[node] = output.pop("value")
+        path = Path(data, written[node]["file"])
+        assert path.is_file() and path.suffix == f".{extension}"
+        assert load(10 + node, node, written[node])["output"] == output
+
+    output = run(2, 2)
+    value = output.pop("value")
+    assert list(Path(data, "node2").glob("*/0.npy"))
+    assert load(12, 2, value)["output"] == output
+
+    assert "cannot be stored" in run(3, 3)["value"]["error"]
+    assert run(5, 5)["value"] == {"error": "the result is not a numpy array"}
+    # Without being told where, nothing is written.
+    send(worker, op="run", run=20, node=0, args=[], dark=False)
+    assert "value" not in receive(worker)["output"]
+
+    # What is not there, or not of the type, fails.
+    Path(data, written[0]["file"]).unlink()
+    failed = load(30, 0, written[0])
+    assert failed["event"] == "failed"
+    assert "FileNotFoundError" in failed["failure"]["message"]
+    assert load(31, 0, written[4])["event"] == "failed"
+    assert load(32, 4, {"file": "../x.npy"})["event"] == "failed"
 
 
 INTERACTIVE = """

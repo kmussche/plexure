@@ -32,8 +32,8 @@ pub use mirror::wants_mirror;
 pub use engine::{Active, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use graph::{
-    Binding, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
-    Parameter, Storage,
+    Binding, DbMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
+    Parameter, ResultKind, Storage,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use interact::{

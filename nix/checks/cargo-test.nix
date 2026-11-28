@@ -14,8 +14,16 @@ common.craneLib.cargoTest (
     cargoTestExtraArgs = "--workspace";
     env = common.commonArgs.env // {
       PLEXURE_WEB_DIST = import ../packages/plexure-web.nix { inherit inputs pkgs; };
-      # The session tests run real Python workers.
-      PLEXURE_PYTHON = "${common.python}/bin/python3";
+      # The session tests run real Python workers, some of them with the libraries
+      # whose values `db` nodes keep.
+      PLEXURE_PYTHON = "${
+        common.python.withPackages (ps: [
+          ps.numpy
+          ps.pillow
+          ps.polars
+          ps.tifffile
+        ])
+      }/bin/python3";
       PYTHONPATH = "${
         import ../packages/plexure-py.nix { inherit inputs pkgs; }
       }/${common.python.sitePackages}";

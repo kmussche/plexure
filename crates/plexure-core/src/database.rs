@@ -1,13 +1,19 @@
 //! Results kept in a database for nodes with `db`: which table a node has, what
 //! its rows hold, why there may be none, and which file it is. Reading and writing
 //! it is for the frontend (see [`Results`]).
+//!
+//! Primitive results are values in the rows. The others (see [`ResultKind`]) are
+//! turned into bytes by the Python worker, which writes most of them into files
+//! of the data storage, a directory beside the database; the rows then name the
+//! files.
 
 use crate::cache::{Key, Value};
-use crate::graph::{Binding, Graph, NodeId, ParamKey};
+use crate::graph::{Binding, DbMode, Graph, NodeId, ParamKey, ResultKind};
 use crate::value::{Choices, ValueType};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Debug;
+use std::path::PathBuf;
 
 /// A value as the database holds it.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +49,27 @@ impl ColumnType {
     }
 }
 
+/// A result as the database has it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stored {
+    /// A primitive one.
+    Value(Cell),
+    /// A file, by its path relative to the data storage.
+    File(String),
+    /// An array in the row, as the bytes of an NPY file in base64.
+    Npy(String),
+    /// Structured data in the row, as JSON.
+    Json(String),
+}
+
+/// What the results of a table are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultType {
+    Value(ValueType),
+    /// One of [`ResultKind`]: each row says in which form it holds one.
+    Object,
+}
+
 /// A column which says what a result is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
@@ -52,6 +79,9 @@ pub struct Column {
 
 /// The column of the result.
 pub const RESULT: &str = "result";
+/// Of a table of [`ResultType::Object`], the column which says what is in the
+/// column of the result: `file`, `npy` or `json`.
+pub const FORMAT: &str = "format";
 
 /// What fills a column of a [`Table`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,14 +104,21 @@ pub struct Table {
     pub columns: Vec<Column>,
     sources: Vec<Source>,
     /// The type of the results.
-    pub result: ValueType,
+    pub result: ResultType,
+    /// The directory of the data storage its files are in.
+    pub folder: String,
     /// What the node and everything upstream of it are made of.
     pub fingerprint: String,
 }
 
 impl Table {
-    pub fn result_type(&self) -> ColumnType {
-        ColumnType::of(self.result)
+    /// The columns which hold a result, with the SQL type of each.
+    pub fn result_columns(&self) -> Vec<(&'static str, &'static str)> {
+        match self.result {
+            ResultType::Value(ty) => vec![(RESULT, ColumnType::of(ty).sql())],
+            // Declared so that a blob and a text are each kept as they are.
+            ResultType::Object => vec![(FORMAT, "TEXT"), (RESULT, "BLOB")],
+        }
     }
 
     /// The values of [`Self::columns`] for `key`; why such a result cannot be
@@ -129,7 +166,10 @@ impl Table {
     /// What to store for a result the worker says is `text`.
     pub fn cell(&self, text: &str) -> Result<Cell, String> {
         let wrong = || format!("the result `{text}` cannot be stored");
-        Ok(match self.result {
+        let ResultType::Value(ty) = self.result else {
+            return Err(wrong());
+        };
+        Ok(match ty {
             ValueType::Float => match text.parse::<f64>().map_err(|_| wrong())? {
                 number if number.is_nan() => return Err("the result is NaN".into()),
                 number => Cell::Real(number),
@@ -145,7 +185,10 @@ impl Table {
 
     /// A stored result as the worker converts it back.
     pub fn text(&self, cell: &Cell) -> Result<String, String> {
-        Ok(match (self.result, cell) {
+        let ResultType::Value(ty) = self.result else {
+            return Err("a stored result is not of the annotated type".into());
+        };
+        Ok(match (ty, cell) {
             (ValueType::Float, Cell::Real(number)) => format!("{number:?}"),
             (ValueType::Int, Cell::Int(number)) => number.to_string(),
             (ValueType::Bool, Cell::Int(number @ (0 | 1))) => (*number == 1).to_string(),
@@ -158,10 +201,13 @@ impl Table {
 /// Where results are kept, as the frontend has it.
 pub trait Results: Debug + Send {
     /// The result stored for `row` (see [`Table::row`]).
-    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Cell>, String>;
-    /// Stores a result, replacing what there was for `row`.
-    fn save(&mut self, table: &Table, row: &[Cell], result: &Cell) -> Result<(), String>;
-    /// Removes all rows.
+    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String>;
+    /// Stores a result, replacing what there was for `row`, whose files are
+    /// removed.
+    fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String>;
+    /// Removes the files of a result which is not to be stored.
+    fn discard(&mut self, table: &Table, result: &Stored);
+    /// Removes all rows, and their files.
     fn clear(&mut self, table: &Table) -> Result<(), String>;
 }
 
@@ -171,6 +217,41 @@ pub struct Database {
     pub results: Box<dyn Results>,
     /// The tables of the `db` nodes, or why one keeps nothing.
     pub tables: BTreeMap<NodeId, Result<Table, String>>,
+    /// The data storage, for tables of [`ResultType::Object`].
+    pub data: Option<PathBuf>,
+}
+
+/// Why `db` cannot be given `mode` for a node returning `returns`, stored as
+/// `stored_as`; `image` if it has `@image`.
+pub fn check_mode(
+    returns: &str,
+    stored_as: Option<ResultKind>,
+    image: bool,
+    mode: DbMode,
+) -> Result<(), String> {
+    use DbMode::{Auto, Compress, File, Inline};
+    let (what, allowed): (&str, &[DbMode]) = if ValueType::from_annotation(returns).is_some() {
+        ("a float, int, bool or str", &[Auto, Inline])
+    } else {
+        match stored_as {
+            Some(ResultKind::Frame) => ("a data frame", &[Auto, File]),
+            Some(ResultKind::Picture) => ("an image", &[Auto, File, Compress]),
+            Some(ResultKind::Array) if image => ("an image", &[Auto, File, Compress]),
+            // Arrays, structured data, and what cannot be stored anyway, which
+            // is said of the node.
+            _ => return Ok(()),
+        }
+    };
+    if allowed.contains(&mode) {
+        return Ok(());
+    }
+    let name = match mode {
+        Auto => "True",
+        File => "\"file\"",
+        Inline => "\"inline\"",
+        Compress => "\"compress\"",
+    };
+    Err(format!("db={name} cannot be used for {what}"))
 }
 
 /// A part of the name of a table or column: SQLite ignores the case of those, and
@@ -195,12 +276,16 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
 pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     let node = graph.node(id).ok_or("there is no such node")?;
     let version = node.storage.version.as_deref().ok_or("it has no version")?;
-    let result = ValueType::from_annotation(&node.returns).ok_or_else(|| {
-        format!(
-            "the return annotation is `{}`, not float, int, bool or str",
-            node.returns
-        )
-    })?;
+    let result = match (ValueType::from_annotation(&node.returns), node.stored_as) {
+        (Some(ty), _) => ResultType::Value(ty),
+        (None, Some(_)) => ResultType::Object,
+        (None, None) => {
+            return Err(format!(
+                "the return annotation is `{}`, which is not a type that can be stored",
+                node.returns
+            ));
+        }
+    };
     if graph.nodes.iter().filter(|n| n.name == node.name).count() > 1 {
         return Err(format!(
             "another node of the file is also named `{}`",
@@ -298,13 +383,15 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             sources.push(Source::Version(version.clone()));
         }
     }
+    let name = format!(
+        "{}@{}@{}",
+        encode(script),
+        encode(&node.name),
+        encode(version)
+    );
     Ok(Table {
-        name: format!(
-            "{}@{}@{}",
-            encode(script),
-            encode(&node.name),
-            encode(version)
-        ),
+        folder: folder_name(&format!("{}@{version}", node.name), &name),
+        name,
         columns,
         sources,
         result,
@@ -376,21 +463,94 @@ pub fn normalize_url(url: &str) -> String {
     format!("{}/{}", host.to_lowercase(), path.trim_end_matches('/'))
 }
 
+/// FNV-1a, which stays the same.
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `text` as far as it is safe in a file name.
+fn plain(text: &str, also: &[char]) -> String {
+    text.chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' => c,
+            _ if also.contains(&c) => c,
+            _ => '_',
+        })
+        .collect()
+}
+
+/// The directory of the files of the table `name`, readable as `readable` says.
+fn folder_name(readable: &str, name: &str) -> String {
+    let readable: String = plain(readable, &['@', '_']).chars().take(60).collect();
+    let readable = readable.trim_start_matches('.');
+    format!("{readable}-{:016x}", hash(name))
+}
+
+/// The files and directories of the data storage (relative to it) which `result`
+/// of `table` consists of. `Err` if it names something which is not a result of
+/// this table, as a row written by something else may: nothing of it is to be
+/// read or removed.
+pub fn parts(table: &Table, result: &Stored) -> Result<Vec<String>, String> {
+    // The name plexure gave a result: 32 hexadecimal digits.
+    let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_file = |name: &str| {
+        !name.starts_with('.') && !name.is_empty() && !name.contains(['/', '\\'])
+    };
+    let outside = |path: &str| format!("a stored result names `{path}`, which is not its own");
+    // `folder/id.ext`, or `folder/id/file` of a directory of its own.
+    let part = |path: &str| {
+        let names: Vec<&str> = path.split('/').collect();
+        match names[..] {
+            [folder, file]
+                if folder == table.folder
+                    && is_file(file)
+                    && file.split_once('.').is_some_and(|(id, _)| is_id(id)) =>
+            {
+                Ok(path.to_owned())
+            }
+            [folder, id, file] if folder == table.folder && is_id(id) && is_file(file) => {
+                Ok(format!("{folder}/{id}"))
+            }
+            _ => Err(outside(path)),
+        }
+    };
+    match result {
+        Stored::Value(_) | Stored::Npy(_) => Ok(Vec::new()),
+        Stored::File(path) => Ok(vec![part(path)?]),
+        Stored::Json(text) => {
+            let json: Json = serde_json::from_str(text)
+                .map_err(|e| format!("a stored result cannot be read: {e}"))?;
+            let mut parts = Vec::new();
+            let mut todo = vec![&json];
+            while let Some(value) = todo.pop() {
+                match value {
+                    Json::Array(items) => todo.extend(items),
+                    Json::Object(entries) => {
+                        // Only references have both: other dicts with this key
+                        // are written as lists of pairs.
+                        match (entries.get("$plexure"), entries.get("file")) {
+                            (Some(_), Some(Json::String(path))) => parts.push(part(path)?),
+                            _ => todo.extend(entries.values()),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            parts.sort();
+            parts.dedup();
+            Ok(parts)
+        }
+    }
+}
+
 /// The name of the database file for what `identity` says: readable, as far as
 /// it goes, and different for every identity.
 pub fn file_name(identity: &str) -> String {
     const READABLE: usize = 80;
-    // FNV-1a, which stays the same.
-    let hash = identity.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
-        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let plain: String = identity
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' => c,
-            _ => '_',
-        })
-        .collect();
+    let hash = hash(identity);
+    let plain = plain(identity, &[]);
     // The end says most.
     let end = &plain[plain.len().saturating_sub(READABLE)..];
     let end = end.trim_start_matches(['_', '.', '-']);
@@ -462,7 +622,9 @@ mod tests {
                 ("v:%4coad", ColumnType::Text),
             ]
         );
-        assert_eq!(table.result_type(), ColumnType::Integer);
+        assert_eq!(table.result, ResultType::Value(ValueType::Int));
+        assert_eq!(table.result_columns(), [("result", "INTEGER")]);
+        assert!(table.folder.starts_with("total@2-"), "{}", table.folder);
         assert!(table.fingerprint.contains("(1, 2)"));
         assert_eq!(unversioned(&g, TOTAL), [] as [&str; 0]);
 
@@ -531,6 +693,73 @@ mod tests {
             why(&|g| g.nodes[1].inputs[2].default.as_mut().unwrap().repr = None),
             "`total.other`",
         );
+    }
+
+    #[test]
+    fn other_types_have_rows_which_say_what_they_hold() {
+        let mut g = graph();
+        g.nodes[1].returns = "numpy.ndarray".into();
+        g.set_stored_as(TOTAL, ResultKind::Array);
+        let table = table(&g, TOTAL, "a.py").unwrap();
+        assert_eq!(table.result, ResultType::Object);
+        assert_eq!(table.result_columns(), [("format", "TEXT"), ("result", "BLOB")]);
+        assert!(table.cell("1").is_err());
+    }
+
+    #[test]
+    fn db_values_are_checked_against_the_type() {
+        use DbMode::{Auto, Compress, File, Inline};
+        let allowed = |returns: &str, kind, image| {
+            [Auto, File, Inline, Compress]
+                .map(|mode| check_mode(returns, kind, image, mode).is_ok())
+        };
+        assert_eq!(allowed("int", None, false), [true, false, true, false]);
+        let frame = Some(ResultKind::Frame);
+        assert_eq!(allowed("polars.DataFrame", frame, false), [true, true, false, false]);
+        let array = Some(ResultKind::Array);
+        assert_eq!(allowed("numpy.ndarray", array, false), [true; 4]);
+        assert_eq!(allowed("numpy.ndarray", array, true), [true, true, false, true]);
+        let picture = Some(ResultKind::Picture);
+        assert_eq!(allowed("PIL.Image.Image", picture, false), [true, true, false, true]);
+        assert_eq!(allowed("dict", Some(ResultKind::Structured), true), [true; 4]);
+        assert_eq!(allowed("object", None, false), [true; 4]);
+        assert_eq!(
+            check_mode("str", None, false, Compress),
+            Err("db=\"compress\" cannot be used for a float, int, bool or str".into())
+        );
+    }
+
+    #[test]
+    fn results_only_own_files_of_their_table() {
+        let table = table(&graph(), TOTAL, "a.py").unwrap();
+        let folder = &table.folder;
+        let id = "0123456789abcdef0123456789abcdef";
+        let file = |path: String| parts(&table, &Stored::File(path));
+        let one = format!("{folder}/{id}.npy");
+        assert_eq!(file(one.clone()), Ok(vec![one]));
+        let own = format!("{folder}/{id}");
+        assert_eq!(file(format!("{own}/value.json")), Ok(vec![own.clone()]));
+        for path in [
+            format!("/{folder}/{id}.npy"),
+            format!("other/{id}.npy"),
+            format!("{folder}/../{id}.npy"),
+            format!("{folder}/notes.txt"),
+            format!("{folder}/{id}/.."),
+            format!("{folder}/{id}"),
+            format!("{id}.npy"),
+        ] {
+            assert!(file(path.clone()).is_err(), "{path}");
+        }
+        let json = format!(
+            r#"{{"a": [{{"$plexure": "array", "file": "{own}/0.npy"}}],
+                 "b": {{"$plexure": "frame", "file": "{own}/1.parquet"}},
+                 "c": {{"file": "/etc/passwd"}},
+                 "d": {{"$plexure": "dict", "v": [["$plexure", 1], ["file", "x"]]}}}}"#
+        );
+        assert_eq!(parts(&table, &Stored::Json(json)), Ok(vec![own]));
+        let evil = r#"[{"$plexure": "array", "file": "../x"}]"#;
+        assert!(parts(&table, &Stored::Json(evil.into())).is_err());
+        assert_eq!(parts(&table, &Stored::Npy("AA==".into())), Ok(vec![]));
     }
 
     #[test]

@@ -24,7 +24,7 @@ import typing
 from pathlib import Path
 
 import plexure
-from plexure import _codec, _logging
+from plexure import _codec, _logging, _store
 from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -988,6 +988,9 @@ class Worker:
         self.names: list[str] = []
         # Whether the results of each node go into a database.
         self.stored: list[bool] = []
+        # What :mod:`plexure._store` is told of each node whose results are not
+        # primitive.
+        self.objects: list[dict | None] = []
         self.theme = Theme()
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
@@ -1002,7 +1005,12 @@ class Worker:
         if op == "run":
             self.start(request)
         elif op == "load":
-            self.load_result(request["run"], request["node"], request["value"])
+            self.load_result(
+                request["run"],
+                request["node"],
+                request["value"],
+                request.get("data"),
+            )
         elif op == "page":
             self.page(request)
         elif op == "image":
@@ -1040,18 +1048,49 @@ class Worker:
             # Reported by the runs which need it.
             self.unimported[run] = error
 
-    def load_result(self, run: int, node: int, text: str) -> None:
-        """Takes a result from the database, right away: what depends on it may be
-        asked for next."""
+    def load_result(
+        self, run: int, node: int, stored: dict, data: str | None
+    ) -> None:
+        """Takes a result from the database. A primitive one right away, as what
+        depends on it may be asked for next; others on a thread, as reading them
+        takes a while."""
+        if "value" not in stored:
+            self.spawn(self.load_object, run, node, stored, data)
+            return
         try:
             annotation = self.returns[node]
-            value = CONVERT[annotation](text)
+            value = CONVERT[annotation](stored["value"])
         except Exception as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
         self.results[run] = value
         output = {"text": _text(value), "ty": annotation, "mismatch": False}
         self.send({"event": "done", "run": run, "output": output})
+
+    def load_object(
+        self, run: int, node: int, stored: dict, data: str | None
+    ) -> None:
+        _logging.node.name = self.names[node]
+        try:
+            about = self.objects[node]
+            result = _store.read(stored, about, data)
+            kind = about["stored_as"]
+            matches = {
+                "frame": _is_dataframe,
+                # Not ``_is_array``: one without axes is a result too.
+                "array": _store._is_array,
+                "picture": _is_pil_image,
+                "structured": lambda value: not self.mismatch(node, value),
+            }[kind]
+            if not matches(result):
+                raise TypeError("the stored result is not of the annotated type")
+            shown = self.describe(node, result)
+        except BaseException as error:
+            self.send({"event": "failed", "run": run, "failure": _failure(error)})
+            return
+        finally:
+            _logging.node.name = None
+        self.report(run, result, *shown)
 
     def send(self, event: dict, data: bytes = b"") -> None:
         """A line of JSON, followed by ``data`` if the line says how much."""
@@ -1083,6 +1122,16 @@ class Worker:
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
             self.stored = [node.get("db", False) for node in graph["nodes"]]
+            self.objects = [
+                {
+                    "stored_as": node["stored_as"],
+                    "db_mode": node.get("db_mode", "auto"),
+                    "image": node.get("image"),
+                }
+                if node.get("stored_as") and node["returns"] not in CONVERT
+                else None
+                for node in graph["nodes"]
+            ]
             self.specs = [node.get("image") for node in graph["nodes"]]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
@@ -1126,78 +1175,93 @@ class Worker:
         except Exception as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
-        self.spawn(self.call, run, node, function, positional, values)
+        store = request.get("store")
+        self.spawn(self.call, run, node, function, positional, values, store)
 
-    def call(self, run, node, function, positional, keywords) -> None:
+    def call(self, run, node, function, positional, keywords, store=None) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
         # What is logged meanwhile is of this node.
         _logging.node.name = self.names[node]
         try:
             with lock:
-                self.compute(run, node, function, positional, keywords)
+                self.compute(run, node, function, positional, keywords, store)
         finally:
             _logging.node.name = None
 
-    def compute(self, run, node, function, positional, keywords) -> None:
+    def compute(self, run, node, function, positional, keywords, store) -> None:
         try:
             result = function(*positional, **keywords)
-            table = images = image_error = tree = None
-            spec = self.specs[node]
-            if spec is not None or _is_pil_image(result) or _is_plot(result):
-                # Failing to show it is not a failure of the computation.
-                try:
-                    if _is_plot(result):
-                        images = FigureImage(result)
-                    elif spec is not None:
-                        images = ArrayImages(result, spec)
-                    else:
-                        images = PilImage(result)
-                except Exception as error:
-                    image_error = _failure(error)["message"]
-            elif _is_dataframe(result):
-                table = Table(result)
-            if images is None and _is_structured(result):
-                try:
-                    tree = _snapshot(result, spec)
-                except Exception:
-                    traceback.print_exc()
-                # ``@image`` was for the arrays inside it.
-                if tree is not None and _has_pictures(tree):
-                    image_error = None
-            if table is not None:
-                text = f"{result.height} rows × {result.width} columns"
-            elif images is not None:
-                text = _image_text(images.info)
-            elif tree is not None:
-                text = _preview(tree)
-            else:
-                text = _text(result)
-            output = {
-                "text": text,
-                "ty": type(result).__qualname__,
-                "mismatch": self.mismatch(node, result),
-            }
-            if table is not None:
-                output["table"] = table.info()
-            if images is not None:
-                output["image"] = images.info
-            if image_error is not None:
-                output["image_error"] = image_error
-            if tree is not None:
-                output["tree"] = True
-            if self.stored[node] and not output["mismatch"]:
-                value = _stored(result, self.returns[node])
-                if value is not None:
-                    output["value"] = value
+            output, table, images, tree = self.describe(node, result)
             _restore_backend_variable()
-            if (images is not None and images.info.get("figure")) or (
-                tree is not None and _has_pictures(tree, figures=True)
-            ):
-                output["figures"] = True
+            # Last, so that nothing is written for a run which fails.
+            if self.stored[node] and not output["mismatch"]:
+                about = self.objects[node]
+                if about is None:
+                    value = _stored(result, self.returns[node])
+                    if value is not None:
+                        output["value"] = {"value": value}
+                elif store is not None:
+                    # Before reporting, so that nothing downstream changes it.
+                    output["value"] = _store.write(result, about, store)
         except BaseException as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
+        self.report(run, result, output, table, images, tree)
+
+    def describe(self, node: int, result: object) -> tuple:
+        """What is said about a result of ``node``, and what its views show."""
+        spec = self.specs[node]
+        table = images = image_error = tree = None
+        if spec is not None or _is_pil_image(result) or _is_plot(result):
+            # Failing to show it is not a failure of the computation.
+            try:
+                if _is_plot(result):
+                    images = FigureImage(result)
+                elif spec is not None:
+                    images = ArrayImages(result, spec)
+                else:
+                    images = PilImage(result)
+            except Exception as error:
+                image_error = _failure(error)["message"]
+        elif _is_dataframe(result):
+            table = Table(result)
+        if images is None and _is_structured(result):
+            try:
+                tree = _snapshot(result, spec)
+            except Exception:
+                traceback.print_exc()
+            # ``@image`` was for the arrays inside it.
+            if tree is not None and _has_pictures(tree):
+                image_error = None
+        if table is not None:
+            text = f"{result.height} rows × {result.width} columns"
+        elif images is not None:
+            text = _image_text(images.info)
+        elif tree is not None:
+            text = _preview(tree)
+        else:
+            text = _text(result)
+        output = {
+            "text": text,
+            "ty": type(result).__qualname__,
+            "mismatch": self.mismatch(node, result),
+        }
+        if table is not None:
+            output["table"] = table.info()
+        if images is not None:
+            output["image"] = images.info
+        if image_error is not None:
+            output["image_error"] = image_error
+        if tree is not None:
+            output["tree"] = True
+        if (images is not None and images.info.get("figure")) or (
+            tree is not None and _has_pictures(tree, figures=True)
+        ):
+            output["figures"] = True
+        return output, table, images, tree
+
+    def report(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.
         self.results[run] = result
         if table is not None:

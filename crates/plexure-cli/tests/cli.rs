@@ -1093,7 +1093,7 @@ fn results_of_db_nodes_survive_the_session() {
          @node(db=True, version='1')\n\
          def wrong() -> int:\n    return 'no'\n\
          @node(db=True, version='1')\n\
-         def unsupported() -> list:\n    return []\n",
+         def unsupported() -> set:\n    return set()\n",
     );
     let database = path.with_file_name("results.sqlite3");
     let start = || {
@@ -1122,7 +1122,7 @@ fn results_of_db_nodes_survive_the_session() {
         map.get(&NodeId(id)).cloned().unwrap_or_default()
     };
     assert!(said(&snapshot.storing.warnings, 3).contains("annotation"));
-    assert!(said(&snapshot.storing.disabled, 4).contains("`list`"));
+    assert!(said(&snapshot.storing.disabled, 4).contains("`set`"));
     assert_eq!(snapshot.storing.disabled.len(), 1);
     drop(first);
 
@@ -1147,3 +1147,151 @@ fn results_of_db_nodes_survive_the_session() {
     assert_eq!(origin(&second, "count").1, Origin::Database);
 }
 
+
+#[test]
+fn other_results_of_db_nodes_survive_the_session() {
+    // Structured values need no libraries.
+    let path = script(
+        "import enum, itertools\n\
+         from plexure import node\n\
+         calls = itertools.count()\n\
+         class Colour(enum.Enum):\n    RED = 1\n\
+         @node(db=True, version='1')\n\
+         def kept() -> dict:\n    return {'call': next(calls), 'is': (Colour.RED, 1.5)}\n\
+         @node(db='inline', version='1')\n\
+         def inline() -> list:\n    return [next(calls), (1,)]\n\
+         @node(db=True, version='1')\n\
+         def odd() -> list:\n    return [{1}]\n",
+    );
+    let data = path.with_file_name("data");
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone())
+            .with_database(Some(database.clone()))
+            .with_data_storage(Some(data.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let shown = |session: &Session, name: &str| {
+        let snapshot = wait_until(session, |s| finished(s, name));
+        match node(&snapshot, name) {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+    let files = || {
+        let mut found = Vec::new();
+        let mut todo = vec![data.clone()];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => todo.push(path),
+                    path => found.push(path),
+                }
+            }
+        }
+        found
+    };
+
+    let first = start();
+    let kept = shown(&first, "kept");
+    let inline = shown(&first, "inline");
+    assert_eq!((kept.1, inline.1), (Origin::Computed, Origin::Computed));
+    shown(&first, "odd");
+    let snapshot = first.snapshot();
+    assert_eq!(snapshot.storing.data_storage, Some(data.display().to_string()));
+    let why = &snapshot.storing.warnings[&NodeId(2)];
+    assert!(why.starts_with("not stored: ") && why.contains("set"), "{why}");
+    assert_eq!(snapshot.storing.warnings.len(), 1, "{snapshot:#?}");
+    // Only the one which is not in the database has a file.
+    assert_eq!(files().len(), 1);
+    drop(first);
+
+    let second = start();
+    assert_eq!(shown(&second, "kept"), (kept.0.clone(), Origin::Database));
+    assert_eq!(shown(&second, "inline"), (inline.0, Origin::Database));
+    let action = || NodeAction {
+        graph_version: second.snapshot().graph_version,
+        node: NodeId(0),
+    };
+    // Computed again: the file is replaced.
+    let old = files();
+    second.recompute(action());
+    wait_until(&second, |s| {
+        matches!(node(s, "kept"), NodeState::Done { origin: Origin::Computed, .. })
+    });
+    assert_eq!(files().len(), 1);
+    assert_ne!(files(), old);
+    drop(second);
+
+    // A file which is gone: computed after all.
+    std::fs::remove_file(&files()[0]).unwrap();
+    let third = start();
+    assert_eq!(shown(&third, "inline").1, Origin::Database);
+    let snapshot = wait_until(&third, |s| {
+        matches!(node(s, "kept"), NodeState::Done { origin: Origin::Computed, .. })
+    });
+    let why = &snapshot.storing.warnings[&NodeId(0)];
+    assert!(why.starts_with("cannot load the stored result: "), "{why}");
+    assert_eq!(files().len(), 1);
+    third.clear_results(NodeAction {
+        graph_version: third.snapshot().graph_version,
+        node: NodeId(0),
+    });
+    wait_until(&third, |_| files().is_empty());
+}
+
+#[test]
+fn arrays_frames_and_images_survive_the_session() {
+    let path = script(
+        "import numpy as np\n\
+         import polars as pl\n\
+         import PIL.Image\n\
+         from plexure import node, image\n\
+         @node(db=True, version='1')\n\
+         def array() -> np.ndarray:\n    return np.arange(3)\n\
+         @node(db='inline', version='1')\n\
+         def inline() -> np.ndarray:\n    return np.arange(4)\n\
+         @node(db='compress', version='1')\n@image(dims='HxW')\n\
+         def shown() -> np.ndarray:\n    return np.zeros((2, 3), dtype='uint8')\n\
+         @node(db=True, version='1')\n\
+         def picture() -> PIL.Image.Image:\n    return PIL.Image.new('RGB', (4, 2))\n\
+         @node(db=True, version='1')\n\
+         def frame() -> pl.DataFrame:\n    return pl.DataFrame({'a': [1, 2]})\n",
+    );
+    let source = || {
+        source(path.clone())
+            .with_database(Some(path.with_file_name("results.sqlite3")))
+            .with_data_storage(Some(path.with_file_name("data")))
+    };
+    let first = Session::new(source());
+    first.wait_loaded();
+    // Without the libraries there is nothing to test; the nix check has them.
+    if first.snapshot().error.is_some_and(|e| e.contains("ModuleNotFoundError")) {
+        return;
+    }
+    let names = ["array", "inline", "shown", "picture", "frame"];
+    let done = |session: &Session, name: &str, origin: Origin| {
+        let snapshot = wait_until(session, |s| finished(s, name));
+        match node(&snapshot, name) {
+            NodeState::Done { output, origin: from, .. } => {
+                assert_eq!(*from, origin, "{name}: {:?}", snapshot.storing);
+                output.clone()
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    let computed = names.map(|name| done(&first, name, Origin::Computed));
+    assert!(first.snapshot().storing.warnings.is_empty(), "{:?}", first.snapshot().storing);
+    drop(first);
+
+    let second = Session::new(source());
+    second.wait_loaded();
+    for (name, before) in names.iter().zip(computed) {
+        let mut after = done(&second, name, Origin::Database);
+        // The class of a loaded picture is the plain one.
+        after.ty = before.ty.clone();
+        assert_eq!(after, before, "{name}");
+    }
+}

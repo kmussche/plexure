@@ -4,9 +4,9 @@
 //! or clock.
 
 use crate::cache::{Cache, Entry, Key};
-use crate::database::{Database, Table};
+use crate::database::{Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
-use crate::protocol::{Arg, Failure, Output, Request, RunId};
+use crate::protocol::{Arg, Failure, Output, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
 use crate::value::{Kind, ValueType};
 use serde::{Deserialize, Serialize};
@@ -634,9 +634,13 @@ impl Engine {
         &mut self,
         active: &Active,
         output: &Output,
-        value: Option<String>,
+        value: Option<Written>,
     ) -> (Vec<RunId>, Option<String>) {
         let Some(key) = active.key.clone().filter(|_| !active.discard) else {
+            // What was loaded stays where it is.
+            if !active.loading {
+                self.discard(active.node, value);
+            }
             return (Vec::new(), None);
         };
         let node = active.node;
@@ -663,6 +667,22 @@ impl Engine {
         (dropped, warning)
     }
 
+    /// Removes what the worker wrote for a result which is not stored.
+    fn discard(&mut self, node: NodeId, value: Option<Written>) {
+        let Some(database) = &mut self.database else {
+            return;
+        };
+        let Some(Ok(table)) = database.tables.get(&node) else {
+            return;
+        };
+        let result = match value {
+            Some(Written::File(path)) => Stored::File(path),
+            Some(Written::Json(text)) => Stored::Json(text),
+            _ => return,
+        };
+        database.results.discard(table, &result);
+    }
+
     /// Stores the result of a run in the database; why not, if it should have.
     fn save(
         &mut self,
@@ -670,7 +690,7 @@ impl Engine {
         node: NodeId,
         key: &Key,
         mismatch: bool,
-        value: Option<String>,
+        value: Option<Written>,
     ) -> Option<String> {
         let database = self.database.as_mut()?;
         let Some(Ok(table)) = database.tables.get(&node) else {
@@ -679,20 +699,31 @@ impl Engine {
         // A newer result, as when a stale run finishes late.
         let at = (node, key.clone());
         if self.saved.get(&at).is_some_and(|&newer| newer > run) {
+            self.discard(node, value);
             return None;
         }
-        let row = |table: &Table| {
-            if mismatch {
-                return Err("the result does not match the annotation".to_owned());
-            }
-            let value = value.ok_or("the result cannot be written")?;
-            Ok((table.row(key)?, table.cell(&value)?))
+        let row = if mismatch {
+            Err("the result does not match the annotation".to_owned())
+        } else {
+            table.row(key)
         };
-        let (row, result) = match row(table) {
-            Ok(row) => row,
-            Err(why) => return Some(format!("not stored: {why}")),
+        let result = match &value {
+            None => Err("the result cannot be written".to_owned()),
+            Some(Written::Error(why)) => Err(why.clone()),
+            Some(Written::Value(text)) => table.cell(text).map(Stored::Value),
+            Some(Written::File(path)) => Ok(Stored::File(path.clone())),
+            Some(Written::Npy(data)) => Ok(Stored::Npy(data.clone())),
+            Some(Written::Json(text)) => Ok(Stored::Json(text.clone())),
+        };
+        let (row, result) = match row.and_then(|row| Ok((row, result?))) {
+            Ok(found) => found,
+            Err(why) => {
+                self.discard(node, value);
+                return Some(format!("not stored: {why}"));
+            }
         };
         if let Err(error) = database.results.save(table, &row, &result) {
+            database.results.discard(table, &result);
             return Some(format!("cannot write the database: {error}"));
         }
         self.saved.insert(at, run);
@@ -703,7 +734,7 @@ impl Engine {
 
     /// What the database has for the current values of `node`, as the worker takes
     /// it; each key is only asked for once.
-    fn load(&mut self, node: NodeId, key: &Key) -> Option<String> {
+    fn load(&mut self, node: NodeId, key: &Key) -> Option<Written> {
         let database = self.database.as_mut()?;
         let Some(Ok(table)) = database.tables.get(&node) else {
             return None;
@@ -716,7 +747,17 @@ impl Engine {
             Ok(row) => database
                 .results
                 .load(table, &row)
-                .and_then(|cell| cell.map(|cell| table.text(&cell)).transpose())
+                .and_then(|found| {
+                    let written = |result| {
+                        Ok(match result {
+                            Stored::Value(cell) => Written::Value(table.text(&cell)?),
+                            Stored::File(path) => Written::File(path),
+                            Stored::Npy(data) => Written::Npy(data),
+                            Stored::Json(text) => Written::Json(text),
+                        })
+                    };
+                    found.map(written).transpose()
+                })
                 .map_err(|error| format!("cannot read the database: {error}")),
         };
         match found {
@@ -735,7 +776,17 @@ impl Engine {
         if let Some(active) = self.active.remove(&run)
             && !active.stale
         {
-            self.nodes[active.node.0] = NodeState::Failed { failure };
+            match active.key.filter(|_| active.loading) {
+                // What is stored cannot be used: the node computes it instead,
+                // which replaces it.
+                Some(key) => {
+                    let warning = format!("cannot load the stored result: {}", failure.message);
+                    self.warnings.insert(active.node, warning);
+                    self.missed.insert(active.node, key);
+                    self.nodes[active.node.0] = NodeState::Waiting;
+                }
+                None => self.nodes[active.node.0] = NodeState::Failed { failure },
+            }
         }
         self.schedule();
     }
@@ -803,13 +854,36 @@ impl Engine {
         }
         // The worker is given it, which is not worth listing as running.
         let value = self.load(id, key)?;
+        let data = self.data();
         let run = self.start(id, Some(key.clone()), true);
         self.requests.push(Request::Load {
             run,
             node: id.0,
             value,
+            data,
         });
         Some(NodeState::Running { run })
+    }
+
+    /// The data storage, as the worker is told.
+    fn data(&self) -> Option<String> {
+        let data = self.database.as_ref()?.data.as_ref()?;
+        Some(data.to_str()?.to_owned())
+    }
+
+    /// Where the worker is to write the result of `node` for `key`, if it is to.
+    fn store_to(&self, node: NodeId, key: Option<&Key>) -> Option<StoreTo> {
+        let Some(Ok(table)) = self.database.as_ref()?.tables.get(&node) else {
+            return None;
+        };
+        // Else it cannot be stored, which is said when it is done.
+        if table.result != ResultType::Object || table.row(key?).is_err() {
+            return None;
+        }
+        Some(StoreTo {
+            data: self.data()?,
+            folder: table.folder.clone(),
+        })
     }
 
     /// Notes a run which is about to be requested.
@@ -907,12 +981,14 @@ impl Engine {
         } else if self.held && !self.graph.parameter_set(id).is_empty() {
             NodeState::Pending
         } else {
+            let store = self.store_to(id, key.as_ref());
             let run = self.start(id, key, false);
             self.requests.push(Request::Run {
                 run,
                 node: id.0,
                 args,
                 dark: self.dark,
+                store,
             });
             NodeState::Running { run }
         }
@@ -993,7 +1069,8 @@ fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::{Cell, Results, Table};
+    use crate::database::{Cell, Results, Stored, Table};
+    use crate::graph::ResultKind;
     use crate::graph::{DefaultValue, Input, ParamId, Storage};
     use std::sync::{Arc, Mutex};
     use crate::value::Choices;
@@ -1105,6 +1182,7 @@ mod tests {
                     },
                 ],
                 dark: false,
+                store: None,
             }]
         );
         // Entering the same value again changes nothing.
@@ -1204,7 +1282,8 @@ mod tests {
                 run: 0,
                 node: 0,
                 args: vec![],
-                dark: false
+                dark: false,
+                store: None,
             }]
         );
         let mut g = Graph::new();
@@ -1247,6 +1326,7 @@ mod tests {
                 multiple,
             }],
             dark: false,
+            store: None,
         };
         assert_eq!(e.take_requests(), [choice(&[1], false)]);
         e.set_parameter(P, Some("X".into()));
@@ -1852,7 +1932,9 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct FakeState {
-        rows: Vec<(String, Vec<Cell>, Cell)>,
+        rows: Vec<(String, Vec<Cell>, Stored)>,
+        /// Results whose files were to be removed.
+        discarded: Vec<Stored>,
         loads: usize,
         broken: bool,
     }
@@ -1868,7 +1950,7 @@ mod tests {
     }
 
     impl Results for Fake {
-        fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Cell>, String> {
+        fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
             self.0.lock().unwrap().loads += 1;
             let state = self.check()?;
             let mut rows = state.rows.iter();
@@ -1876,7 +1958,7 @@ mod tests {
             Ok(found.map(|(.., result)| result.clone()))
         }
 
-        fn save(&mut self, table: &Table, row: &[Cell], result: &Cell) -> Result<(), String> {
+        fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
             let mut state = self.check()?;
             state
                 .rows
@@ -1884,6 +1966,10 @@ mod tests {
             let name = table.name.clone();
             state.rows.push((name, row.to_vec(), result.clone()));
             Ok(())
+        }
+
+        fn discard(&mut self, _: &Table, result: &Stored) {
+            self.0.lock().unwrap().discarded.push(result.clone());
         }
 
         fn clear(&mut self, table: &Table) -> Result<(), String> {
@@ -1907,6 +1993,7 @@ mod tests {
         e.set_database(Some(Database {
             results: Box::new(fake.clone()),
             tables: [(NodeId(1), Ok(table))].into(),
+            data: None,
         }));
         e.set_graph(g);
         e
@@ -1915,15 +2002,15 @@ mod tests {
     /// As the worker answers for the second node.
     fn stored(value: &str) -> Output {
         Output {
-            value: Some(value.into()),
+            value: Some(Written::Value(value.into())),
             ..output(value)
         }
     }
 
     /// The value the database gave for the second node, with its run.
-    fn loaded(e: &mut Engine) -> Option<(RunId, String)> {
+    fn loaded(e: &mut Engine) -> Option<(RunId, Written)> {
         e.take_requests().into_iter().find_map(|r| match r {
-            Request::Load { run, node: 1, value } => Some((run, value)),
+            Request::Load { run, node: 1, value, .. } => Some((run, value)),
             _ => None,
         })
     }
@@ -1952,7 +2039,7 @@ mod tests {
         let mut e = persisted(&fake, false);
         set(&mut e, "1.0");
         let (run, value) = loaded(&mut e).unwrap();
-        assert_eq!(value, "10.0");
+        assert_eq!(value, Written::Value("10.0".into()));
         // Loading is not running a function.
         assert_eq!(e.active().count(), 1);
         assert!(matches!(e.node_states()[1], NodeState::Running { .. }));
@@ -1998,7 +2085,10 @@ mod tests {
         let again = runs(&mut e);
         assert_eq!(again.len(), 1);
         e.done(again[0].0, stored("11.0"));
-        assert_eq!(fake.0.lock().unwrap().rows[0].2, Cell::Real(11.0));
+        assert_eq!(
+            fake.0.lock().unwrap().rows[0].2,
+            Stored::Value(Cell::Real(11.0))
+        );
         e.clear_results(NodeId(0));
         assert!(fake.0.lock().unwrap().rows.is_empty());
     }
@@ -2054,9 +2144,130 @@ mod tests {
         // It is what the node is waiting for.
         e.done(slow, stored("10.0"));
         let (run, value) = loaded(&mut e).unwrap();
-        assert_eq!(value, "10.0");
+        assert_eq!(value, Written::Value("10.0".into()));
         e.done(run, output("10.0"));
         assert!(results(&e)[1].is_some());
     }
-}
 
+    /// `first(x)` and `second(first)`, the second one an array kept in `fake`.
+    fn persisted_array(fake: &Fake) -> Engine {
+        let mut g = chain(None, false);
+        g.nodes[1].returns = "numpy.ndarray".into();
+        g.set_stored_as(NodeId(1), ResultKind::Array);
+        let storage = Storage {
+            db: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
+        g.set_storage(NodeId(1), storage);
+        let table = crate::database::table(&g, NodeId(1), "a.py").unwrap();
+        let mut e = Engine::default();
+        e.set_database(Some(Database {
+            results: Box::new(fake.clone()),
+            tables: [(NodeId(1), Ok(table))].into(),
+            data: Some("/data".into()),
+        }));
+        e.set_graph(g);
+        e
+    }
+
+    fn written(value: Written) -> Output {
+        Output {
+            value: Some(value),
+            ..output("array")
+        }
+    }
+
+    /// Runs the first node and returns the run of the second and where it is to
+    /// write.
+    fn run_second(e: &mut Engine) -> (RunId, Option<StoreTo>) {
+        let first = runs(e);
+        e.done(first[0].0, output("first"));
+        e.take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Run {
+                    run, node: 1, store, ..
+                } => Some((run, store)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn other_types_are_written_by_the_worker() {
+        let fake = Fake::default();
+        let mut e = persisted_array(&fake);
+        set(&mut e, "1");
+        let (run, store) = run_second(&mut e);
+        let store = store.unwrap();
+        assert_eq!(store.data, "/data");
+        assert!(store.folder.starts_with("second@1-"), "{}", store.folder);
+        e.done(run, written(Written::File("x".into())));
+        assert_eq!(fake.0.lock().unwrap().rows[0].2, Stored::File("x".into()));
+
+        let mut e = persisted_array(&fake);
+        set(&mut e, "1");
+        let load = e.take_requests().into_iter().find_map(|r| match r {
+            Request::Load { value, data, .. } => Some((value, data)),
+            _ => None,
+        });
+        assert_eq!(load, Some((Written::File("x".into()), Some("/data".into()))));
+    }
+
+    #[test]
+    fn a_result_which_cannot_be_loaded_is_computed_instead() {
+        let fake = Fake::default();
+        let mut e = persisted_array(&fake);
+        set(&mut e, "1");
+        let (run, _) = run_second(&mut e);
+        e.done(run, written(Written::File("old".into())));
+
+        let mut e = persisted_array(&fake);
+        set(&mut e, "1");
+        let requests = e.take_requests();
+        let load = requests.iter().find_map(|r| match r {
+            Request::Load { run, .. } => Some(*run),
+            _ => None,
+        });
+        e.failed(load.unwrap(), failure());
+        // The first node was already running.
+        let first = requests.iter().find_map(|r| match r {
+            Request::Run { run, node: 0, .. } => Some(*run),
+            _ => None,
+        });
+        assert_eq!(e.node_states()[1], NodeState::Pending);
+        let warning = &e.warnings()[&NodeId(1)];
+        assert!(warning.contains("cannot load") && warning.contains("boom"));
+        e.done(first.unwrap(), output("first"));
+        let again = runs(&mut e);
+        assert_eq!(again[0].1, 1);
+        e.done(again[0].0, written(Written::File("new".into())));
+        assert_eq!(fake.0.lock().unwrap().rows[0].2, Stored::File("new".into()));
+        // Said until the values change.
+        assert!(e.warnings().contains_key(&NodeId(1)));
+    }
+
+    #[test]
+    fn files_of_results_which_are_not_stored_are_discarded() {
+        let fake = Fake::default();
+        let mut e = persisted_array(&fake);
+        set(&mut e, "1");
+        let (run, _) = run_second(&mut e);
+        // Computed again meanwhile: the run's result is not wanted.
+        e.recompute(NodeId(1));
+        e.done(run, written(Written::File("early".into())));
+        assert_eq!(fake.0.lock().unwrap().discarded, [Stored::File("early".into())]);
+        let (run, _) = runs(&mut e).pop().unwrap();
+        e.done(run, written(Written::Error("too odd".into())));
+        assert_eq!(e.warnings()[&NodeId(1)], "not stored: too odd");
+
+        e.recompute(NodeId(1));
+        let (run, _) = runs(&mut e).pop().unwrap();
+        fake.0.lock().unwrap().broken = true;
+        e.done(run, written(Written::File("late".into())));
+        let state = fake.0.lock().unwrap();
+        assert_eq!(state.discarded.last(), Some(&Stored::File("late".into())));
+        assert!(state.rows.is_empty());
+    }
+}

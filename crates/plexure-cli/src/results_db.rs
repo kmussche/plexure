@@ -1,8 +1,11 @@
 //! The SQLite database in which the results of `db` nodes are kept: which file it
 //! is, and reading and writing it. What goes into it is up to
-//! [`plexure_core::database`].
+//! [`plexure_core::database`]. The files of results which are not in it are
+//! written by the Python worker; they are removed here, with their rows.
 
-use plexure_core::database::{self, Cell, ColumnType, RESULT, Table};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
 use plexure_core::{Database, Graph, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
@@ -28,6 +31,8 @@ pub struct Location {
     /// What the script is called in table names: its path in its git repository,
     /// or else its full path.
     pub script: String,
+    /// The directory for the files of results, or why there is none.
+    pub data: Result<PathBuf, String>,
 }
 
 /// The git repository a file is in.
@@ -61,21 +66,23 @@ fn repository(script: &Path) -> Option<Repository> {
     })
 }
 
-/// `$XDG_DATA_HOME/plexure/db`, where `$XDG_DATA_HOME` is by default
+/// `$XDG_DATA_HOME/plexure`, where `$XDG_DATA_HOME` is by default
 /// `~/.local/share`. Like the XDG specification says, relative paths are ignored.
 fn directory(data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
     let base =
         absolute(data_home).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("plexure/db"))
+    Some(base.join("plexure"))
 }
 
-/// Where the results of the script at `script` go: into `explicit` if that is
-/// given, else into a file below `directory` of its own. Clones of a repository
-/// share one.
+/// Where the results of the script at `script` go: into the database `explicit`
+/// if that is given, else into a file below `directory` of its own. Clones of a
+/// repository share one. Files go into `data` if that is given, else into a
+/// directory below `directory` which belongs to the database.
 fn locate_in(
     script: &Path,
     explicit: Option<&Path>,
+    data: Option<&Path>,
     directory: Option<PathBuf>,
 ) -> Result<Location, String> {
     let full = script
@@ -85,26 +92,54 @@ fn locate_in(
     let name = repository
         .as_ref()
         .map_or_else(|| full.display().to_string(), |r| r.relative.clone());
-    let path = match explicit {
-        Some(path) => std::path::absolute(path).map_err(|e| e.to_string())?,
+    let absolute = |path: &Path| std::path::absolute(path).map_err(|e| e.to_string());
+    let (path, identity) = match explicit {
+        Some(path) => {
+            let path = absolute(path)?;
+            let identity = path.display().to_string();
+            (Some(path), identity)
+        }
         None => {
             let identity = match repository.as_ref().and_then(|r| r.origin.as_ref()) {
                 Some(origin) => format!("{}:{name}", database::normalize_url(origin)),
                 None => full.display().to_string(),
             };
-            directory
-                .ok_or("there is no home directory for a database: give --database")?
-                .join(database::file_name(&identity))
+            (None, identity)
         }
     };
-    Ok(Location { path, script: name })
+    let file = database::file_name(&identity);
+    let path = match path {
+        Some(path) => path,
+        None => directory
+            .as_ref()
+            .ok_or("there is no home directory for a database: give --database")?
+            .join("db")
+            .join(&file),
+    };
+    let data = match data {
+        Some(data) => absolute(data),
+        None => directory
+            .map(|d| d.join("data").join(file.trim_end_matches(".sqlite3")))
+            .ok_or_else(|| {
+                "there is no home directory for data storage: give --data-storage".into()
+            }),
+    };
+    Ok(Location {
+        path,
+        script: name,
+        data,
+    })
 }
 
 /// [`locate_in`] the data directory of the user.
-pub fn locate(script: &Path, explicit: Option<&Path>) -> Result<Location, String> {
+pub fn locate(
+    script: &Path,
+    explicit: Option<&Path>,
+    data: Option<&Path>,
+) -> Result<Location, String> {
     let home = std::env::var_os("HOME");
     let directory = directory(std::env::var_os("XDG_DATA_HOME"), home);
-    locate_in(script, explicit, directory)
+    locate_in(script, explicit, data, directory)
 }
 
 /// A name in SQL.
@@ -114,13 +149,17 @@ fn quote(name: &str) -> String {
 
 struct Sql<'a>(&'a Cell);
 
+fn sql_value(cell: &Cell) -> ToSqlOutput<'_> {
+    match cell {
+        Cell::Int(number) => ToSqlOutput::Owned(Value::Integer(*number)),
+        Cell::Real(number) => ToSqlOutput::Owned(Value::Real(*number)),
+        Cell::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
+    }
+}
+
 impl ToSql for Sql<'_> {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self.0 {
-            Cell::Int(number) => ToSqlOutput::Owned(Value::Integer(*number)),
-            Cell::Real(number) => ToSqlOutput::Owned(Value::Real(*number)),
-            Cell::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
-        })
+        Ok(sql_value(self.0))
     }
 }
 
@@ -140,6 +179,8 @@ fn matching(table: &Table) -> String {
 #[derive(Debug)]
 pub struct SqliteResults {
     connection: Connection,
+    /// The data storage.
+    data: Option<PathBuf>,
 }
 
 /// Makes `connection` a database of results, if it is an empty one; fails if it is
@@ -187,7 +228,16 @@ impl SqliteResults {
         connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(sql)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            data: None,
+        })
+    }
+
+    /// Has the files of results in the data storage `data`.
+    pub fn with_data(mut self, data: Option<PathBuf>) -> Self {
+        self.data = data;
+        self
     }
 
     /// Creates `table`, or checks that the one there is of the same columns and
@@ -201,9 +251,14 @@ impl SqliteResults {
         let mut expected: Vec<(String, String)> = table
             .columns
             .iter()
-            .map(|c| (c.name.clone(), c.ty))
-            .chain([(RESULT.to_owned(), table.result_type())])
-            .map(|(name, ty): (String, ColumnType)| (name, ty.sql().to_owned()))
+            .map(|c| (c.name.clone(), c.ty.sql()))
+            .chain(
+                table
+                    .result_columns()
+                    .into_iter()
+                    .map(|(name, ty)| (name.to_owned(), ty)),
+            )
+            .map(|(name, ty)| (name, ty.to_owned()))
             .collect();
         let mut found: Vec<(String, String)> = transaction
             .prepare("SELECT name, type FROM pragma_table_info(?1)")
@@ -263,68 +318,155 @@ impl SqliteResults {
         transaction.commit().map_err(sql)
     }
 
-    fn insert(&mut self, table: &Table, row: &[Cell], result: &Cell) -> rusqlite::Result<()> {
+    /// What the rows `where_` says, filled with `values`, hold.
+    fn stored(&self, table: &Table, row: &[Cell]) -> rusqlite::Result<Vec<Option<Stored>>> {
+        let object = table.result == ResultType::Object;
+        let columns = if object {
+            format!("{}, {}", quote(RESULT), quote(FORMAT_COLUMN))
+        } else {
+            quote(RESULT)
+        };
+        let condition = if row.is_empty() {
+            String::new()
+        } else {
+            matching(table)
+        };
+        let query = format!("SELECT {columns} FROM {}{condition}", quote(&table.name));
+        let mut statement = self.connection.prepare_cached(&query)?;
+        let found = statement.query_map(params_from_iter(row.iter().map(Sql)), |found| {
+            let result = found.get_ref(0)?;
+            let text = |value: ValueRef<'_>| match value {
+                ValueRef::Text(text) => std::str::from_utf8(text).ok().map(str::to_owned),
+                _ => None,
+            };
+            if !object {
+                return Ok(match result {
+                    ValueRef::Integer(number) => Some(Cell::Int(number)),
+                    ValueRef::Real(number) => Some(Cell::Real(number)),
+                    ValueRef::Text(_) => text(result).map(Cell::Text),
+                    ValueRef::Null | ValueRef::Blob(_) => None,
+                }
+                .map(Stored::Value));
+            }
+            Ok(match (text(found.get_ref(1)?).as_deref(), result) {
+                (Some("file"), _) => text(result).map(Stored::File),
+                (Some("json"), _) => text(result).map(Stored::Json),
+                (Some("npy"), ValueRef::Blob(data)) => Some(Stored::Npy(BASE64.encode(data))),
+                _ => None,
+            })
+        })?;
+        found.collect()
+    }
+
+    fn insert(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
         let name = quote(&table.name);
+        let mut values: Vec<ToSqlOutput<'_>> = row.iter().map(sql_value).collect();
+        let text = |text: &str| ToSqlOutput::Owned(Value::Text(text.to_owned()));
+        // In the order of [`Table::result_columns`].
+        match result {
+            Stored::Value(cell) => values.push(sql_value(cell)),
+            Stored::File(path) => values.extend([text("file"), text(path)]),
+            Stored::Json(json) => values.extend([text("json"), text(json)]),
+            Stored::Npy(data) => {
+                let data = BASE64.decode(data).map_err(|e| e.to_string())?;
+                values.extend([text("npy"), ToSqlOutput::Owned(Value::Blob(data))]);
+            }
+        }
         let columns: Vec<String> = table
             .columns
             .iter()
             .map(|c| quote(&c.name))
-            .chain([quote(RESULT)])
+            .chain(table.result_columns().into_iter().map(|(name, _)| quote(name)))
             .collect();
+        if columns.len() != values.len() {
+            return Err("the result is not of the type of the table".into());
+        }
         let places = vec!["?"; columns.len()].join(", ");
-        let transaction = self.connection.transaction()?;
-        transaction
-            .prepare_cached(&format!("DELETE FROM {name}{}", matching(table)))?
-            .execute(params_from_iter(row.iter().map(Sql)))?;
-        transaction
-            .prepare_cached(&format!(
-                "INSERT INTO {name} ({}) VALUES ({places})",
-                columns.join(", ")
-            ))?
-            .execute(params_from_iter(row.iter().chain([result]).map(Sql)))?;
-        transaction.commit()
+        let mut insert = || {
+            let transaction = self.connection.transaction()?;
+            transaction
+                .prepare_cached(&format!("DELETE FROM {name}{}", matching(table)))?
+                .execute(params_from_iter(row.iter().map(Sql)))?;
+            transaction
+                .prepare_cached(&format!(
+                    "INSERT INTO {name} ({}) VALUES ({places})",
+                    columns.join(", ")
+                ))?
+                .execute(params_from_iter(&values))?;
+            transaction.commit()
+        };
+        insert().map_err(|e: rusqlite::Error| e.to_string())
+    }
+
+    /// Removes the files of `result`, as far as they are those of a result of
+    /// `table` and can be removed.
+    fn remove(&self, table: &Table, result: &Stored, keep: &[String]) {
+        let (Some(data), Ok(parts)) = (&self.data, database::parts(table, result)) else {
+            return;
+        };
+        for part in parts.iter().filter(|part| !keep.contains(part)) {
+            let path = data.join(part);
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(error) = removed
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("warning: cannot remove {}: {error}", path.display());
+            }
+        }
     }
 }
 
 impl Results for SqliteResults {
-    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Cell>, String> {
-        let query = format!(
-            "SELECT {} FROM {}{}",
-            quote(RESULT),
-            quote(&table.name),
-            matching(table)
-        );
-        let read = || {
-            self.connection
-                .prepare_cached(&query)?
-                .query_row(params_from_iter(row.iter().map(Sql)), |found| {
-                    Ok(match found.get_ref(0)? {
-                        ValueRef::Integer(number) => Some(Cell::Int(number)),
-                        ValueRef::Real(number) => Some(Cell::Real(number)),
-                        ValueRef::Text(text) => std::str::from_utf8(text)
-                            .ok()
-                            .map(|text| Cell::Text(text.into())),
-                        ValueRef::Null | ValueRef::Blob(_) => None,
-                    })
-                })
-                .optional()
-        };
-        match read().map_err(|e: rusqlite::Error| e.to_string())? {
+    fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
+        let found = self.stored(table, row).map_err(|e| e.to_string())?;
+        match found.into_iter().next() {
+            None => Ok(None),
             Some(None) => Err("a stored result cannot be read".into()),
-            found => Ok(found.flatten()),
+            Some(Some(result)) => {
+                database::parts(table, &result)?;
+                Ok(Some(result))
+            }
         }
     }
 
-    fn save(&mut self, table: &Table, row: &[Cell], result: &Cell) -> Result<(), String> {
-        self.insert(table, row, result).map_err(|e| e.to_string())
+    fn save(&mut self, table: &Table, row: &[Cell], result: &Stored) -> Result<(), String> {
+        let old = match table.result {
+            ResultType::Object => self.stored(table, row).map_err(|e| e.to_string())?,
+            ResultType::Value(_) => Vec::new(),
+        };
+        self.insert(table, row, result)?;
+        let kept = database::parts(table, result).unwrap_or_default();
+        for old in old.into_iter().flatten() {
+            self.remove(table, &old, &kept);
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, table: &Table, result: &Stored) {
+        self.remove(table, result, &[]);
     }
 
     fn clear(&mut self, table: &Table) -> Result<(), String> {
+        let old = match table.result {
+            ResultType::Object => self.stored(table, &[]).map_err(|e| e.to_string())?,
+            ResultType::Value(_) => Vec::new(),
+        };
         let delete = format!("DELETE FROM {}", quote(&table.name));
         self.connection
             .execute(&delete, [])
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        for old in old.into_iter().flatten() {
+            self.remove(table, &old, &[]);
+        }
+        // Unless something else is in it.
+        if let Some(data) = &self.data {
+            let _ = std::fs::remove_dir(data.join(&table.folder));
+        }
+        Ok(())
     }
 }
 
@@ -333,32 +475,47 @@ impl Results for SqliteResults {
 struct Unusable;
 
 impl Results for Unusable {
-    fn load(&mut self, _: &Table, _: &[Cell]) -> Result<Option<Cell>, String> {
+    fn load(&mut self, _: &Table, _: &[Cell]) -> Result<Option<Stored>, String> {
         Ok(None)
     }
 
-    fn save(&mut self, _: &Table, _: &[Cell], _: &Cell) -> Result<(), String> {
+    fn save(&mut self, _: &Table, _: &[Cell], _: &Stored) -> Result<(), String> {
         Ok(())
     }
+
+    fn discard(&mut self, _: &Table, _: &Stored) {}
 
     fn clear(&mut self, _: &Table) -> Result<(), String> {
         Ok(())
     }
 }
 
-/// The database of the graph from the script at `script`, with its file; `None`
-/// without `db` nodes, for which nothing is created.
+/// A database which was opened for a graph, and where it is.
+#[derive(Debug)]
+pub struct Opened {
+    pub database: Database,
+    /// Its file.
+    pub path: Option<PathBuf>,
+    /// The data storage, if results go into it.
+    pub data: Option<PathBuf>,
+}
+
+/// The database of the graph from the script at `script`, which is `explicit` if
+/// that is given, as is the data storage with `data`; `None` without `db` nodes,
+/// for which nothing is created.
 pub fn open(
     graph: &Graph,
     script: &Path,
     explicit: Option<&Path>,
-) -> Option<(Database, Option<PathBuf>)> {
+    data: Option<&Path>,
+) -> Option<Opened> {
     let nodes: Vec<_> = graph.nodes.iter().filter(|n| n.storage.db).collect();
     if nodes.is_empty() {
         return None;
     }
-    let location = locate(script, explicit);
+    let location = locate(script, explicit, data);
     let path = location.as_ref().ok().map(|l| l.path.clone());
+    let data = location.as_ref().ok().map(|l| l.data.clone());
     let opened = location.and_then(|location| {
         let results = SqliteResults::open(&location.path).map_err(|e| {
             format!(
@@ -366,6 +523,7 @@ pub fn open(
                 location.path.display()
             )
         })?;
+        let results = results.with_data(location.data.ok());
         Ok((results, location.script))
     });
     // Why nodes keep nothing is said of each: what is wrong with itself first.
@@ -374,6 +532,7 @@ pub fn open(
         Err(_) => script.display().to_string(),
     };
     let mut results = opened.map(|(results, _)| results);
+    let mut stores_files = false;
     let tables = nodes
         .iter()
         .map(|node| {
@@ -381,6 +540,12 @@ pub fn open(
                 match &mut results {
                     Ok(results) => results.prepare(&table)?,
                     Err(error) => return Err(error.clone()),
+                }
+                if table.result == ResultType::Object {
+                    if let Some(Err(error)) = &data {
+                        return Err(error.clone());
+                    }
+                    stores_files = true;
                 }
                 Ok(table)
             });
@@ -391,14 +556,23 @@ pub fn open(
         Ok(results) => Box::new(results),
         Err(_) => Box::new(Unusable),
     };
-    Some((Database { results, tables }, path))
+    let data = data.and_then(Result::ok).filter(|_| stores_files);
+    Some(Opened {
+        database: Database {
+            results,
+            tables,
+            data: data.clone(),
+        },
+        path,
+        data,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use plexure_core::cache::Key;
-    use plexure_core::{Binding, Input, NodeId, Storage};
+    use plexure_core::{Binding, Input, NodeId, ResultKind, Storage};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -406,6 +580,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn int(n: i64) -> Stored {
+        Stored::Value(Cell::Int(n))
+    }
+
+    fn text(text: &str) -> Stored {
+        Stored::Value(Cell::Text(text.into()))
     }
 
     /// A node `f(x: float) -> returns`.
@@ -445,18 +627,89 @@ mod tests {
         results.prepare(&table).unwrap();
         let one = row(&table, &graph, "1");
         assert_eq!(results.load(&table, &one), Ok(None));
-        results.save(&table, &one, &Cell::Int(10)).unwrap();
+        results.save(&table, &one, &int(10)).unwrap();
         results
-            .save(&table, &row(&table, &graph, "2"), &Cell::Int(20))
+            .save(&table, &row(&table, &graph, "2"), &int(20))
             .unwrap();
-        results.save(&table, &one, &Cell::Int(11)).unwrap();
+        results.save(&table, &one, &int(11)).unwrap();
         drop(results);
 
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare(&table).unwrap();
-        assert_eq!(results.load(&table, &one), Ok(Some(Cell::Int(11))));
+        assert_eq!(results.load(&table, &one), Ok(Some(int(11))));
         results.clear(&table).unwrap();
         assert_eq!(results.load(&table, &row(&table, &graph, "2")), Ok(None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_are_removed_with_their_rows() {
+        let dir = scratch("files");
+        let data = dir.join("data");
+        let mut graph = graph("numpy.ndarray", "x");
+        graph.set_stored_as(NodeId(0), ResultKind::Array);
+        let table = database::table(&graph, NodeId(0), "a.py").unwrap();
+        let mut results = SqliteResults::open(&dir.join("r.sqlite3"))
+            .unwrap()
+            .with_data(Some(data.clone()));
+        results.prepare(&table).unwrap();
+        results.prepare(&table).unwrap();
+        std::fs::create_dir_all(data.join(&table.folder)).unwrap();
+        // A file, or a directory with two.
+        let write = |n: u8, directory: bool| {
+            let id = format!("{n:032x}");
+            let path = if directory {
+                let own = data.join(&table.folder).join(&id);
+                std::fs::create_dir_all(&own).unwrap();
+                std::fs::write(own.join("0.npy"), "").unwrap();
+                format!("{}/{id}/value.json", table.folder)
+            } else {
+                format!("{}/{id}.npy", table.folder)
+            };
+            std::fs::write(data.join(&path), "").unwrap();
+            path
+        };
+        let exists = |path: &str| data.join(path).exists();
+        let one = row(&table, &graph, "1");
+        let two = row(&table, &graph, "2");
+
+        let first = write(1, false);
+        results.save(&table, &one, &Stored::File(first.clone())).unwrap();
+        let loaded = results.load(&table, &one);
+        assert_eq!(loaded, Ok(Some(Stored::File(first.clone()))));
+        // Replaced by a directory, which is replaced by what is in the row.
+        let second = write(2, true);
+        results.save(&table, &one, &Stored::File(second.clone())).unwrap();
+        assert!(!exists(&first) && exists(&second));
+        let npy = Stored::Npy("AAEC/w==".into());
+        results.save(&table, &one, &npy).unwrap();
+        assert!(!exists(&second));
+        assert_eq!(results.load(&table, &one), Ok(Some(npy)));
+        // JSON in the row with files of its own.
+        let third = write(3, true);
+        let embedded = third.replace("value.json", "0.npy");
+        let json = Stored::Json(format!(
+            r#"[{{"$plexure": "array", "file": "{embedded}"}}]"#
+        ));
+        results.save(&table, &one, &json).unwrap();
+        assert_eq!(results.load(&table, &one), Ok(Some(json)));
+        let fourth = write(4, false);
+        results.save(&table, &two, &Stored::File(fourth.clone())).unwrap();
+        let dropped = write(5, false);
+        results.discard(&table, &Stored::File(dropped.clone()));
+        assert!(!exists(&dropped) && exists(&embedded) && exists(&fourth));
+        results.clear(&table).unwrap();
+        assert!(!exists(&embedded) && !exists(&fourth));
+        assert!(!data.join(&table.folder).exists());
+
+        // What is not of a result is neither read nor removed.
+        std::fs::write(dir.join("mine"), "").unwrap();
+        let outside = Stored::File("../mine".into());
+        results.save(&table, &one, &outside).unwrap();
+        assert!(results.load(&table, &one).unwrap_err().contains("not its own"));
+        results.clear(&table).unwrap();
+        results.discard(&table, &outside);
+        assert!(dir.join("mine").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -469,9 +722,9 @@ mod tests {
         let mut results = SqliteResults::open(&dir.join("r.sqlite3")).unwrap();
         results.prepare(&table).unwrap();
         for text in ["a", "b"] {
-            results.save(&table, &[], &Cell::Text(text.into())).unwrap();
+            results.save(&table, &[], &self::text(text)).unwrap();
         }
-        assert_eq!(results.load(&table, &[]), Ok(Some(Cell::Text("b".into()))));
+        assert_eq!(results.load(&table, &[]), Ok(Some(text("b"))));
         let count: i64 = results
             .connection
             .query_row(&format!("SELECT count(*) FROM {}", quote(&table.name)), [], |r| {
@@ -538,8 +791,8 @@ mod tests {
         std::fs::write(&path, "this is not a database, but long enough to be noticed").unwrap();
         assert!(SqliteResults::open(&path).is_err());
         // Said of the nodes.
-        let (database, _) = open(&graph("int", "x"), &dir.join("a.py"), Some(&path)).unwrap();
-        let why = database.tables[&NodeId(0)].as_ref().unwrap_err();
+        let opened = open(&graph("int", "x"), &dir.join("a.py"), Some(&path), None).unwrap();
+        let why = opened.database.tables[&NodeId(0)].as_ref().unwrap_err();
         assert!(why.starts_with("cannot open the database"), "{why}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -558,7 +811,7 @@ mod tests {
             std::fs::write(top.join(".git/config"), config).unwrap();
             let script = top.join("sub/s.py");
             std::fs::write(&script, "").unwrap();
-            locate_in(&script, None, data.clone()).unwrap()
+            locate_in(&script, None, None, data.clone()).unwrap()
         };
         let https = clone("a", Some("https://me:secret@example.org/g/r.git"));
         let ssh = clone("b", Some("git@example.org:g/r"));
@@ -585,17 +838,33 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(worktree.join("sub")).unwrap();
         std::fs::write(worktree.join("sub/s.py"), "").unwrap();
-        let of_worktree = locate_in(&worktree.join("sub/s.py"), None, data.clone()).unwrap();
+        let of_worktree = locate_in(&worktree.join("sub/s.py"), None, None, data.clone()).unwrap();
         assert_eq!(of_worktree, https);
 
         // Outside a repository: by the full path. An explicit file wins.
+        let script_a = dir.join("a/sub/s.py");
         let outside = dir.join("o.py");
         std::fs::write(&outside, "").unwrap();
-        let plain = locate_in(&outside, None, data).unwrap();
+        let plain = locate_in(&outside, None, None, data.clone()).unwrap();
         assert_eq!(plain.script, outside.display().to_string());
-        let explicit = locate_in(&outside, Some(&dir.join("x.db")), None).unwrap();
+        let explicit = locate_in(&outside, Some(&dir.join("x.db")), None, None).unwrap();
         assert_eq!(explicit.path, dir.join("x.db"));
-        assert!(locate_in(&outside, None, None).is_err());
+        assert!(explicit.data.is_err());
+        assert!(locate_in(&outside, None, None, None).is_err());
+
+        // The data storage belongs to the database, below the data directory.
+        let stem = |path: &Path| path.file_stem().unwrap().to_owned();
+        let name = |location: &Location| location.data.clone().unwrap();
+        assert_eq!(name(&https).parent().unwrap(), dir.join("data/data"));
+        assert_eq!(name(&https).file_name().unwrap(), stem(&https.path));
+        let one = locate_in(&outside, Some(&dir.join("x.db")), None, data.clone()).unwrap();
+        let two = locate_in(&script_a, Some(&dir.join("x.db")), None, data.clone()).unwrap();
+        assert_eq!(name(&one), name(&two));
+        assert_eq!(name(&one).parent().unwrap(), dir.join("data/data"));
+        let other = locate_in(&outside, Some(&dir.join("y.db")), None, data.clone()).unwrap();
+        assert_ne!(name(&one), name(&other));
+        let given = locate_in(&outside, None, Some(&dir.join("files")), data).unwrap();
+        assert_eq!(name(&given), dir.join("files"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -605,10 +874,10 @@ mod tests {
             directory(data.map(Into::into), home.map(Into::into))
         };
         let expected = |p: &str| Some(PathBuf::from(p));
-        assert_eq!(path(Some("/d"), Some("/h")), expected("/d/plexure/db"));
+        assert_eq!(path(Some("/d"), Some("/h")), expected("/d/plexure"));
         assert_eq!(
             path(Some("relative"), Some("/h")),
-            expected("/h/.local/share/plexure/db")
+            expected("/h/.local/share/plexure")
         );
         assert_eq!(path(None, None), None);
     }
