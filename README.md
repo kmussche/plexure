@@ -5,7 +5,7 @@ A Python library written in Rust ([PyO3](https://pyo3.rs) + [maturin](https://ww
 ## Usage
 - `nix develop`: Enter the development shell (Rust 1.100, Python, maturin, uv, just).
 - `just`: List the recipes of the `justfile`.
-- `just run`: Serve the web UI, with the file browser showing the examples.
+- `just run`: Inside `nix develop`, build what changed with cargo and serve the web UI, with the file browser showing the examples.
 - `nix build`: Build the Python module (`result/lib/python*/site-packages/plexure.abi3.so`).
 - `nix fmt`: Automatically format all files.
 - `jj fix`: Automatically format modified files (when using Jujutsu).

@@ -7,6 +7,7 @@
 let
   common = import ./common.nix { inherit inputs pkgs; };
   inherit (common) craneLib;
+  pyodide = import ./pyodide.nix { inherit inputs pkgs; };
   python = pkgs.python3.withPackages (ps: [
     ps.pytest
     ps.pytest-playwright
@@ -26,10 +27,17 @@ let
   build-web = pkgs.writeShellScriptBin "build-web" ''
     set -euo pipefail
     cargo build --release --package plexure-web --target wasm32-unknown-unknown
-    rm -rf target/web-dist
-    wasm-bindgen --target web --no-typescript --out-dir target/web-dist --out-name plexure_web \
+    rm -rf target/web-dist.new
+    wasm-bindgen --target web --no-typescript --out-dir target/web-dist.new --out-name plexure_web \
       target/wasm32-unknown-unknown/release/plexure_web.wasm
-    cp crates/plexure-web/index.html crates/plexure-web/pyodide_worker.js target/web-dist/
+    cp crates/plexure-web/index.html crates/plexure-web/pyodide_worker.js target/web-dist.new/
+    # Left alone if nothing changed, so that plexure-cli is not rebuilt.
+    if diff -rq target/web-dist.new target/web-dist > /dev/null 2>&1; then
+      rm -rf target/web-dist.new
+    else
+      rm -rf target/web-dist
+      mv target/web-dist.new target/web-dist
+    fi
   '';
   # Writes the license notices into target/ (embedded in the UI).
   build-licenses = pkgs.writeShellScriptBin "build-licenses" ''
@@ -42,8 +50,38 @@ let
     cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
   '';
   # Builds the Pyodide distribution for pyodide nodes into target/pyodide.
+  # With cargo rather than as the package `plexure-pyodide`, to rebuild only what
+  # changed. It lacks the license notices.
   build-pyodide = pkgs.writeShellScriptBin "build-pyodide" ''
-    exec nix build .#plexure-pyodide -o target/pyodide
+    set -euo pipefail
+    # Emscripten writes into its cache, which therefore is a copy per version.
+    em_cache="$PWD/target/em-cache/${baseNameOf pyodide.emscripten}"
+    if [ ! -d "$em_cache" ]; then
+      rm -rf target/em-cache
+      mkdir -p target/em-cache
+      cp -r ${pyodide.emscripten}/emscripten/cache "$em_cache.new"
+      chmod -R u+w "$em_cache.new"
+      mv "$em_cache.new" "$em_cache"
+    fi
+    rm -rf target/pyodide-wheel
+    # nix sets _PYTHON_HOST_PLATFORM, which would override the platform tag.
+    env -u _PYTHON_HOST_PLATFORM -u PYO3_PYTHON \
+      EM_CONFIG=${pyodide.emscripten}/em-config EM_CACHE="$em_cache" \
+      PATH="${pyodide.emscripten}/emscripten:$PATH" \
+      PYO3_CROSS_PYTHON_VERSION=${pyodide.pythonVersion} \
+      MATURIN_PYEMSCRIPTEN_PLATFORM_VERSION=${pyodide.platformVersion} \
+      maturin build --release --locked \
+        --target wasm32-unknown-emscripten \
+        --interpreter python${pyodide.pythonVersion} --out target/pyodide-wheel
+    wheel=$(echo target/pyodide-wheel/*.whl)
+    # A link into the nix store, as earlier versions of this made.
+    if [ -L target/pyodide ]; then rm target/pyodide; fi
+    rm -rf target/pyodide
+    mkdir -p target/pyodide
+    ln -s ${pyodide.base}/* target/pyodide/
+    cp "$wheel" target/pyodide/
+    printf '{"version": "%s", "wheel": "%s"}\n' ${common.version} "$(basename "$wheel")" \
+      > target/pyodide/plexure.json
   '';
   # Builds everything and runs the browser tests against the dev build.
   e2e = pkgs.writeShellScriptBin "e2e" ''
