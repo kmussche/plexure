@@ -224,6 +224,29 @@ impl Table {
             .collect()
     }
 
+    /// The columns the parameters upstream are in, with the parameter of each.
+    pub fn parameter_columns(&self) -> impl Iterator<Item = (&str, ParamKey)> {
+        let columns = self.columns.iter().zip(&self.sources);
+        columns.filter_map(|(column, source)| match source {
+            Source::Parameter { key, .. } => Some((column.name.as_str(), *key)),
+            Source::Version(_) | Source::Query(_) => None,
+        })
+    }
+
+    /// Whether a row with these [`Self::columns`] is one the node would not
+    /// compute now: of other versions upstream, or of other data than `digests`
+    /// says the queried nodes have.
+    pub fn outdated(&self, row: &[Cell], digests: &BTreeMap<NodeId, String>) -> bool {
+        self.sources.iter().zip(row).any(|(source, cell)| {
+            let now = match source {
+                Source::Parameter { .. } => None,
+                Source::Version(version) => Some(version),
+                Source::Query(node) => digests.get(node),
+            };
+            now.is_some_and(|now| *cell != Cell::Text(now.clone()))
+        })
+    }
+
     /// `rows` of [`Self::fields`], as the worker is given them.
     pub fn data(&self, rows: &[Vec<Cell>]) -> Result<QueryData, String> {
         let columns = self.fields.iter().map(|f| table::Column {
@@ -297,6 +320,15 @@ pub trait Results: Debug + Send {
     /// sorted by the field `sort` names (descending if so), then by what they
     /// are found by.
     fn read(
+        &mut self,
+        table: &Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String>;
+    /// Of the rows [`Self::read`] gives, what they are found by: the values of
+    /// [`Table::columns`].
+    fn read_keys(
         &mut self,
         table: &Table,
         sort: Option<(usize, bool)>,

@@ -81,4 +81,8 @@ pub struct Page {
     /// Where the row of [`PageQuery::mark`] is, counted after sorting.
     #[serde(default)]
     pub marked: Option<u64>,
+    /// Of stored results, the rows which the node would not compute now, counted
+    /// like [`Self::marked`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outdated: Vec<u64>,
 }

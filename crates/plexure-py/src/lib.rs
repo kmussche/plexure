@@ -1208,10 +1208,12 @@ fn register(
         if pyodide {
             return Err(graph_error(GraphError::BrowserSelect(name)));
         }
-        if !frames {
+        // Else it applies to the table of stored results.
+        let stored = storage.db && ValueType::from_annotation(&returns).is_some();
+        if !frames && !stored {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}`: `select` needs a return annotation of a data frame or of a \
-                 structured value, not {returns}"
+                 structured value, or `db` and float, int, bool or str, not {returns}"
             )));
         }
     }

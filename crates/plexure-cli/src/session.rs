@@ -182,6 +182,7 @@ impl Query {
                 query,
                 rows: Err(error.into()),
                 marked: None,
+                outdated: Vec::new(),
             }),
             Self::Image(query, reply) => reply(ImageData {
                 query,
@@ -613,6 +614,12 @@ impl Session {
                 return;
             }
             state.release();
+            // Stored results are in the database, which the engine reads.
+            if action.row.table.stored {
+                state.shown.engine.select_stored(&action.row);
+                self.inner.publish(&mut state);
+                return;
+            }
             let node = action.row.table.node;
             let targets = plexure_core::select::targets(state.shown.engine.graph(), node);
             self.inner.publish(&mut state);
@@ -1095,6 +1102,7 @@ impl Inner {
                         query,
                         rows,
                         marked,
+                        outdated: Vec::new(),
                     });
                 }
                 // Nothing a snapshot shows changed.

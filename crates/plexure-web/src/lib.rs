@@ -762,6 +762,7 @@ mod web {
                 query,
                 rows: Err(error),
                 marked: None,
+                outdated: Vec::new(),
             });
         }
 

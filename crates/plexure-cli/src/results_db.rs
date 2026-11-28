@@ -421,14 +421,16 @@ impl SqliteResults {
 }
 
 impl SqliteResults {
+    /// The values of `columns` of the rows, in the order of [`Results::read`].
     fn rows(
         &self,
         table: &Table,
+        columns: &[&str],
         sort: Option<(usize, bool)>,
         offset: u64,
         limit: Option<u64>,
     ) -> rusqlite::Result<Vec<Vec<Option<Cell>>>> {
-        let selected: Vec<String> = table.fields.iter().map(|f| quote(&f.column)).collect();
+        let selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
         let chosen = sort.and_then(|(column, descending)| {
             let direction = if descending { " DESC" } else { "" };
             Some(format!("{}{direction}", quote(&table.fields.get(column)?.column)))
@@ -449,7 +451,7 @@ impl SqliteResults {
         let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         let mut statement = self.connection.prepare_cached(&query)?;
         let rows = statement.query_map([limit, offset], |row| {
-            (0..table.fields.len())
+            (0..columns.len())
                 .map(|i| {
                     Ok(match row.get_ref(i)? {
                         ValueRef::Integer(number) => Some(Cell::Int(number)),
@@ -464,6 +466,19 @@ impl SqliteResults {
         })?;
         rows.collect()
     }
+}
+
+/// Rows without values which cannot be read.
+fn complete(
+    rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>,
+) -> Result<Vec<Vec<Cell>>, String> {
+    rows.map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|row| {
+            let cells: Option<Vec<Cell>> = row.into_iter().collect();
+            cells.ok_or_else(|| "a stored result cannot be read".into())
+        })
+        .collect()
 }
 
 impl Results for SqliteResults {
@@ -482,15 +497,24 @@ impl Results for SqliteResults {
         offset: u64,
         limit: Option<u64>,
     ) -> Result<Vec<Vec<Cell>>, String> {
-        let rows = self
-            .rows(table, sort, offset, limit)
-            .map_err(|e| e.to_string())?;
-        rows.into_iter()
-            .map(|row| {
-                let cells: Option<Vec<Cell>> = row.into_iter().collect();
-                cells.ok_or_else(|| "a stored result cannot be read".into())
-            })
-            .collect()
+        let columns: Vec<&str> = table.fields.iter().map(|f| f.column.as_str()).collect();
+        complete(self.rows(table, &columns, sort, offset, limit))
+    }
+
+    fn read_keys(
+        &mut self,
+        table: &Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String> {
+        let columns: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        // A node without parameters and versions has one row, found by nothing.
+        if columns.is_empty() {
+            let rows = self.read(table, sort, offset, limit)?;
+            return Ok(vec![Vec::new(); rows.len()]);
+        }
+        complete(self.rows(table, &columns, sort, offset, limit))
     }
 
     fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
@@ -552,6 +576,16 @@ impl Results for Unusable {
     }
 
     fn read(
+        &mut self,
+        _: &Table,
+        _: Option<(usize, bool)>,
+        _: u64,
+        _: Option<u64>,
+    ) -> Result<Vec<Vec<Cell>>, String> {
+        Ok(Vec::new())
+    }
+
+    fn read_keys(
         &mut self,
         _: &Table,
         _: Option<(usize, bool)>,
@@ -756,6 +790,11 @@ mod tests {
         assert_eq!(
             results.read(&table, Some((1, true)), 0, Some(1)),
             Ok(vec![line(1.0, 3)])
+        );
+        // What the same rows are found by.
+        assert_eq!(
+            results.read_keys(&table, Some((1, true)), 0, Some(2)),
+            Ok(vec![vec![Cell::Real(1.0)], vec![Cell::Real(2.0)]])
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

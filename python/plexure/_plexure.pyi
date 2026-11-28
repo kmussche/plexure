@@ -129,7 +129,9 @@ def select(**columns: Node[..., Any] | Parameter[Any]) -> _SelectDecorator:
     returns: ``@select(id=sample)`` sets ``sample`` to the row's ``id``.
 
     A target is an explicit parameter or a node returning a ``Parameter``, and not
-    one upstream of the node. Apply below ``@node()``.
+    one upstream of the node. On a ``db`` node returning ``float``, ``int``,
+    ``bool`` or ``str`` it applies to the table of stored results, whose rows also
+    restore the parameters upstream. Apply below ``@node()``.
     """
 
 class _ImageDecorator:

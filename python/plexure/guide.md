@@ -329,6 +329,33 @@ def detail(which: int) -> str:
   lacking a column, or with one of a type which does not fit, cannot be selected in; for a
   returned data frame the node warns about it.
 
+### Selecting stored results
+
+The table of stored results (💾) of a `db` node can be clicked too, without anything in
+Python: a row restores the parameters it was computed with, explicit and implicit ones,
+so that the node shows the stored result. `@select` on such a node adds what else the
+click sets, by column of that table (`result` among them):
+
+```python
+from plexure import Parameter, bind, node, select
+
+rate = Parameter(float, name="rate")
+baseline = Parameter(float, name="baseline")
+
+@node(db=True, version="1")
+@bind(r=rate)
+@select(rate=baseline)
+def experiment(r: float, steps: int = 100) -> float:
+    return r * steps
+```
+
+- What `@select` sets must not be upstream of the node; only restoring may set those.
+- A row computed with other versions upstream, or from queried data which changed since,
+  says so on hovering: restoring it computes a new result.
+- ✖ unsets all that the click set, the node's own parameters among them.
+- For other rows or columns than the table's, bind a node to `query(experiment)` and use
+  `@select` there.
+
 ## Nodes in the browser
 
 With `@node(pyodide=True)` the web UI computes the node in the browser, with Pyodide:

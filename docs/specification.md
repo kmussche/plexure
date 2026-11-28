@@ -1220,7 +1220,7 @@ figure the node returned, since copies lose callbacks and widgets. So:
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
 ## Selecting from results
-*`select` on data frames is implemented; tables of stored results and `setter` are not yet.*
+*`select` is implemented, on data frames and stored results; `setter` is not yet.*
 
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
 by selecting something in its result: with `select` for what plexure knows how to select
@@ -1298,7 +1298,8 @@ in, `select` applies to its table of stored results instead (see below).
 
 ### Tables of stored results
 Every table of stored results (see "Stored results as a table") is selectable, without
-anything in Python. Its parameter columns are the parameters upstream of the node, so
+anything in Python (but for one of a node with neither parameters upstream nor `select`,
+where there is nothing to set). Its parameter columns are the parameters upstream of the node, so
 **clicking a row restores them**: explicit, implicit and defined ones, all together. The
 node then shows the stored result without computing it. Although these are upstream of the
 node, this is allowed: the table only changes when results are written or cleared. The graph

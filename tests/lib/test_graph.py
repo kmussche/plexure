@@ -908,3 +908,29 @@ def test_select_refuses_what_cannot_be_selected():
         lambda: plexure.select(a=other)(plexure.select(a=sample)(frame)),
     )
     refused("before `node`", lambda: plexure.select(id=other)(uses))
+
+
+def test_select_applies_to_stored_results_of_db_nodes():
+    rate = plexure.Parameter(float, name="rate")
+    baseline = plexure.Parameter(float, name="baseline")
+
+    @plexure.node(db=True, version="1")
+    @plexure.bind(r=rate)
+    @plexure.select(rate=baseline)
+    def experiment(r: float) -> float:
+        return r
+
+    assert plexure.graph()["nodes"][0]["select"] == [
+        {"column": "rate", "parameter": 1}
+    ]
+    # Its own parameters can only be restored, not mapped.
+    with pytest.raises(ValueError, match="upstream"):
+        plexure.node(db=True, version="1")(
+            plexure.bind(r=rate)(plexure.select(result=rate)(experiment.func))
+        )
+    with pytest.raises(TypeError, match="data frame"):
+
+        @plexure.node(cache=True)
+        @plexure.select(x=baseline)
+        def plain() -> float:
+            return 1.0

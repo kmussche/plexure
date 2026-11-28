@@ -213,6 +213,10 @@ impl Backend for Mock {
     fn select_row(&mut self, _: &Context, row: RowQuery) {
         self.update(|s| {
             s.calls.push(format!("select {}", row.position));
+            if row.table.stored {
+                s.engine.select_stored(&row);
+                return;
+            }
             let columns = plexure_core::select::targets(s.engine.graph(), row.table.node);
             let index = match row.sort {
                 Some(sort) if sort.descending => ROWS - 1 - row.position,
@@ -275,6 +279,7 @@ impl Backend for Mock {
             query,
             rows: Ok(rows),
             marked,
+            outdated: Vec::new(),
         });
     }
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
@@ -2934,6 +2939,15 @@ impl plexure_core::Results for NoResults {
     ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
         Ok(Vec::new())
     }
+    fn read_keys(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: Option<(usize, bool)>,
+        _: u64,
+        _: Option<u64>,
+    ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// A database with two rows of whatever table, until it is cleared.
@@ -2959,6 +2973,22 @@ impl plexure_core::Results for TwoRows {
         Ok(())
     }
     fn discard(&mut self, _: &plexure_core::database::Table, _: &plexure_core::database::Stored) {}
+    fn read_keys(
+        &mut self,
+        table: &plexure_core::database::Table,
+        sort: Option<(usize, bool)>,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
+        let rows = self.read(table, sort, offset, limit)?;
+        // The fields but the result, which is all there is to these.
+        Ok(rows.into_iter().map(|mut row| {
+            row.truncate(table.columns.len());
+            row
+        })
+        .collect())
+    }
+
     fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
         self.cleared = true;
         Ok(())
@@ -3000,6 +3030,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let node = NodeId(1);
     graph.set_storage(node, storage);
     graph.nodes[1].returns = "int".into();
+    graph.nodes[1].inputs.push(input("which", "int", Binding::Implicit));
     let table = plexure_core::database::table(&graph, node, "a.py").unwrap();
     let columns: Vec<String> = table.fields.iter().map(|f| f.name.clone()).collect();
     let mock = Mock::new(graph);
@@ -3017,6 +3048,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     steps(&mut harness);
     open_details(&mut harness, "answer");
     harness.get_by_label("show stored results of answer").click();
+    // Its rows can be selected without `select`: they restore the parameters.
     steps(&mut harness);
     steps(&mut harness);
     let shown = harness.state().shown_tables();
@@ -3025,6 +3057,16 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     assert_eq!(headers, columns);
     assert_eq!(shown[0].rows.len(), 2);
     assert_eq!(shown[0].rows[1].last().unwrap(), "1");
+
+    harness.get_by_label("row 2 of answer (stored)").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(mock.calls().contains(&"select 1".to_owned()));
+    assert_eq!(harness.state().shown_tables()[0].selected, Some(1));
+    harness.get_by_label("unselect row of answer (stored)").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert_eq!(harness.state().shown_tables()[0].selected, None);
 
     // Clearing empties it.
     mock.update(|s| s.engine.clear_results(node));

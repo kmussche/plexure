@@ -22,6 +22,9 @@ use std::collections::BTreeSet;
 const HEADER_HEIGHT: f32 = 38.0;
 const ROW_HEIGHT: f32 = 20.0;
 const SCROLL_BAR_WIDTH: f32 = 12.0;
+/// About a stored result which restoring would not find again.
+const OUTDATED: &str =
+    "Computed with other versions or data: restoring computes a new result";
 /// Rows are fetched in multiples of this, so small scroll steps need no new ones.
 const BLOCK: u64 = 100;
 
@@ -227,10 +230,14 @@ fn table_ref(app: &PlexureApp, target: &Target) -> Option<TableRef> {
 fn selection(app: &PlexureApp, target: &Target, info: &TableInfo) -> Option<Option<Mark>> {
     let table = table_ref(app, target)?;
     let graph = &app.snapshot.graph;
-    if table.stored
-        || select::targets(graph, table.node).is_empty()
-        || select::problem(graph, table.node, &info.columns).is_some()
-    {
+    let mapped = !select::targets(graph, table.node).is_empty();
+    // A stored result can always be restored, if there are parameters to.
+    let selectable = if table.stored {
+        mapped || !graph.parameter_set(table.node).is_empty()
+    } else {
+        mapped && select::problem(graph, table.node, &info.columns).is_none()
+    };
+    if !selectable {
         return None;
     }
     let mut selected = app.snapshot.selected.iter();
@@ -595,6 +602,12 @@ fn grid(
                         let color = ui.visuals().widgets.hovered.weak_bg_fill;
                         ui.painter().rect_filled(line, 0.0, color.gamma_multiply(0.5));
                     }
+                    let outdated = page.is_some_and(|p| p.outdated.contains(&row));
+                    let response = if outdated {
+                        response.on_hover_text(OUTDATED)
+                    } else {
+                        response
+                    };
                     // Clicking the selected row again does nothing.
                     if response.clicked() && marked != Some(row) {
                         picked = Some(row);

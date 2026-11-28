@@ -8,7 +8,9 @@ use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
-use crate::select::{self, Mark, PickedRow, SavedSelection, Selected, TableRef};
+use crate::select::{
+    self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
+};
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::{Kind, Limits, ValueType};
@@ -482,11 +484,7 @@ impl Engine {
         if table.fields.is_empty() {
             return;
         }
-        let columns = table.fields.iter().map(|f| Column {
-            name: f.name.clone(),
-            dtype: f.dtype().to_owned(),
-        });
-        let columns: Vec<Column> = columns.collect();
+        let columns = columns_of(table);
         let info = database
             .results
             .count(table)
@@ -511,11 +509,46 @@ impl Engine {
     /// Rows of the stored results of a node, see [`PageQuery::stored`].
     pub fn stored_page(&mut self, query: PageQuery) -> Page {
         let rows = self.stored_rows(&query);
+        let (marked, outdated) = self.stored_marks(&query);
         Page {
             query,
             rows,
-            marked: None,
+            marked,
+            outdated,
         }
+    }
+
+    /// Where the row of the mark is, and which rows of the page are outdated.
+    fn stored_marks(&mut self, query: &PageQuery) -> (Option<u64>, Vec<u64>) {
+        let none = (None, Vec::new());
+        let Some(database) = &mut self.database else {
+            return none;
+        };
+        let table = query.stored.and_then(|node| database.tables.get(&node));
+        let Some(Ok(table)) = table else {
+            return none;
+        };
+        let sort = query.sort.map(|s| (s.column, s.descending));
+        let results = &mut database.results;
+        let limit = u64::from(query.limit.min(MAX_PAGE));
+        let keys = results.read_keys(table, sort, query.offset, Some(limit));
+        let outdated = (query.offset..)
+            .zip(keys.unwrap_or_default())
+            .filter(|(_, key)| table.outdated(key, &self.digests))
+            .map(|(position, _)| position)
+            .collect();
+        // All rows are looked through: there are not so many.
+        let marked = query.mark.as_ref().and_then(|mark| {
+            let keys = results.read_keys(table, sort, 0, None).ok()?;
+            let found = keys.iter().position(|key| {
+                key_values(table, key).iter().all(|(column, value)| {
+                    let wanted = mark.values.iter().find(|(c, _)| c == column);
+                    wanted.is_some_and(|(_, wanted)| select::same(wanted, value))
+                })
+            })?;
+            Some(found as u64)
+        });
+        (marked, outdated)
     }
 
     fn stored_rows(&mut self, query: &PageQuery) -> Result<Rows, String> {
@@ -710,16 +743,92 @@ impl Engine {
         &self.selected
     }
 
+    /// Selects a row of the stored results of a node: gives the parameters
+    /// upstream the values it was computed with, and those `select` maps its
+    /// columns to.
+    pub fn select_stored(&mut self, query: &RowQuery) {
+        let node = query.table.node;
+        // The rows may have changed meanwhile.
+        let current = self.tables.get(&node).is_some_and(|t| t.revision == query.run);
+        if !current || !query.table.stored {
+            return;
+        }
+        let sort = query.sort.map(|s| (s.column, s.descending));
+        let Some(values) = self.stored_row(node, sort, query.position) else {
+            return;
+        };
+        let targets = self.targets_of(&query.table);
+        // Without parameters upstream there is nothing to restore.
+        if targets.is_empty() {
+            return;
+        }
+        let changes = self.entries(&targets, &values);
+        let mark = Mark {
+            run: query.run,
+            row: None,
+            values,
+        };
+        self.choose(query.table.clone(), mark, changes);
+    }
+
+    /// A stored result: what it is found by and the result, by the names of the
+    /// columns of the database.
+    fn stored_row(
+        &mut self,
+        node: NodeId,
+        sort: Option<(usize, bool)>,
+        position: u64,
+    ) -> Option<Vec<(String, CellValue)>> {
+        let database = self.database.as_mut()?;
+        let Some(Ok(table)) = database.tables.get(&node) else {
+            return None;
+        };
+        let results = &mut database.results;
+        let key = results.read_keys(table, sort, position, Some(1)).ok()?;
+        let row = results.read(table, sort, position, Some(1)).ok()?;
+        let mut values = key_values(table, key.first()?);
+        // The result is the last field.
+        let (field, cell) = table.fields.iter().zip(row.first()?).next_back()?;
+        values.push((field.column.clone(), typed_value(field.ty, cell)));
+        Some(values)
+    }
+
+    /// What selecting in `table` sets: by column, which for stored results is
+    /// that of the database.
+    fn targets_of(&self, table: &TableRef) -> Vec<(String, ParamKey)> {
+        if !table.stored {
+            return select::targets(&self.graph, table.node);
+        }
+        let database = self.database.as_ref();
+        let found = database.and_then(|d| d.tables.get(&table.node));
+        let Some(Ok(found)) = found else {
+            return Vec::new();
+        };
+        let restored = found
+            .parameter_columns()
+            .map(|(column, key)| (column.to_owned(), key));
+        let mut targets: Vec<_> = restored.collect();
+        // Mapped by name, unless a column is missing or does not fit.
+        if select::problem(&self.graph, table.node, &columns_of(found)).is_none() {
+            let mapped = select::targets(&self.graph, table.node);
+            targets.extend(mapped.into_iter().filter_map(|(name, key)| {
+                let field = found.fields.iter().find(|f| f.name == name)?;
+                Some((field.column.clone(), key))
+            }));
+        }
+        targets
+    }
+
     /// Selects the row of `table`, as the worker answered for run `run`: `row`
     /// has the values of the mapped columns (see [`select::targets`]).
     pub fn select_row(&mut self, table: TableRef, run: RunId, row: PickedRow) {
-        let targets = select::targets(&self.graph, table.node);
+        let targets = self.targets_of(&table);
         // The node may have been computed again meanwhile.
         let current = matches!(
             self.nodes.get(table.node.0),
             Some(NodeState::Done { run: done, .. }) if *done == run
         );
-        if !current || targets.is_empty() || targets.len() != row.values.len() {
+        if !current || table.stored || targets.is_empty() || targets.len() != row.values.len() {
             return;
         }
         let columns = targets.iter().map(|(column, _)| column.clone());
@@ -813,7 +922,7 @@ impl Engine {
                 path: selection.path.clone(),
                 stored: selection.stored,
             };
-            let targets = select::targets(&self.graph, node);
+            let targets = self.targets_of(&table);
             if targets.is_empty() || self.selected.iter().any(|s| s.table == table) {
                 continue;
             }
@@ -834,6 +943,10 @@ impl Engine {
 
     /// What to say about results nothing can be selected in, by node.
     pub fn selection_warnings(&self) -> BTreeMap<NodeId, String> {
+        let stored = self.tables.iter().filter_map(|(&node, table)| {
+            let columns = &table.info.as_ref().ok()?.columns;
+            Some((node, select::stored_problem(&self.graph, node, columns)?))
+        });
         let warning = |(i, state): (usize, &NodeState)| {
             let NodeState::Done { output, .. } = state else {
                 return None;
@@ -842,7 +955,8 @@ impl Engine {
             let problem = select::problem(&self.graph, NodeId(i), columns)?;
             Some((NodeId(i), problem))
         };
-        self.nodes.iter().enumerate().filter_map(warning).collect()
+        let shown = self.nodes.iter().enumerate().filter_map(warning);
+        stored.chain(shown).collect()
     }
 
     /// Draws figures in dark or light colors from now on, computing those drawn in
@@ -1482,6 +1596,49 @@ impl Engine {
             });
             NodeState::Running { run }
         }
+    }
+}
+
+/// The columns of stored results as a data frame has them.
+fn columns_of(table: &database::Table) -> Vec<Column> {
+    let column = |f: &database::Field| Column {
+        name: f.name.clone(),
+        dtype: f.dtype().to_owned(),
+    };
+    table.fields.iter().map(column).collect()
+}
+
+/// What a row of stored results is found by, as a selection has it: by the names
+/// of the columns of the database.
+fn key_values(table: &database::Table, key: &[database::Cell]) -> Vec<(String, CellValue)> {
+    let value = |(column, cell): (&database::Column, &database::Cell)| {
+        // Bools are integers in the database.
+        let field = table.fields.iter().find(|f| f.column == column.name);
+        let value = match field {
+            Some(field) => typed_value(field.ty, cell),
+            None => value_of(cell),
+        };
+        (column.name.clone(), value)
+    };
+    table.columns.iter().zip(key).map(value).collect()
+}
+
+/// A cell of the database as a selection has it.
+fn value_of(cell: &database::Cell) -> CellValue {
+    match cell {
+        database::Cell::Int(number) => (*number).into(),
+        // JSON has no infinity.
+        database::Cell::Real(number) if !number.is_finite() => format!("{number:?}").into(),
+        database::Cell::Real(number) => (*number).into(),
+        database::Cell::Text(text) => text.clone().into(),
+    }
+}
+
+/// The same of a column of type `ty`.
+fn typed_value(ty: ValueType, cell: &database::Cell) -> CellValue {
+    match (ty, cell) {
+        (ValueType::Bool, database::Cell::Int(number)) => (*number == 1).into(),
+        _ => value_of(cell),
     }
 }
 
@@ -2521,6 +2678,20 @@ mod tests {
             Ok(rows.skip(offset as usize).take(limit).collect())
         }
 
+        fn read_keys(
+            &mut self,
+            table: &Table,
+            _: Option<(usize, bool)>,
+            offset: u64,
+            limit: Option<u64>,
+        ) -> Result<Vec<Vec<Cell>>, String> {
+            let state = self.check()?;
+            let rows = state.rows.iter().filter(|(name, ..)| *name == table.name);
+            let rows = rows.map(|(_, row, _)| row.clone());
+            let limit = limit.map_or(usize::MAX, |l| l as usize);
+            Ok(rows.skip(offset as usize).take(limit).collect())
+        }
+
         fn clear(&mut self, table: &Table) -> Result<(), String> {
             self.check()?.rows.retain(|(name, ..)| *name != table.name);
             Ok(())
@@ -3209,5 +3380,76 @@ mod tests {
             e.done(frame, output);
             assert!(e.selection_warnings()[&NodeId(0)].contains(warning));
         }
+    }
+
+    #[test]
+    fn stored_results_restore_their_parameters_and_set_what_is_mapped() {
+        let fake = Fake::default();
+        let mut graph = Graph::new();
+        let baseline = graph.add_parameter("float", Some("baseline".into()));
+        let x = input("x", "float", Binding::Implicit);
+        let node = graph.add_node("experiment", None, vec![x], "float").unwrap();
+        graph.set_storage(
+            node,
+            Storage {
+                db: true,
+                version: Some("1".into()),
+                ..Storage::default()
+            },
+        );
+        let selector = crate::graph::Selector {
+            column: "result".into(),
+            parameter: baseline,
+        };
+        graph.set_select(node, vec![selector]).unwrap();
+        let table = crate::database::table(&graph, node, "a.py").unwrap();
+        let mut e = Engine::default();
+        e.set_database(Some(Database {
+            results: Box::new(fake.clone()),
+            tables: [(node, Ok(table))].into(),
+            data: None,
+        }));
+        e.set_graph(graph);
+        let x = ParamKey::Implicit { node, input: 0 };
+        for (value, result) in [("1.0", "10.0"), ("2.0", "20.0")] {
+            e.set_parameter(x, Some(value.into()));
+            let run = runs(&mut e)[0].0;
+            e.done(run, stored(result));
+        }
+        let table = TableRef {
+            node,
+            path: Vec::new(),
+            stored: true,
+        };
+        let revision = e.stored_tables()[&node].revision;
+        let query = RowQuery {
+            table: table.clone(),
+            run: revision,
+            sort: None,
+            position: 0,
+        };
+        e.select_stored(&query);
+        let texts = |e: &Engine| e.params().into_iter().map(|p| p.state.text).collect::<Vec<_>>();
+        // `baseline` gets the result of the row, and `x` is restored.
+        assert_eq!(texts(&e), [Some("10.0".into()), Some("1.0".into())]);
+        let page = e.stored_page(PageQuery {
+            run: revision,
+            path: Vec::new(),
+            stored: Some(node),
+            sort: None,
+            offset: 0,
+            limit: 10,
+            mark: Some(e.selected()[0].mark.clone()),
+        });
+        assert_eq!(page.marked, Some(0));
+        assert!(page.outdated.is_empty());
+        e.unselect(&table);
+        assert_eq!(texts(&e), [None, None]);
+        // Of rows which changed meanwhile.
+        e.select_stored(&RowQuery {
+            run: revision + 100,
+            ..query
+        });
+        assert!(e.selected().is_empty());
     }
 }

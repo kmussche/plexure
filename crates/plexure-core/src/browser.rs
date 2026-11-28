@@ -423,6 +423,7 @@ impl Follower {
                         query,
                         rows,
                         marked,
+                        outdated: Vec::new(),
                     });
                 }
             }
@@ -698,6 +699,7 @@ impl Follower {
                 query,
                 rows: Err(GONE.into()),
                 marked: None,
+                outdated: Vec::new(),
             }),
             Query::Image(query) => self.images.push(ImageData {
                 query,

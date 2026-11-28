@@ -107,6 +107,14 @@ pub fn targets(graph: &Graph, node: NodeId) -> Vec<(String, ParamKey)> {
         .collect()
 }
 
+/// The columns `select` maps which stored results with `columns` lack, or have
+/// of a type which does not fit, as for [`problem`]. Rows are restored all the
+/// same.
+pub fn stored_problem(graph: &Graph, node: NodeId, columns: &[Column]) -> Option<String> {
+    let why = problem(graph, node, columns)?;
+    Some(why.replace("cannot select:", "selecting a stored result only restores it:"))
+}
+
 /// Whether a column of the Polars data type `dtype` can set a parameter of
 /// `kind`.
 pub fn fits(dtype: &str, kind: Kind<'_>) -> bool {
