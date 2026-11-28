@@ -226,6 +226,9 @@ Connected items are not type checked: Python gets the value and succeeds or fail
 An input can also be bound to all stored results of a node, with
 `@bind(all=query(experiment))`; see "Queries".
 
+Nodes can also let the user set parameters by selecting in their results; see "Selecting from
+results".
+
 ## Nodes in the browser (Pyodide)
 `@node(pyodide=True)` (keyword only, default `False`) makes the web UI compute a node in
 the browser, with [Pyodide](https://pyodide.org). It is meant for quick interactive post
@@ -1214,3 +1217,105 @@ figure the node returned, since copies lose callbacks and widgets. So:
   any pyodide node runs.
 
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
+
+## Selecting from results
+*Not implemented yet.*
+
+Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
+by selecting something in its result: with `select` for what plexure knows how to select
+from (data frames), and with a `setter` for everything else (such as matplotlib figures).
+
+```python
+from typing import Callable
+import matplotlib.pyplot as plt
+import polars as pl
+from plexure import Parameter, bind, node, select, setter
+
+sample = Parameter(int, name="sample")
+
+@node()
+@select(id=sample)                       # column=parameter
+def overview() -> pl.DataFrame: ...
+
+@node()
+@bind(frame=overview, choose=setter(sample))
+def scatter(frame: pl.DataFrame, choose: Callable[[int | None], None]) -> plt.Figure:
+    fig, ax = plt.subplots()
+    ax.scatter(frame["x"], frame["y"], picker=True)
+    fig.canvas.mpl_connect("pick_event", lambda e: choose(frame["id"][int(e.ind[0])]))
+    return fig
+
+@node()
+@bind(which=sample)
+def details(which: int) -> str: ...
+```
+
+### Targets
+What can be set is an explicit parameter or a parameter defined by a node (given as that
+node). Selecting **enters a value**, as if typed: it ends following the default, limits and
+choices apply (a value not allowed is marked invalid), and it can be edited by hand. For a
+defined parameter whose node has no current result, it is checked once that returns. A
+parameter can be set by several nodes and by hand; the last one wins. Values set this way
+are kept like any other (see "Keeping state").
+
+**Setting is not a data dependency.** It does not make the parameter one of the node's, nor
+count for caching, persistence, 🔄, 🗑 or highlighting. The graph view draws an edge from the
+node to the parameter, distinct from the others.
+
+A node cannot set a parameter which is upstream of it, as selecting would then compute
+anew what was selected in. This counts all edges, those of setting among them: node A
+cannot set `p` and use `q` while node B uses `p` and sets `q`.
+
+### `select`: rows of data frames
+`select` goes below `node`, like `bind`, and maps columns to parameters. Names which are
+not identifiers are given as `**{"my column": parameter}`. Several can be stacked, with
+each column and each parameter at most once per node.
+
+- It applies to a returned data frame and, like `image` and `plot`, to every data frame
+  inside a returned structured value. The result is passed downstream unchanged.
+- **Clicking a row** of the table selects it and sets all mapped parameters from that row,
+  together, so that nodes downstream run once. Hidden columns count too. A null unsets its
+  parameter. Clicking the selected row again does nothing.
+- A cell holds the value itself; for an enum or flag, its name as a string.
+- **At most one row is highlighted**: the one selected, while all mapped parameters still
+  have its values. Setting any of them otherwise (by hand or elsewhere) removes the
+  highlight; no other row is highlighted for matching them. Sorting keeps the highlight on
+  the row. After the node is computed again, it is on the first row, in the original order,
+  with the same values in the mapped columns, if there is one. The selected row is shared
+  by all browser tabs and kept like the values.
+- **Deselecting**: the bar of the table's tab has an icon button, "Unselect" (✖), enabled
+  while a row is highlighted. It unsets all mapped parameters (they do not return to their
+  defaults).
+- A returned data frame lacking a mapped column, or with one of a type which does not fit
+  the parameter, cannot be selected in, and the node gets a warning saying why. Such data
+  frames inside structured values are just not selectable.
+- Tables of stored results (see "Stored results as a table") are not selectable.
+
+### `setter`: selecting in your own code
+`@bind(choose=setter(parameter))` gives the input a function which sets the parameter. The
+node connects it to whatever the user does: picking, mouse and key events, widgets.
+
+- `choose(value)` takes a value of the parameter's type (an `int` is fine for a `float`, as
+  are numpy's scalars) or `None`, which unsets it. Another type raises.
+- It is **only for user interaction**: it works while a user's event is handled. It raises
+  while the node is computed, and from timers, animations and other threads.
+- Several parameters take several setters. What is set while handling one event is applied
+  together.
+- A callback which raises shows its traceback above the plot (see "Interactive plots").
+- Highlighting what was selected is up to the node: changing the figure in the callback and
+  calling `draw_idle()` lasts until the node is computed again.
+- Calling the function of the node directly, any callable can be passed.
+
+### Restrictions
+These fail the import of the file:
+- a target which is neither an explicit parameter nor a node defining one, or which is
+  upstream of the node (see "Targets");
+- `select` on a node whose return annotation is neither a data frame nor a structured
+  value;
+- `select` or `setter` on a `pyodide` node;
+- `setter` on a `db` node (callbacks cannot be stored; `cache` is fine, and `db` is fine
+  with `select`);
+- `setter` together with a `plot` decorator which makes the plots pictures. With
+  "Interactive" switched off in a plot's tab, nothing can be selected in it.
+
+There is no selecting of several rows or points at once.
