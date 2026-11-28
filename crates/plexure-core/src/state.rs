@@ -1,6 +1,6 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
-use crate::engine::{NodeState, Param};
+use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,15 @@ pub struct SetParameter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetTheme {
     pub dark: bool,
+}
+
+/// Something to do with a node of the graph shown: the body of `POST /recompute`
+/// and `POST /clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeAction {
+    /// That of the graph the node is of, see [`Snapshot::graph_version`].
+    pub graph_version: u64,
+    pub node: NodeId,
 }
 
 /// Shows another file, given relative to the root: the body of `POST /open`.
@@ -130,6 +139,8 @@ pub struct Snapshot {
     /// The state of every node, indexed like the graph.
     pub nodes: Vec<NodeState>,
     pub running: Vec<Run>,
+    #[serde(default)]
+    pub flushes: Flushes,
 }
 
 impl Snapshot {
@@ -177,6 +188,10 @@ mod tests {
                 elapsed_secs: 1.5,
                 stale: false,
             }],
+            flushes: Flushes {
+                recomputed: [(NodeId(0), 1)].into(),
+                cleared: [(NodeId(0), 2)].into(),
+            },
             ..Snapshot::default()
         };
         assert_eq!(Snapshot::from_json(&snapshot.to_json()).unwrap(), snapshot);

@@ -498,7 +498,7 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Caching and persistence
-*Not implemented yet.*
+*The database (`db`, `version`) is not implemented yet.*
 
 A node's result is kept until something it depends on changes: a parameter, the theme for
 figures, or a reload. Then it is computed again. This cannot be turned off. On top of it,
@@ -644,7 +644,7 @@ supported: it is not prevented, and what fails because of it is warned about.
 
 ### Origin, recomputing and clearing
 The output table says of each result of a node with `cache` or `db` whether it was
-**computed**, or came from the **cache** or the **database**.
+**computed**, or came from the **cache** or the **database**. Its rows have buttons for:
 
 - **Recompute** (every node): computes the node and everything downstream of it again for
   the current values, without looking at stored results, and replaces those.

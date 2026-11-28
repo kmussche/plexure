@@ -211,7 +211,7 @@ pub struct ShownValue {
 pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Output)> {
     let id = app.snapshot.graph.nodes.iter().find(|n| n.name == node)?.id;
     match app.snapshot.nodes.get(id.0) {
-        Some(NodeState::Done { run, output }) => Some((*run, output)),
+        Some(NodeState::Done { run, output, .. }) => Some((*run, output)),
         _ => None,
     }
 }

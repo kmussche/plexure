@@ -1,0 +1,57 @@
+//! The window asking whether stored results really are to be removed.
+
+use crate::PlexureApp;
+use egui::Context;
+
+pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
+    let Some(id) = app.confirm_clear else {
+        return;
+    };
+    let graph = &app.snapshot.graph;
+    let Some(node) = graph.node(id) else {
+        app.confirm_clear = None;
+        return;
+    };
+    // Those with something to remove.
+    let mut affected = graph.downstream_nodes(id);
+    affected.insert(id);
+    let names: Vec<&str> = affected
+        .iter()
+        .filter_map(|&n| graph.node(n))
+        .filter(|n| n.storage.any())
+        .map(|n| n.name.as_str())
+        .collect();
+    let question = format!(
+        "Remove all stored results of {}? What is shown stays.",
+        names.join(", ")
+    );
+    let mut open = true;
+    let mut answer = None;
+    egui::Window::new(format!("Clear {}", node.name))
+        .id(egui::Id::unique("clear-results"))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(360.0)
+        .default_pos(ctx.content_rect().center() - egui::vec2(180.0, 60.0))
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label(question);
+            ui.horizontal(|ui| {
+                if ui.button("Clear results").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if answer == Some(true)
+        && let Some(backend) = &mut app.backend
+    {
+        backend.clear_results(ctx, id);
+    }
+    if answer.is_some() || !open {
+        app.confirm_clear = None;
+        ctx.request_repaint();
+    }
+}

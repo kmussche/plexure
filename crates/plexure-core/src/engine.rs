@@ -3,6 +3,7 @@
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
+use crate::cache::{Cache, Entry, Key};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, Request, RunId};
 use crate::saved::SavedValue;
@@ -42,6 +43,8 @@ pub enum NodeState {
     Done {
         run: RunId,
         output: Output,
+        #[serde(default)]
+        origin: Origin,
     },
     Failed {
         failure: Failure,
@@ -52,6 +55,29 @@ pub enum NodeState {
     },
     /// Computed by every browser on its own (see [`Place::Server`]).
     Browser,
+}
+
+/// Where a result came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// The function was called for it.
+    #[default]
+    Computed,
+    /// Kept in memory.
+    Cache,
+}
+
+/// How often the stored results of each node were to be dropped, which tells those
+/// computing pyodide nodes to do so too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flushes {
+    /// To compute them again.
+    #[serde(default)]
+    pub recomputed: BTreeMap<NodeId, u64>,
+    /// All of them.
+    #[serde(default)]
+    pub cleared: BTreeMap<NodeId, u64>,
 }
 
 /// Which nodes an [`Engine`] computes.
@@ -67,7 +93,7 @@ pub enum Place {
 }
 
 /// A run that has not finished yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Active {
     pub run: RunId,
     pub node: NodeId,
@@ -75,6 +101,10 @@ pub struct Active {
     pub stale: bool,
     /// It draws figures in dark colors.
     pub dark: bool,
+    /// What its result is stored by, if the node keeps results.
+    key: Option<Key>,
+    /// Its result is not to be stored, as one computed later replaces it.
+    discard: bool,
 }
 
 #[derive(Debug, Default)]
@@ -96,6 +126,12 @@ pub struct Engine {
     /// A [`Place::Server`] engine computes the pyodide nodes too, as browsers are
     /// not to.
     without_browsers: bool,
+    /// The results kept of nodes with `cache`.
+    memory: BTreeMap<NodeId, Cache>,
+    /// Keys of nodes whose stored results are not to be used, as they are being
+    /// computed again.
+    fresh: BTreeMap<NodeId, Key>,
+    flushes: Flushes,
 }
 
 impl Engine {
@@ -122,7 +158,14 @@ impl Engine {
     /// Takes over what the server says about the parameters and the nodes it
     /// computes, and runs what that makes possible. `held` as long as the server
     /// holds nodes back itself.
-    pub fn follow(&mut self, params: &[Param], states: &[NodeState], held: bool, dark: bool) {
+    pub fn follow(
+        &mut self,
+        params: &[Param],
+        states: &[NodeState],
+        held: bool,
+        dark: bool,
+        flushes: &Flushes,
+    ) {
         if states.len() != self.nodes.len() {
             return;
         }
@@ -136,12 +179,27 @@ impl Engine {
         self.params = params.iter().map(|p| (p.key, p.state.clone())).collect();
         for (i, state) in states.iter().enumerate() {
             if !self.owns(NodeId(i)) && self.nodes[i] != *state {
-                changed.extend(self.graph.downstream_nodes(NodeId(i)));
+                // Only a result can have been used.
+                if matches!(self.nodes[i], NodeState::Done { .. }) {
+                    changed.extend(self.graph.downstream_nodes(NodeId(i)));
+                }
                 self.nodes[i] = state.clone();
             }
         }
         self.held = held;
+        // What the server was told to drop or compute again.
+        let old = std::mem::replace(&mut self.flushes, flushes.clone());
+        let raised = |new: &BTreeMap<NodeId, u64>, old: &BTreeMap<NodeId, u64>| -> BTreeSet<NodeId> {
+            let raised = new.iter().filter(|(n, count)| old.get(n) < Some(count));
+            raised.map(|(&node, _)| node).collect()
+        };
+        let mut dropped = self.drop_memory(raised(&flushes.cleared, &old.cleared));
+        let again = raised(&flushes.recomputed, &old.recomputed);
+        let again = again.into_iter().filter(|&n| self.owns(n)).collect();
+        dropped.extend(self.redo(&again));
+        changed.extend(again);
         self.invalidate(changed);
+        self.forget_unused(dropped);
         self.set_dark(dark);
         self.schedule();
     }
@@ -216,6 +274,14 @@ impl Engine {
         self.nodes.clear();
         self.active.clear();
         self.requests.clear();
+        self.forget_stored();
+    }
+
+    /// Everything about stored results, which another graph or worker has none of.
+    fn forget_stored(&mut self) {
+        self.memory.clear();
+        self.fresh.clear();
+        self.flushes = Flushes::default();
     }
 
     /// The values of all parameters, to be kept across restarts.
@@ -286,6 +352,7 @@ impl Engine {
         self.active.clear();
         self.requests.clear();
         self.broken = None;
+        self.forget_stored();
         self.schedule();
     }
 
@@ -348,8 +415,11 @@ impl Engine {
                 self.nodes[node.0] = NodeState::Waiting;
             }
         } else {
+            // They are computed anew in the other place, also later again.
+            let dropped = self.drop_memory(pyodide.clone());
             // While they are still owned: results are forgotten, runs are stale.
             self.invalidate(pyodide);
+            self.forget_unused(dropped);
             self.without_browsers = false;
         }
         self.schedule();
@@ -372,32 +442,162 @@ impl Engine {
                 _ => {}
             }
         }
-        if !forget.is_empty() {
-            self.requests.push(Request::Forget { runs: forget });
+        self.forget_unused(forget);
+    }
+
+    /// Has the worker drop those of `runs` which are neither shown nor stored.
+    fn forget_unused(&mut self, mut runs: Vec<RunId>) {
+        runs.sort_unstable();
+        runs.dedup();
+        runs.retain(|&run| {
+            let shown = self.nodes.iter().any(
+                |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
+            );
+            !shown && !self.memory.values().any(|cache| cache.contains(run))
+        });
+        if !runs.is_empty() {
+            self.requests.push(Request::Forget { runs });
         }
+    }
+
+    /// Drops all that is kept in memory of `nodes`; returns the runs of it.
+    fn drop_memory(&mut self, nodes: BTreeSet<NodeId>) -> Vec<RunId> {
+        let caches = nodes.iter().filter_map(|node| self.memory.remove(node));
+        let caches: Vec<Cache> = caches.collect();
+        caches.iter().flat_map(Cache::runs).collect()
+    }
+
+    /// Has `nodes` compute their current values without looking at what is
+    /// stored for them, and replace that. Returns the runs no longer stored.
+    fn redo(&mut self, nodes: &BTreeSet<NodeId>) -> Vec<RunId> {
+        let mut dropped = Vec::new();
+        for &node in nodes {
+            for active in self.active.values_mut().filter(|a| a.node == node) {
+                active.discard = true;
+            }
+            let Some(key) = self.key(node) else {
+                continue;
+            };
+            if let Some(cache) = self.memory.get_mut(&node) {
+                dropped.extend(cache.remove(&key));
+            }
+            self.fresh.insert(node, key);
+        }
+        dropped
+    }
+
+    /// What the result of `node` is stored by for the current values; `None` if
+    /// it keeps none, or a value is missing.
+    fn key(&self, node: NodeId) -> Option<Key> {
+        if !self.graph.node(node)?.storage.any() {
+            return None;
+        }
+        Key::of(&self.graph, node, |param| {
+            let state = self.params.get(&param)?;
+            state.text.as_deref().filter(|_| state.error.is_none())
+        })
+    }
+
+    /// `node` and everything depending on it.
+    fn with_downstream(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let mut nodes = self.graph.downstream_nodes(node);
+        nodes.insert(node);
+        nodes
+    }
+
+    /// Computes `node` and everything downstream of it again, replacing what is
+    /// stored for the current values.
+    pub fn recompute(&mut self, node: NodeId) {
+        if node.0 >= self.nodes.len() {
+            return;
+        }
+        let nodes = self.with_downstream(node);
+        // A browser keeps the counts of the server.
+        if self.place != Place::Browser {
+            for &node in &nodes {
+                *self.flushes.recomputed.entry(node).or_default() += 1;
+            }
+        }
+        let owned = nodes.into_iter().filter(|&n| self.owns(n)).collect();
+        let dropped = self.redo(&owned);
+        self.invalidate(owned);
+        self.forget_unused(dropped);
+        self.schedule();
+    }
+
+    /// Removes everything stored of `node` and what is downstream of it. What is
+    /// shown stays.
+    pub fn clear_results(&mut self, node: NodeId) {
+        if node.0 >= self.nodes.len() {
+            return;
+        }
+        let nodes = self.with_downstream(node);
+        for &node in &nodes {
+            *self.flushes.cleared.entry(node).or_default() += 1;
+        }
+        let dropped = self.drop_memory(nodes);
+        self.forget_unused(dropped);
+    }
+
+    /// See [`Flushes`].
+    pub fn flushes(&self) -> &Flushes {
+        &self.flushes
     }
 
     /// A run succeeded.
     pub fn done(&mut self, run: RunId, output: Output) {
+        let Some(active) = self.active.remove(&run) else {
+            self.requests.push(Request::Forget { runs: vec![run] });
+            self.schedule();
+            return;
+        };
+        let mut unused = vec![run];
+        // Also that of a stale run, for the values it ran with.
+        unused.extend(self.store(&active, &output));
         // Figures drawn before the colors changed are drawn again.
-        let outdated = output.figures
-            && self.active.get(&run).is_some_and(|a| a.dark != self.dark);
-        match self.finish(run) {
-            Some(node) if !outdated => self.nodes[node.0] = NodeState::Done { run, output },
-            node => {
-                if let Some(node) = node {
-                    self.nodes[node.0] = NodeState::Waiting;
+        let outdated = output.figures && active.dark != self.dark;
+        if !active.stale {
+            self.nodes[active.node.0] = if outdated {
+                NodeState::Waiting
+            } else {
+                NodeState::Done {
+                    run,
+                    output,
+                    origin: Origin::Computed,
                 }
-                self.requests.push(Request::Forget { runs: vec![run] });
-            }
+            };
         }
+        self.forget_unused(unused);
         self.schedule();
+    }
+
+    /// Keeps a result if its node wants that. Returns the runs no longer stored.
+    fn store(&mut self, active: &Active, output: &Output) -> Vec<RunId> {
+        let Some(key) = active.key.clone().filter(|_| !active.discard) else {
+            return Vec::new();
+        };
+        let node = active.node;
+        if self.fresh.get(&node) == Some(&key) {
+            self.fresh.remove(&node);
+        }
+        let storage = &self.graph.nodes[node.0].storage;
+        if !storage.cache {
+            return Vec::new();
+        }
+        let entry = Entry {
+            run: active.run,
+            output: output.clone(),
+        };
+        let cache = self.memory.entry(node).or_default();
+        cache.insert(key, active.dark, entry, storage.cache_size)
     }
 
     /// A run raised an exception.
     pub fn failed(&mut self, run: RunId, failure: Failure) {
-        if let Some(node) = self.finish(run) {
-            self.nodes[node.0] = NodeState::Failed { failure };
+        if let Some(active) = self.active.remove(&run)
+            && !active.stale
+        {
+            self.nodes[active.node.0] = NodeState::Failed { failure };
         }
         self.schedule();
     }
@@ -406,6 +606,8 @@ impl Engine {
     pub fn worker_lost(&mut self, failure: Failure) {
         self.active.clear();
         self.requests.clear();
+        // And with it what it kept.
+        self.memory.clear();
         for i in 0..self.nodes.len() {
             let owned = self.owns(NodeId(i));
             let state = &mut self.nodes[i];
@@ -417,12 +619,6 @@ impl Engine {
         }
         self.broken = Some(failure);
         self.schedule();
-    }
-
-    /// Removes a finished run and returns the node still waiting for its result.
-    fn finish(&mut self, run: RunId) -> Option<NodeId> {
-        let active = self.active.remove(&run)?;
-        (!active.stale).then_some(active.node)
     }
 
     /// Brings every node that is not running or finished up to date, starting runs
@@ -448,7 +644,28 @@ impl Engine {
         }
     }
 
+    /// What is stored for the current values of `id`, which can be shown without
+    /// waiting for the nodes upstream.
+    fn stored(&mut self, id: NodeId, key: &Key) -> Option<NodeState> {
+        let held = self.held && !self.graph.parameter_set(id).is_empty();
+        if held || self.broken.is_some() || self.fresh.get(&id) == Some(key) {
+            return None;
+        }
+        let entry = self.memory.get_mut(&id)?.get(key, self.dark)?;
+        Some(NodeState::Done {
+            run: entry.run,
+            output: entry.output,
+            origin: Origin::Cache,
+        })
+    }
+
     fn next_state(&mut self, id: NodeId) -> NodeState {
+        let key = self.key(id);
+        if let Some(key) = &key
+            && let Some(state) = self.stored(id, key)
+        {
+            return state;
+        }
         let node = &self.graph.nodes[id.0];
         let mut args = Vec::new();
         let mut waiting = false;
@@ -527,6 +744,8 @@ impl Engine {
                     node: id,
                     stale: false,
                     dark: self.dark,
+                    key,
+                    discard: false,
                 },
             );
             self.requests.push(Request::Run {
@@ -614,7 +833,7 @@ fn prefill(graph: &Graph, key: ParamKey) -> ParamState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{DefaultValue, Input, ParamId};
+    use crate::graph::{DefaultValue, Input, ParamId, Storage};
     use crate::value::Choices;
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
@@ -1073,7 +1292,13 @@ mod tests {
         let mut e = Engine::follower(browser_sample(), 100);
         assert!(runs(&mut e).is_empty());
         let follow = |e: &mut Engine, server: &Engine, held| {
-            e.follow(&server.params(), server.node_states(), held, false);
+            e.follow(
+                &server.params(),
+                server.node_states(),
+                held,
+                false,
+                server.flushes(),
+            );
         };
 
         follow(&mut e, &server, false);
@@ -1154,5 +1379,303 @@ mod tests {
         assert_eq!(engine.node_states()[1], NodeState::Browser);
         assert_eq!(engine.take_requests(), [Request::Forget { runs: vec![run] }]);
         assert!(matches!(engine.node_states()[0], NodeState::Done { .. }));
+    }
+
+    /// `first(x)` and `second(first)`, keeping results as said.
+    fn chain(first: Option<usize>, second: bool) -> Graph {
+        let mut g = Graph::new();
+        let x = input("x", "float", Binding::Implicit);
+        let a = g.add_node("first", None, vec![x], "float").unwrap();
+        let v = input("v", "float", Binding::Node { node: a });
+        let b = g.add_node("second", None, vec![v], "float").unwrap();
+        let storage = |cache, cache_size| Storage { cache, cache_size };
+        g.set_storage(a, storage(first.is_some(), first.filter(|&n| n > 0)));
+        g.set_storage(b, storage(second, None));
+        g
+    }
+
+    const X: ParamKey = ParamKey::Implicit {
+        node: NodeId(0),
+        input: 0,
+    };
+
+    fn set(e: &mut Engine, text: &str) {
+        e.set_parameter(X, Some(text.into()));
+    }
+
+    /// Where each node's result came from, with its text; `None` if not done.
+    fn results(e: &Engine) -> Vec<Option<(Origin, String)>> {
+        e.node_states()
+            .iter()
+            .map(|state| match state {
+                NodeState::Done { output, origin, .. } => Some((*origin, output.text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn computed(text: &str) -> Option<(Origin, String)> {
+        Some((Origin::Computed, text.into()))
+    }
+
+    fn cached(text: &str) -> Option<(Origin, String)> {
+        Some((Origin::Cache, text.into()))
+    }
+
+    /// Finishes every run, with the node and value as the text; returns the nodes
+    /// which ran.
+    fn work(e: &mut Engine) -> Vec<usize> {
+        let mut ran = Vec::new();
+        loop {
+            let new = runs(e);
+            if new.is_empty() {
+                return ran;
+            }
+            for (run, node) in new {
+                let x = e.params()[0].state.text.clone().unwrap_or_default();
+                e.done(run, output(&format!("{node}@{x}")));
+                ran.push(node);
+            }
+        }
+    }
+
+    fn forgotten(requests: &[Request]) -> Vec<RunId> {
+        let runs = requests.iter().filter_map(|r| match r {
+            Request::Forget { runs } => Some(runs.clone()),
+            _ => None,
+        });
+        runs.flatten().collect()
+    }
+
+    #[test]
+    fn kept_results_are_used_instead_of_calling_the_function() {
+        let mut e = engine(chain(Some(0), false));
+        set(&mut e, "1");
+        assert_eq!(work(&mut e), [0, 1]);
+        set(&mut e, "2");
+        // What is kept is not forgotten.
+        assert_eq!(forgotten(&e.take_requests()), [1]);
+        set(&mut e, "3");
+        assert_eq!(runs(&mut e).len(), 1);
+        set(&mut e, "1.0");
+        // The same value; what depends on it is computed all the same.
+        assert_eq!(results(&e), [cached("0@1"), None]);
+        assert_eq!(work(&mut e), [1]);
+        assert_eq!(results(&e), [cached("0@1"), computed("1@1.0")]);
+
+        // A reload empties the cache.
+        e.set_graph(chain(Some(0), false));
+        assert_eq!(work(&mut e), [0, 1]);
+    }
+
+    #[test]
+    fn a_kept_result_does_not_wait_for_what_is_upstream() {
+        let mut e = engine(chain(None, true));
+        set(&mut e, "1");
+        work(&mut e);
+        set(&mut e, "2");
+        work(&mut e);
+        set(&mut e, "1");
+        // Not lazy: the first node runs again.
+        assert_eq!(results(&e), [None, cached("1@1")]);
+        let first = runs(&mut e);
+        assert_eq!(first.len(), 1);
+        e.failed(first[0].0, failure());
+        assert_eq!(results(&e), [None, cached("1@1")]);
+    }
+
+    #[test]
+    fn stale_results_are_kept_and_failures_are_not() {
+        let mut e = engine(chain(Some(0), true));
+        set(&mut e, "1");
+        let one = runs(&mut e)[0].0;
+        set(&mut e, "2");
+        let two = runs(&mut e)[0].0;
+        e.done(one, output("one"));
+        assert!(forgotten(&e.take_requests()).is_empty());
+        e.failed(two, failure());
+        set(&mut e, "1");
+        assert_eq!(results(&e)[0], cached("one"));
+        set(&mut e, "2");
+        assert_eq!(results(&e)[0], None);
+
+        // One for the current values, computed for them before.
+        let mut e = engine(chain(None, true));
+        set(&mut e, "1");
+        work(&mut e);
+        set(&mut e, "2");
+        let first = runs(&mut e)[0].0;
+        e.done(first, output("a"));
+        let second = runs(&mut e)[0].0;
+        set(&mut e, "3");
+        assert_eq!(results(&e), [None, None]);
+        e.done(second, output("b"));
+        set(&mut e, "2");
+        assert_eq!(results(&e), [None, cached("b")]);
+    }
+
+    #[test]
+    fn only_the_last_used_are_kept() {
+        let mut e = engine(chain(Some(2), false));
+        for x in ["1", "2", "1", "3"] {
+            set(&mut e, x);
+            work(&mut e);
+        }
+        set(&mut e, "1");
+        assert_eq!(results(&e)[0], cached("0@1"));
+        set(&mut e, "2");
+        assert_eq!(results(&e)[0], None);
+    }
+
+    #[test]
+    fn recomputing_does_not_use_what_is_kept() {
+        let mut e = engine(chain(Some(0), true));
+        set(&mut e, "1");
+        work(&mut e);
+        set(&mut e, "2");
+        work(&mut e);
+        e.recompute(NodeId(0));
+        assert_eq!(e.flushes().recomputed.len(), 2);
+        assert_eq!(results(&e), [None, None]);
+        assert_eq!(work(&mut e), [0, 1]);
+        // The other values are still there.
+        set(&mut e, "1");
+        assert_eq!(results(&e), [cached("0@1"), cached("1@1")]);
+
+        // Only from the node on.
+        e.recompute(NodeId(1));
+        assert_eq!(work(&mut e), [1]);
+        assert_eq!(results(&e), [cached("0@1"), computed("1@1")]);
+
+        // Neither after failing.
+        e.recompute(NodeId(0));
+        let run = runs(&mut e)[0].0;
+        e.failed(run, failure());
+        set(&mut e, "2");
+        set(&mut e, "1");
+        assert_eq!(results(&e)[0], None);
+    }
+
+    #[test]
+    fn a_run_from_before_recomputing_is_not_kept() {
+        let mut e = engine(chain(Some(0), false));
+        set(&mut e, "1");
+        let old = runs(&mut e)[0].0;
+        e.recompute(NodeId(0));
+        let new = runs(&mut e)[0].0;
+        e.done(new, output("new"));
+        e.done(old, output("old"));
+        set(&mut e, "2");
+        set(&mut e, "1");
+        assert_eq!(results(&e)[0], cached("new"));
+    }
+
+    #[test]
+    fn clearing_removes_what_is_kept_but_not_what_is_shown() {
+        let mut e = engine(chain(Some(0), true));
+        set(&mut e, "1");
+        work(&mut e);
+        set(&mut e, "2");
+        work(&mut e);
+        e.take_requests();
+        e.clear_results(NodeId(0));
+        // Those not shown.
+        assert_eq!(forgotten(&e.take_requests()), [0, 1]);
+        assert_eq!(results(&e), [computed("0@2"), computed("1@2")]);
+        set(&mut e, "1");
+        assert_eq!(forgotten(&e.take_requests()), [2, 3]);
+        assert_eq!(results(&e), [None, None]);
+    }
+
+    #[test]
+    fn figures_are_kept_for_both_themes() {
+        let mut e = engine(chain(Some(0), false));
+        set(&mut e, "1");
+        let draw = |e: &mut Engine, text: &str| {
+            let (run, node) = runs(e)[0];
+            assert_eq!(node, 0);
+            let figures = Output {
+                figures: true,
+                ..output(text)
+            };
+            e.done(run, figures);
+            runs(e);
+        };
+        draw(&mut e, "light");
+        e.set_dark(true);
+        draw(&mut e, "dark");
+        e.set_dark(false);
+        assert_eq!(results(&e)[0], cached("light"));
+        e.set_dark(true);
+        assert_eq!(results(&e)[0], cached("dark"));
+    }
+
+    #[test]
+    fn a_lost_worker_loses_what_it_kept() {
+        let mut e = engine(chain(Some(0), false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.worker_lost(failure());
+        set(&mut e, "2");
+        set(&mut e, "1");
+        assert!(matches!(e.node_states()[0], NodeState::Failed { .. }));
+    }
+
+    #[test]
+    fn nothing_kept_is_used_while_held() {
+        let mut e = Engine::default();
+        e.hold();
+        e.set_graph(chain(Some(0), false));
+        assert_eq!(e.node_states()[0], NodeState::Waiting);
+        e.release(&[]);
+        set(&mut e, "1");
+        assert_eq!(work(&mut e), [0, 1]);
+    }
+
+    #[test]
+    fn a_browser_follows_what_the_server_was_told_to_drop() {
+        let mut graph = browser_sample();
+        graph.set_storage(
+            NodeId(4),
+            Storage {
+                cache: true,
+                cache_size: None,
+            },
+        );
+        let mut server = Engine::new(Place::Server);
+        server.set_graph(graph.clone());
+        let mut e = Engine::follower(graph, 100);
+        let follow = |e: &mut Engine, server: &Engine| {
+            e.follow(
+                &server.params(),
+                server.node_states(),
+                false,
+                false,
+                server.flushes(),
+            );
+        };
+        follow(&mut e, &server);
+        let run = runs(&mut e)[0].0;
+        e.done(run, output("free"));
+
+        server.recompute(NodeId(4));
+        follow(&mut e, &server);
+        let again = runs(&mut e)[0].0;
+        assert_ne!(again, run);
+        assert!(forgotten(&e.take_requests()).is_empty());
+        e.done(again, output("again"));
+        // Only once.
+        follow(&mut e, &server);
+        assert!(runs(&mut e).is_empty());
+
+        // A browser computing again does not count.
+        e.recompute(NodeId(4));
+        assert_eq!(e.flushes(), server.flushes());
+        let third = runs(&mut e)[0].0;
+        e.done(third, output("third"));
+        e.take_requests();
+        server.clear_results(NodeId(4));
+        follow(&mut e, &server);
+        assert!(runs(&mut e).is_empty());
     }
 }

@@ -39,8 +39,9 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
 
 Makes a function a node. Write the parentheses. Every parameter and the return value need
 a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
-docstring is shown in the graph. The result can still be called like the function. The only
-option is `pyodide=True` (see "Nodes in the browser").
+docstring is shown in the graph. The result can still be called like the function. The
+options are `pyodide=True` (see "Nodes in the browser") and `cache` and `cache_size` (see
+"Keeping results").
 
 ```python
 from plexure import node
@@ -108,6 +109,32 @@ def waves(count: int = 4) -> np.ndarray:
     x = np.linspace(0, 2 * np.pi, 64)
     return np.stack([np.outer(np.sin(i * x), np.cos(x)) for i in range(1, count + 1)])
 ```
+
+## Keeping results
+
+A node's result is kept until a parameter it depends on changes (or the file is
+reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
+parameters upstream; `cache_size=10` keeps only the 10 last used.
+
+```python
+import time
+from plexure import node
+
+@node(cache=True, cache_size=10)
+def slow(x: float = 1.0) -> float:
+    time.sleep(0.1)
+    return 2 * x
+```
+
+- When a result is kept for the current values, it is shown without calling the function
+  and without waiting for the nodes upstream, which are still computed.
+- Keep a function's result only if it follows from the parameters: one reading files or
+  using random numbers may show an old result.
+- The objects themselves are kept, not copies: do not change inputs in place.
+- A successful reload empties the cache. Failures are not kept.
+- The output table says whether such a result was "computed" or came from the "cache".
+  🔄 computes a node and everything downstream of it again, replacing what is kept; 🗑
+  removes all that is kept of them.
 
 ## Nodes in the browser
 

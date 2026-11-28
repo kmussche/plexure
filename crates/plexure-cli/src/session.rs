@@ -6,7 +6,7 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
-    LogBuffer, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
+    LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     SavedValue, SessionMemory, Snapshot, Stats, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -594,6 +594,26 @@ impl Session {
         }
     }
 
+    /// Computes a node of the graph shown, and what depends on it, again.
+    pub fn recompute(&self, action: NodeAction) {
+        let mut state = self.lock();
+        // Not another node which a reload put there meanwhile.
+        if action.graph_version == state.shown.graph_version {
+            state.release();
+            state.shown.engine.recompute(action.node);
+            self.inner.publish(&mut state);
+        }
+    }
+
+    /// Removes everything stored of a node and what depends on it.
+    pub fn clear_results(&self, action: NodeAction) {
+        let mut state = self.lock();
+        if action.graph_version == state.shown.graph_version {
+            state.shown.engine.clear_results(action.node);
+            self.inner.publish(&mut state);
+        }
+    }
+
     /// Fetches rows of a data frame; `reply` gets them later, from another thread.
     /// It must not call back into the session.
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
@@ -762,6 +782,7 @@ impl Session {
             pyodide: state.pyodide,
             params: shown.engine.params(),
             nodes: shown.engine.node_states().to_vec(),
+            flushes: shown.engine.flushes().clone(),
             running: shown
                 .engine
                 .active()

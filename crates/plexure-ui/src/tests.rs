@@ -127,6 +127,7 @@ impl Mock {
             graph: state.engine.graph().clone(),
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
+            flushes: state.engine.flushes().clone(),
             error: state.error.clone(),
             root: state.root.clone(),
             can_change_root: state.can_change_root,
@@ -178,6 +179,18 @@ impl Mock {
 impl Backend for Mock {
     fn computes_in_browser(&self) -> bool {
         self.0.borrow().in_browser
+    }
+    fn recompute(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| {
+            s.calls.push(format!("recompute {}", node.0));
+            s.engine.recompute(node);
+        });
+    }
+    fn clear_results(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| {
+            s.calls.push(format!("clear {}", node.0));
+            s.engine.clear_results(node);
+        });
     }
     fn set_pyodide(&mut self, _: &Context, mode: PyodideMode) {
         self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));
@@ -2597,4 +2610,52 @@ fn pyodide_nodes_are_marked_in_the_graph() {
     harness.get_by_label(&format!("{name} is a pyodide node"));
     let marks = harness.query_all_by_label_contains("is a pyodide node");
     assert_eq!(marks.count(), 1);
+}
+
+#[test]
+fn kept_results_say_where_they_are_from_and_can_be_cleared() {
+    let mut graph = sample();
+    let storage = plexure_core::Storage {
+        cache: true,
+        cache_size: None,
+    };
+    graph.set_storage(NodeId(1), storage);
+    let mock = Mock::new(graph);
+    let run = mock.run_of(0);
+    mock.update(|s| s.engine.done(run, Output::default()));
+    let run = mock.run_of(1);
+    mock.update(|s| s.engine.done(run, Output::default()));
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run();
+    let origin = |harness: &Harness<'static, PlexureApp>, node| {
+        live_view::origin_text(harness.state(), NodeId(node))
+    };
+    // Only of nodes which keep results.
+    assert_eq!(origin(&harness, 0), None);
+    assert_eq!(origin(&harness, 1), Some("computed"));
+    harness.get_by_label("computed");
+
+    // Clearing is for these and what is upstream of them, after asking.
+    assert!(harness.query_by_label("clear bar").is_none());
+    harness.get_by_label("clear compute").click();
+    harness.run();
+    harness.get_by_label("Remove all stored results of answer? What is shown stays.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(mock.calls().is_empty());
+    harness.get_by_label("clear answer").click();
+    harness.run();
+    harness.get_by_label("Clear results").click();
+    harness.run();
+    assert_eq!(mock.calls(), ["clear 1"]);
+    assert!(harness.query_by_label("Cancel").is_none());
+    assert_eq!(origin(&harness, 1), Some("computed"));
+
+    // Any node with values can be computed again.
+    assert!(harness.get_by_label("recompute bar").accesskit_node().is_disabled());
+    harness.get_by_label("recompute compute").click();
+    harness.run_steps(3);
+    assert_eq!(mock.calls(), ["clear 1", "recompute 0"]);
+    assert_eq!(origin(&harness, 1), None);
 }

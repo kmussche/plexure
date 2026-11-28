@@ -6,7 +6,7 @@
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, NodeId,
-    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings,
+    PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, Storage,
     ValueType,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -526,6 +526,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 #[pyclass(module = "plexure", frozen)]
 struct NodeDecorator {
     pyodide: bool,
+    storage: Storage,
 }
 
 #[pymethods]
@@ -554,7 +555,8 @@ impl NodeDecorator {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
         let decorations = Decorations { image, plot };
-        register(py, &func, &bindings, decorations, self.pyodide)
+        let storage = self.storage.clone();
+        register(py, &func, &bindings, decorations, self.pyodide, storage)
     }
 }
 
@@ -571,6 +573,7 @@ fn register(
     bindings: &[(&str, &Source)],
     decorations: Decorations,
     pyodide: bool,
+    storage: Storage,
 ) -> PyResult<Node> {
     let name: String = func
         .getattr("__name__")
@@ -700,6 +703,7 @@ fn register(
     if pyodide {
         g.graph.set_pyodide(id).map_err(graph_error)?;
     }
+    g.graph.set_storage(id, storage);
     if let Some(image) = decorations.image {
         g.graph.set_image(id, image);
     }
@@ -740,12 +744,40 @@ fn stale(input: &str) -> PyErr {
     ))
 }
 
+/// The `cache_size` argument of `node`: an `int` of at least 1, or `None`.
+fn cache_size(size: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    if !size.is_instance_of::<PyInt>() || size.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "cache_size must be an int or None, not {}",
+            size.get_type().qualname()?
+        )));
+    }
+    if size.lt(1)? {
+        return Err(PyValueError::new_err("cache_size must be at least 1"));
+    }
+    // More than there can be is no limit.
+    Ok(Some(size.extract().unwrap_or(usize::MAX)))
+}
+
 /// Decorator that turns a function into a node of the global compute graph. With
-/// `pyodide=True` the web UI computes it in the browser.
+/// `pyodide=True` the web UI computes it in the browser, and with `cache=True`
+/// every result (or the `cache_size` last used) is kept in memory.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false))]
-fn node(pyodide: bool) -> NodeDecorator {
-    NodeDecorator { pyodide }
+#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None))]
+fn node(
+    pyodide: bool,
+    cache: bool,
+    cache_size: Option<&Bound<'_, PyAny>>,
+) -> PyResult<NodeDecorator> {
+    let cache_size = self::cache_size(cache_size)?;
+    if cache_size.is_some() && !cache {
+        return Err(PyValueError::new_err("cache_size needs cache=True"));
+    }
+    let storage = Storage { cache, cache_size };
+    Ok(NodeDecorator { pyodide, storage })
 }
 
 /// The global compute graph as a JSON document.

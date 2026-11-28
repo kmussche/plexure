@@ -214,7 +214,22 @@ impl Follower {
             &server.nodes,
             server.awaiting_restore,
             server.dark.unwrap_or(false),
+            &server.flushes,
         );
+    }
+
+    /// Computes a pyodide node and what depends on it again. `false` if it is not
+    /// computed here, but by the server.
+    pub fn recompute(&mut self, node: NodeId) -> bool {
+        let Some(following) = &mut self.following else {
+            return false;
+        };
+        if !following.engine.owns(node) {
+            return false;
+        }
+        following.engine.recompute(node);
+        self.changed = true;
+        true
     }
 
     /// Keeps a spare worker ready from now on, or not (as at first), as the

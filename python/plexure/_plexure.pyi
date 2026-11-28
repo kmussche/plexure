@@ -35,11 +35,17 @@ class _Bind:
 class _NodeDecorator:
     def __call__(self, target: Callable[P, R]) -> Node[P, R]: ...
 
-def node(*, pyodide: bool = False) -> _NodeDecorator:
+def node(
+    *, pyodide: bool = False, cache: bool = False, cache_size: int | None = None
+) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
     With ``pyodide=True`` the web UI computes it in the browser. Only other pyodide
     nodes can be bound to it. It has no effect on the native UI.
+
+    With ``cache=True`` its results are kept in memory by the values of the
+    parameters upstream, and used instead of calling it again; ``cache_size`` keeps
+    only that many, the least recently used one making room.
     """
 
 def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:

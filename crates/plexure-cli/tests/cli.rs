@@ -7,6 +7,7 @@ use std::io::Read;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
+use plexure_core::{NodeAction, NodeId, Origin};
 use plexure_core::{
     COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
@@ -816,7 +817,7 @@ async fn parts_of_structured_results_can_be_fetched() {
     let (text, mismatch) = result(&session, "items");
     assert_eq!((text.as_str(), mismatch), ("[1, 2]", false));
     let snapshot = session.snapshot();
-    let NodeState::Done { run, output } = node(&snapshot, "items") else {
+    let NodeState::Done { run, output, .. } = node(&snapshot, "items") else {
         panic!("{snapshot:#?}");
     };
     assert!(output.tree);
@@ -1029,4 +1030,50 @@ fn a_file_that_fails_to_import_leaves_the_others_kept() {
     let snapshot = session.snapshot();
     assert_eq!((snapshot.error, snapshot.loading), (None, false));
     assert_eq!(result(&session, "pid").0, a);
+}
+
+#[test]
+fn cached_results_are_used_until_recomputed_or_cleared() {
+    let session = session(&script(
+        "import itertools\n\
+         from plexure import node, bind\n\
+         calls = itertools.count()\n\
+         @node(cache=True)\n\
+         def count(x: int) -> str:\n    return f'{x} {next(calls)}'\n\
+         @node()\n@bind(value=count)\n\
+         def after(value: str) -> str:\n    return value\n",
+    ));
+    let shows = |expected: &str| {
+        wait_until(&session, |s| {
+            matches!(node(s, "after"), NodeState::Done { output, .. } if output.text == expected)
+        })
+    };
+    let origin = || match node(&session.snapshot(), "count") {
+        NodeState::Done { origin, .. } => *origin,
+        other => panic!("{other:?}"),
+    };
+    set(&session, "count.x", "1");
+    shows("1 0");
+    set(&session, "count.x", "2");
+    shows("2 1");
+    set(&session, "count.x", "1");
+    // The object is still in the worker for what depends on it.
+    shows("1 0");
+    assert_eq!(origin(), Origin::Cache);
+    let action = || NodeAction {
+        graph_version: session.snapshot().graph_version,
+        node: NodeId(0),
+    };
+    // Of another graph than shown: ignored.
+    session.recompute(NodeAction {
+        graph_version: 0,
+        ..action()
+    });
+    assert_eq!(origin(), Origin::Cache);
+    session.recompute(action());
+    shows("1 2");
+    assert_eq!(origin(), Origin::Computed);
+    session.clear_results(action());
+    set(&session, "count.x", "2");
+    shows("2 3");
 }

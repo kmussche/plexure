@@ -4,7 +4,8 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, FolderQuery, Folders, ImageData, ImageQuery, Listing, LogCursor, Page, PageQuery, ParamKey, Snapshot,
+    DirQuery, FolderQuery, Folders, ImageData, ImageQuery, Listing, LogCursor, NodeAction, NodeId,
+    Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, Stats, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
@@ -17,6 +18,8 @@ struct LocalBackend {
     session: Session,
     /// Revision of the latest snapshot handed to the app.
     seen: u64,
+    /// Of the graph in it.
+    graph_version: u64,
     /// Answers to page requests arrive here, from the session's threads.
     pages: (Sender<Page>, Receiver<Page>),
     /// Likewise for image requests.
@@ -48,6 +51,22 @@ impl Backend for LocalBackend {
 
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.session.set_parameter(key, text);
+    }
+
+    fn recompute(&mut self, _: &Context, node: NodeId) {
+        let graph_version = self.graph_version;
+        self.session.recompute(NodeAction {
+            graph_version,
+            node,
+        });
+    }
+
+    fn clear_results(&mut self, _: &Context, node: NodeId) {
+        let graph_version = self.graph_version;
+        self.session.clear_results(NodeAction {
+            graph_version,
+            node,
+        });
     }
 
     fn request_page(&mut self, ctx: &Context, query: PageQuery) {
@@ -153,6 +172,7 @@ impl Backend for LocalBackend {
         }
         let snapshot = self.session.snapshot();
         self.seen = snapshot.revision;
+        self.graph_version = snapshot.graph_version;
         Some(snapshot)
     }
 }
@@ -201,9 +221,11 @@ pub fn run(source: Source) -> eframe::Result {
             session.on_change(move || ctx.request_repaint());
             let snapshot = session.snapshot();
             let seen = snapshot.revision;
+            let graph_version = snapshot.graph_version;
             let mut app = PlexureApp::from_snapshot(snapshot).with_backend(LocalBackend {
                 session,
                 seen,
+                graph_version,
                 pages: channel(),
                 images: channel(),
                 listings: Vec::new(),

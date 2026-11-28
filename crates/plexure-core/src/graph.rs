@@ -69,6 +69,24 @@ pub enum ParamKey {
     Implicit { node: NodeId, input: usize },
 }
 
+/// Which results of a node are kept on top of the current one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storage {
+    /// In memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cache: bool,
+    /// At most this many of them there; `None` is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_size: Option<usize>,
+}
+
+impl Storage {
+    /// Whether any are kept.
+    pub fn any(&self) -> bool {
+        self.cache
+    }
+}
+
 /// An operation in the graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -92,6 +110,8 @@ pub struct Node {
     /// [`crate::browser`]). Only such nodes can be bound to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pyodide: bool,
+    #[serde(flatten)]
+    pub storage: Storage,
 }
 
 impl Node {
@@ -240,6 +260,7 @@ impl Graph {
             plot: None,
             displayable: false,
             pyodide: false,
+            storage: Storage::default(),
         };
         self.check_node(&node, id.0)?;
         self.nodes.push(node);
@@ -251,6 +272,22 @@ impl Graph {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
         }
+    }
+
+    /// Says which results of `node` are kept.
+    pub fn set_storage(&mut self, node: NodeId, storage: Storage) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.storage = storage;
+        }
+    }
+
+    /// Whether `node` or a node depending on it has results which are kept.
+    pub fn keeps_results(&self, node: NodeId) -> bool {
+        let mut nodes = self.downstream_nodes(node);
+        nodes.insert(node);
+        nodes
+            .iter()
+            .any(|&n| self.node(n).is_some_and(|n| n.storage.any()))
     }
 
     /// Sets how the plots `node` returns are drawn by default.

@@ -7,7 +7,7 @@ use crate::icons;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
-use plexure_core::{Choices, Kind, NodeId, NodeState, ParamKey, ParamState, ValueType};
+use plexure_core::{Choices, Kind, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType};
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -353,7 +353,69 @@ pub(crate) fn first_line(text: &str) -> String {
     }
 }
 
+/// Where the shown result of a node which keeps results came from.
+pub(crate) fn origin_text(app: &PlexureApp, id: NodeId) -> Option<&'static str> {
+    let node = app.snapshot.graph.node(id)?;
+    let Some(NodeState::Done { origin, .. }) = app.snapshot.nodes.get(id.0) else {
+        return None;
+    };
+    node.storage.any().then_some(match origin {
+        Origin::Computed => "computed",
+        Origin::Cache => "cache",
+    })
+}
+
+/// A small button with an icon, named after what it does to a node.
+fn node_button(ui: &mut Ui, enabled: bool, icon: &str, name: String, hint: &str) -> Response {
+    let response = ui.add_enabled(enabled, egui::Button::new(icon).small());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    response.on_hover_text(hint)
+}
+
+/// "Recompute", and where results are stored "Clear".
+fn node_buttons(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let name = node.name.clone();
+    // Without values, or for what is computed elsewhere, there is nothing to do.
+    let computable = !matches!(
+        app.snapshot.nodes.get(id.0),
+        None | Some(NodeState::Waiting | NodeState::Browser)
+    );
+    let recompute = node_button(
+        ui,
+        computable && app.backend.is_some(),
+        icons::RECOMPUTE,
+        format!("recompute {name}"),
+        "Recompute: this node and what depends on it, without using stored results",
+    );
+    if recompute.clicked()
+        && let Some(backend) = &mut app.backend
+    {
+        backend.recompute(ui.ctx(), id);
+        ui.ctx().request_repaint();
+    }
+    if app.snapshot.graph.keeps_results(id) {
+        let clear = node_button(
+            ui,
+            app.backend.is_some(),
+            icons::CLEAR,
+            format!("clear {name}"),
+            "Clear: remove the stored results of this node and what depends on it",
+        );
+        if clear.clicked() {
+            app.confirm_clear = Some(id);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    node_buttons(app, ui, id);
+    if let Some(origin) = origin_text(app, id) {
+        ui.weak(origin);
+    }
     let text = output_text(app, id);
     let short = first_line(&text);
     let error_color = ui.visuals().error_fg_color;

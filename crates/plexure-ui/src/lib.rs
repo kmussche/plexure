@@ -8,6 +8,7 @@
 //! which delivers new snapshots and takes the user's actions.
 
 mod about;
+mod clear_dialog;
 mod dock;
 mod docs_view;
 mod file_view;
@@ -36,7 +37,7 @@ pub use highlight::{Highlight, Relation, Selection};
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
-    DirQuery, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, NodeState, Page,
+    DirQuery, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, Snapshot, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
@@ -88,6 +89,10 @@ pub trait Backend {
     /// The latest snapshot, if it is new. Called every frame; an implementation has
     /// to get a repaint requested when there is something new.
     fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
+    /// Computes a node, and what depends on it, again.
+    fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}
+    /// Removes everything stored of a node and what depends on it.
+    fn clear_results(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Asks for rows of a data frame. Every request must be answered, through
     /// [`Backend::poll_pages`].
     fn request_page(&mut self, ctx: &Context, query: PageQuery);
@@ -261,6 +266,8 @@ pub struct PlexureApp {
     /// Where the controls of plot settings were drawn, by their text: also the
     /// entry of the tab's context menu.
     setting_rects: Vec<(String, Rect)>,
+    /// The node whose stored results are about to be cleared, while asking.
+    confirm_clear: Option<NodeId>,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
@@ -313,6 +320,7 @@ impl Default for PlexureApp {
             tab_rects: Vec::new(),
             highlight_buttons: Vec::new(),
             setting_rects: Vec::new(),
+            confirm_clear: None,
             requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
@@ -418,6 +426,7 @@ impl PlexureApp {
             .collect();
         self.values.retain_runs(&runs);
         if new_graph {
+            self.confirm_clear = None;
             self.drafts.clear();
             self.selection = None;
             self.highlighted = None;
@@ -781,6 +790,7 @@ impl PlexureApp {
         image_view::settings_window(self, ui.ctx());
         reload_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
+        clear_dialog::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {

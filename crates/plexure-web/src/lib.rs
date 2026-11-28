@@ -8,7 +8,7 @@ mod web {
         Connection, FolderQuery, Folders,
         DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
-        PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
+        NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
@@ -541,6 +541,8 @@ mod web {
     struct ServerBackend {
         browser: Browser,
         server: Server,
+        /// Of the graph shown.
+        graph_version: u64,
         logs: Logs,
         /// Opened when first polled.
         events: Option<Events>,
@@ -603,6 +605,16 @@ mod web {
                 }
                 ctx.request_repaint();
             });
+        }
+
+        /// Posts something to do with a node of the graph shown.
+        fn node_action(&mut self, path: &'static str, node: NodeId, ctx: &Context) {
+            let action = NodeAction {
+                graph_version: self.graph_version,
+                node,
+            };
+            let body = serde_json::to_string(&action).expect("serializable");
+            self.request(path, Some(body), ctx);
         }
 
         /// Opens the stream of events, again if need be.
@@ -671,6 +683,21 @@ mod web {
         fn restore(&mut self, ctx: &Context, restore: Restore) {
             let body = serde_json::to_string(&restore).expect("serializable");
             self.request("/restore", Some(body), ctx);
+        }
+
+        fn recompute(&mut self, ctx: &Context, node: NodeId) {
+            // This browser tab's own results.
+            if self.browser.follower.recompute(node) {
+                // Done on the next frame.
+                ctx.request_repaint();
+                return;
+            }
+            self.node_action("/recompute", node, ctx);
+        }
+
+        fn clear_results(&mut self, ctx: &Context, node: NodeId) {
+            // Also for pyodide nodes: all browser tabs follow the server.
+            self.node_action("/clear", node, ctx);
         }
 
         fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
@@ -859,6 +886,7 @@ mod web {
                 let mut server = self.server.borrow_mut();
                 server.warn(MISMATCH.with_borrow(Clone::clone));
                 if let Some(snapshot) = server.take(seconds()) {
+                    self.graph_version = snapshot.graph_version;
                     self.browser.follower.follow(snapshot, now);
                 }
             }

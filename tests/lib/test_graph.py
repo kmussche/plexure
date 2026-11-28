@@ -464,3 +464,38 @@ def test_matplotlib_figures_are_told_apart_by_name():
 
     returns = [n["returns"] for n in plexure.graph()["nodes"]]
     assert returns == ["matplotlib.figure.Figure", "Figure"]
+
+
+def test_nodes_say_which_results_are_kept():
+    @node()
+    def plain() -> int:
+        return 1
+
+    @node(cache=True)
+    def every() -> int:
+        return 1
+
+    @node(cache=True, cache_size=3)
+    def some() -> int:
+        return 1
+
+    nodes = plexure.graph()["nodes"]
+    assert "cache" not in nodes[0]
+    assert nodes[1]["cache"] is True and "cache_size" not in nodes[1]
+    assert nodes[2]["cache_size"] == 3
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error", "message"),
+    [
+        ({"cache": 1}, TypeError, "cache"),
+        ({"cache": True, "cache_size": 1.5}, TypeError, "cache_size must be an int"),
+        ({"cache": True, "cache_size": True}, TypeError, "cache_size must be an int"),
+        ({"cache": True, "cache_size": 0}, ValueError, "at least 1"),
+        ({"cache_size": 2}, ValueError, "needs cache=True"),
+    ],
+)
+def test_wrong_cache_arguments_are_errors(arguments, error, message):
+    with pytest.raises(error, match=message):
+        node(**arguments)
+
