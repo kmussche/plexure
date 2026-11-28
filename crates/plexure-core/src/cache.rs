@@ -57,13 +57,19 @@ impl Value {
 }
 
 /// What a result is stored by: the values of the parameters upstream of its node
-/// which can be given one. The others always have their Python default.
+/// which can be given one (the others always have their Python default), and what
+/// was in the database where it is computed from that.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Key(pub Vec<(ParamKey, Value)>);
+pub struct Key {
+    pub params: Vec<(ParamKey, Value)>,
+    /// A digest of the stored results of each node in
+    /// [`Graph::query_set`].
+    pub data: Vec<(NodeId, String)>,
+}
 
 impl Key {
     /// The key of `node` for the values `text` says parameters have; `None` while
-    /// one of them has none.
+    /// one of them has none. [`Self::data`] is for the caller to add.
     pub fn of<'a>(
         graph: &Graph,
         node: NodeId,
@@ -75,7 +81,10 @@ impl Key {
             .filter_map(|param| Some((param, graph.parameter_kind(param)?)))
             .map(|(param, kind)| Some((param, Value::of(kind, text(param)?)?)))
             .collect::<Option<_>>()
-            .map(Self)
+            .map(|params| Self {
+                params,
+                data: Vec::new(),
+            })
     }
 }
 
@@ -204,7 +213,10 @@ mod tests {
 
     fn key(n: u64) -> Key {
         let parameter = crate::graph::ParamId(0);
-        Key(vec![(ParamKey::Explicit { parameter }, Value::Float(n))])
+        Key {
+            params: vec![(ParamKey::Explicit { parameter }, Value::Float(n))],
+            data: Vec::new(),
+        }
     }
 
     fn entry(run: RunId, figures: bool) -> Entry {

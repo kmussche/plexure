@@ -31,6 +31,10 @@ pub struct ParamId(pub usize);
 pub enum Binding {
     /// The output of another node.
     Node { node: NodeId },
+    /// All results the database has of a `db` node, as a data frame. It is no
+    /// data dependency: the node does not wait for that one, whose parameters
+    /// are not its own.
+    Query { node: NodeId },
     /// An explicit [`Parameter`], possibly shared with other inputs.
     Parameter { parameter: ParamId },
     /// Not bound: an implicit parameter owned by this input alone.
@@ -222,6 +226,8 @@ pub enum GraphError {
         from: String,
     },
     UnknownParameter(ParamId),
+    /// A node which runs in the browser queries the database.
+    BrowserQuery(String),
     Cycle,
     Json(String),
 }
@@ -240,6 +246,10 @@ impl fmt::Display for GraphError {
                  bound to pyodide nodes"
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
+            Self::BrowserQuery(node) => write!(
+                f,
+                "node `{node}` cannot use `query`: a pyodide node has no database"
+            ),
             Self::Cycle => write!(f, "the compute graph contains a cycle"),
             Self::Json(e) => write!(f, "invalid graph JSON: {e}"),
         }
@@ -248,13 +258,15 @@ impl fmt::Display for GraphError {
 
 impl std::error::Error for GraphError {}
 
-/// A data dependency between two nodes.
+/// A node using another one: its result, or what the database has of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub from: NodeId,
     pub to: NodeId,
     /// Index into the `to` node's inputs.
     pub input: usize,
+    /// It is a [`Binding::Query`].
+    pub query: bool,
 }
 
 /// A parameterized compute graph.
@@ -364,6 +376,10 @@ impl Graph {
     /// that is still to be added, use [`Self::browser_input`].
     fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
         if node.pyodide {
+            let queries = |i: &Input| matches!(i.binding, Binding::Query { .. });
+            if node.inputs.iter().any(queries) {
+                return Err(GraphError::BrowserQuery(node.name.clone()));
+            }
             return Ok(());
         }
         match self.browser_input(node.inputs.iter().map(|i| i.binding)) {
@@ -449,7 +465,7 @@ impl Graph {
                 });
             }
             match input.binding {
-                Binding::Node { node } if node.0 >= node_limit => {
+                Binding::Node { node } | Binding::Query { node } if node.0 >= node_limit => {
                     return Err(GraphError::UnknownNode(node));
                 }
                 Binding::Parameter { parameter } if parameter.0 >= self.parameters.len() => {
@@ -479,19 +495,24 @@ impl Graph {
         self.topological_order().map(|_| ())
     }
 
-    /// All node-to-node data dependencies.
+    /// All uses of a node by another one.
     pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
         self.nodes.iter().flat_map(|n| {
             n.inputs
                 .iter()
                 .enumerate()
-                .filter_map(move |(i, input)| match input.binding {
-                    Binding::Node { node } => Some(Edge {
-                        from: node,
+                .filter_map(move |(i, input)| {
+                    let (from, query) = match input.binding {
+                        Binding::Node { node } => (node, false),
+                        Binding::Query { node } => (node, true),
+                        _ => return None,
+                    };
+                    Some(Edge {
+                        from,
                         to: n.id,
                         input: i,
-                    }),
-                    _ => None,
+                        query,
+                    })
                 })
         })
     }
@@ -522,7 +543,7 @@ impl Graph {
     /// The parameter feeding input `input` of `node`, if it is fed by one.
     pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
         match self.node(node)?.inputs.get(input)?.binding {
-            Binding::Node { .. } => None,
+            Binding::Node { .. } | Binding::Query { .. } => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
@@ -618,6 +639,33 @@ impl Graph {
         nodes
     }
 
+    /// The nodes whose database results `node` is computed from: those it
+    /// queries, or a node upstream of it does.
+    pub fn query_set(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let mut nodes = self.upstream_nodes(node);
+        nodes.insert(node);
+        let inputs = nodes.iter().filter_map(|&n| self.node(n));
+        inputs
+            .flat_map(|n| &n.inputs)
+            .filter_map(|input| match input.binding {
+                Binding::Query { node } => Some(node),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// All nodes some node queries.
+    pub fn queried(&self) -> BTreeSet<NodeId> {
+        self.edges().filter(|e| e.query).map(|e| e.from).collect()
+    }
+
+    /// The nodes computed from the database results of `node`: those which query
+    /// it, and everything depending on them.
+    pub fn query_dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let queried = Binding::Query { node };
+        self.affected(|id, i| self.nodes[id.0].inputs[i].binding == queried)
+    }
+
     /// The nodes that depend on `node`, directly or indirectly.
     pub fn downstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
         self.affected(|id, i| {
@@ -666,7 +714,7 @@ impl Graph {
                 .inputs
                 .iter()
                 .map(|input| match input.binding {
-                    Binding::Node { node } => layers[node.0] + 1,
+                    Binding::Node { node } | Binding::Query { node } => layers[node.0] + 1,
                     Binding::Parameter { .. } => 1,
                     Binding::Implicit => 0,
                 })
@@ -702,6 +750,33 @@ mod tests {
             default: None,
             choices: None,
         }
+    }
+
+    #[test]
+    fn a_query_is_not_a_data_dependency() {
+        let mut g = Graph::new();
+        let x = input("x", Binding::Implicit);
+        let experiment = g.add_node("experiment", None, vec![x], "int").unwrap();
+        let query = input("all", Binding::Query { node: experiment });
+        let summary = g.add_node("summary", None, vec![query], "int").unwrap();
+        let from = input("s", Binding::Node { node: summary });
+        let report = g.add_node("report", None, vec![from], "int").unwrap();
+
+        assert!(g.parameter_set(report).is_empty());
+        assert!(g.upstream_nodes(summary).is_empty());
+        assert!(g.downstream_nodes(experiment).is_empty());
+        assert_eq!(g.query_set(report), BTreeSet::from([experiment]));
+        assert!(g.query_set(experiment).is_empty());
+        assert_eq!(g.queried(), BTreeSet::from([experiment]));
+        assert_eq!(g.query_dependents(experiment), BTreeSet::from([summary, report]));
+        assert_eq!(g.layers().unwrap(), [0, 1, 2]);
+        assert_eq!(g.input_parameter(summary, 0), None);
+        assert_eq!(g.parameter_keys().len(), 1);
+        g.validate().unwrap();
+        assert_eq!(
+            g.set_pyodide(summary),
+            Err(GraphError::BrowserQuery("summary".into()))
+        );
     }
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).

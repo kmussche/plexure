@@ -146,6 +146,7 @@ impl Mock {
                 disabled: state.engine.disabled(),
                 warnings: state.engine.warnings().clone(),
                 tables: state.engine.stored_tables().clone(),
+                digests: state.engine.digests().clone(),
             },
             error: state.error.clone(),
             root: state.root.clone(),

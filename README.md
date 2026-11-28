@@ -116,7 +116,9 @@ if __name__ == "__main__":
 ```
 A complete example is in `examples/basic.py`, and `examples/caching.py` shows how much
 faster cached and persisted results are. `examples/persistence.py` keeps data frames,
-arrays, images and structured data across restarts. The full behaviour is described in
+arrays, images and structured data across restarts. A node can also be given everything
+stored of a `db` node, as a data frame: `@bind(runs=query(experiment))`, see
+`examples/queries.py`. The full behaviour is described in
 `docs/specification.md`.
 
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph

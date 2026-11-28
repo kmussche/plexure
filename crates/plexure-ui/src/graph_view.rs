@@ -94,20 +94,28 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
     let font = FontId::proportional(13.0);
     let mut done = Interaction::default();
 
-    let curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
+    let bezier = |from: Pos2, to: Pos2, stroke: Stroke| {
         let dx = ((to.x - from.x).abs() * 0.5).max(30.0);
+        egui::epaint::CubicBezierShape::from_points_stroke(
+            [
+                from,
+                from + egui::vec2(dx, 0.0),
+                to - egui::vec2(dx, 0.0),
+                to,
+            ],
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        )
+    };
+    let curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
+        ui.painter().add(bezier(from, to, stroke));
+        ui.painter().circle_filled(to, 3.5, stroke.color);
+    };
+    let dashed_curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
+        let points = bezier(from, to, stroke).flatten(Some(0.5));
         ui.painter()
-            .add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [
-                    from,
-                    from + egui::vec2(dx, 0.0),
-                    to - egui::vec2(dx, 0.0),
-                    to,
-                ],
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
+            .extend(egui::Shape::dashed_line(&points, stroke, 6.0, 4.0));
         ui.painter().circle_filled(to, 3.5, stroke.color);
     };
 
@@ -127,6 +135,12 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     let from = layout.nodes[node.0];
                     let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
                     curve(ui, port, to, edge_stroke);
+                }
+                // Dashed: not the result of the node, but all that is stored.
+                Binding::Query { node } => {
+                    let from = layout.nodes[node.0];
+                    let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
+                    dashed_curve(ui, port, to, edge_stroke);
                 }
                 Binding::Parameter { parameter } => {
                     let p = layout.parameters[parameter.0];
@@ -282,6 +296,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                         PARAM_COLOR,
                     )
                 }
+                Binding::Query { .. } => (
+                    format!("{}: {}  · query", input.name, input.ty),
+                    visuals.text_color(),
+                ),
                 _ => (
                     format!("{}: {}", input.name, input.ty),
                     visuals.text_color(),

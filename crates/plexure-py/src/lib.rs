@@ -388,9 +388,61 @@ impl Node {
     }
 }
 
+/// All stored results of a node, as `query` gives them to `bind`.
+#[pyclass(module = "plexure", frozen)]
+struct Query {
+    node: Py<Node>,
+}
+
+#[pymethods]
+impl Query {
+    fn __repr__(&self) -> String {
+        format!("query({})", self.node.get().name)
+    }
+}
+
+/// Binds an input to all results the database has of a `db` node, as a Polars data
+/// frame: `@bind(experiments=query(experiment))`.
+#[pyfunction]
+fn query(node: &Bound<'_, PyAny>) -> PyResult<Query> {
+    let Ok(node) = node.cast::<Node>() else {
+        return Err(PyTypeError::new_err(format!(
+            "`query` takes a node, not {}",
+            node.get_type().qualname()?
+        )));
+    };
+    let of = node.get();
+    let g = global();
+    if of.epoch != g.epoch {
+        return Err(PyValueError::new_err(format!(
+            "`query({})`: the node is from before `clear_graph`",
+            of.name
+        )));
+    }
+    let refused = |why: &str| {
+        Err(PyValueError::new_err(format!(
+            "`query({})`: {why}",
+            of.name
+        )))
+    };
+    let Some(stored) = g.graph.node(of.id) else {
+        return refused("there is no such node");
+    };
+    if !stored.storage.db {
+        return refused("only nodes with `db` can be queried");
+    }
+    if ValueType::from_annotation(&stored.returns).is_none() {
+        return refused("only nodes returning float, int, bool or str can be queried");
+    }
+    Ok(Query {
+        node: node.clone().unbind(),
+    })
+}
+
 /// What a bind decoration binds an input to.
 enum Source {
     Node(Py<Node>),
+    Query(Py<Node>),
     Parameter(Py<Parameter>),
 }
 
@@ -398,6 +450,7 @@ impl Source {
     fn clone_ref(&self, py: Python<'_>) -> Self {
         match self {
             Self::Node(n) => Self::Node(n.clone_ref(py)),
+            Self::Query(n) => Self::Query(n.clone_ref(py)),
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
         }
     }
@@ -569,9 +622,11 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Node(node.clone().unbind())
         } else if let Ok(param) = value.cast::<Parameter>() {
             Source::Parameter(param.clone().unbind())
+        } else if let Ok(query) = value.cast::<Query>() {
+            Source::Query(query.get().node.clone_ref(py))
         } else {
             return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node or a Parameter, not {}",
+                "input `{name}` can only be bound to a node, a Parameter or a query, not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -691,7 +746,9 @@ fn register(
         // Whether a node feeds it, and else whether a value can be given.
         let from_node = bindings
             .iter()
-            .any(|(n, source)| *n == pname && matches!(source, Source::Node(_)));
+            .any(|(n, source)| {
+                *n == pname && matches!(source, Source::Node(_) | Source::Query(_))
+            });
         let fillable = match parameter {
             Some(p) => choice.is_some() || ValueType::from_annotation(&p.ty).is_some(),
             None => choice.is_some() || ValueType::from_annotation(&ty).is_some(),
@@ -754,6 +811,16 @@ fn register(
                     return Err(stale(&iname));
                 }
                 Binding::Node { node: n.id }
+            }
+            Some((_, Source::Query(n))) => {
+                let n = n.get();
+                if n.epoch != epoch {
+                    return Err(stale(&iname));
+                }
+                if pyodide {
+                    return Err(graph_error(GraphError::BrowserQuery(name)));
+                }
+                Binding::Query { node: n.id }
             }
             Some((_, Source::Parameter(p))) => {
                 let p = p.get();
@@ -983,6 +1050,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(node, m)?)?;
+    m.add_function(wrap_pyfunction!(query, m)?)?;
+    m.add_class::<Query>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;

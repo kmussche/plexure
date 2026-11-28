@@ -10,7 +10,7 @@ from typing import Literal
 import pytest
 
 import plexure
-from plexure import Parameter, bind, image, node, plot
+from plexure import Parameter, bind, image, node, plot, query
 
 
 @pytest.fixture(autouse=True)
@@ -166,7 +166,7 @@ def test_bind_errors():
         def b(x: int) -> int:
             return x
 
-    with pytest.raises(TypeError, match="only be bound to a node or a Parameter"):
+    with pytest.raises(TypeError, match="only be bound to a node, a Parameter or a query"):
         bind(x=3)
 
     with pytest.raises(TypeError):
@@ -516,6 +516,54 @@ def test_nodes_say_which_results_are_kept():
 def test_wrong_cache_arguments_are_errors(arguments, error, message):
     with pytest.raises(error, match=message):
         node(**arguments)
+
+
+def test_inputs_can_query_the_database():
+    @node(db=True, version="1")
+    def experiment(a: int) -> float:
+        return a
+
+    @node()
+    @bind(experiments=query(experiment))
+    def summary(experiments: object) -> str:
+        return ""
+
+    (_, summary_node) = plexure.graph()["nodes"]
+    assert summary_node["inputs"][0]["binding"] == {"kind": "query", "node": 0}
+    assert repr(query(experiment)) == "query(experiment)"
+    # Nothing of what is queried is a parameter.
+    assert plexure.graph()["parameters"] == []
+
+
+def test_wrong_queries_are_errors():
+    @node()
+    def plain() -> int:
+        return 1
+
+    @node(db=True, version="1")
+    def array() -> list:
+        return []
+
+    @node(db=True, version="1")
+    def number() -> int:
+        return 1
+
+    with pytest.raises(ValueError, match="only nodes with `db`"):
+        query(plain)
+    with pytest.raises(ValueError, match="only nodes returning float"):
+        query(array)
+    with pytest.raises(TypeError, match="takes a node"):
+        query(len)
+
+    def f(all: object) -> int:
+        return 1
+
+    with pytest.raises(ValueError, match="a pyodide node has no database"):
+        node(pyodide=True)(bind(all=query(number))(f))
+    old = query(number)
+    plexure.clear_graph()
+    with pytest.raises(ValueError, match="clear_graph"):
+        node()(bind(all=old)(f))
 
 
 def test_nodes_say_what_goes_into_a_database():

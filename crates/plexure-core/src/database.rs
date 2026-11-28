@@ -9,6 +9,8 @@
 
 use crate::cache::{Key, Value};
 use crate::graph::{Binding, DbMode, Graph, NodeId, ParamKey, ResultKind};
+use crate::protocol::QueryData;
+use crate::table;
 use crate::value::{Choices, ValueType};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashSet};
@@ -94,6 +96,8 @@ enum Source {
     },
     /// The version of a node upstream, which is the same for all rows.
     Version(String),
+    /// The digest of the stored results of a queried node.
+    Query(NodeId),
 }
 
 /// A column of the stored results as a data frame has them.
@@ -177,12 +181,17 @@ impl Table {
     /// stored otherwise.
     pub fn row(&self, key: &Key) -> Result<Vec<Cell>, String> {
         let values: BTreeMap<ParamKey, &Value> =
-            key.0.iter().map(|(param, value)| (*param, value)).collect();
+            key.params.iter().map(|(param, value)| (*param, value)).collect();
         self.sources
             .iter()
             .map(|source| {
                 let (param, label, choices) = match source {
                     Source::Version(version) => return Ok(Cell::Text(version.clone())),
+                    Source::Query(node) => {
+                        let digest = key.data.iter().find(|(n, _)| n == node);
+                        let (_, digest) = digest.ok_or("a query has no data")?;
+                        return Ok(Cell::Text(digest.clone()));
+                    }
                     Source::Parameter {
                         key,
                         label,
@@ -213,6 +222,33 @@ impl Table {
                 })
             })
             .collect()
+    }
+
+    /// `rows` of [`Self::fields`], as the worker is given them.
+    pub fn data(&self, rows: &[Vec<Cell>]) -> Result<QueryData, String> {
+        let columns = self.fields.iter().map(|f| table::Column {
+            name: f.name.clone(),
+            dtype: f.dtype().to_owned(),
+        });
+        let values = self.fields.iter().enumerate().map(|(i, field)| {
+            let values = rows.iter().map(|row| {
+                let cell = row.get(i).ok_or("a stored result cannot be read")?;
+                // Checks the type.
+                let text = field.text(cell)?;
+                Ok(match (field.ty, cell) {
+                    (ValueType::Bool, Cell::Int(number)) => Json::Bool(*number == 1),
+                    (_, Cell::Int(number)) => json!(number),
+                    // JSON has no infinity.
+                    (_, Cell::Real(number)) if number.is_finite() => json!(number),
+                    (_, Cell::Real(_)) | (_, Cell::Text(_)) => Json::String(text),
+                })
+            });
+            values.collect::<Result<Vec<_>, String>>()
+        });
+        Ok(QueryData {
+            columns: columns.collect(),
+            values: values.collect::<Result<_, _>>()?,
+        })
     }
 
     /// What to store for a result the worker says is `text`.
@@ -312,6 +348,12 @@ pub fn check_mode(
     Err(format!("db={name} cannot be used for {what}"))
 }
 
+/// Tells data apart: the same for the same columns and values.
+pub fn digest(data: &QueryData) -> String {
+    let text = serde_json::to_string(data).expect("data is serializable");
+    format!("{:016x}", hash(&text))
+}
+
 /// A part of the name of a table or column: SQLite ignores the case of those, and
 /// `@` separates parts.
 fn encode(part: &str) -> String {
@@ -358,6 +400,14 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     if let Some(name) = repeated(upstream.iter().map(|n| n.name.as_str())) {
         return Err(format!("two nodes upstream are named `{name}`"));
     }
+    let queried: Vec<_> = graph
+        .query_set(id)
+        .into_iter()
+        .filter_map(|n| graph.node(n))
+        .collect();
+    if let Some(name) = repeated(queried.iter().map(|n| n.name.as_str())) {
+        return Err(format!("two queried nodes are named `{name}`"));
+    }
     let params = graph.parameter_set(id);
     for &key in &params {
         if let ParamKey::Explicit { parameter } = key
@@ -384,6 +434,9 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             let bound = match input.binding {
                 Binding::Node { node } => {
                     json!({"node": graph.node(node).map(|n| n.name.as_str())})
+                }
+                Binding::Query { node } => {
+                    json!({"query": graph.node(node).map(|n| n.name.as_str())})
                 }
                 Binding::Parameter { parameter } => json!({
                     "parameter": graph.parameter(parameter).map(|p| p.display_name())
@@ -461,6 +514,14 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             });
             sources.push(Source::Version(version.clone()));
         }
+    }
+    // Which are not part of the data frame: they say nothing to its reader.
+    for n in queried {
+        columns.push(Column {
+            name: format!("q:{}", encode(&n.name)),
+            ty: ColumnType::Text,
+        });
+        sources.push(Source::Query(n.id));
     }
     match result {
         ResultType::Value(ty) => fields.push(Field {
@@ -751,6 +812,49 @@ mod tests {
         g.nodes[1].returns = "numpy.ndarray".into();
         g.set_stored_as(TOTAL, ResultKind::Array);
         assert_eq!(named(&g), []);
+    }
+
+    #[test]
+    fn queries_are_found_again_by_their_data() {
+        let mut g = graph();
+        let mut data = input("all", "polars.DataFrame", Binding::Query { node: TOTAL });
+        data.ty = "polars.DataFrame".into();
+        let summary = g.add_node("summary", None, vec![data], "float").unwrap();
+        g.set_storage(summary, versioned("1"));
+        let table_of = |g: &Graph| table(g, summary, "a.py").unwrap();
+        let of_summary = table_of(&g);
+        // Nothing of what is upstream of the queried node.
+        let names = |t: &Table| -> Vec<String> {
+            t.columns.iter().map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names(&of_summary), ["q:total"]);
+        assert_eq!(of_summary.fields.len(), 1);
+        assert!(of_summary.fingerprint.contains(r#"{"query":"total"}"#));
+        let mut changed = g.clone();
+        changed.nodes[0].inputs[0].name = "y".into();
+        assert_eq!(table_of(&changed).fingerprint, of_summary.fingerprint);
+
+        let source = table(&g, TOTAL, "a.py").unwrap();
+        let line = |n: i64| {
+            let version = Cell::Text("v@1".into());
+            vec![Cell::Real(f64::INFINITY), Cell::Int(n), version, Cell::Int(2 * n)]
+        };
+        let data = source.data(&[line(1)]).unwrap();
+        assert_eq!(data.columns[1].name, "n");
+        assert_eq!(data.values[0], [json!("inf")]);
+        assert_eq!(data.values[3], [json!(2)]);
+        let empty = source.data(&[]).unwrap();
+        assert_eq!(empty.columns, data.columns);
+        assert_eq!(digest(&data), digest(&source.data(&[line(1)]).unwrap()));
+        assert_ne!(digest(&data), digest(&source.data(&[line(2)]).unwrap()));
+        assert_ne!(digest(&data), digest(&empty));
+        assert!(source.data(&[vec![Cell::Int(1); 4]]).is_err());
+
+        let key = Key {
+            params: Vec::new(),
+            data: vec![(TOTAL, digest(&data))],
+        };
+        assert_eq!(of_summary.row(&key), Ok(vec![Cell::Text(digest(&data))]));
     }
 
     #[test]

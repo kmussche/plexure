@@ -153,6 +153,9 @@ are shown as `parameter N`, implicit ones as `node.input`.
 
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
+An input can also be bound to all stored results of a node, with
+`@bind(all=query(experiment))`; see "Queries".
+
 ## Nodes in the browser (Pyodide)
 `@node(pyodide=True)` (keyword only, default `False`) makes the web UI compute a node in
 the browser, with [Pyodide](https://pyodide.org). It is meant for quick interactive post
@@ -531,12 +534,14 @@ All are keyword arguments of `node`:
 Below, `db` nodes are those with `db` other than `False`. These fail the import of the
 file: an argument of another type or another string for `db`, an empty `version`,
 `cache_size` below 1 or without `cache=True`, a `db` node without `version` or with
-`pyodide=True`, and a value of `db` which does not fit the type (see "Files").
+`pyodide=True`, a value of `db` which does not fit the type (see "Files"), and a wrong
+`query` (see "Queries").
 `version` can be given without `db`.
 
 ### Results that are kept
 A result is stored by the values of all parameters upstream of the node (its own among
-them), as values: `1` and `1.0` are the same `float`. When those have values and a result
+them), as values: `1` and `1.0` are the same `float`. Where the node or one upstream of it
+queries the database, it is also stored by what the query gives (see "Queries"). When those have values and a result
 is stored for them, it is used instead of calling the function:
 - it is looked up in memory first, then in the database; what the database had is then also
   kept in memory, if the node has `cache=True`;
@@ -607,6 +612,7 @@ repository, or else its full path. It has:
 - a column `p:<name>` per parameter upstream that can be given a value, with the name as in
   the user interface;
 - a column `v:<node>` per versioned node upstream;
+- a column `q:<node>` per node queried by it or upstream of it, with a digest of the data;
 - a column `result`;
 - for results which are not primitive, a column `format` which says what is in `result`:
   `file` (the path relative to the data storage), `npy` (the bytes of an array, a blob) or
@@ -617,8 +623,12 @@ their names) and versions `TEXT`. SQLite ignores the case of names, so in table 
 names uppercase ASCII letters are written as `%` and their hexadecimal code, as are `%`
 and `@` within a part.
 
+"Upstream" does not go through a query: the parameters, versions and nodes above a queried
+node are not upstream of the nodes querying it.
+
 **Fingerprint.** Stored with each table is a fingerprint of the node and everything
-upstream of it: the names of the nodes and of their inputs, what each input is bound to,
+upstream of it: the names of the nodes and of their inputs, what each input is bound to
+(of a query only the name of the queried node),
 and the Python defaults of the inputs whose parameter cannot be given a value. It does not
 include code, docstrings, annotations or versions.
 
@@ -628,8 +638,8 @@ of the output table that stays and says why. The node is computed (and cached, w
 - the return annotation is none of those under "Files" and not `float`, `int`, `bool` or
   `str`;
 - an explicit parameter upstream has no name, or another one upstream has the same name;
-- the node's name is that of another node of the file, or two nodes upstream have the same
-  name;
+- the node's name is that of another node of the file, or two nodes upstream, or two
+  queried nodes, have the same name;
 - a default that belongs in the fingerprint is not `None`, a `bool`, `int`, `float`,
   `str`, `bytes`, an enum member or a tuple of these (others may look different every time);
 - the table exists with other columns or another fingerprint. This is fixed by changing the
@@ -749,6 +759,54 @@ frames"). It does not need Polars, and the file needs nothing but `db`.
 
 Without the button, persistence is disabled for the node (see above) or its type cannot be
 shown.
+
+### Queries
+An input can be bound to everything the database has of a node:
+```python
+from plexure import node, bind, query
+
+@node(db=True, version="1")
+def experiment(a: int, b: int) -> float: ...
+
+@node()
+@bind(experiments=query(experiment))
+def summary(experiments: pl.DataFrame) -> str: ...
+```
+The input gets the data frame of "Stored results as a table": the same rows, columns,
+types and order, with the choices as strings. It is empty, with the same columns and
+types, while nothing is stored. Results which are never stored (see "Results that are not
+stored") are not in it. Polars is needed; the annotation of the input is not checked.
+
+These fail the import of the file: `query` of something else than a node, of a node
+without `db` or one not returning `float`, `int`, `bool` or `str`, and a `pyodide` node
+using `query`.
+
+**A query is no data dependency.**
+- The node does not wait for the queried one. It runs with what is stored, also while the
+  queried node is running, has failed or lacks a value.
+- The parameters of the queried node and those upstream of it are not parameters of the
+  node querying it, which has no "upstream" through a query: neither for highlighting nor
+  for 🔄 and 🗑, which do not pass from a queried node to those querying it.
+- A node can bind both a node and a query of it. The former is a dependency as usual.
+
+**It runs again when the data changes**: when plexure writes a row with a new value or
+clears the table. So do the nodes downstream of it. A result loaded from the database, or
+one equal to what was stored, changes nothing. What other programs write is seen after
+🔄 of a node using the query, or a reload.
+
+**Keeping results.** Nodes with a query and those downstream of them can have `cache` and
+`db`. Results are kept by the parameters upstream and a digest of the queried data, so a
+kept one is only used when the data is as it was. The version of the queried node does not
+count, only what it stored. `db` keeps a row (and file) per state of the data until 🗑;
+there is no limit but `cache_size` in memory. If such a node is itself queried, its frame
+does not have the digest, so rows can agree in all but the result, with nothing to tell
+them apart.
+
+A node querying one whose persistence is disabled fails, saying why; so does one which
+cannot be read. All rows are read after each change and given to the node whole, which is
+meant for thousands of rows rather than millions.
+
+The graph view draws the edge of a query dashed, and says `query` at the input.
 
 ### Origin, recomputing and clearing
 In the output table, nodes with `cache` or `db` have an ℹ whose tooltip says whether the

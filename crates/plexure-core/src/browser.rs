@@ -212,6 +212,7 @@ impl Follower {
         if newer {
             following.outdated = false;
         }
+        following.engine.follow_digests(&server.storing.digests);
         following.engine.follow(
             &server.params,
             &server.nodes,

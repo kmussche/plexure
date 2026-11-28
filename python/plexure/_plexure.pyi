@@ -64,8 +64,22 @@ def node(
     arrays, images and the arrays and images in structured data.
     """
 
-def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:
-    """Bind inputs of a function to other nodes or explicit parameters.
+class _Query:
+    """All stored results of a node, to bind an input to."""
+
+def query(node: Node[..., Any]) -> _Query:
+    """All results the database has of ``node``, as a Polars data frame.
+
+    ``node`` needs ``db`` and returns ``float``, ``int``, ``bool`` or ``str``. Bind
+    it: ``@bind(experiments=query(experiment))``. The frame has the rows of the
+    node's current version: a column per parameter upstream of it, the versions of
+    the versioned nodes upstream and ``result``. The parameters of ``node`` are not
+    parameters of the node querying it, which is computed again whenever plexure
+    changes what is stored.
+    """
+
+def bind(**bindings: Node[..., Any] | Parameter | _Query) -> _Bind:
+    """Bind inputs of a function to other nodes, explicit parameters or queries.
 
     Apply below ``@node()``.
     """

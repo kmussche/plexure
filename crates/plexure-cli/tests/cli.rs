@@ -1079,6 +1079,52 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
 }
 
 #[test]
+fn queries_give_the_stored_results_as_a_data_frame() {
+    let path = script(
+        "import polars as pl\nfrom plexure import bind, node, query\n\
+         @node(db=True, version='1')\n\
+         def experiment(a: int = 1, flag: bool = True) -> float:\n\
+         \x20   return float('inf') if a > 1 else a / 2\n\
+         @node()\n@bind(all=query(experiment))\n\
+         def summary(all: pl.DataFrame) -> str:\n\
+         \x20   types = ' '.join(str(t) for t in all.dtypes)\n\
+         \x20   return f'{all.columns} {types} {all.rows()}'\n",
+    );
+    let source = source(path.clone()).with_database(Some(path.with_file_name("r.sqlite3")));
+    let session = Session::new(source);
+    session.wait_loaded();
+    // What `summary` says once it ends like this.
+    let summary = |end: &str| {
+        let ends = |s: &Snapshot| {
+            matches!(node(s, "summary"), NodeState::Done { output, .. } if output.text.ends_with(end))
+        };
+        let snapshot = wait_until(&session, ends);
+        let NodeState::Done { output, .. } = node(&snapshot, "summary") else {
+            unreachable!();
+        };
+        (output.text.clone(), snapshot)
+    };
+    let (text, _) = summary("[(1, True, 0.5)]");
+    assert_eq!(
+        text,
+        "['a', 'flag', 'result'] Int64 Boolean Float64 [(1, True, 0.5)]"
+    );
+
+    set(&session, "experiment.a", "2");
+    let (_, second) = summary("[(1, True, 0.5), (2, True, inf)]");
+    // The stored results are there to be seen.
+    let stored = &second.storing.tables[&NodeId(0)];
+    assert_eq!(stored.info.as_ref().unwrap().rows, 2);
+
+    session.clear_results(NodeAction {
+        graph_version: second.graph_version,
+        node: NodeId(0),
+    });
+    let (text, _) = summary("[]");
+    assert!(text.contains("Int64 Boolean Float64"), "{text}");
+}
+
+#[test]
 fn results_of_db_nodes_survive_the_session() {
     let path = script(
         "import itertools\n\

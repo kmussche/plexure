@@ -105,6 +105,10 @@ pub struct Storing {
     /// The stored results of the `db` nodes which can be seen as a data frame.
     #[serde(default)]
     pub tables: BTreeMap<NodeId, StoredTable>,
+    /// Digests of the stored results of queried nodes, which what is computed
+    /// from them is stored by.
+    #[serde(default)]
+    pub digests: BTreeMap<NodeId, String>,
 }
 
 /// What the database has of a node.

@@ -63,6 +63,20 @@ def _clean(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _query_frame(data: dict):
+    """The data frame of the stored results of a node (``QueryData``)."""
+    import polars
+
+    series = []
+    for column, values in zip(data["columns"], data["values"]):
+        dtype = getattr(polars, column["dtype"])
+        if dtype == polars.Float64:
+            # Also those which are not finite, which are text.
+            values = [float(value) for value in values]
+        series.append(polars.Series(column["name"], values, dtype=dtype))
+    return polars.DataFrame(series)
+
+
 def _enum_text(value: enum.Enum) -> str:
     """E.g. ``Color.RED``, ``Mode.READ|WRITE`` or ``Mode(0)``, whatever the enum
     says of itself."""
@@ -1161,6 +1175,8 @@ class Worker:
                             "server"
                         ) from self.unimported[arg["run"]]
                     values[arg["name"]] = self.results[arg["run"]]
+                elif arg["kind"] == "query":
+                    values[arg["name"]] = _query_frame(arg["data"])
                 elif arg["kind"] == "choice":
                     options = self.choices[node][arg["name"]]
                     values[arg["name"]] = _combine(

@@ -26,6 +26,18 @@ def test_every_example_is_tested():
     assert len(EXAMPLES) == GUIDE.count("```python") >= 5
 
 
+def no_results(node):
+    """What a query of ``node`` gets while nothing is stored, as far as the
+    examples need: its inputs are all implicit parameters."""
+    types = {"float": "Float64", "int": "Int64", "bool": "Boolean", "str": "String"}
+    columns = [(i["name"], i["ty"]) for i in node["inputs"]]
+    columns.append(("result", node["returns"]))
+    return {
+        "columns": [{"name": name, "dtype": types[ty]} for name, ty in columns],
+        "values": [[] for _ in columns],
+    }
+
+
 @pytest.mark.parametrize("source", EXAMPLES)
 def test_the_example_computes_every_node(source, tmp_path):
     for module in OPTIONAL.values():
@@ -56,6 +68,9 @@ def test_the_example_computes_every_node(source, tmp_path):
                     args.append(
                         {"kind": "result", "name": input["name"], "run": binding["node"]}
                     )
+                elif binding["kind"] == "query":
+                    data = no_results(graph["nodes"][binding["node"]])
+                    args.append({"kind": "query", "name": input["name"], "data": data})
                 elif input.get("default") is None:
                     # A parameter to fill in: here only floats.
                     args.append(

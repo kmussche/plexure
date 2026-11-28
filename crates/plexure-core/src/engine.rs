@@ -4,9 +4,9 @@
 //! or clock.
 
 use crate::cache::{Cache, Entry, Key};
-use crate::database::{Database, ResultType, Stored};
+use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamKey};
-use crate::protocol::{Arg, Failure, Output, Request, RunId, StoreTo, Written};
+use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
@@ -148,6 +148,10 @@ pub struct Engine {
     warnings: BTreeMap<NodeId, String>,
     /// What the database has of the nodes whose results can be seen as a table.
     tables: BTreeMap<NodeId, StoredTable>,
+    /// What queries of a node get, or why nothing.
+    queries: BTreeMap<NodeId, Result<QueryData, String>>,
+    /// Digests of those, see [`Key::data`].
+    digests: BTreeMap<NodeId, String>,
     /// The revision given to those last; apart between engines, like run ids.
     revision: u64,
 }
@@ -324,6 +328,8 @@ impl Engine {
         self.saved.clear();
         self.warnings.clear();
         self.tables.clear();
+        self.queries.clear();
+        self.digests.clear();
     }
 
     /// The stored results which can be seen as tables.
@@ -331,8 +337,51 @@ impl Engine {
         &self.tables
     }
 
+    /// See [`Key::data`].
+    pub fn digests(&self) -> &BTreeMap<NodeId, String> {
+        &self.digests
+    }
+
+    /// Takes the digests of a server, for a [`Place::Browser`] engine, which has
+    /// no database.
+    pub fn follow_digests(&mut self, digests: &BTreeMap<NodeId, String>) {
+        self.digests.clone_from(digests);
+    }
+
+    /// Reads what queries of `node` get. What is computed from other data than
+    /// that is computed again.
+    fn read_queried(&mut self, node: NodeId) {
+        let data = match &mut self.database {
+            None => Err("there is no database".to_owned()),
+            Some(database) => match database.tables.get(&node) {
+                None => Err("it keeps nothing in the database".to_owned()),
+                Some(Err(why)) => Err(why.clone()),
+                Some(Ok(table)) if table.fields.is_empty() => {
+                    Err("its results cannot be queried".to_owned())
+                }
+                Some(Ok(table)) => database
+                    .results
+                    .read(table, None, 0, None)
+                    .and_then(|rows| table.data(&rows))
+                    .map_err(|error| format!("cannot read the database: {error}")),
+            },
+        };
+        if self.queries.get(&node) == Some(&data) {
+            return;
+        }
+        match &data {
+            Ok(data) => self.digests.insert(node, database::digest(data)),
+            Err(_) => self.digests.remove(&node),
+        };
+        self.queries.insert(node, data);
+        self.invalidate(self.graph.query_dependents(node));
+    }
+
     /// Looks at what the database has of `node` again.
     fn refresh(&mut self, node: NodeId) {
+        if self.place != Place::Browser && self.graph.queried().contains(&node) {
+            self.read_queried(node);
+        }
         let Some(database) = &mut self.database else {
             return;
         };
@@ -361,8 +410,9 @@ impl Engine {
     }
 
     fn refresh_all(&mut self) {
-        let nodes = self.database.iter().flat_map(|d| d.tables.keys());
-        for node in nodes.copied().collect::<Vec<_>>() {
+        let mut nodes = self.graph.queried();
+        nodes.extend(self.database.iter().flat_map(|d| d.tables.keys()));
+        for node in nodes {
             self.refresh(node);
         }
     }
@@ -605,10 +655,15 @@ impl Engine {
         if !self.graph.node(node)?.storage.any() {
             return None;
         }
-        Key::of(&self.graph, node, |param| {
+        let mut key = Key::of(&self.graph, node, |param| {
             let state = self.params.get(&param)?;
             state.text.as_deref().filter(|_| state.error.is_none())
-        })
+        })?;
+        for queried in self.graph.query_set(node) {
+            let digest = self.digests.get(&queried)?.clone();
+            key.data.push((queried, digest));
+        }
+        Some(key)
     }
 
     /// `node` and everything depending on it.
@@ -633,7 +688,9 @@ impl Engine {
         }
         let owned: BTreeSet<NodeId> = nodes.into_iter().filter(|&n| self.owns(n)).collect();
         // Others may have written to the database meanwhile.
-        for &node in &owned {
+        let queried = owned.iter().flat_map(|&n| self.graph.query_set(n));
+        let queried: BTreeSet<NodeId> = queried.collect();
+        for &node in owned.union(&queried) {
             self.refresh(node);
         }
         let dropped = self.redo(&owned);
@@ -666,6 +723,8 @@ impl Engine {
         }
         let dropped = self.drop_memory(nodes);
         self.forget_unused(dropped);
+        // What queries something cleared runs again.
+        self.schedule();
     }
 
     /// See [`Flushes`].
@@ -1000,7 +1059,25 @@ impl Engine {
         let mut waiting = false;
         let mut pending = false;
         let mut failed = None;
+        let mut unavailable = None;
         for (i, input) in node.inputs.iter().enumerate() {
+            if let Binding::Query { node: from } = input.binding {
+                match self.queries.get(&from) {
+                    Some(Ok(data)) => args.push(Arg::Query {
+                        name: input.name.clone(),
+                        data: data.clone(),
+                    }),
+                    other => {
+                        let why = match other {
+                            Some(Err(why)) => why.as_str(),
+                            _ => "there is no database",
+                        };
+                        let name = &self.graph.nodes[from.0].name;
+                        unavailable = Some(format!("cannot query `{name}`: {why}"));
+                    }
+                }
+                continue;
+            }
             if let Binding::Node { node: from } = input.binding {
                 match &self.nodes[from.0] {
                     NodeState::Done { run, .. } => args.push(Arg::Result {
@@ -1060,6 +1137,13 @@ impl Engine {
         } else if let Some(failure) = &self.broken {
             NodeState::Failed {
                 failure: failure.clone(),
+            }
+        } else if let Some(message) = unavailable {
+            NodeState::Failed {
+                failure: Failure {
+                    details: message.clone(),
+                    message,
+                },
             }
         } else if self.held && !self.graph.parameter_set(id).is_empty() {
             NodeState::Pending
@@ -2129,6 +2213,146 @@ mod tests {
         e.done(first[0].0, output("first"));
         let second = runs(e);
         e.done(second[0].0, stored(value));
+    }
+
+    /// `experiment(x)`, kept in `fake`; `summary`, which queries it and keeps its
+    /// own results in memory and there; and `report(summary)`, cached.
+    fn queried(fake: &Fake) -> Engine {
+        let mut g = Graph::new();
+        let x = input("x", "float", Binding::Implicit);
+        let experiment = g.add_node("experiment", None, vec![x], "float").unwrap();
+        let all = input("all", "polars.DataFrame", Binding::Query { node: experiment });
+        let summary = g.add_node("summary", None, vec![all], "float").unwrap();
+        let s = input("s", "float", Binding::Node { node: summary });
+        let report = g.add_node("report", None, vec![s], "float").unwrap();
+        let storage = |cache, db: bool| Storage {
+            cache,
+            db,
+            version: db.then(|| "1".into()),
+            ..Storage::default()
+        };
+        g.set_storage(experiment, storage(false, true));
+        g.set_storage(summary, storage(true, true));
+        g.set_storage(report, storage(true, false));
+        let tables = [experiment, summary]
+            .map(|n| (n, Ok(crate::database::table(&g, n, "a.py").unwrap())));
+        let mut e = Engine::default();
+        e.set_database(Some(Database {
+            results: Box::new(fake.clone()),
+            tables: tables.into(),
+            data: None,
+        }));
+        e.set_graph(g);
+        e
+    }
+
+    /// The runs asked for, by node, with how many rows a query gave each; loads
+    /// are `None`.
+    fn asked(e: &mut Engine) -> BTreeMap<usize, (RunId, Option<usize>)> {
+        let requests = e.take_requests().into_iter();
+        requests
+            .filter_map(|request| match request {
+                Request::Run { run, node, args, .. } => {
+                    let rows = args.iter().find_map(|arg| match arg {
+                        Arg::Query { data, .. } => Some(data.values[0].len()),
+                        _ => None,
+                    });
+                    Some((node, (run, Some(rows.unwrap_or_default()))))
+                }
+                Request::Load { run, node, .. } => Some((node, (run, None))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(e: &mut Engine, run: RunId, value: &str) {
+        e.done(run, stored(value));
+    }
+
+    #[test]
+    fn queries_do_not_wait_and_run_again_when_the_data_changes() {
+        let fake = Fake::default();
+        let mut e = queried(&fake);
+        // Without a value for `x`, with nothing stored.
+        let first = asked(&mut e);
+        assert_eq!(first.keys().collect::<Vec<_>>(), [&1]);
+        assert_eq!(first[&1].1, Some(0));
+        answer(&mut e, first[&1].0, "0.0");
+        let report = asked(&mut e);
+        answer(&mut e, report[&2].0, "0.0");
+
+        // Not while it is computed.
+        set(&mut e, "1");
+        let experiment = asked(&mut e);
+        assert_eq!(experiment.keys().collect::<Vec<_>>(), [&0]);
+        assert!(matches!(e.node_states()[1], NodeState::Done { .. }));
+        answer(&mut e, experiment[&0].0, "10.0");
+        assert!(matches!(e.node_states()[2], NodeState::Pending));
+        let summary = asked(&mut e);
+        assert_eq!(summary[&1].1, Some(1));
+        answer(&mut e, summary[&1].0, "1.0");
+        let report = asked(&mut e);
+        answer(&mut e, report[&2].0, "1.0");
+
+        // The same result again: what is computed from it stays.
+        set(&mut e, "2");
+        set(&mut e, "1");
+        let again = asked(&mut e);
+        assert!(!again.contains_key(&1), "{again:?}");
+        assert!(matches!(e.node_states()[1], NodeState::Done { .. }));
+        assert_eq!(e.digests().len(), 1);
+    }
+
+    #[test]
+    fn results_computed_from_data_are_kept_by_it() {
+        let fake = Fake::default();
+        let mut e = queried(&fake);
+        let first = asked(&mut e);
+        answer(&mut e, first[&1].0, "0.0");
+        let report = asked(&mut e);
+        answer(&mut e, report[&2].0, "0.0");
+        set(&mut e, "1");
+        let experiment = asked(&mut e);
+        answer(&mut e, experiment[&0].0, "10.0");
+        let summary = asked(&mut e);
+        answer(&mut e, summary[&1].0, "1.0");
+        let report = asked(&mut e);
+        answer(&mut e, report[&2].0, "1.0");
+
+        // Clearing the queried node brings back the data there was at first, and
+        // with it what was kept in memory, also downstream. Summary's own
+        // stored results are cleared only with itself.
+        e.clear_results(NodeId(0));
+        assert_eq!(
+            results(&e)[1..],
+            [cached("0.0"), cached("0.0")],
+            "{:?}",
+            e.node_states()
+        );
+        assert!(asked(&mut e).is_empty());
+
+        // And the database finds them across graphs.
+        let mut e = queried(&fake);
+        let loaded = asked(&mut e);
+        assert_eq!(loaded[&1].1, None);
+    }
+
+    #[test]
+    fn a_node_which_cannot_be_queried_fails_the_query() {
+        let fake = Fake::default();
+        let mut e = queried(&fake);
+        let graph = e.graph().clone();
+        e.set_database(Some(Database {
+            results: Box::new(fake.clone()),
+            tables: [(NodeId(0), Err("no".into()))].into(),
+            data: None,
+        }));
+        e.set_graph(graph);
+        let NodeState::Failed { failure } = &e.node_states()[1] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert_eq!(failure.message, "cannot query `experiment`: no");
+        assert!(matches!(e.node_states()[2], NodeState::UpstreamFailed { .. }));
     }
 
     #[test]

@@ -815,6 +815,7 @@ impl Session {
                 disabled: shown.engine.disabled(),
                 warnings: shown.engine.warnings().clone(),
                 tables: shown.engine.stored_tables().clone(),
+                digests: shown.engine.digests().clone(),
             },
             running: shown
                 .engine

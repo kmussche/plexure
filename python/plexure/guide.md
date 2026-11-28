@@ -159,6 +159,35 @@ For the database:
 - Rewiring what is upstream of a node without changing its version disables its database,
   with a warning in its row. Change the version then.
 
+### query(node): all stored results as an input
+
+```python
+import polars as pl
+from plexure import bind, node, query
+
+@node(db=True, version="1")
+def experiment(a: float = 2.0, b: float = 3.0) -> float:
+    return a * b
+
+@node()
+@bind(experiments=query(experiment))
+def summary(experiments: pl.DataFrame) -> str:
+    if experiments.is_empty():
+        return "no experiments yet"
+    return f"{len(experiments)} experiments, best {experiments['result'].max()}"
+```
+
+- `experiments` is a data frame of what the database has of `experiment`: a column per
+  parameter upstream (`a`, `b`; others as the UI names them), `<node>.version` per
+  versioned node upstream and `result`. Only rows of the current version of
+  `experiment`. It can be empty, with the same columns: handle that.
+- Only `db` nodes returning `float`, `int`, `bool` or `str` can be queried.
+- `summary` does not wait for `experiment` and does not get its parameters. It runs
+  again whenever plexure changes what is stored (a new result, 🗑).
+- `cache` and `db` work on it: results are kept by the data they were computed from,
+  so the data frame must be all it reads from `experiment`.
+- Polars is needed. Pyodide nodes cannot use `query`.
+
 What can be kept depends on the return annotation:
 
 - `float`, `int`, `bool` and `str`: in the database itself.

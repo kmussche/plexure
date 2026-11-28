@@ -6,9 +6,10 @@ use crate::graph::Graph;
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
-use crate::table::{PageQuery, Rows, TableInfo};
+use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
 /// Identifies one execution of a node.
@@ -34,6 +35,16 @@ pub enum Arg {
     },
     /// The result of an earlier run.
     Result { name: String, run: RunId },
+    /// A data frame of what the database has of a node.
+    Query { name: String, data: QueryData },
+}
+
+/// The stored results of a node, by column, see [`crate::database::Table::data`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryData {
+    pub columns: Vec<Column>,
+    /// The values of each column. Floats which are not finite are text.
+    pub values: Vec<Vec<Json>>,
 }
 
 /// A result of a `db` node, as the worker and the database have it.
