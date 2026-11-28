@@ -3,6 +3,7 @@
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A computation that is underway.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,6 +86,20 @@ pub struct Shutdown {
     pub file: String,
 }
 
+/// About the database of the graph shown (see [`crate::database`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storing {
+    /// Its file, if there are `db` nodes.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Why `db` nodes keep nothing there.
+    #[serde(default)]
+    pub disabled: BTreeMap<NodeId, String>,
+    /// Why the result of a node was not stored, or what went wrong with it.
+    #[serde(default)]
+    pub warnings: BTreeMap<NodeId, String>,
+}
+
 /// Everything about a session at one moment.
 ///
 /// When loading fails, `graph` is the last graph that did load (empty if there
@@ -141,6 +156,8 @@ pub struct Snapshot {
     pub running: Vec<Run>,
     #[serde(default)]
     pub flushes: Flushes,
+    #[serde(default)]
+    pub storing: Storing,
 }
 
 impl Snapshot {

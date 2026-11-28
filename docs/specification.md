@@ -498,7 +498,6 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Caching and persistence
-*The database (`db`, `version`) is not implemented yet.*
 
 A node's result is kept until something it depends on changes: a parameter, the theme for
 figures, or a reload. Then it is computed again. This cannot be turned off. On top of it,
@@ -577,7 +576,7 @@ not by the Python worker.
    `$XDG_DATA_HOME/plexure/db/` (`$XDG_DATA_HOME` is `~/.local/share` by default), named
    after the origin URL and the script's path in the repository. The URL is normalized, so
    that the ways of writing it for the same repository (HTTPS or SSH) agree, and
-   credentials in it are left out;
+   credentials and ports in it are left out;
 4. else a file there named after the full path of the script.
 
 So clones of a repository **share** a database, whatever branch they are on. Without an
@@ -593,7 +592,7 @@ upstream are part of what a result is stored by.
 
 Nodes upstream need no version. Changes to the code of an **unversioned** one are not
 noticed, and stored results downstream of it are then outdated. The information of a `db`
-node lists the unversioned nodes upstream of it.
+node (ℹ in its row of the output table) lists the unversioned nodes upstream of it.
 
 **Tables.** There is one per script, node and version, named
 `<script>@<node>@<version>`, where `<script>` is the path of the script in its git
@@ -624,8 +623,8 @@ of the output table that stays and says why. The node is computed (and cached, w
   `str`, `bytes`, an enum member or a tuple of these (others may look different every time);
 - the table exists with other columns or another fingerprint. This is fixed by changing the
   node's `version`;
-- the database cannot be opened, or was written by a plexure with another format. It is
-  left as it is.
+- the database cannot be opened, was written by a plexure with another format or is some
+  other database. It is left as it is.
 
 All but the last are checked when the file is loaded.
 
@@ -646,9 +645,9 @@ supported: it is not prevented, and what fails because of it is warned about.
 The output table says of each result of a node with `cache` or `db` whether it was
 **computed**, or came from the **cache** or the **database**. Its rows have buttons for:
 
-- **Recompute** (every node): computes the node and everything downstream of it again for
+- **Recompute** (🔄, every node): computes the node and everything downstream of it again for
   the current values, without looking at stored results, and replaces those.
-- **Clear** (nodes with `cache` or `db`, or with such nodes downstream): after a
+- **Clear** (🗑, nodes with `cache` or `db`, or with such nodes downstream): after a
   confirmation, removes all stored results of the node and everything downstream of it:
   all of the memory cache, and all rows of the tables of their current versions. What is
   shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones

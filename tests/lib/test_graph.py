@@ -499,3 +499,47 @@ def test_wrong_cache_arguments_are_errors(arguments, error, message):
     with pytest.raises(error, match=message):
         node(**arguments)
 
+
+def test_nodes_say_what_goes_into_a_database():
+    class Colour(enum.Enum):
+        RED = 1
+
+    @node(db=True, version="2")
+    def stored(
+        a: float = 1.0,
+        b: list = (1, "x", None, b"y", Colour.RED),
+        c: dict = {},
+        d: object = (1.5, True),
+    ) -> float:
+        return a
+
+    @node(version="v")
+    def versioned() -> int:
+        return 1
+
+    nodes = plexure.graph()["nodes"]
+    assert nodes[0]["db"] is True and nodes[0]["version"] == "2"
+    assert "db" not in nodes[1] and nodes[1]["version"] == "v"
+    defaults = [i["default"] for i in nodes[0]["inputs"]]
+    # Only of what cannot be given a value, and if it always looks the same.
+    assert "repr" not in defaults[0]
+    colour = f"{Colour.__qualname__}.RED"
+    assert defaults[1]["repr"] == f"(1, 'x', None, b'y', {colour},)"
+    assert "repr" not in defaults[2]
+    assert defaults[3]["repr"] == "(1.5, True,)"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error", "message"),
+    [
+        ({"db": 1}, TypeError, "db"),
+        ({"version": 1}, TypeError, "version"),
+        ({"version": ""}, ValueError, "must not be empty"),
+        ({"db": True}, ValueError, "needs a version"),
+        ({"db": True, "version": "1", "pyodide": True}, ValueError, "pyodide"),
+    ],
+)
+def test_wrong_database_arguments_are_errors(arguments, error, message):
+    with pytest.raises(error, match=message):
+        node(**arguments)
+

@@ -18,9 +18,10 @@ pub(crate) const VALUE: &str = "🔍";
 
 pub(crate) const RECOMPUTE: &str = "🔄";
 pub(crate) const CLEAR: &str = "🗑";
+pub(crate) const INFO: &str = "ℹ";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, RECOMPUTE, CLEAR,
+    VALUE, RECOMPUTE, CLEAR, INFO,
 ];

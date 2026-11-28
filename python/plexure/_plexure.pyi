@@ -36,7 +36,12 @@ class _NodeDecorator:
     def __call__(self, target: Callable[P, R]) -> Node[P, R]: ...
 
 def node(
-    *, pyodide: bool = False, cache: bool = False, cache_size: int | None = None
+    *,
+    pyodide: bool = False,
+    cache: bool = False,
+    cache_size: int | None = None,
+    db: bool = False,
+    version: str | None = None,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -46,6 +51,10 @@ def node(
     With ``cache=True`` its results are kept in memory by the values of the
     parameters upstream, and used instead of calling it again; ``cache_size`` keeps
     only that many, the least recently used one making room.
+
+    With ``db=True`` they are kept in a database, across restarts. ``version`` is
+    then needed: change it whenever the node would return something else for the
+    same parameters.
     """
 
 def bind(**bindings: Node[..., Any] | Parameter) -> _Bind:

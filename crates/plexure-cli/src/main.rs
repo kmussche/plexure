@@ -20,8 +20,12 @@ async fn main() -> ExitCode {
         } => agent::install(agent.into(), &dir, plexure_ui::GUIDE, force).map(|installed| {
             println!("{installed}");
         }),
-        Command::Ui { script, root } => {
-            let source = Source::new(script).with_root(root);
+        Command::Ui {
+            script,
+            root,
+            database,
+        } => {
+            let source = Source::new(script).with_root(root).with_database(database);
             match source.check() {
                 Ok(()) => ui::run(source).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
@@ -33,8 +37,9 @@ async fn main() -> ExitCode {
             script,
             root,
             allow_root_change,
+            database,
         } => {
-            let source = Source::new(script).with_root(root);
+            let source = Source::new(script).with_root(root).with_database(database);
             match source.check() {
                 Ok(()) => {
                     let session = Session::for_web(source);

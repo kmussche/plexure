@@ -7,6 +7,7 @@ use crate::icons;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection};
 use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
+use plexure_core::database::unversioned;
 use plexure_core::{Choices, Kind, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType};
 
 /// Text typed into a parameter field that has focus.
@@ -50,6 +51,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         inputs(app, ui, &highlight);
         ui.separator();
         ui.strong("Outputs");
+        if let Some(database) = &app.snapshot.storing.database {
+            ui.weak(format!("database: {database}"));
+        }
         outputs(app, ui, &highlight);
     });
 }
@@ -362,6 +366,7 @@ pub(crate) fn origin_text(app: &PlexureApp, id: NodeId) -> Option<&'static str> 
     node.storage.any().then_some(match origin {
         Origin::Computed => "computed",
         Origin::Cache => "cache",
+        Origin::Database => "database",
     })
 }
 
@@ -411,8 +416,48 @@ fn node_buttons(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
 }
 
+/// What there is to know about how the database keeps a `db` node's results.
+pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
+    let graph = &app.snapshot.graph;
+    let node = graph.node(id).filter(|n| n.storage.db)?;
+    let version = node.storage.version.as_deref().unwrap_or_default();
+    let unversioned = unversioned(graph, id);
+    let upstream = if unversioned.is_empty() {
+        "All nodes upstream have a version.".to_owned()
+    } else {
+        format!(
+            "Changes to the code of these unversioned nodes upstream are not noticed: {}.",
+            unversioned.join(", ")
+        )
+    };
+    Some(format!(
+        "Results are kept in the database, version \"{version}\". {upstream}"
+    ))
+}
+
+/// What stays in the row of a node about its database, whatever its state.
+fn database_marks(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(name) = app.snapshot.graph.node(id).map(|n| &n.name) else {
+        return;
+    };
+    if let Some(info) = database_info(app, id) {
+        let mark = ui.weak(icons::INFO);
+        let label = format!("information of {name}");
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        mark.on_hover_text(info);
+    }
+    if let Some(why) = app.snapshot.storing.disabled.get(&id) {
+        let why = format!("Results are not kept in the database: {why}");
+        warning_symbol(ui).on_hover_text(why);
+    }
+    if let Some(warning) = app.snapshot.storing.warnings.get(&id) {
+        warning_symbol(ui).on_hover_text(warning);
+    }
+}
+
 fn output(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     node_buttons(app, ui, id);
+    database_marks(app, ui, id);
     if let Some(origin) = origin_text(app, id) {
         ui.weak(origin);
     }

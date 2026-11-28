@@ -40,8 +40,8 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow),
 Makes a function a node. Write the parentheses. Every parameter and the return value need
 a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
 docstring is shown in the graph. The result can still be called like the function. The
-options are `pyodide=True` (see "Nodes in the browser") and `cache` and `cache_size` (see
-"Keeping results").
+options are `pyodide=True` (see "Nodes in the browser") and `cache`, `cache_size`, `db`
+and `version` (see "Keeping results").
 
 ```python
 from plexure import node
@@ -114,7 +114,9 @@ def waves(count: int = 4) -> np.ndarray:
 
 A node's result is kept until a parameter it depends on changes (or the file is
 reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
-parameters upstream; `cache_size=10` keeps only the 10 last used.
+parameters upstream; `cache_size=10` keeps only the 10 last used. With
+`@node(db=True, version="1")` every result is also kept in an SQLite database, across
+reloads and restarts.
 
 ```python
 import time
@@ -124,6 +126,10 @@ from plexure import node
 def slow(x: float = 1.0) -> float:
     time.sleep(0.1)
     return 2 * x
+
+@node(db=True, version="1")
+def expensive(n: int = 1000) -> int:
+    return sum(range(n))
 ```
 
 - When a result is kept for the current values, it is shown without calling the function
@@ -132,9 +138,23 @@ def slow(x: float = 1.0) -> float:
   using random numbers may show an old result.
 - The objects themselves are kept, not copies: do not change inputs in place.
 - A successful reload empties the cache. Failures are not kept.
-- The output table says whether such a result was "computed" or came from the "cache".
-  🔄 computes a node and everything downstream of it again, replacing what is kept; 🗑
-  removes all that is kept of them.
+- The output table says whether such a result was "computed" or came from the "cache" or
+  the "database". 🔄 computes a node and everything downstream of it again, replacing
+  what is kept; 🗑 removes all that is kept of them.
+
+For the database:
+
+- `version` is needed. **Change it whenever the node would return something else for the
+  same parameters**: its code, a helper, a library or a data file changed. Plexure does
+  not notice that, also not in nodes upstream without a version (ℹ in the row of the node
+  lists them). Each version has its own table.
+- Only nodes annotated `float`, `int`, `bool` or `str` can use it, and not pyodide nodes.
+  Explicit parameters upstream need names, different from each other.
+- The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
+  file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
+  clones of a git repository with the same `origin`. Inputs & Outputs shows its path.
+- Rewiring what is upstream of a node without changing its version disables its database,
+  with a warning in its row. Change the version then.
 
 ## Nodes in the browser
 
@@ -341,4 +361,5 @@ def answer(question: float) -> float:
 - Values, node positions, the layout, open tabs and plot settings are remembered per
   file, the theme
   for all: for the native UI in `$XDG_STATE_HOME/plexure/` (`~/.local/state/plexure/`),
-  for the web UI in the browser, per address. Results are computed again.
+  for the web UI in the browser, per address. Results are computed again, but for those in
+  the database.

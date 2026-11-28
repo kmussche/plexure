@@ -58,6 +58,10 @@ pub struct DefaultValue {
     /// The value as it would be typed into an input field; `None` if it cannot be
     /// (an unsupported type, or e.g. a default of `None`).
     pub text: Option<String>,
+    /// For an input whose parameter cannot be given a value, the default written
+    /// such that the same value always is: `None` if that cannot be done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repr: Option<String>,
 }
 
 /// Identifies something the user can give a value: an explicit parameter, or the
@@ -78,12 +82,18 @@ pub struct Storage {
     /// At most this many of them there; `None` is no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_size: Option<usize>,
+    /// In a database (see [`crate::database`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub db: bool,
+    /// Chosen by hand, to be changed when the node would return something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl Storage {
     /// Whether any are kept.
     pub fn any(&self) -> bool {
-        self.cache
+        self.cache || self.db
     }
 }
 

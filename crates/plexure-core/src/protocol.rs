@@ -46,6 +46,13 @@ pub enum Request {
         /// Draw figures in dark colors.
         dark: bool,
     },
+    /// Take `value`, from the database, as the result of a run of `node`; answered
+    /// with [`Event::Done`].
+    Load {
+        run: RunId,
+        node: usize,
+        value: String,
+    },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
     /// Encode the result of a run, to be computed with in a browser; answered with
@@ -86,6 +93,10 @@ pub struct Output {
     /// Figures were drawn for it, in the colors of the run.
     #[serde(default)]
     pub figures: bool,
+    /// Of a `db` node, the result as its database takes it, if it is of the
+    /// annotated type; only the engine is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// Why a run failed.

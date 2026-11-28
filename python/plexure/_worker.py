@@ -567,6 +567,25 @@ def _mismatch(value: object, annotation: str) -> bool:
     return False
 
 
+def _stored(value: object, annotation: str) -> str | None:
+    """A result as a database takes it (see ``plexure-core/src/database.rs``): of
+    exactly the annotated type, which it matches. ``None`` if that cannot be."""
+    try:
+        if annotation == "float":
+            return float.__repr__(float(value))
+        if annotation == "int":
+            return int.__repr__(value)
+        if annotation == "bool":
+            return "true" if value else "false"
+        if annotation == "str":
+            text = str.__str__(value)
+            # Lone surrogates cannot be sent.
+            return text if _clean(text) == text else None
+    except (OverflowError, ValueError):
+        pass
+    return None
+
+
 def _failure(error: BaseException) -> dict:
     # Leave out the worker's own frame.
     tb = error.__traceback__.tb_next if error.__traceback__ else None
@@ -941,6 +960,8 @@ class Worker:
         # Whether each node's return annotation mentions figures.
         self.plots: list[bool] = []
         self.names: list[str] = []
+        # Whether the results of each node go into a database.
+        self.stored: list[bool] = []
         self.theme = Theme()
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
@@ -954,6 +975,8 @@ class Worker:
         op = request["op"]
         if op == "run":
             self.start(request)
+        elif op == "load":
+            self.load_result(request["run"], request["node"], request["value"])
         elif op == "page":
             self.page(request)
         elif op == "image":
@@ -989,6 +1012,19 @@ class Worker:
             # Reported by the runs which need it.
             self.unimported[run] = error
 
+    def load_result(self, run: int, node: int, text: str) -> None:
+        """Takes a result from the database, right away: what depends on it may be
+        asked for next."""
+        try:
+            annotation = self.returns[node]
+            value = CONVERT[annotation](text)
+        except Exception as error:
+            self.send({"event": "failed", "run": run, "failure": _failure(error)})
+            return
+        self.results[run] = value
+        output = {"text": _text(value), "ty": annotation, "mismatch": False}
+        self.send({"event": "done", "run": run, "output": output})
+
     def send(self, event: dict) -> None:
         line = json.dumps(event)
         with self.lock:
@@ -1011,6 +1047,7 @@ class Worker:
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
+            self.stored = [node.get("db", False) for node in graph["nodes"]]
             self.specs = [node.get("image") for node in graph["nodes"]]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
@@ -1114,6 +1151,10 @@ class Worker:
                 output["image_error"] = image_error
             if tree is not None:
                 output["tree"] = True
+            if self.stored[node] and not output["mismatch"]:
+                value = _stored(result, self.returns[node])
+                if value is not None:
+                    output["value"] = value
             if (images is not None and images.info.get("figure")) or (
                 tree is not None and _has_pictures(tree, figures=True)
             ):

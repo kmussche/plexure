@@ -1151,4 +1151,52 @@ mod tests {
         assert!(follower.take_actions(0.0).is_empty());
         assert_eq!(follower.snapshot(0.0).nodes, [NodeState::Waiting]);
     }
+
+    #[test]
+    fn each_browser_keeps_its_own_results() {
+        let mut server = Server::new();
+        let mut graph = graph();
+        let storage = crate::graph::Storage {
+            cache: true,
+            ..Default::default()
+        };
+        graph.set_storage(NodeId(1), storage);
+        server.engine.set_graph(graph.clone());
+        server.engine.take_requests();
+        let mut follower = Follower::default();
+        let first = server.compute("1");
+        follower.follow(server.snapshot(), 0.0);
+        let loaded = Event::Loaded {
+            graph,
+            browser: None,
+        };
+        follower.event(1, Ok(loaded));
+        follower.take_actions(0.0);
+        follower.fetched(1, first, value());
+        follower.take_actions(0.0);
+        let done = |run| Event::Done {
+            run: FIRST_BROWSER_RUN + run,
+            output: Output::default(),
+        };
+        follower.event(1, Ok(done(0)));
+
+        // Back at an earlier value, while the server still computes for it.
+        server.compute("2");
+        follower.follow(server.snapshot(), 0.0);
+        follower.take_actions(0.0);
+        server.engine.set_parameter(P, Some("1".into()));
+        follower.follow(server.snapshot(), 0.0);
+        let shown = follower.snapshot(0.0);
+        assert!(matches!(shown.nodes[0], NodeState::Running { .. }));
+        assert!(matches!(
+            shown.nodes[1],
+            NodeState::Done { run, .. } if run == FIRST_BROWSER_RUN
+        ));
+
+        // Recomputing here is not for the server.
+        assert!(!follower.recompute(NodeId(0)));
+        assert!(follower.recompute(NodeId(1)));
+        assert_eq!(follower.snapshot(0.0).nodes[1], NodeState::Pending);
+    }
 }
+

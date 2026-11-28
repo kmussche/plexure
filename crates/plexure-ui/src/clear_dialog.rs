@@ -15,16 +15,19 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     // Those with something to remove.
     let mut affected = graph.downstream_nodes(id);
     affected.insert(id);
-    let names: Vec<&str> = affected
+    let storing: Vec<_> = affected
         .iter()
         .filter_map(|&n| graph.node(n))
         .filter(|n| n.storage.any())
-        .map(|n| n.name.as_str())
         .collect();
-    let question = format!(
+    let names: Vec<&str> = storing.iter().map(|n| n.name.as_str()).collect();
+    let mut question = format!(
         "Remove all stored results of {}? What is shown stays.",
         names.join(", ")
     );
+    if storing.iter().any(|n| n.storage.db) {
+        question += " Those in the database are removed for all who share it.";
+    }
     let mut open = true;
     let mut answer = None;
     egui::Window::new(format!("Clear {}", node.name))

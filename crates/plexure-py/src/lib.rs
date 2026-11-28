@@ -11,7 +11,7 @@ use plexure_core::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
@@ -624,15 +624,29 @@ fn register(
             Some(p) => parameter_choice(py, p),
             None => Choice::of(&annotation)?,
         };
+        // Whether a node feeds it, and else whether a value can be given.
+        let from_node = bindings
+            .iter()
+            .any(|(n, source)| *n == pname && matches!(source, Source::Node(_)));
+        let fillable = match parameter {
+            Some(p) => choice.is_some() || ValueType::from_annotation(&p.ty).is_some(),
+            None => choice.is_some() || ValueType::from_annotation(&ty).is_some(),
+        };
         let default = param.getattr("default")?;
-        let default = match (!default.is(&empty), &choice) {
-            (false, _) => None,
-            (true, Some(choice)) => Some(DefaultValue {
-                text: choice.default_text(&default)?,
-            }),
-            (true, None) => Some(DefaultValue {
-                text: default_text(&ty, &default),
-            }),
+        let default = if default.is(&empty) {
+            None
+        } else {
+            let text = match &choice {
+                Some(choice) => choice.default_text(&default)?,
+                None => default_text(&ty, &default),
+            };
+            let repr = if from_node || fillable {
+                None
+            } else {
+                // One that cannot even be written cannot be compared.
+                stable_repr(&default).unwrap_or(None)
+            };
+            Some(DefaultValue { text, repr })
         };
         inputs.push((pname, ty, default, choice));
     }
@@ -762,21 +776,76 @@ fn cache_size(size: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
     Ok(Some(size.extract().unwrap_or(usize::MAX)))
 }
 
+/// A default written such that the same value always is: for `None`, `bool`,
+/// `int`, `float`, `str`, `bytes`, enum members and tuples of these. Other values
+/// may look different every time.
+fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let plain = value.is_none()
+        || value.is_exact_instance_of::<PyBool>()
+        || value.is_exact_instance_of::<PyInt>()
+        || value.is_exact_instance_of::<PyFloat>()
+        || value.is_exact_instance_of::<PyString>()
+        || value.is_exact_instance_of::<PyBytes>();
+    if plain {
+        return value.repr()?.extract().map(Some);
+    }
+    let enum_class = value.py().import("enum")?.getattr("Enum")?;
+    if value.is_instance(&enum_class)? {
+        let class: String = value.get_type().qualname()?.extract()?;
+        let name: Option<String> = value.getattr("name")?.extract()?;
+        // A combination of no flags has no name.
+        return Ok(Some(match name {
+            Some(name) => format!("{class}.{name}"),
+            None => format!("{class}({})", value.getattr("value")?.repr()?),
+        }));
+    }
+    let Ok(tuple) = value.cast_exact::<PyTuple>() else {
+        return Ok(None);
+    };
+    let mut parts = Vec::new();
+    for part in tuple {
+        let Some(part) = stable_repr(&part)? else {
+            return Ok(None);
+        };
+        parts.push(part);
+    }
+    Ok(Some(format!("({},)", parts.join(", "))))
+}
+
 /// Decorator that turns a function into a node of the global compute graph. With
-/// `pyodide=True` the web UI computes it in the browser, and with `cache=True`
-/// every result (or the `cache_size` last used) is kept in memory.
+/// `pyodide=True` the web UI computes it in the browser. With `cache=True` every
+/// result (or the `cache_size` last used) is kept in memory, and with `db=True`
+/// every result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None))]
+#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=false, version=None))]
 fn node(
     pyodide: bool,
     cache: bool,
     cache_size: Option<&Bound<'_, PyAny>>,
+    db: bool,
+    version: Option<String>,
 ) -> PyResult<NodeDecorator> {
+    if version.as_deref() == Some("") {
+        return Err(PyValueError::new_err("version must not be empty"));
+    }
+    if db && version.is_none() {
+        return Err(PyValueError::new_err("db=True needs a version"));
+    }
+    if db && pyodide {
+        return Err(PyValueError::new_err(
+            "db=True cannot be used with pyodide=True",
+        ));
+    }
     let cache_size = self::cache_size(cache_size)?;
     if cache_size.is_some() && !cache {
         return Err(PyValueError::new_err("cache_size needs cache=True"));
     }
-    let storage = Storage { cache, cache_size };
+    let storage = Storage {
+        cache,
+        cache_size,
+        db,
+        version,
+    };
     Ok(NodeDecorator { pyodide, storage })
 }
 

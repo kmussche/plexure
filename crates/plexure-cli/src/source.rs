@@ -16,6 +16,8 @@ pub struct Source {
     python: OsString,
     /// Extra environment of the worker.
     env: Vec<(OsString, OsString)>,
+    /// The database of results given by the user, for all files.
+    database: Option<PathBuf>,
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -27,14 +29,28 @@ pub type Fingerprint = Option<(SystemTime, u64)>;
 
 impl Source {
     /// Files are imported with `$PLEXURE_PYTHON`, default `python3`, which must be
-    /// able to `import plexure`. The root is the current directory.
+    /// able to `import plexure`. The root is the current directory, and the
+    /// database of results `$PLEXURE_DATABASE`, if that is set.
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             path,
             root: ".".into(),
             python: std::env::var_os("PLEXURE_PYTHON").unwrap_or_else(|| "python3".into()),
             env: Vec::new(),
+            database: std::env::var_os("PLEXURE_DATABASE")
+                .filter(|file| !file.is_empty())
+                .map(PathBuf::from),
         }
+    }
+
+    /// Keeps results in this database instead, if one is given.
+    pub fn with_database(mut self, database: Option<PathBuf>) -> Self {
+        self.database = database.or(self.database);
+        self
+    }
+
+    pub fn database(&self) -> Option<&Path> {
+        self.database.as_deref()
     }
 
     /// Offers the files below this directory instead.

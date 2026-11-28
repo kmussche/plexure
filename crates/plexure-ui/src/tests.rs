@@ -85,6 +85,8 @@ struct MockState {
     stats_asked: usize,
     stats_due: bool,
     calls: Vec<String>,
+    /// As in snapshots.
+    database: Option<String>,
     changed: bool,
     error: Option<String>,
     queries: Vec<PageQuery>,
@@ -128,6 +130,11 @@ impl Mock {
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             flushes: state.engine.flushes().clone(),
+            storing: plexure_core::Storing {
+                database: state.database.clone(),
+                disabled: state.engine.disabled(),
+                warnings: state.engine.warnings().clone(),
+            },
             error: state.error.clone(),
             root: state.root.clone(),
             can_change_root: state.can_change_root,
@@ -2617,7 +2624,7 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     let mut graph = sample();
     let storage = plexure_core::Storage {
         cache: true,
-        cache_size: None,
+        ..plexure_core::Storage::default()
     };
     graph.set_storage(NodeId(1), storage);
     let mock = Mock::new(graph);
@@ -2658,4 +2665,63 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     harness.run_steps(3);
     assert_eq!(mock.calls(), ["clear 1", "recompute 0"]);
     assert_eq!(origin(&harness, 1), None);
+}
+
+#[test]
+fn db_nodes_say_how_they_are_kept() {
+    let mut graph = sample();
+    let storage = plexure_core::Storage {
+        db: true,
+        version: Some("3".into()),
+        ..plexure_core::Storage::default()
+    };
+    graph.set_storage(NodeId(1), storage);
+    // Not of a type the database takes.
+    let why = "the return annotation is `str`";
+    let mock = Mock::new(graph);
+    mock.update(|s| {
+        s.database = Some("/data/results.sqlite3".into());
+        s.engine.set_database(Some(plexure_core::Database {
+            results: Box::new(NoResults),
+            tables: [(NodeId(1), Err(why.to_owned()))].into(),
+        }));
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run_steps(3);
+    harness.get_by_label("database: /data/results.sqlite3");
+    harness.get_by_label("information of answer");
+    harness.get_by_label("warning");
+    assert!(harness.query_by_label("information of bar").is_none());
+    assert_eq!(
+        live_view::database_info(harness.state(), NodeId(1)).unwrap(),
+        "Results are kept in the database, version \"3\". Changes to the code of these \
+         unversioned nodes upstream are not noticed: compute."
+    );
+}
+
+#[derive(Debug)]
+struct NoResults;
+
+impl plexure_core::Results for NoResults {
+    fn load(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: &[plexure_core::database::Cell],
+    ) -> Result<Option<plexure_core::database::Cell>, String> {
+        Ok(None)
+    }
+    fn save(
+        &mut self,
+        _: &plexure_core::database::Table,
+        _: &[plexure_core::database::Cell],
+        _: &plexure_core::database::Cell,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
+        Ok(())
+    }
 }

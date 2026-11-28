@@ -1077,3 +1077,73 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
     set(&session, "count.x", "2");
     shows("2 3");
 }
+
+#[test]
+fn results_of_db_nodes_survive_the_session() {
+    let path = script(
+        "import itertools\n\
+         from plexure import node, bind\n\
+         calls = itertools.count()\n\
+         @node(db=True, version='1')\n\
+         def count(x: int) -> str:\n    return f'{x} {next(calls)}'\n\
+         @node(db=True, version='1')\n@bind(value=count)\n\
+         def length(value: str) -> float:\n    return len(value)\n\
+         @node(db=True, version='1')\n\
+         def constant() -> bool:\n    return True\n\
+         @node(db=True, version='1')\n\
+         def wrong() -> int:\n    return 'no'\n\
+         @node(db=True, version='1')\n\
+         def unsupported() -> list:\n    return []\n",
+    );
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone()).with_database(Some(database.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let origin = |session: &Session, name: &str| {
+        let snapshot = wait_until(session, |s| finished(s, name));
+        match node(&snapshot, name) {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let first = start();
+    set(&first, "count.x", "1");
+    assert_eq!(origin(&first, "count"), ("1 0".into(), Origin::Computed));
+    assert_eq!(origin(&first, "length"), ("3".into(), Origin::Computed));
+    assert_eq!(origin(&first, "constant").1, Origin::Computed);
+    origin(&first, "wrong");
+    let snapshot = first.snapshot();
+    assert_eq!(snapshot.storing.database, Some(database.display().to_string()));
+    let said = |map: &std::collections::BTreeMap<NodeId, String>, id| {
+        map.get(&NodeId(id)).cloned().unwrap_or_default()
+    };
+    assert!(said(&snapshot.storing.warnings, 3).contains("annotation"));
+    assert!(said(&snapshot.storing.disabled, 4).contains("`list`"));
+    assert_eq!(snapshot.storing.disabled.len(), 1);
+    drop(first);
+
+    // Without calling anything; a float stays one.
+    let second = start();
+    assert_eq!(origin(&second, "constant"), ("True".into(), Origin::Database));
+    set(&second, "count.x", "01");
+    assert_eq!(origin(&second, "count"), ("1 0".into(), Origin::Database));
+    assert_eq!(origin(&second, "length"), ("3.0".into(), Origin::Database));
+    // What it had is there for what runs next.
+    second.recompute(NodeAction {
+        graph_version: second.snapshot().graph_version,
+        node: NodeId(1),
+    });
+    let snapshot = wait_until(&second, |s| {
+        matches!(node(s, "length"), NodeState::Done { origin: Origin::Computed, .. })
+    });
+    assert!(snapshot.running.is_empty());
+    // Also after a reload.
+    second.reload();
+    second.wait_loaded();
+    assert_eq!(origin(&second, "count").1, Origin::Database);
+}
+

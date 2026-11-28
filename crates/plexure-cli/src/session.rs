@@ -1,13 +1,14 @@
 //! A session: the Python worker for a script, and the [`Engine`] deciding what it
 //! computes. Shared by the native app and the web server.
 
+use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
     LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
-    SavedValue, SessionMemory, Snapshot, Stats, ValueData, ValueQuery, file_key, files,
+    SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,8 @@ struct Computed {
     browser: Option<Box<BrowserSources>>,
     /// Fingerprint of the file when it was loaded.
     fingerprint: Fingerprint,
+    /// The database of results, if there are `db` nodes.
+    database: Option<PathBuf>,
 }
 
 impl Computed {
@@ -783,6 +786,11 @@ impl Session {
             params: shown.engine.params(),
             nodes: shown.engine.node_states().to_vec(),
             flushes: shown.engine.flushes().clone(),
+            storing: Storing {
+                database: shown.database.as_ref().map(|p| p.display().to_string()),
+                disabled: shown.engine.disabled(),
+                warnings: shown.engine.warnings().clone(),
+            },
             running: shown
                 .engine
                 .active()
@@ -882,17 +890,26 @@ impl Inner {
         let worker = state.loading.take();
         let path = state.source.file();
         state.error = None;
+        let database = path
+            .as_deref()
+            .and_then(|path| results_db::open(&graph, path, state.source.database()));
+        let (database, database_path) = match database {
+            Some((database, path)) => (Some(database), path),
+            None => (None, None),
+        };
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
             let old = state.shown.worker.as_ref().map(|w| w.id);
             state.drop_queries(old);
             state.shown.started.clear();
             state.graph_version += 1;
+            state.shown.engine.set_database(database);
             state.shown.engine.set_graph(graph);
         } else {
             state.park();
             state.graph_version += 1;
             let mut engine = state.new_engine();
+            engine.set_database(database);
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
             state.shown.engine = engine;
         }
@@ -901,6 +918,7 @@ impl Inner {
         state.shown.fingerprint = state.loaded;
         state.shown.worker = worker;
         state.shown.browser = browser;
+        state.shown.database = database_path;
     }
 
     fn load_failed(&self, state: &mut State, error: String) {

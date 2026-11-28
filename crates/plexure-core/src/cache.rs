@@ -85,6 +85,8 @@ pub struct Entry {
     /// The run the worker has it under.
     pub run: RunId,
     pub output: Output,
+    /// What was said about not storing it elsewhere.
+    pub warning: Option<String>,
 }
 
 /// The results kept of one node.
@@ -210,7 +212,11 @@ mod tests {
             figures,
             ..Output::default()
         };
-        Entry { run, output }
+        Entry {
+            run,
+            output,
+            warning: None,
+        }
     }
 
     #[test]

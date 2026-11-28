@@ -1,5 +1,6 @@
 //! Implementation of the `plexure` command line tool.
 
+pub mod results_db;
 pub mod session;
 pub mod source;
 pub mod state_db;
@@ -37,6 +38,10 @@ pub enum Command {
         /// Directory the file browser shows.
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         root: PathBuf,
+        /// The SQLite file for the results of `db` nodes (default:
+        /// `$PLEXURE_DATABASE`, else one of the script's own).
+        #[arg(long, value_name = "FILE")]
+        database: Option<PathBuf>,
     },
     /// Serve the web UI.
     Web {
@@ -59,6 +64,10 @@ pub enum Command {
         /// when listening there.
         #[arg(long)]
         allow_root_change: bool,
+        /// The SQLite file for the results of `db` nodes (default:
+        /// `$PLEXURE_DATABASE`, else one of the script's own).
+        #[arg(long, value_name = "FILE")]
+        database: Option<PathBuf>,
     },
 }
 

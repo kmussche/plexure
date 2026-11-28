@@ -1146,3 +1146,41 @@ def test_what_is_logged_is_told(tmp_path):
     assert "ERROR:failed" in printed
     assert "details" not in printed
     assert "importing" not in printed
+
+
+STORED = """
+from plexure import bind, node
+
+@node(db=True, version="1")
+def number() -> float:
+    return 3
+
+@node()
+@bind(x=number)
+def doubled(x: float) -> str:
+    return repr(2 * x)
+
+@node(db=True, version="1")
+def huge() -> float:
+    return 10**400
+"""
+
+
+def test_results_for_a_database_are_exact_and_can_be_loaded(start):
+    worker, loaded = start(STORED)
+    assert loaded["event"] == "loaded"
+    send(worker, op="run", run=0, node=0, args=[], dark=False)
+    output = receive(worker)["output"]
+    assert (output["text"], output["value"]) == ("3", "3.0")
+
+    send(worker, op="load", run=1, node=0, value="inf")
+    assert receive(worker)["output"] == {"text": "inf", "ty": "float", "mismatch": False}
+    arg = {"kind": "result", "name": "x", "run": 1}
+    send(worker, op="run", run=2, node=1, args=[arg], dark=False)
+    output = receive(worker)["output"]
+    assert output["text"] == "inf" and "value" not in output
+
+    # No float can hold it.
+    send(worker, op="run", run=3, node=2, args=[], dark=False)
+    assert "value" not in receive(worker)["output"]
+
