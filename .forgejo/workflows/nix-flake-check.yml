@@ -2,7 +2,7 @@ name: nix flake check
 on: [push]
 jobs:
   flake-check:
-    runs-on: native
+    runs-on: ubuntu-latest
     steps:
       - name: Show builder hostname
         run: echo "Building on $(hostname)"
