@@ -395,7 +395,7 @@ button, "Reload settings", which opens (or closes) a small window with:
   in the browser").
 
 Reloading keeps input values and node positions where name and type still match, and
-recomputes everything. A file that fails to import leaves the previous graph working.
+recomputes everything (but for results in the database). A file that fails to import leaves the previous graph working.
 
 In the web UI all browser tabs share one session: they see the same inputs and results
 (but compute pyodide nodes each for themselves). The server tells each tab of changes as
@@ -444,7 +444,8 @@ Kept per file (by its full path), also while another file is shown:
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
-Not kept: results (also not the figures), text typed but not entered, other scroll
+Not kept (but for results of `db` nodes, see "Caching and persistence"): results (also not
+the figures), text typed but not entered, other scroll
 positions, the stacking order of floating windows and open menus or dropdowns.
 
 Nodes with parameters (directly or upstream) only run once the stored values are there,
@@ -484,7 +485,8 @@ not fetched yet show as "…"). The previous result goes away if the computation
 cannot run, such as when an input is unset.
 Independent nodes run in parallel threads (pyodide nodes in the web UI one at a time). If an input changes during a run, that run
 cannot be stopped: it stays listed as *stale* until it finishes, its result is
-discarded and nothing downstream of it is started.
+discarded (but for being stored, see "Caching and persistence") and nothing downstream of
+it is started.
 
 If a computation fails (an exception) the exception message is shown instead, in red,
 with the details in a tooltip. Nodes downstream of a failed node do not run and show
@@ -494,6 +496,163 @@ If a computation succeeds but the result does not match the return type annotati
 result is shown as normal with a warning symbol and an explaining tooltip. The value is
 passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `int` or
 `float` is not.
+
+## Caching and persistence
+*Not implemented yet.*
+
+A node's result is kept until something it depends on changes: a parameter, the theme for
+figures, or a reload. Then it is computed again. This cannot be turned off. On top of it,
+nodes can opt in to keeping **more results**: in memory (`cache`), or in a database that
+survives reloads and restarts (`db`).
+```python
+@node(cache=True)
+def a(x: int) -> pl.DataFrame: ...             # every result, in memory
+
+@node(cache=True, cache_size=10)
+def b(x: int) -> pl.DataFrame: ...             # the 10 last used, in memory
+
+@node(db=True, version="1")
+def c(x: int) -> float: ...                    # every result, in the database
+
+@node(cache=True, db=True, version="1")
+def d(x: int) -> float: ...                    # both
+```
+All are keyword arguments of `node`:
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `cache` | `bool` | `False` | keep results in memory |
+| `cache_size` | `int` or `None` | `None` | at most this many results; `None` is no limit |
+| `db` | `bool` | `False` | keep results in the database |
+| `version` | `str` or `None` | `None` | the version of the node, chosen by hand |
+
+These fail the import of the file: an argument of another type, an empty `version`,
+`cache_size` below 1 or without `cache=True`, `db=True` without `version`, and `db=True`
+with `pyodide=True`. `version` can be given without `db`.
+
+### Results that are kept
+A result is stored by the values of all parameters upstream of the node (its own among
+them), as values: `1` and `1.0` are the same `float`. When those have values and a result
+is stored for them, it is used instead of calling the function:
+- it is looked up in memory first, then in the database; what the database had is then also
+  kept in memory, if the node has `cache=True`;
+- it is shown **without waiting for the nodes upstream**, even if one of them is still
+  running or has failed;
+- nothing the function did besides returning happens again, such as logging.
+
+Storing results does **not** make computation lazy: every node is still computed, whether
+or not what is downstream of it has a stored result. To save an expensive node from
+running, give that node `cache` or `db` itself.
+
+- A stored result may not belong to what is shown upstream, if a function upstream does not
+  return the same for the same parameters (such as one reading a file or using random
+  numbers).
+- The result of a stale run (see "Computation") is stored, for the values it ran with.
+- Failures are not stored.
+
+### Memory cache
+Any result can be cached, of any type, also one that does not match the annotation.
+
+- With `cache_size` the least recently used result is dropped to make room.
+- Results with figures are also stored by the theme they are drawn in (see "Plots").
+- The cache is emptied by a successful reload, by shutting down the session and when the
+  worker exits. A file that fails to import keeps the previous graph and its cache.
+  Sessions of files which are not shown keep theirs.
+- Pyodide nodes computed in the browser have a cache in each tab, emptied together with the
+  tab's Python.
+- The objects themselves are kept, not copies. A node that changes an input in place
+  changes the cached result, and an object that can only be used once (such as a generator)
+  stays used up.
+- There is no limit to the memory used other than `cache_size`; the toolbar shows what is
+  used (see "Framerate and memory").
+
+### Database
+`db=True` keeps results in an SQLite database. It is read and written by plexure itself,
+not by the Python worker.
+
+**Which file.** The first of:
+1. `--database FILE` of `plexure ui` and `plexure web`;
+2. the environment variable `PLEXURE_DATABASE`;
+3. for a script in a git repository with an `origin` remote: a file below
+   `$XDG_DATA_HOME/plexure/db/` (`$XDG_DATA_HOME` is `~/.local/share` by default), named
+   after the origin URL and the script's path in the repository. The URL is normalized, so
+   that the ways of writing it for the same repository (HTTPS or SSH) agree, and
+   credentials in it are left out;
+4. else a file there named after the full path of the script.
+
+So clones of a repository **share** a database, whatever branch they are on. Without an
+explicit file, each script has its own; an explicit one is shared by all scripts shown.
+Missing directories and files are created, only for files with `db=True` nodes. Their path
+is shown in Inputs & Outputs.
+
+**Versions.** `version` is for the user to change whenever the node would return something
+else for the same parameters: because its code changed, or a helper function, a library or
+a data file it uses. Plexure does not detect that. Each version has its own table, so
+going back to a version finds its results again. The versions of the versioned nodes
+upstream are part of what a result is stored by.
+
+Nodes upstream need no version. Changes to the code of an **unversioned** one are not
+noticed, and stored results downstream of it are then outdated. The information of a `db`
+node lists the unversioned nodes upstream of it.
+
+**Tables.** There is one per script, node and version, named
+`<script>@<node>@<version>`, where `<script>` is the path of the script in its git
+repository, or else its full path. It has:
+- a column `p:<name>` per parameter upstream that can be given a value, with the name as in
+  the user interface;
+- a column `v:<node>` per versioned node upstream;
+- a column `result`.
+
+Columns for `int` and `bool` are `INTEGER`, for `float` `REAL`, and for `str`, choices (by
+their names) and versions `TEXT`. SQLite ignores the case of names, so in table and column
+names uppercase ASCII letters are written as `%` and their hexadecimal code, as are `%`
+and `@` within a part.
+
+**Fingerprint.** Stored with each table is a fingerprint of the node and everything
+upstream of it: the names of the nodes and of their inputs, what each input is bound to,
+and the Python defaults of the inputs whose parameter cannot be given a value. It does not
+include code, docstrings, annotations or versions.
+
+**When persistence is disabled.** For a `db` node in these cases, with a warning in its row
+of the output table that stays and says why. The node is computed (and cached, with
+`cache=True`) as usual:
+- the return annotation is not `float`, `int`, `bool` or `str`;
+- an explicit parameter upstream has no name, or another one upstream has the same name;
+- the node's name is that of another node of the file, or two nodes upstream have the same
+  name;
+- a default that belongs in the fingerprint is not `None`, a `bool`, `int`, `float`,
+  `str`, `bytes`, an enum member or a tuple of these (others may look different every time);
+- the table exists with other columns or another fingerprint. This is fixed by changing the
+  node's `version`;
+- the database cannot be opened, or was written by a plexure with another format. It is
+  left as it is.
+
+All but the last are checked when the file is loaded.
+
+**Results that are not stored**, with a warning in the output table, while persistence
+stays on for others:
+- the result does not match the annotation;
+- an `int` parameter or result does not fit in 64 bits (signed);
+- a `float` parameter or result is NaN;
+- reading or writing the database failed.
+
+A result from the database has exactly the annotated type, such as a `float` where the
+function returned an `int`.
+
+Running several plexure processes on one database at once, such as `ui` and `web`, is not
+supported: it is not prevented, and what fails because of it is warned about.
+
+### Origin, recomputing and clearing
+The output table says of each result of a node with `cache` or `db` whether it was
+**computed**, or came from the **cache** or the **database**.
+
+- **Recompute** (every node): computes the node and everything downstream of it again for
+  the current values, without looking at stored results, and replaces those.
+- **Clear** (nodes with `cache` or `db`, or with such nodes downstream): after a
+  confirmation, removes all stored results of the node and everything downstream of it:
+  all of the memory cache, and all rows of the tables of their current versions. What is
+  shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones
+  share the database, this affects them too.
 
 ## Supported data types
 Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
