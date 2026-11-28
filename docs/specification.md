@@ -870,7 +870,7 @@ frames"). It does not need Polars, and the file needs nothing but `db`.
   node or a reload.
 
 Without the entry, persistence is disabled for the node (see above) or its type cannot be
-shown.
+shown. Clicking a row restores its parameter values (see "Selecting from results").
 
 ### Queries
 An input can be bound to everything the database has of a node:
@@ -1224,6 +1224,7 @@ plotnine plots are drawn once into a matplotlib figure, which is what is interac
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
 by selecting something in its result: with `select` for what plexure knows how to select
 from (data frames), and with a `setter` for everything else (such as matplotlib figures).
+Tables of stored results can be selected in without either.
 
 ```python
 from typing import Callable
@@ -1262,9 +1263,10 @@ are kept like any other (see "Keeping state").
 count for caching, persistence, 🔄, 🗑 or highlighting. The graph view draws an edge from the
 node to the parameter, distinct from the others.
 
-A node cannot set a parameter which is upstream of it, as selecting would then compute
+A node cannot set (with `select` or `setter`) a parameter which is upstream of it, as selecting would then compute
 anew what was selected in. This counts all edges, those of setting among them: node A
-cannot set `p` and use `q` while node B uses `p` and sets `q`.
+cannot set `p` and use `q` while node B uses `p` and sets `q`. Restoring from stored results
+is exempt (see "Tables of stored results").
 
 ### `select`: rows of data frames
 `select` goes below `node`, like `bind`, and maps columns to parameters. Names which are
@@ -1289,7 +1291,47 @@ each column and each parameter at most once per node.
 - A returned data frame lacking a mapped column, or with one of a type which does not fit
   the parameter, cannot be selected in, and the node gets a warning saying why. Such data
   frames inside structured values are just not selectable.
-- Tables of stored results (see "Stored results as a table") are not selectable.
+
+On a `db` node returning `float`, `int`, `bool` or `str`, which has no data frame to select
+in, `select` applies to its table of stored results instead (see below).
+
+### Tables of stored results
+Every table of stored results (see "Stored results as a table") is selectable, without
+anything in Python. Its parameter columns are the parameters upstream of the node, so
+**clicking a row restores them**: explicit, implicit and defined ones, all together. The
+node then shows the stored result without computing it. Although these are upstream of the
+node, this is allowed: the table only changes when results are written or cleared. The graph
+view draws no edges for it, and it does not count in the rule under "Targets".
+
+`select` on the node *adds* parameters set by the same click:
+```python
+rate = Parameter(float, name="rate")
+baseline = Parameter(float, name="baseline")
+
+@node(db=True, version="1")
+@bind(r=rate)
+@select(rate=baseline)       # column of the stored table = parameter
+def experiment(r: float, steps: int = 100) -> float: ...
+```
+Clicking a row sets `rate` and `experiment.steps` to those of the row, and also `baseline`
+to its `rate`.
+
+- Columns are named as the table shows them, so `result` can be mapped too. These targets
+  follow the rules under "Targets", the upstream one included.
+- For a column that is not there or does not fit its target, the node gets a warning, and
+  clicking only restores.
+- Values are those in the database, not the text shown. They are set as usual, so one which
+  is no longer allowed (such as a removed choice) is marked invalid. A defined parameter
+  whose node depends on restored values is checked after that node ran with them.
+- A row computed with other versions upstream than the current ones, or from queried data
+  which has since changed, restores the same way. Its result is then computed anew and
+  becomes another row; a tooltip on such a row says so beforehand.
+- Highlighting and "Unselect" work as for data frames, the parameters being all those a
+  click sets. The highlighted row is recognized by everything the result is stored by, so
+  not mistaken for one differing only in versions or queried data.
+
+To select among other rows or columns than the table's, or to set only other parameters
+without restoring, bind a node to `query` of it and use `select` there.
 
 ### `setter`: selecting in your own code
 `@bind(choose=setter(parameter))` gives the input a function which sets the parameter. The
@@ -1311,7 +1353,7 @@ These fail the import of the file:
 - a target which is neither an explicit parameter nor a node defining one, or which is
   upstream of the node (see "Targets");
 - `select` on a node whose return annotation is neither a data frame nor a structured
-  value;
+  value, unless it is a `db` node returning `float`, `int`, `bool` or `str`;
 - `select` or `setter` on a `pyodide` node;
 - `setter` on a `db` node (callbacks cannot be stored; `cache` is fine, and `db` is fine
   with `select`);
