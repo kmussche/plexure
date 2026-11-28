@@ -9,8 +9,8 @@ Run `python examples/caching.py` to open it in the native UI, or
 3. "⟳ Reload", or close plexure and start it again: only `persisted` is there at
    once, as the memory cache is emptied.
 
-The output table says whether a result was computed or came from the cache or the
-database. 🔄 computes a node again, and 🗑 removes what is stored of it.
+Hovering ℹ in the output table says whether a result was computed or came from the
+cache or the database. 🔄 computes a node again, and 🗑 removes what is stored of it.
 """
 
 import sys

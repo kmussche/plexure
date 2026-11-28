@@ -249,7 +249,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
   row a parameter input, and below it an output table with per row a node with its output
-  value.
+  value, in aligned columns.
 - The **Running** view lists all running computations with the node name and elapsed
   time. There is no cancel button.
 - The **Logging** view shows what Python logged (see "Logging").
@@ -592,7 +592,8 @@ upstream are part of what a result is stored by.
 
 Nodes upstream need no version. Changes to the code of an **unversioned** one are not
 noticed, and stored results downstream of it are then outdated. The information of a `db`
-node (ℹ in its row of the output table) lists the unversioned nodes upstream of it.
+node (the tooltip of ℹ in its row of the output table) lists the unversioned nodes upstream
+of it, and the path of the database file.
 
 **Tables.** There is one per script, node and version, named
 `<script>@<node>@<version>`, where `<script>` is the path of the script in its git
@@ -642,8 +643,9 @@ Running several plexure processes on one database at once, such as `ui` and `web
 supported: it is not prevented, and what fails because of it is warned about.
 
 ### Origin, recomputing and clearing
-The output table says of each result of a node with `cache` or `db` whether it was
-**computed**, or came from the **cache** or the **database**. Its rows have buttons for:
+In the output table, nodes with `cache` or `db` have an ℹ whose tooltip says whether the
+shown result was **computed**, or came from the **cache** or the **database**. Its rows
+have buttons for:
 
 - **Recompute** (🔄, every node): computes the node and everything downstream of it again for
   the current values, without looking at stored results, and replaces those.

@@ -2641,7 +2641,17 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     // Only of nodes which keep results.
     assert_eq!(origin(&harness, 0), None);
     assert_eq!(origin(&harness, 1), Some("computed"));
-    harness.get_by_label("computed");
+    // Said by the information icon, not in the row.
+    assert!(harness.query_by_label("computed").is_none());
+    assert!(harness.query_by_label("information of bar").is_none());
+    let info = live_view::results_info(harness.state(), NodeId(1)).unwrap();
+    assert!(info.starts_with("computed\n"), "{info}");
+    harness.get_by_label("information of answer");
+
+    // The rows line up, also without "Clear".
+    let left = |label: &str| harness.get_by_label(label).rect().left();
+    assert_eq!(left("recompute bar"), left("recompute compute"));
+    assert_eq!(left("clear compute"), left("clear answer"));
 
     // Clearing is for these and what is upstream of them, after asking.
     assert!(harness.query_by_label("clear bar").is_none());
@@ -2691,8 +2701,10 @@ fn db_nodes_say_how_they_are_kept() {
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
     harness.run_steps(3);
-    harness.get_by_label("database: /data/results.sqlite3");
-    harness.get_by_label("information of answer");
+    assert!(harness.query_by_label_contains("results.sqlite3").is_none());
+    harness.get_by_label("information of answer").hover();
+    harness.run_steps(60);
+    harness.get_by_label_contains("Database: /data/results.sqlite3");
     harness.get_by_label("warning");
     assert!(harness.query_by_label("information of bar").is_none());
     assert_eq!(

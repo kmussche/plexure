@@ -138,8 +138,8 @@ def expensive(n: int = 1000) -> int:
   using random numbers may show an old result.
 - The objects themselves are kept, not copies: do not change inputs in place.
 - A successful reload empties the cache. Failures are not kept.
-- The output table says whether such a result was "computed" or came from the "cache" or
-  the "database". 🔄 computes a node and everything downstream of it again, replacing
+- Hovering ℹ in the row of such a node says whether the result was "computed" or came
+  from the "cache" or the "database". 🔄 computes a node and everything downstream of it again, replacing
   what is kept; 🗑 removes all that is kept of them.
 
 For the database:
@@ -152,7 +152,7 @@ For the database:
   Explicit parameters upstream need names, different from each other.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
   file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
-  clones of a git repository with the same `origin`. Inputs & Outputs shows its path.
+  clones of a git repository with the same `origin`. The tooltip of ℹ shows its path.
 - Rewiring what is upstream of a node without changing its version disables its database,
   with a warning in its row. Change the version then.
 
