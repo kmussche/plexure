@@ -115,7 +115,8 @@ if __name__ == "__main__":
     plexure.show()      # native UI; plexure.show(web=True) serves the web UI
 ```
 A complete example is in `examples/basic.py`, and `examples/caching.py` shows how much
-faster cached and persisted results are. The full behaviour is described in
+faster cached and persisted results are. `examples/persistence.py` keeps data frames,
+arrays, images and structured data across restarts. The full behaviour is described in
 `docs/specification.md`.
 
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
