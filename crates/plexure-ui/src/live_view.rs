@@ -13,7 +13,7 @@ use egui::{
 };
 use plexure_core::database::unversioned;
 use plexure_core::{
-    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, ValueType,
+    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run, ValueType, ViewKind,
 };
 
 /// Text typed into a parameter field that has focus.
@@ -33,6 +33,7 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
+        Some(NodeState::Idle) => "not computed".into(),
         Some(NodeState::Blocked { node, .. }) if *node == id => "needs confirmation".into(),
         Some(NodeState::Blocked { node, .. }) => format!(
             "waiting for confirmation of {}",
@@ -647,7 +648,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     // Without values, or for what is computed elsewhere, there is nothing to do.
     let computable = !matches!(
         app.snapshot.nodes.get(id.0),
-        None | Some(NodeState::Waiting | NodeState::Browser)
+        None | Some(NodeState::Waiting | NodeState::Browser | NodeState::Idle)
     );
     let clicked = menu_entry(
         ui,
@@ -773,23 +774,75 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
 
 /// The value of a node as text, or why there is none. Nothing for a result
 /// which is only shown in a tab.
-fn literal(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+fn literal(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    if stoppable(app, id) && has_tab_button(app, id) {
+        // At the end of the room for the value.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            cancel_button(app, ui, id);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                computed(app, ui, id);
+            });
+        });
+        return;
+    }
+    computed(app, ui, id);
+}
+
+fn computed(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
     if matches!(
         app.snapshot.nodes.get(id.0),
         Some(NodeState::Pending | NodeState::Running { .. })
     ) {
         spinner(ui);
     }
-    if let Some(NodeState::Running { run }) = app.snapshot.nodes.get(id.0)
-        && let Some(progress) = app.snapshot.running.iter().find(|r| r.id == *run)
-        && let Some(progress) = progress.progress
-    {
+    if let Some(progress) = current_run(app, id).and_then(|run| run.progress) {
         progress_bar(ui, &progress, since(app, ui), ui.available_width());
         return;
     }
     if !shows_more(app, id) {
         value(app, ui, id);
     }
+}
+
+/// The run computing the current result of a node, if one is.
+fn current_run(app: &PlexureApp, id: NodeId) -> Option<&Run> {
+    let Some(NodeState::Running { run }) = app.snapshot.nodes.get(id.0) else {
+        return None;
+    };
+    app.snapshot.running.iter().find(|r| r.id == *run)
+}
+
+/// Whether the column of buttons of a running node has the one of its tab, so
+/// that others go elsewhere.
+fn has_tab_button(app: &PlexureApp, id: NodeId) -> bool {
+    let node = app.snapshot.graph.node(id);
+    node.is_some_and(|n| n.lazy && n.view.is_some())
+}
+
+/// The button in the output table asking the run of a node to stop.
+fn cancel_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let label = format!("cancel {}", node.name);
+    let Some((run, cancelling)) = current_run(app, id).map(|r| (r.id, r.cancelling)) else {
+        return;
+    };
+    let enabled = !cancelling && app.backend.is_some();
+    let button = ui.add_enabled(enabled, egui::Button::new(icons::CANCEL));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    let button = button.on_disabled_hover_text("Cancelling…");
+    if button.on_hover_text("Cancel: ask the node to stop").clicked()
+        && let Some(backend) = &mut app.backend
+    {
+        backend.cancel(ui.ctx(), run);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether the current run of a node can be, or was, asked to stop.
+fn stoppable(app: &PlexureApp, id: NodeId) -> bool {
+    current_run(app, id).is_some_and(|r| r.cancellable || r.cancelling)
 }
 
 /// The button which shows the result of a node in a tab: for what is not shown
@@ -799,6 +852,9 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         return;
     };
     let (name, supported) = (node.name.clone(), node.has_supported_output());
+    if stoppable(app, id) && !has_tab_button(app, id) {
+        return cancel_button(app, ui, id);
+    }
     if matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Cancelled { node }) if *node == id) {
         return run_again_button(app, ui, id, &name);
     }
@@ -819,6 +875,12 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
     }
     let output = match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { output, .. }) if supported => output,
+        // What is to be computed once asked for.
+        Some(NodeState::Idle | NodeState::Pending | NodeState::Running { .. })
+            if app.snapshot.graph.node(id).is_some_and(|n| n.lazy) =>
+        {
+            return lazy_button(app, ui, id, &name);
+        }
         _ => return,
     };
     if output.table.is_some() {
@@ -843,6 +905,43 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         };
         if cut {
             value_button(app, ui, name, "text");
+        }
+    }
+}
+
+/// The button of a lazy node whose result is not there: the tab which will show
+/// it, going by its annotation, or else computing it.
+fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let target = Target::result(name);
+    match node.view {
+        Some(ViewKind::Table) => {
+            let open = app.tables.get(&target).is_some_and(|t| t.open);
+            table_button(ui, open, &mut app.requests, &mut app.table_buttons, target);
+        }
+        Some(view @ (ViewKind::Image | ViewKind::Plot)) => {
+            let open = app.images.get(&target).is_some_and(|i| i.open);
+            let figure = view == ViewKind::Plot;
+            let buttons = &mut app.image_buttons;
+            image_button(ui, open, &mut app.requests, buttons, target, figure);
+        }
+        Some(ViewKind::Value) => value_button(app, ui, name.to_owned(), "value"),
+        None => {
+            if !matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Idle)) {
+                return;
+            }
+            let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::RUN));
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("compute {name}"))
+            });
+            if button.on_hover_text("Compute").clicked()
+                && let Some(backend) = &mut app.backend
+            {
+                backend.resume(ui.ctx(), id);
+                ui.ctx().request_repaint();
+            }
         }
     }
 }
@@ -1064,7 +1163,7 @@ pub(crate) fn running(app: &mut PlexureApp, ui: &mut Ui) {
                 let enabled = app.backend.is_some();
                 let button = ui.add_enabled(enabled, egui::Button::new("Cancel").small());
                 button.widget_info(|| {
-                    let label = format!("cancel {name}");
+                    let label = format!("cancel running {name}");
                     egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
                 });
                 if button.on_hover_text("Ask the node to stop").clicked() {

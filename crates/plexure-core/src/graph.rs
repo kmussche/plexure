@@ -120,6 +120,18 @@ pub enum ResultKind {
     Structured,
 }
 
+/// What a result is shown with in a tab, going by its return annotation: for
+/// the button of a result which is not there yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    Table,
+    Image,
+    Plot,
+    /// A structured value.
+    Value,
+}
+
 /// Which results of a node are kept on top of the current one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
@@ -181,6 +193,12 @@ pub struct Node {
     /// The user has to confirm every call of its function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// Only computed once something shows or needs its result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lazy: bool,
+    /// What shows its results, if they are seen in a tab of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewKind>,
     /// What its results are stored as, if its return annotation names one of
     /// [`ResultKind`]; `returns` alone does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +397,8 @@ impl Graph {
             displayable: false,
             pyodide: false,
             confirm: false,
+            lazy: false,
+            view: None,
             stored_as: None,
             select: Vec::new(),
             storage: Storage::default(),
@@ -400,6 +420,24 @@ impl Graph {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.confirm = true;
         }
+    }
+
+    /// Has `node` only computed once something shows or needs its result.
+    pub fn set_lazy(&mut self, node: NodeId) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.lazy = true;
+        }
+    }
+
+    /// Says what shows the results of `node`.
+    pub fn set_view(&mut self, node: NodeId, view: ViewKind) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.view = Some(view);
+        }
+    }
+
+    pub fn has_lazy(&self) -> bool {
+        self.nodes.iter().any(|n| n.lazy)
     }
 
     /// Says which results of `node` are kept.

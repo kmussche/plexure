@@ -63,7 +63,11 @@ impl Connection {
         let mut snapshot = self.latest.clone();
         // It may have waited, as in a tab in the background.
         for run in &mut snapshot.running {
-            run.elapsed_secs += (now - self.arrived).max(0.0);
+            let waited = (now - self.arrived).max(0.0);
+            run.elapsed_secs += waited;
+            if let Some(progress) = &mut run.progress {
+                progress.remaining_secs = progress.remaining_secs.map(|r| (r - waited).max(0.0));
+            }
         }
         snapshot.error = match &self.trouble {
             // What is wrong with the server says more, if anything is.

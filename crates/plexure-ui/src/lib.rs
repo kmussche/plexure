@@ -44,7 +44,7 @@ use plexure_core::{
 use persist::Persistence;
 use plexure_core::PyodideMode;
 pub use persist::{Store, Window};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 pub use image_view::ShownImage;
 pub use plot_view::ShownPlot;
@@ -105,6 +105,9 @@ pub trait Backend {
     fn clear_results(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Asks a run to stop.
     fn cancel(&mut self, _ctx: &Context, _run: u64) {}
+    /// Says which results of the graph shown are in view, by node name: lazy
+    /// nodes are only computed for those.
+    fn demand(&mut self, _ctx: &Context, _graph_version: u64, _nodes: &BTreeSet<String>) {}
     /// Confirms a call, see [`NodeState::Blocked`].
     fn confirm(&mut self, _ctx: &Context, _run: u64) {}
     /// Runs a node which was stopped after all.
@@ -217,6 +220,8 @@ pub struct PlexureApp {
     snapshot: Snapshot,
     /// Egui time at which the snapshot arrived.
     received: f64,
+    /// What [`Backend::demand`] was last told.
+    demanded: Option<(u64, BTreeSet<String>)>,
     layout: Layout,
     /// Where the user moved boxes to.
     moved: HashMap<BoxIdentity, egui::Pos2>,
@@ -302,6 +307,7 @@ impl Default for PlexureApp {
         Self {
             snapshot: Snapshot::default(),
             received: 0.0,
+            demanded: None,
             layout: Layout::default(),
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
@@ -828,6 +834,7 @@ impl PlexureApp {
         self.sync_dock();
         self.forget_shown();
         self.share_overlays(ui);
+        self.tell_demand(ui.ctx());
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
@@ -880,6 +887,29 @@ impl PlexureApp {
         }
         let files = self.files.open && self.snapshot.root.is_some();
         self.docking.sync(files, &documents);
+    }
+
+    /// Tells the backend which results are in view, if that changed. Hidden
+    /// tabs count; those of stored results do not.
+    fn tell_demand(&mut self, ctx: &Context) {
+        if !self.snapshot.graph.has_lazy() {
+            return;
+        }
+        let tables = self.tables.iter().filter(|(t, v)| v.open && !t.stored);
+        let images = self.images.iter().filter(|(_, v)| v.open);
+        let trees = self.trees.iter().filter(|(_, v)| v.open);
+        let nodes: BTreeSet<String> = tables
+            .map(|(target, _)| target.node.clone())
+            .chain(images.map(|(target, _)| target.node.clone()))
+            .chain(trees.map(|(node, _)| node.clone()))
+            .collect();
+        let demand = (self.snapshot.graph_version, nodes);
+        if self.demanded.as_ref() != Some(&demand)
+            && let Some(backend) = &mut self.backend
+        {
+            backend.demand(ctx, demand.0, &demand.1);
+            self.demanded = Some(demand);
+        }
     }
 
     /// Notes that the tab was closed.

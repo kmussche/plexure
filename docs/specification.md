@@ -654,7 +654,9 @@ numbers (`int`, `float`, or what converts to them); anything else raises in the 
 to stop. Cancellation is cooperative: nothing interrupts a node which does not ask.
 
 A run is told to stop
-- when the user presses "Cancel" in the Running view, and
+- when the user presses "Cancel" in the Running view, or "⏹" in the node's row of the
+  output table (in the column of buttons; for a lazy node whose tab button is there, at
+  the end of the room for its value), and
 - when it becomes stale: an input changed, or it is computed again.
 
 **Whatever a node returns or raises after the function has returned `True` is
@@ -696,6 +698,33 @@ doing the same.
 - Open tabs of a blocked node, and of those downstream, keep the previous result, marked
   "outdated: waiting for confirmation". As while computing, nothing more is fetched of it.
 - A pyodide node computed in the browser is confirmed in each tab.
+
+### Lazy nodes
+`@node(lazy=True)` has a node computed only once something needs its result:
+
+- **it is in view**: a tab of its result, or of something inside it, is open, also when
+  hidden behind another tab, floating, or restored at startup. In the web UI the tabs of
+  every browser tab count, until that browser tab disconnects. The text in the output
+  table does not count, nor does a table of stored results;
+- **a node which is computed is bound to it**: that is, one which is not lazy or is itself
+  needed, which has no result yet and has values for all parameters of its own inputs. So
+  a lazy node upstream of one which is not lazy is computed like any other. Pyodide nodes
+  which are not lazy count too. A `query` needs nothing;
+- **"▶" ("Compute")** in its row was pressed, shown for a node whose results have no tab
+  (such as `float` and `str`). That is for once: after a change of inputs it waits again.
+  Recompute of a computed node computes it again.
+
+A lazy node which is not needed says "not computed", as do lazy nodes bound to it. Closing
+a tab does not stop a run underway, whose result stays until the inputs change. A result
+found in memory or in the database is shown whether or not the node is needed.
+
+For a node whose result is not there, the row has the button of its tab, chosen by the
+return annotation: 📋 for Polars data frames, 📈 for matplotlib figures and plotnine plots,
+🖼 for PIL images and `@image` nodes, 🔍 for dicts, lists, tuples and pydantic models. Else
+(also for `object`) it is "▶". Once computed, the button is that of what was returned.
+
+A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy node with
+`confirm=True` asks only once it is needed.
 
 ## Caching and persistence
 
@@ -746,7 +775,8 @@ is stored for them, it is used instead of calling the function:
   running or has failed;
 - nothing the function did besides returning happens again, such as logging.
 
-Storing results does **not** make computation lazy: every node is still computed, whether
+Storing results does **not** make computation lazy (see "Lazy nodes" for that): every
+node which is not lazy is still computed, whether
 or not what is downstream of it has a stored result. To save an expensive node from
 running, give that node `cache` or `db` itself.
 

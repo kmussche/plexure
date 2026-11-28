@@ -7,11 +7,11 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
-    LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
+    Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     RowQuery, SavedSelection, SelectRow, Unselect,
     SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -96,6 +96,10 @@ struct State {
     parked: BTreeMap<PathBuf, Parked>,
     /// A worker that is still importing the chosen file.
     loading: Option<Worker>,
+    /// What each UI has in view, and the graph that is of.
+    demands: BTreeMap<u64, (u64, BTreeSet<String>)>,
+    /// How many streams of events each UI of a server has.
+    connected: BTreeMap<u64, usize>,
     /// Sessions which were ended, while their runs are stopping.
     retiring: Vec<Computed>,
     /// Fingerprint of the script as of the latest load that was started.
@@ -329,6 +333,14 @@ impl State {
         self.apply_settings(&mut computed.engine);
         self.shown = computed;
         true
+    }
+
+    /// Tells the engine of the graph shown what the UIs have in view.
+    fn apply_demand(&mut self) {
+        let version = self.shown.graph_version;
+        let of_it = self.demands.values().filter(|(v, _)| *v == version);
+        let demanded = of_it.flat_map(|(_, nodes)| nodes.iter().cloned()).collect();
+        self.shown.engine.set_demand(&demanded);
     }
 
     /// Whether any run which was asked to stop has not yet.
@@ -620,6 +632,41 @@ impl Session {
         let mut state = self.lock();
         state.shown.engine.cancel(run);
         self.inner.publish(&mut state);
+    }
+
+    /// Says which results a UI has in view, for the lazy nodes.
+    pub fn demand(&self, demand: Demand) {
+        let mut state = self.lock();
+        let version = demand.graph_version;
+        state.demands.insert(demand.client, (version, demand.nodes));
+        if version == state.shown.graph_version {
+            state.apply_demand();
+            self.inner.publish(&mut state);
+        }
+    }
+
+    /// A UI of a server is there.
+    pub fn join(&self, client: u64) {
+        *self.lock().connected.entry(client).or_default() += 1;
+    }
+
+    /// A UI of a server is gone, and with it what it had in view.
+    pub fn leave(&self, client: u64) {
+        let mut state = self.lock();
+        let Some(count) = state.connected.get_mut(&client) else {
+            return;
+        };
+        *count -= 1;
+        if *count > 0 {
+            return;
+        }
+        state.connected.remove(&client);
+        if let Some((version, _)) = state.demands.remove(&client)
+            && version == state.shown.graph_version
+        {
+            state.apply_demand();
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Confirms a call of the graph shown, asked about as `run`.

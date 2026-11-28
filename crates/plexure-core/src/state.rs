@@ -56,6 +56,17 @@ pub struct RunAction {
     pub run: u64,
 }
 
+/// Which results a UI has in view, for lazy nodes: the body of `POST /demand`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Demand {
+    /// Tells the UIs of a server apart.
+    pub client: u64,
+    /// That of the graph the nodes are of, see [`Snapshot::graph_version`].
+    pub graph_version: u64,
+    /// By name.
+    pub nodes: std::collections::BTreeSet<String>,
+}
+
 /// Shows another file, given relative to the root: the body of `POST /open`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFile {

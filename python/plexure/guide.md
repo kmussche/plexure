@@ -623,7 +623,7 @@ def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
   done so far, `total` the amount to do, if known. Call it as often as you like, from any
   thread. The UI shows a progress bar and the estimated time left.
 - `@bind(name=cancel())` gives the input a function returning `True` once the run is to
-  stop: the user pressed "Cancel" in Running, its inputs changed, or the file is reloaded
+  stop: the user pressed "Cancel" in Running or ⏹ in its row, its inputs changed, or the file is reloaded
   or closed. Check it regularly and then return or raise: **whatever the node does after
   it got `True` is discarded**, also from the cache and database.
 - A cancelled node has a "▶" button to run it again.
@@ -649,6 +649,33 @@ and everything downstream waits. Every call asks: after a change of an input, Re
 reload, or a change of the theme if it draws figures. Results found in the cache or
 database are used without asking. Meanwhile open tabs keep the previous result, marked as
 outdated.
+
+### Lazy nodes: @node(lazy=True)
+
+For results which are only sometimes of interest.
+
+```python
+from plexure import node
+
+@node(lazy=True)
+def details(count: int = 3) -> list:
+    return list(range(count))
+
+@node(lazy=True)
+def checksum(count: int = 3) -> int:
+    return sum(range(count))
+```
+
+A lazy node is only computed when something needs its result:
+
+- a tab showing it is open (🔍 📋 📈 🖼, also hidden behind other tabs, in any browser
+  tab). The button is there before the result, going by the return annotation;
+- ▶ in its row, for results without a tab such as `float` or `str`: computes it once;
+- a node which is computed is bound to it. So make that one lazy too, if it should wait.
+
+Closing a tab does not stop a run underway. Results found in the cache or database are
+shown without any of this. `query()` does not need a node, and a node returning a
+`Parameter` cannot be lazy.
 
 ## Computation
 

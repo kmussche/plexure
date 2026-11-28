@@ -441,6 +441,9 @@ impl Backend for Mock {
     fn cancel(&mut self, _: &Context, run: u64) {
         self.update(|s| s.engine.cancel(run));
     }
+    fn demand(&mut self, _: &Context, _: u64, nodes: &std::collections::BTreeSet<String>) {
+        self.update(|s| s.engine.set_demand(nodes));
+    }
     fn confirm(&mut self, _: &Context, run: u64) {
         self.update(|s| s.engine.confirm(run));
     }
@@ -3523,6 +3526,7 @@ fn long_runs_show_progress_and_can_be_cancelled() {
     // In the Running panel and the output table.
     assert_eq!(harness.query_all_by_label_contains("25% (1/4)").count(), 2);
 
+    // Both places have a button; this is that of the output table.
     harness.get_by_label("cancel slow").click();
     steps(&mut harness);
     assert!(has(&harness, "cancelling…"));
@@ -3532,7 +3536,9 @@ fn long_runs_show_progress_and_can_be_cancelled() {
 
     harness.get_by_label("run slow again").click();
     steps(&mut harness);
-    assert!(has(&harness, "cancel slow"));
+    harness.get_by_label("cancel running slow").click();
+    steps(&mut harness);
+    assert!(has(&harness, "cancelling…"));
 }
 
 #[test]
@@ -3562,4 +3568,40 @@ fn calls_are_confirmed_in_the_running_panel_or_the_row() {
     steps(&mut harness);
     assert!(!has(&harness, "needs confirmation"));
     mock.run_of(0);
+}
+
+#[test]
+fn lazy_nodes_are_computed_for_their_tabs_or_on_request() {
+    let mut g = Graph::new();
+    let config = g.add_node("config", None, vec![], "dict").unwrap();
+    g.set_displayable(config);
+    g.set_view(config, plexure_core::ViewKind::Value);
+    g.set_lazy(config);
+    let number = g.add_node("number", None, vec![], "int").unwrap();
+    g.set_lazy(number);
+    let (mock, mut harness) = connected(g);
+    let running = || mock.0.borrow().engine.active().count();
+    assert_eq!(running(), 0);
+    assert!(has(&harness, "not computed"));
+
+    // The button is there before the result, going by the annotation.
+    harness.get_by_label("show value of config").click();
+    steps(&mut harness);
+    assert_eq!(running(), 1);
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    steps(&mut harness);
+    steps(&mut harness);
+
+    // Closed, nothing shows it any more.
+    harness.get_by_label("show value of config").click();
+    steps(&mut harness);
+    mock.update(|s| s.engine.recompute(NodeId(0)));
+    steps(&mut harness);
+    mock.update(|s| s.engine.recompute(NodeId(0)));
+    steps(&mut harness);
+
+    harness.get_by_label("compute number").click();
+    steps(&mut harness);
+    mock.run_of(1);
 }

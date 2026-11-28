@@ -7,7 +7,7 @@ use std::io::Read;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
-use plexure_core::{NodeAction, NodeId, Origin};
+use plexure_core::{Demand, NodeAction, NodeId, Origin};
 use plexure_core::{
     COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
@@ -246,6 +246,39 @@ fn stays_responsive_and_marks_replaced_runs_as_stale() {
     assert_eq!(result(&session, "slow"), ("0.0".into(), false));
     let snapshot = session.snapshot();
     assert!(snapshot.running.iter().any(|r| r.stale), "{snapshot:#?}");
+}
+
+#[test]
+fn lazy_nodes_wait_for_a_ui_which_shows_them() {
+    let source = "
+from plexure import node
+
+@node(lazy=True)
+def costly() -> dict:
+    return {'a': 1}
+";
+    let session = session(&script(source));
+    let snapshot = wait_until(&session, |s| !s.graph.nodes.is_empty());
+    assert_eq!(*node(&snapshot, "costly"), NodeState::Idle);
+
+    let demand = |client, nodes: &[&str]| Demand {
+        client,
+        graph_version: snapshot.graph_version,
+        nodes: nodes.iter().map(|&n| n.to_owned()).collect(),
+    };
+    session.join(1);
+    session.join(2);
+    session.demand(demand(1, &["costly"]));
+    session.demand(demand(2, &[]));
+    assert_eq!(result(&session, "costly").0, "{'a': 1}");
+    // Gone with the only one showing it.
+    session.leave(1);
+    session.recompute(NodeAction {
+        graph_version: snapshot.graph_version,
+        node: NodeId(0),
+    });
+    // What was there is to be there again.
+    assert_eq!(result(&session, "costly").0, "{'a': 1}");
 }
 
 #[test]

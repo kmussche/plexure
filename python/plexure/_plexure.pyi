@@ -77,6 +77,7 @@ def node(
     db: bool | Literal["file", "inline", "compress"] = False,
     version: str | None = None,
     confirm: bool = False,
+    lazy: bool = False,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -101,6 +102,9 @@ def node(
     With ``confirm=True`` the user has to confirm every call of the function;
     until then it, and what depends on it, does not run. Stored results are used
     without asking.
+
+    With ``lazy=True`` it is only computed once its result is in view in a tab, or
+    a node which is computed needs it.
     """
 
 class _Query:

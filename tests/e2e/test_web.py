@@ -652,7 +652,7 @@ def test_server_states_its_commit(page: Page, base_url: str):
 def test_page_reloads_when_the_server_was_replaced(page: Page, base_url: str):
     loads = count_loads(page)
     # The first stream of events is from another server.
-    page.route("**/events", other_commit, times=1)
+    page.route("**/events*", other_commit, times=1)
     canvas = canvas_of(page, base_url)
     expect(canvas).to_have_attribute("data-state", "running", timeout=30_000)
     expect(canvas).to_have_attribute("data-nodes", "2")
@@ -662,7 +662,7 @@ def test_page_reloads_when_the_server_was_replaced(page: Page, base_url: str):
 
 def test_page_does_not_keep_reloading(page: Page, base_url: str):
     loads = count_loads(page)
-    page.route("**/events", other_commit)
+    page.route("**/events*", other_commit)
     canvas = canvas_of(page, base_url)
     expect(canvas).to_have_attribute(
         "data-error", re.compile("does not match"), timeout=30_000

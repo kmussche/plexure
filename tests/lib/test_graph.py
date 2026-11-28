@@ -1005,3 +1005,53 @@ def test_nodes_say_whether_calls_are_confirmed():
     nodes = plexure.graph()["nodes"]
     assert nodes[0]["confirm"] is True
     assert "confirm" not in nodes[1]
+
+
+def test_lazy_nodes_say_what_shows_them():
+    plexure.clear_graph()
+
+    @plexure.node(lazy=True)
+    def number() -> int:
+        return 1
+
+    @plexure.node(lazy=True)
+    def items() -> list[int]:
+        return [1]
+
+    @plexure.node()
+    @plexure.image("HxW")
+    def picture() -> object:
+        return None
+
+    nodes = plexure.graph()["nodes"]
+    assert [n.get("lazy", False) for n in nodes] == [True, True, False]
+    assert [n.get("view") for n in nodes] == [None, "value", "image"]
+
+    def choose() -> plexure.Parameter[int]:
+        return plexure.Parameter(int)
+
+    with pytest.raises(ValueError, match="cannot have lazy"):
+        plexure.node(lazy=True)(choose)
+    assert len(plexure.graph()["nodes"]) == 3
+
+
+def test_figures_and_frames_have_views_of_their_own():
+    pytest.importorskip("polars")
+    if importlib.util.find_spec("matplotlib") is None:
+        pytest.skip("matplotlib is not installed")
+    # In its own process: nixpkgs' numpy crashes when imported after its polars.
+    source = """
+import matplotlib.figure, polars, plexure
+
+@plexure.node(lazy=True)
+def chart() -> matplotlib.figure.Figure: ...
+
+@plexure.node(lazy=True)
+def frame() -> polars.DataFrame: ...
+
+print([n["view"] for n in plexure.graph()["nodes"]])
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    command = [sys.executable, "-c", source]
+    out = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "['plot', 'table']"

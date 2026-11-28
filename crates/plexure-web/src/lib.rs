@@ -9,7 +9,7 @@ mod web {
         DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
-        RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
+        Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
@@ -17,7 +17,7 @@ mod web {
     use js_sys::{Array, Uint8Array};
     use plexure_ui::{Backend, LogUpdate, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
@@ -499,8 +499,14 @@ mod web {
     }
 
     impl Events {
-        fn open(server: &Server, logs: &Logs, ctx: &Context) -> Result<Self, JsValue> {
-            let source = EventSource::new("./events")?;
+        fn open(
+            server: &Server,
+            logs: &Logs,
+            opened: &Rc<Cell<bool>>,
+            client: u64,
+            ctx: &Context,
+        ) -> Result<Self, JsValue> {
+            let source = EventSource::new(&format!("./events?client={client}"))?;
 
             let (to, context) = (logs.clone(), ctx.clone());
             let on_log = Closure::new(move |event: MessageEvent| {
@@ -543,7 +549,9 @@ mod web {
             )?;
 
             let (to, context) = (server.clone(), ctx.clone());
+            let opened = opened.clone();
             let on_open = Closure::new(move || {
+                opened.set(true);
                 to.borrow_mut().reached();
                 context.request_repaint();
             });
@@ -576,6 +584,12 @@ mod web {
         logs: Logs,
         /// Opened when first polled.
         events: Option<Events>,
+        /// Set whenever the events are connected, anew too.
+        opened: Rc<Cell<bool>>,
+        /// See [`Self::client`].
+        client: Option<u64>,
+        /// What is in view, and the graph that is of.
+        demand: Option<(u64, BTreeSet<String>)>,
         /// When to open the events again.
         reopen_at: Option<f64>,
         /// A check for changes of the file is underway.
@@ -639,6 +653,27 @@ mod web {
             });
         }
 
+        /// What tells this page apart from others.
+        fn client(&mut self) -> u64 {
+            *self
+                .client
+                .get_or_insert_with(|| (js_sys::Math::random() * (1_u64 << 52) as f64) as u64)
+        }
+
+        /// Tells the server what is in view.
+        fn post_demand(&mut self, ctx: &Context) {
+            let Some((graph_version, nodes)) = self.demand.clone() else {
+                return;
+            };
+            let demand = Demand {
+                client: self.client(),
+                graph_version,
+                nodes,
+            };
+            let body = serde_json::to_string(&demand).expect("serializable");
+            self.request("/demand", Some(body), ctx);
+        }
+
         /// Posts something to do with a node of the graph shown.
         fn node_action(&mut self, path: &'static str, node: NodeId, ctx: &Context) {
             let action = NodeAction {
@@ -669,7 +704,8 @@ mod web {
                 return;
             }
             self.reopen_at = None;
-            match Events::open(&self.server, &self.logs, ctx) {
+            let client = self.client();
+            match Events::open(&self.server, &self.logs, &self.opened, client, ctx) {
                 Ok(events) => self.events = Some(events),
                 Err(error) => {
                     web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
@@ -734,8 +770,15 @@ mod web {
         }
 
         fn resume(&mut self, ctx: &Context, node: NodeId) {
-            // This browser tab's own are never stopped.
+            // A pyodide node is computed here, with what the server computes for it.
+            self.browser.follower.resume(node);
             self.node_action("/resume", node, ctx);
+        }
+
+        fn demand(&mut self, ctx: &Context, graph_version: u64, nodes: &BTreeSet<String>) {
+            self.browser.follower.set_demand(nodes);
+            self.demand = Some((graph_version, nodes.clone()));
+            self.post_demand(ctx);
         }
 
         fn recompute(&mut self, ctx: &Context, node: NodeId) {
@@ -979,6 +1022,10 @@ mod web {
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
             let now = ctx.input(|i| i.time);
             self.listen(ctx);
+            // The server forgot what was in view if the connection was lost.
+            if self.opened.replace(false) {
+                self.post_demand(ctx);
+            }
             {
                 let mut server = self.server.borrow_mut();
                 server.warn(MISMATCH.with_borrow(Clone::clone));

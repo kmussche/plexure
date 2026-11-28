@@ -244,9 +244,13 @@ fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
     let text = crate::live_view::output_text(app, id);
     match app.snapshot.nodes.get(id.0) {
         // The previous result stays until the call is confirmed and over.
-        Some(NodeState::Pending | NodeState::Running { .. } | NodeState::Blocked { .. }) => {
-            NotThere::Computing(text)
-        }
+        // As is a lazy one which was just opened.
+        Some(
+            NodeState::Pending
+            | NodeState::Running { .. }
+            | NodeState::Blocked { .. }
+            | NodeState::Idle,
+        ) => NotThere::Computing(text),
         _ => NotThere::Gone(text),
     }
 }

@@ -166,6 +166,8 @@ pub struct Follower {
     /// [`Self::snapshot`] differs from what it was.
     changed: bool,
     keep_spare: bool,
+    /// The nodes in view, see [`Engine::set_demand`].
+    demand: BTreeSet<String>,
 }
 
 const GONE: &str = "this result is no longer available";
@@ -212,6 +214,7 @@ impl Follower {
         if newer {
             following.outdated = false;
         }
+        following.engine.set_demand(&self.demand);
         following.engine.follow_digests(&server.storing.digests);
         following.engine.follow(
             &server.params,
@@ -234,6 +237,23 @@ impl Follower {
         following.engine.recompute(node);
         self.changed = true;
         true
+    }
+
+    /// Says which nodes have their results in view in this browser, by name.
+    pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
+        self.demand.clone_from(demanded);
+        if let Some(following) = &mut self.following {
+            following.engine.set_demand(demanded);
+            self.changed = true;
+        }
+    }
+
+    /// Runs a lazy pyodide node which nothing else would.
+    pub fn resume(&mut self, node: NodeId) {
+        if let Some(following) = &mut self.following {
+            following.engine.resume(node);
+            self.changed = true;
+        }
     }
 
     /// Confirms a call of a pyodide node, asked about as `run`.

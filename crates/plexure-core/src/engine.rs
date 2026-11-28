@@ -84,6 +84,8 @@ pub enum NodeState {
         node: NodeId,
         run: RunId,
     },
+    /// A lazy node which nothing shows or needs.
+    Idle,
 }
 
 /// Where a result came from.
@@ -157,6 +159,10 @@ pub struct Engine {
     /// Unfinished runs, by id.
     active: BTreeMap<RunId, Active>,
     next_run: RunId,
+    /// The names of the nodes whose results are in view, for the lazy ones.
+    demanded: BTreeSet<String>,
+    /// Lazy nodes asked to be computed once, until their inputs change.
+    wanted: BTreeSet<NodeId>,
     /// The node whose call was just confirmed.
     confirmed: Option<NodeId>,
     requests: Vec<Request>,
@@ -350,11 +356,62 @@ impl Engine {
         self.confirmed = None;
     }
 
-    /// Runs a node the user stopped after all.
+    /// Runs a node the user stopped after all, or a lazy one which nothing
+    /// else would.
     pub fn resume(&mut self, node: NodeId) {
-        if matches!(self.nodes.get(node.0), Some(NodeState::Cancelled { node: n }) if *n == node) {
+        let Some(state) = self.nodes.get(node.0) else {
+            return;
+        };
+        if *state == (NodeState::Cancelled { node }) {
             self.nodes[node.0] = NodeState::Waiting;
+        }
+        // Also of a node computed elsewhere, for what it needs of this engine.
+        if self.graph.nodes[node.0].lazy {
+            self.wanted.insert(node);
+        }
+        self.schedule();
+    }
+
+    /// Says which nodes have their results in view, by name.
+    pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
+        if self.demanded != *demanded {
+            self.demanded.clone_from(demanded);
             self.schedule();
+        }
+    }
+
+    /// Which nodes are to be computed: all but the lazy ones which nothing
+    /// shows and no node to be computed needs. `order` is a topological one.
+    fn needed(&self, order: &[NodeId]) -> Vec<bool> {
+        let mut needed = vec![false; self.nodes.len()];
+        for &id in order.iter().rev() {
+            let node = &self.graph.nodes[id.0];
+            needed[id.0] = !node.lazy
+                || self.demanded.contains(&node.name)
+                || self.wanted.contains(&id)
+                || self.graph.edges().any(|edge| {
+                    !edge.query
+                        && edge.from == id
+                        && needed[edge.to.0]
+                        && !self.settled(edge.to)
+                });
+        }
+        needed
+    }
+
+    /// Whether `node` will not be computed with what it is bound to now: it has
+    /// been, is being, or a value of its own is missing.
+    fn settled(&self, node: NodeId) -> bool {
+        match self.nodes[node.0] {
+            NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. } => true,
+            NodeState::Cancelled { node: cancelled } if cancelled == node => true,
+            _ => (0..self.graph.nodes[node.0].inputs.len()).any(|i| {
+                self.graph.input_parameter(node, i).is_some_and(|key| {
+                    self.graph.parameter_kind(key).is_some()
+                        && self.graph.parameter_source(key).is_none()
+                        && self.resolved(key).is_none()
+                })
+            }),
         }
     }
 
@@ -515,6 +572,8 @@ impl Engine {
         self.limits.clear();
         self.selected.clear();
         self.nodes.clear();
+        self.demanded.clear();
+        self.wanted.clear();
         self.active.clear();
         self.requests.clear();
         self.database = None;
@@ -778,6 +837,7 @@ impl Engine {
         }
         self.nodes = vec![NodeState::Waiting; graph.nodes.len()];
         self.graph = graph;
+        self.wanted.clear();
         self.active.clear();
         self.requests.clear();
         self.broken = None;
@@ -1138,6 +1198,7 @@ impl Engine {
     fn invalidate(&mut self, nodes: BTreeSet<NodeId>) {
         let mut forget = Vec::new();
         for node in nodes {
+            self.wanted.remove(&node);
             if !self.owns(node) {
                 continue;
             }
@@ -1239,8 +1300,16 @@ impl Engine {
         for &node in owned.union(&queried) {
             self.refresh(node);
         }
+        // What is there of a lazy node is to be there again.
+        let had = matches!(
+            self.nodes[node.0],
+            NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. }
+        );
         let dropped = self.redo(&owned);
         self.invalidate(owned);
+        if had && self.graph.nodes[node.0].lazy {
+            self.wanted.insert(node);
+        }
         self.forget_unused(dropped);
         self.schedule();
     }
@@ -1500,12 +1569,36 @@ impl Engine {
         self.schedule();
     }
 
+    /// Whether the state of a node stays until something changes it.
+    fn is_settled(&self, id: NodeId) -> bool {
+        matches!(
+            self.nodes[id.0],
+            NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
+        ) || self.nodes[id.0] == (NodeState::Cancelled { node: id })
+    }
+
     /// Brings every node that is not running or finished up to date, starting runs
     /// for those that are ready.
     fn schedule(&mut self) {
         let Ok(order) = self.graph.topological_order() else {
             return;
         };
+        // What is stored needs nothing upstream, which decides what lazy nodes
+        // are needed.
+        if self.graph.has_lazy() {
+            for &id in &order {
+                if !self.owns(id) || self.is_settled(id) {
+                    continue;
+                }
+                if let Some(key) = self.key(id)
+                    && let Some(state) = self.stored(id, &key)
+                {
+                    self.nodes[id.0] = state;
+                    self.apply(id);
+                }
+            }
+        }
+        let needed = self.needed(&order);
         for id in order {
             if !self.owns(id) {
                 if self.place == Place::Server {
@@ -1513,14 +1606,10 @@ impl Engine {
                 }
                 continue;
             }
-            if matches!(
-                self.nodes[id.0],
-                NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
-            ) || self.nodes[id.0] == (NodeState::Cancelled { node: id })
-            {
+            if self.is_settled(id) {
                 continue;
             }
-            self.nodes[id.0] = self.next_state(id);
+            self.nodes[id.0] = self.next_state(id, needed[id.0]);
             // A kept result of a node defining a parameter.
             self.apply(id);
         }
@@ -1599,7 +1688,7 @@ impl Engine {
         run
     }
 
-    fn next_state(&mut self, id: NodeId) -> NodeState {
+    fn next_state(&mut self, id: NodeId, needed: bool) -> NodeState {
         let key = self.key(id);
         if let Some(key) = &key
             && let Some(state) = self.stored(id, key)
@@ -1662,7 +1751,10 @@ impl Engine {
                         run: *run,
                     }),
                     NodeState::Waiting => waiting = true,
-                    NodeState::Pending | NodeState::Running { .. } => pending = true,
+                    // An idle one is needed by now, if this node is.
+                    NodeState::Pending | NodeState::Running { .. } | NodeState::Idle => {
+                        pending = true;
+                    }
                     NodeState::Failed { .. } => failed = Some(from),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
                     NodeState::Cancelled { node } => cancelled = Some(*node),
@@ -1733,6 +1825,8 @@ impl Engine {
             NodeState::Cancelled { node }
         } else if let Some((node, run)) = blocked {
             NodeState::Blocked { node, run }
+        } else if !needed {
+            NodeState::Idle
         } else if pending {
             NodeState::Pending
         } else if let Some(failure) = &self.broken {
@@ -3806,5 +3900,99 @@ mod tests {
         assert_ne!(ticket(&e), old);
         e.confirm(old);
         assert!(runs(&mut e).is_empty());
+    }
+
+    /// a(x), lazy; b(a), lazy unless `eager`
+    fn lazy(eager: bool) -> Engine {
+        let mut graph = Graph::new();
+        let x = input("x", "int", Binding::Implicit);
+        let a = graph.add_node("a", None, vec![x], "int").unwrap();
+        graph.set_lazy(a);
+        let from = input("a", "int", Binding::Node { node: a });
+        let b = graph.add_node("b", None, vec![from], "int").unwrap();
+        if !eager {
+            graph.set_lazy(b);
+        }
+        engine(graph)
+    }
+
+    fn demand(e: &mut Engine, names: &[&str]) {
+        e.set_demand(&names.iter().map(|&n| n.to_owned()).collect());
+    }
+
+    fn started_nodes(e: &mut Engine) -> Vec<usize> {
+        runs(e).into_iter().map(|(_, node)| node).collect()
+    }
+
+    #[test]
+    fn lazy_nodes_wait_until_in_view() {
+        let mut e = lazy(false);
+        e.set_parameter(SLOW_X, Some("1".into()));
+        assert_eq!(e.node_states(), [NodeState::Idle, NodeState::Idle]);
+        assert!(runs(&mut e).is_empty());
+
+        // What is needed for what is in view too.
+        demand(&mut e, &["b"]);
+        assert_eq!(e.node_states()[1], NodeState::Pending);
+        let run = runs(&mut e)[0].0;
+        e.done(run, output("1"));
+        let run = runs(&mut e)[0].0;
+        // No longer in view: what is underway finishes, what is not stays.
+        demand(&mut e, &[]);
+        e.done(run, output("2"));
+        assert!(matches!(e.node_states()[1], NodeState::Done { .. }));
+        e.set_parameter(SLOW_X, Some("2".into()));
+        assert_eq!(e.node_states(), [NodeState::Idle, NodeState::Idle]);
+        assert!(started_nodes(&mut e).is_empty());
+    }
+
+    #[test]
+    fn a_node_which_is_not_lazy_needs_what_it_is_bound_to() {
+        let mut e = lazy(true);
+        e.set_parameter(SLOW_X, Some("1".into()));
+        assert_eq!(started_nodes(&mut e), [0]);
+    }
+
+    #[test]
+    fn lazy_nodes_can_be_computed_once() {
+        let mut e = lazy(false);
+        e.set_parameter(SLOW_X, Some("1".into()));
+        e.resume(NodeId(0));
+        let run = runs(&mut e)[0].0;
+        e.done(run, output("1"));
+        assert_eq!(e.node_states()[1], NodeState::Idle);
+        e.recompute(NodeId(0));
+        assert_eq!(started_nodes(&mut e), [0]);
+        e.set_parameter(SLOW_X, Some("2".into()));
+        assert_eq!(e.node_states()[0], NodeState::Idle);
+    }
+
+    #[test]
+    fn kept_results_of_lazy_nodes_are_shown_unasked() {
+        let mut graph = Graph::new();
+        let x = input("x", "int", Binding::Implicit);
+        let a = graph.add_node("a", None, vec![x], "int").unwrap();
+        graph.set_lazy(a);
+        let storage = crate::graph::Storage {
+            cache: true,
+            ..Default::default()
+        };
+        graph.set_storage(a, storage);
+        let mut e = engine(graph);
+        e.set_parameter(SLOW_X, Some("1".into()));
+        demand(&mut e, &["a"]);
+        let run = runs(&mut e)[0].0;
+        e.done(run, output("1"));
+        demand(&mut e, &[]);
+        e.set_parameter(SLOW_X, Some("2".into()));
+        assert_eq!(e.node_states(), [NodeState::Idle]);
+        e.set_parameter(SLOW_X, Some("1".into()));
+        assert!(matches!(e.node_states()[0], NodeState::Done { .. }));
+    }
+
+    #[test]
+    fn a_lazy_node_without_its_value_is_waiting() {
+        let e = lazy(true);
+        assert_eq!(e.node_states()[0], NodeState::Waiting);
     }
 }

@@ -6,7 +6,7 @@
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
-    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, Selector, Storage,
+    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -1136,6 +1136,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 struct NodeDecorator {
     pyodide: bool,
     confirm: bool,
+    lazy: bool,
     storage: Storage,
 }
 
@@ -1175,12 +1176,67 @@ impl NodeDecorator {
             plot,
         };
         let storage = self.storage.clone();
+        // Before registering, so that nothing is added if it is refused.
+        if self.lazy && func.is_callable() && returns_parameter(&func)? {
+            return Err(PyValueError::new_err(
+                "a node returning a Parameter cannot have lazy=True",
+            ));
+        }
         let node = register(py, &func, &bindings, decorations, self.pyodide, storage)?;
         if self.confirm {
             global().graph.set_confirm(node.id);
         }
+        if self.lazy {
+            global().graph.set_lazy(node.id);
+        }
         Ok(node)
     }
+}
+
+/// Whether the return annotation of `func` is `Parameter[...]`.
+fn returns_parameter(func: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = func.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("eval_str", true)?;
+    let inspect = py.import("inspect")?;
+    let signature = inspect.call_method("signature", (func,), Some(&kwargs))?;
+    let returns = signature.getattr("return_annotation")?;
+    let origin = py
+        .import("typing")?
+        .call_method1("get_origin", (returns,))?;
+    Ok(origin.is(py.get_type::<Parameter>()))
+}
+
+/// What shows results annotated like this, if they are seen in a tab of their
+/// own: `stored_as` is theirs, `image` says that there is an `@image`.
+fn view_kind(
+    annotation: &Bound<'_, PyAny>,
+    stored_as: Option<ResultKind>,
+    image: bool,
+) -> PyResult<Option<ViewKind>> {
+    match stored_as {
+        Some(ResultKind::Frame) => return Ok(Some(ViewKind::Table)),
+        Some(ResultKind::Picture) => return Ok(Some(ViewKind::Image)),
+        Some(ResultKind::Structured) => return Ok(Some(ViewKind::Value)),
+        Some(ResultKind::Array) | None => {}
+    }
+    if image {
+        return Ok(Some(ViewKind::Image));
+    }
+    // Without having been imported there are no figures.
+    let modules = annotation.py().import("sys")?.getattr("modules")?;
+    for (module, class) in [("matplotlib.figure", "Figure"), ("plotnine", "ggplot")] {
+        let module = modules.call_method1("get", (module,))?;
+        if module.is_none() {
+            continue;
+        }
+        if let Ok(annotation) = annotation.cast::<PyType>()
+            && annotation.is_subclass(&module.getattr(class)?)?
+        {
+            return Ok(Some(ViewKind::Plot));
+        }
+    }
+    Ok(None)
 }
 
 /// How the results of a node are to be shown, and what selecting in them sets.
@@ -1329,6 +1385,7 @@ fn register(
     let displayable = defines.is_some() || choice || is_structured(&returns)?;
     // Choices can be tuples, but are single values.
     let stored_as = if choice { None } else { stored_as(&returns)? };
+    let view = view_kind(&returns, stored_as, decorations.image.is_some())?;
     let returns = match &defines {
         Some((ty, _)) => format!("Parameter[{ty}]"),
         None => annotation_text(&returns)?,
@@ -1510,6 +1567,9 @@ fn register(
     if displayable {
         g.graph.set_displayable(id);
     }
+    if let Some(view) = view {
+        g.graph.set_view(id, view);
+    }
     let parameter = defines.map(|(ty, choice)| {
         let parameter = g.graph.add_parameter(ty, Some(name.clone()));
         let values = choice.map(|choice| {
@@ -1647,7 +1707,7 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `db` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None, confirm=false))]
+#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None, confirm=false, lazy=false))]
 fn node(
     pyodide: bool,
     cache: bool,
@@ -1655,6 +1715,7 @@ fn node(
     db: Option<&Bound<'_, PyAny>>,
     version: Option<String>,
     confirm: bool,
+    lazy: bool,
 ) -> PyResult<NodeDecorator> {
     let db_mode = db_mode(db)?;
     let db = db_mode.is_some();
@@ -1683,6 +1744,7 @@ fn node(
     Ok(NodeDecorator {
         pyodide,
         confirm,
+        lazy,
         storage,
     })
 }

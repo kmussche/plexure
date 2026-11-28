@@ -1,7 +1,7 @@
 //! Static file server for the embedded web bundle.
 
 use crate::session::{RootAccess, Session};
-use axum::extract::{Path, State};
+use axum::extract::{Query, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -15,7 +15,7 @@ use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    Folders, ImageQuery, LOG_EVENT, LogCursor, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -327,9 +327,37 @@ fn log_events(session: Session) -> impl stream::Stream<Item = Event> {
     )
 }
 
+/// Which UI listens to the events.
+#[derive(serde::Deserialize)]
+struct Listener {
+    client: Option<u64>,
+}
+
+/// Says that a UI is gone once its stream of events is dropped.
+struct Present {
+    session: Session,
+    client: u64,
+}
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        self.session.leave(self.client);
+    }
+}
+
 /// Server-sent events: the commit of the server, then a snapshot of the session,
 /// right away and after every change, and what is logged.
-async fn events(State(session): State<Session>) -> impl IntoResponse {
+async fn events(
+    State(session): State<Session>,
+    Query(listener): Query<Listener>,
+) -> impl IntoResponse {
+    let present = listener.client.map(|client| {
+        session.join(client);
+        Present {
+            session: session.clone(),
+            client,
+        }
+    });
     let changes = session.subscribe();
     let commit = Event::default()
         .event(COMMIT_EVENT)
@@ -353,7 +381,10 @@ async fn events(State(session): State<Session>) -> impl IntoResponse {
     // It ends when both do.
     let events = stream::iter([commit])
         .chain(stream::select(snapshots, logs))
-        .map(Ok::<_, Infallible>);
+        .map(move |event| {
+            let _ = &present;
+            Ok::<_, Infallible>(event)
+        });
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 
@@ -395,6 +426,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it, keeping the Python session of the one before, which
+/// `POST /demand` says what a UI has in view,
 /// `POST /confirm` confirms a call, `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
 /// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
@@ -452,6 +484,15 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<RunAction>| async move {
                     s.cancel(body.run);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/demand",
+            post(
+                |State(s): State<Session>, Json(body): Json<Demand>| async move {
+                    s.demand(body);
                     state(&s)
                 },
             ),

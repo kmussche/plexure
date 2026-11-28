@@ -4,12 +4,13 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId,
+    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{Backend, LogUpdate, PlexureApp, Window};
+use std::collections::BTreeSet;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -79,6 +80,15 @@ impl Backend for LocalBackend {
 
     fn cancel(&mut self, _: &Context, run: u64) {
         self.session.cancel(run);
+    }
+
+    fn demand(&mut self, _: &Context, graph_version: u64, nodes: &BTreeSet<String>) {
+        self.session.demand(Demand {
+            // The only UI of the session.
+            client: 0,
+            graph_version,
+            nodes: nodes.clone(),
+        });
     }
 
     fn confirm(&mut self, _: &Context, run: u64) {
