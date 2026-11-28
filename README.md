@@ -122,6 +122,17 @@ arrays, images and structured data across restarts. The full behaviour is descri
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
 must stay acyclic.
 
+A node's result is kept until what it depends on changes. `@node(cache=True)` keeps every
+result in memory, by the values of the parameters upstream, and `@node(db=True,
+version="1")` keeps them across restarts: `float`, `int`, `bool` and `str` in an SQLite
+database; Polars data frames (Parquet), numpy arrays (NPY, or TIFF with `@image`), PIL
+images (TIFF) and dicts, lists, tuples and pydantic models (JSON) in files beside it.
+`db="compress"` compresses the files of arrays, images and structured data, and
+`db="inline"` keeps arrays and structured data in the database itself. Change `version`
+whenever the node would return something else for the same parameters: plexure does not
+notice. `--database` and `--data-storage` say where all this goes (by default below
+`~/.local/share/plexure/`). Storing arrays and images needs `plexure[image]`.
+
 `plexure ui` and `plexure web` take an optional Python file, e.g.
 `plexure web examples/basic.py`. Without one, pick it in the file browser, which shows the
 Python files below the current directory (or `--root DIRECTORY`). The file is imported by a worker process running `$PLEXURE_PYTHON` (default `python3`), which
@@ -186,7 +197,7 @@ The 🌙 button in the toolbar switches the theme, of plots too (which runs the 
 drawing them again).
 
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the
-graph layout, the docking layout and the open tabs. After a restart only the values are computed again. The
+graph layout, the docking layout and the open tabs. After a restart only the results are computed again (but for those of `db` nodes). The
 native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/plexure/`),
 the web UI in the browser (per address, so keep the same port). Delete that to start over.
 
