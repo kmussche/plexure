@@ -146,6 +146,9 @@ mod tests {
                 node: NodeId(0),
                 elapsed_secs: 2.0,
                 stale: false,
+                cancellable: false,
+                cancelling: false,
+                progress: None,
             }],
             ..snapshot(1, 1)
         };

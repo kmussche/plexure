@@ -147,7 +147,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     curve(ui, out_port(p, p.center().y), to, param_stroke);
                 }
                 // Drawn from the node, below.
-                Binding::Setter { .. } | Binding::Implicit => {}
+                Binding::Setter { .. }
+                | Binding::Progress
+                | Binding::Cancel
+                | Binding::Implicit => {}
             }
         }
     }
@@ -327,6 +330,14 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 }
                 Binding::Setter { .. } => (
                     format!("{}  · setter", input.name),
+                    visuals.text_color(),
+                ),
+                Binding::Progress => (
+                    format!("{}  · progress", input.name),
+                    visuals.text_color(),
+                ),
+                Binding::Cancel => (
+                    format!("{}  · cancel", input.name),
                     visuals.text_color(),
                 ),
                 Binding::Query { .. } => (

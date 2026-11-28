@@ -248,6 +248,69 @@ fn stays_responsive_and_marks_replaced_runs_as_stale() {
     assert!(snapshot.running.iter().any(|r| r.stale), "{snapshot:#?}");
 }
 
+/// Waits to be told to stop, then notes that it was.
+const COOPERATIVE: &str = "
+import pathlib, time
+from plexure import bind, cancel, node, progress
+
+@node()
+@bind(report=progress(), stop=cancel())
+def wait(report: object, stop: object, seconds: float = 30.0) -> float:
+    report(1, 2)
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if stop():
+            pathlib.Path(__file__).with_name('stopped').write_text('yes')
+            return -1.0
+        time.sleep(0.01)
+    return seconds
+";
+
+fn reporting(session: &Session) -> Snapshot {
+    wait_until(session, |s| s.running.iter().any(|r| r.progress.is_some()))
+}
+
+#[test]
+fn runs_report_progress_and_stop_when_cancelled() {
+    let path = script(COOPERATIVE);
+    let session = session(&path);
+    let run = reporting(&session).running[0].clone();
+    assert!(run.cancellable && !run.cancelling);
+    assert_eq!(run.progress.unwrap().total, Some(2.0));
+
+    session.cancel(run.id);
+    wait_until(&session, |s| {
+        matches!(node(s, "wait"), NodeState::Cancelled { .. }) && s.running.is_empty()
+    });
+    assert!(path.with_file_name("stopped").exists());
+}
+
+#[test]
+fn reload_shutdown_and_exit_let_runs_stop() {
+    let path = script(COOPERATIVE);
+    let stopped = path.with_file_name("stopped");
+    for end in 0..3 {
+        let session = session(&path);
+        let file = reporting(&session).sessions[0].file.clone();
+        let begin = Instant::now();
+        match end {
+            0 => {
+                session.reload();
+                session.wait_loaded();
+            }
+            1 => session.shutdown(&file),
+            _ => session.close(),
+        }
+        while !stopped.exists() {
+            assert!(begin.elapsed() < Duration::from_secs(5), "not stopped: {end}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(&stopped).unwrap();
+        session.close();
+        let _ = std::fs::remove_file(&stopped);
+    }
+}
+
 #[test]
 fn a_dying_worker_is_reported_and_reload_recovers() {
     let session = session(&script(MATHS));

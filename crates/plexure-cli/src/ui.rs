@@ -77,6 +77,18 @@ impl Backend for LocalBackend {
         });
     }
 
+    fn cancel(&mut self, _: &Context, run: u64) {
+        self.session.cancel(run);
+    }
+
+    fn resume(&mut self, _: &Context, node: NodeId) {
+        let graph_version = self.graph_version;
+        self.session.resume(NodeAction {
+            graph_version,
+            node,
+        });
+    }
+
     fn clear_results(&mut self, _: &Context, node: NodeId) {
         let graph_version = self.graph_version;
         self.session.clear_results(NodeAction {
@@ -237,6 +249,8 @@ pub fn run(source: Source) -> eframe::Result {
         options.viewport = viewport.with_maximized(window.maximized);
     }
     let session = Session::awaiting_restore(source);
+    let closing = session.clone();
+    close_on_interrupt(session.clone());
     // The app keeps it up to date; this is what the window opens with.
     options.viewport = options
         .viewport
@@ -268,5 +282,32 @@ pub fn run(source: Source) -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    )?;
+    // Gives nodes which can be told to stop the time to.
+    closing.close();
+    Ok(())
+}
+
+/// On Ctrl-C, gives nodes which can be told to stop the time to before exiting;
+/// again exits at once.
+fn close_on_interrupt(session: Session) {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else {
+            return;
+        };
+        runtime.block_on(async move {
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+            let closed = tokio::task::spawn_blocking(move || session.close());
+            tokio::select! {
+                _ = closed => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            std::process::exit(130);
+        });
+    });
 }

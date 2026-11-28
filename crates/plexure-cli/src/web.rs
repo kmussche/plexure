@@ -15,7 +15,7 @@ use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    Folders, ImageQuery, LOG_EVENT, LogCursor, CancelRun, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -395,6 +395,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it, keeping the Python session of the one before, which
+/// `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
 /// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
@@ -442,6 +443,24 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<NodeAction>| async move {
                     s.recompute(body);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/cancel",
+            post(
+                |State(s): State<Session>, Json(body): Json<CancelRun>| async move {
+                    s.cancel(body.run);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/resume",
+            post(
+                |State(s): State<Session>, Json(body): Json<NodeAction>| async move {
+                    s.resume(body);
                     state(&s)
                 },
             ),
@@ -546,6 +565,7 @@ pub fn router(session: Session) -> Router {
 
 /// Serves the web UI of `session` on `addr` until Ctrl-C.
 pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
+    let closing = session.clone();
     let listener = TcpListener::bind(addr).await?;
     println!("Serving plexure on http://{}", listener.local_addr()?);
     axum::serve(listener, router(session.clone()))
@@ -555,5 +575,12 @@ pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
             // waited for.
             session.end_subscriptions();
         })
-        .await
+        .await?;
+    // Gives nodes which can be told to stop the time to, unless asked again.
+    let closed = tokio::task::spawn_blocking(move || closing.close());
+    tokio::select! {
+        _ = closed => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    Ok(())
 }

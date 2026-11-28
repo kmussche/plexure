@@ -103,6 +103,10 @@ pub trait Backend {
     fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Removes everything stored of a node and what depends on it.
     fn clear_results(&mut self, _ctx: &Context, _node: NodeId) {}
+    /// Asks a run to stop.
+    fn cancel(&mut self, _ctx: &Context, _run: u64) {}
+    /// Runs a node which was stopped after all.
+    fn resume(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Asks for rows of a data frame. Every request must be answered, through
     /// [`Backend::poll_pages`].
     fn request_page(&mut self, ctx: &Context, query: PageQuery);
@@ -821,6 +825,7 @@ impl PlexureApp {
         }
         self.sync_dock();
         self.forget_shown();
+        self.share_progress(ui);
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
@@ -1131,6 +1136,24 @@ impl PlexureApp {
         moved.insert(identity, rect.min);
     }
 
+    /// Hands on how far the running nodes are, see [`NodeProgress`].
+    fn share_progress(&self, ui: &Ui) {
+        let since = live_view::since(self, ui);
+        let progress: BTreeMap<_, _> = self
+            .snapshot
+            .running
+            .iter()
+            .filter(|run| !run.stale)
+            .filter_map(|run| {
+                let node = self.snapshot.graph.node(run.node)?;
+                Some((node.name.clone(), (run.progress?, since)))
+            })
+            .collect();
+        ui.data_mut(|data| {
+            data.insert_temp(egui::Id::unique(PROGRESS), NodeProgress::new(progress));
+        });
+    }
+
     /// Repaints while computations are underway, to show their elapsed time.
     fn keep_time(&self, ctx: &Context) {
         if !self.snapshot.running.is_empty() {
@@ -1138,6 +1161,11 @@ impl PlexureApp {
         }
     }
 }
+
+/// What the running nodes say of how far they are, by name, and the seconds
+/// since: for what is drawn without the app at hand.
+type NodeProgress = std::sync::Arc<BTreeMap<String, (plexure_core::Progress, f64)>>;
+const PROGRESS: &str = "plexure-progress";
 
 /// A spinner on top of what is shown, while it is computed again.
 pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
@@ -1147,6 +1175,22 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
     spinner::paint_at(ui, rect);
+    // Of the node, also for what is inside its result.
+    let node = label.split('[').next().unwrap_or(label);
+    let progress = ui.data(|data| data.get_temp::<NodeProgress>(egui::Id::unique(PROGRESS)));
+    if let Some((progress, since)) = progress.as_ref().and_then(|all| all.get(node)) {
+        let width = (area.width() - 16.0).min(240.0);
+        let top = center.y + SIZE;
+        let below = Rect::from_x_y_ranges(
+            center.x - width / 2.0..=center.x + width / 2.0,
+            top..=top + ui.spacing().interact_size.y,
+        );
+        if width > 40.0 && area.contains_rect(below) {
+            ui.painter().rect_filled(below, 4.0, backdrop);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(below));
+            live_view::progress_bar(&mut child, progress, *since, width);
+        }
+    }
     let id = egui::Id::unique(("updating", label, ui.scope_id()));
     let response = ui.interact(rect, id, egui::Sense::hover());
     response.widget_info(|| {

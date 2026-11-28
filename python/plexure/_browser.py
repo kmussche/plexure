@@ -18,6 +18,8 @@ from plexure._worker import Worker, use_backend
 
 
 class BrowserWorker(Worker):
+    threads = False
+
     def __init__(self, post) -> None:
         super().__init__(None)
         self.post = post

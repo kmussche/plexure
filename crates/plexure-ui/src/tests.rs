@@ -168,6 +168,9 @@ impl Mock {
                     node: a.node,
                     elapsed_secs: 2.0,
                     stale: a.stale,
+                    cancellable: state.engine.is_cancellable(a.run),
+                    cancelling: a.cancelling,
+                    progress: a.progress.map(|p| p.progress(2.0)),
                 })
                 .collect(),
             ..Snapshot::default()
@@ -434,6 +437,12 @@ impl Backend for Mock {
     }
     fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
         std::mem::take(&mut self.0.borrow_mut().values)
+    }
+    fn cancel(&mut self, _: &Context, run: u64) {
+        self.update(|s| s.engine.cancel(run));
+    }
+    fn resume(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| s.engine.resume(node));
     }
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
@@ -3487,4 +3496,38 @@ fn tables_of_nodes_without_select_cannot_be_selected_in() {
     let (_, harness) = with_table();
     assert!(harness.query_by_label("row 1 of frame").is_none());
     assert!(harness.query_by_label("unselect row of frame").is_none());
+}
+
+#[test]
+fn long_runs_show_progress_and_can_be_cancelled() {
+    let mut g = Graph::new();
+    let input = |name: &str, binding| Input {
+        name: name.into(),
+        ty: "object".into(),
+        binding,
+        default: None,
+        choices: None,
+    };
+    let inputs = vec![
+        input("report", Binding::Progress),
+        input("stop", Binding::Cancel),
+    ];
+    g.add_node("slow", None, inputs, "int").unwrap();
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| s.engine.progress(run, 1.0, Some(4.0), 1.0));
+    steps(&mut harness);
+    // In the Running panel and the output table.
+    assert_eq!(harness.query_all_by_label_contains("25% (1/4)").count(), 2);
+
+    harness.get_by_label("cancel slow").click();
+    steps(&mut harness);
+    assert!(has(&harness, "cancelling…"));
+    mock.update(|s| s.engine.cancelled(run));
+    steps(&mut harness);
+    assert!(has(&harness, "cancelled"));
+
+    harness.get_by_label("run slow again").click();
+    steps(&mut harness);
+    assert!(has(&harness, "cancel slow"));
 }

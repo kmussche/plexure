@@ -14,6 +14,7 @@ pub mod image;
 pub mod interact;
 pub mod logs;
 pub mod mirror;
+pub mod progress;
 pub mod protocol;
 pub mod saved;
 pub mod select;
@@ -30,6 +31,7 @@ pub use commit::{COMMIT, COMMIT_EVENT, COMMIT_HEADER, PageAction, page_action};
 pub use connection::Connection;
 pub use database::{Database, Results};
 pub use mirror::wants_mirror;
+pub use progress::{Progress, Tracker};
 pub use engine::{Active, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use graph::{
@@ -52,7 +54,7 @@ pub use protocol::{BrowserSources, Event, Request};
 pub use logs::{
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
-pub use state::{ChangeRoot, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use state::{ChangeRoot, CancelRun, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

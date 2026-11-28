@@ -9,7 +9,7 @@ mod web {
         DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
-        NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
+        CancelRun, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
@@ -381,7 +381,10 @@ mod web {
             let arrivals = std::mem::take(&mut *self.arrivals.borrow_mut());
             for arrival in arrivals {
                 match arrival {
-                    Arrival::Event(generation, event) => self.follower.event(generation, event),
+                    Arrival::Event(generation, event) => {
+                        let now = ctx.input(|i| i.time);
+                        self.follower.event(generation, event, now);
+                    }
                     Arrival::Data(generation, run, reply) => {
                         self.follower.fetched(generation, run, reply);
                     }
@@ -398,7 +401,7 @@ mod web {
                                 self.workers.insert(generation, worker);
                                 self.fetch_bundle(generation, ctx);
                             }
-                            Err(error) => self.follower.event(generation, Err(error)),
+                            Err(error) => self.follower.event(generation, Err(error), 0.0),
                         }
                         ctx.request_repaint();
                     }
@@ -417,7 +420,7 @@ mod web {
                         };
                         let line = serde_json::to_string(&request).expect("serializable");
                         if let Err(error) = worker.post(&JsValue::from_str(&line)) {
-                            self.follower.event(generation, Err(error));
+                            self.follower.event(generation, Err(error), 0.0);
                             ctx.request_repaint();
                         }
                     }
@@ -469,7 +472,8 @@ mod web {
                 Ok(())
             });
             if let Err(error) = started {
-                self.follower.event(generation, Err(error));
+                // The time only matters for progress.
+                self.follower.event(generation, Err(error), 0.0);
             }
         }
     }
@@ -711,6 +715,16 @@ mod web {
         fn restore(&mut self, ctx: &Context, restore: Restore) {
             let body = serde_json::to_string(&restore).expect("serializable");
             self.request("/restore", Some(body), ctx);
+        }
+
+        fn cancel(&mut self, ctx: &Context, run: u64) {
+            let body = serde_json::to_string(&CancelRun { run }).expect("serializable");
+            self.request("/cancel", Some(body), ctx);
+        }
+
+        fn resume(&mut self, ctx: &Context, node: NodeId) {
+            // This browser tab's own are never stopped.
+            self.node_action("/resume", node, ctx);
         }
 
         fn recompute(&mut self, ctx: &Context, node: NodeId) {

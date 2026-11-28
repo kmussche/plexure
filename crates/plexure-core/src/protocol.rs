@@ -48,6 +48,11 @@ pub enum Arg {
         /// which are those of the input.
         choices: Option<Choices>,
     },
+    /// A function the run reports its progress with, see [`Event::Progress`].
+    Progress { name: String },
+    /// A function telling whether the run was asked to stop, see
+    /// [`Request::Cancel`].
+    Cancel { name: String },
 }
 
 /// The stored results of a node, by column, see [`crate::database::Table::data`].
@@ -109,6 +114,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<String>,
     },
+    /// Ask these runs to stop; each is still answered, with
+    /// [`Event::Cancelled`] if it was told to.
+    Cancel { runs: Vec<RunId> },
     /// Drop the stored results of these runs.
     Forget { runs: Vec<RunId> },
     /// Encode the result of a run, to be computed with in a browser; answered with
@@ -208,6 +216,16 @@ pub enum Event {
     Log { record: LogRecord },
     Done { run: RunId, output: Output },
     Failed { run: RunId, failure: Failure },
+    /// A run which was told to stop is over; what it returned or raised is
+    /// discarded.
+    Cancelled { run: RunId },
+    /// A run says how far it is: `n` of `total`, if that is known.
+    Progress {
+        run: RunId,
+        n: f64,
+        #[serde(default)]
+        total: Option<f64>,
+    },
     /// The answer to [`Request::Export`]: the encoded result (see
     /// `plexure/_codec.py`), or why it cannot be sent.
     Export {

@@ -40,6 +40,10 @@ pub enum Binding {
     /// A function which sets a parameter, for the user's actions. It is no data
     /// dependency.
     Setter { parameter: ParamId },
+    /// A function the node reports its progress with. No data dependency.
+    Progress,
+    /// A function telling the node whether to stop. No data dependency.
+    Cancel,
     /// Not bound: an implicit parameter owned by this input alone.
     Implicit,
 }
@@ -189,6 +193,11 @@ impl Node {
     /// Whether the live view can show its results.
     pub fn has_supported_output(&self) -> bool {
         self.displayable || self.image.is_some() || is_supported_output(&self.returns)
+    }
+
+    /// Whether it can be asked to stop: it has a [`Binding::Cancel`] input.
+    pub fn cancellable(&self) -> bool {
+        self.inputs.iter().any(|i| i.binding == Binding::Cancel)
     }
 
     /// The first non-empty line of the docstring.
@@ -740,7 +749,11 @@ impl Graph {
     /// The parameter feeding input `input` of `node`, if it is fed by one.
     pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
         match self.node(node)?.inputs.get(input)?.binding {
-            Binding::Node { .. } | Binding::Query { .. } | Binding::Setter { .. } => None,
+            Binding::Node { .. }
+            | Binding::Query { .. }
+            | Binding::Setter { .. }
+            | Binding::Progress
+            | Binding::Cancel => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
@@ -975,7 +988,10 @@ impl Graph {
                     Binding::Parameter { parameter } => {
                         self.parameter_layer(parameter, &layers) + 1
                     }
-                    Binding::Setter { .. } | Binding::Implicit => 0,
+                    Binding::Setter { .. }
+                    | Binding::Progress
+                    | Binding::Cancel
+                    | Binding::Implicit => 0,
                 })
                 .max()
                 .unwrap_or(0);

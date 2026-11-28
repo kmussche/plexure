@@ -753,8 +753,46 @@ fn setter(target: &Bound<'_, PyAny>) -> PyResult<Setter> {
     })
 }
 
+/// A function reporting progress, as `progress` gives it to `bind`.
+#[pyclass(module = "plexure", frozen, name = "Progress")]
+struct Progress;
+
+#[pymethods]
+impl Progress {
+    fn __repr__(&self) -> &'static str {
+        "progress()"
+    }
+}
+
+/// Binds an input to a function with which the node says how far it is:
+/// `@bind(set_progress=progress())`.
+#[pyfunction]
+fn progress() -> Progress {
+    Progress
+}
+
+/// A function telling whether to stop, as `cancel` gives it to `bind`.
+#[pyclass(module = "plexure", frozen, name = "Cancel")]
+struct Cancel;
+
+#[pymethods]
+impl Cancel {
+    fn __repr__(&self) -> &'static str {
+        "cancel()"
+    }
+}
+
+/// Binds an input to a function telling whether the node is to stop:
+/// `@bind(cancel=cancel())`.
+#[pyfunction]
+fn cancel() -> Cancel {
+    Cancel
+}
+
 /// What a bind decoration binds an input to.
 enum Source {
+    Progress,
+    Cancel,
     Setter(Target),
     Node(Py<Node>),
     Query(Py<Node>),
@@ -764,6 +802,8 @@ enum Source {
 impl Source {
     fn clone_ref(&self, py: Python<'_>) -> Self {
         match self {
+            Self::Progress => Self::Progress,
+            Self::Cancel => Self::Cancel,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Query(n) => Self::Query(n.clone_ref(py)),
@@ -1070,10 +1110,14 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Query(query.get().node.clone_ref(py))
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
+        } else if value.is_instance_of::<Progress>() {
+            Source::Progress
+        } else if value.is_instance_of::<Cancel>() {
+            Source::Cancel
         } else {
             return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node, a Parameter, a query or a setter, \
-                 not {}",
+                "input `{name}` can only be bound to a node, a Parameter, a query, a setter, \
+                 progress() or cancel(), not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -1209,7 +1253,13 @@ fn register(
         let from_node = parameter.is_none()
             && matches!(
                 bound,
-                Some(Source::Node(_) | Source::Query(_) | Source::Setter(_))
+                Some(
+                    Source::Node(_)
+                        | Source::Query(_)
+                        | Source::Setter(_)
+                        | Source::Progress
+                        | Source::Cancel
+                )
             );
         // The worker translates what a setter is given by the values of its
         // parameter.
@@ -1217,10 +1267,13 @@ fn register(
             Some(Source::Setter(target)) => Some(target.choice(py)),
             _ => None,
         };
+        // Functions of plexure's, whatever the annotation says.
+        let given = matches!(bound, Some(Source::Progress | Source::Cancel));
         let (fed, choice) = match parameter {
             Some((fed, choice)) => (Some(fed), choice),
             None => match set {
                 Some(choice) => (None, choice),
+                None if given => (None, None),
                 None => (None, Choice::of(&annotation)?),
             },
         };
@@ -1367,6 +1420,8 @@ fn register(
                     parameter: ParamId(usize::MAX),
                 }
             }
+            Some((_, Source::Progress)) => Binding::Progress,
+            Some((_, Source::Cancel)) => Binding::Cancel,
             Some((_, Source::Parameter(p))) => {
                 let p = p.get();
                 if p.epoch != epoch {
@@ -1684,6 +1739,10 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(setter, m)?)?;
     m.add_class::<Setter>()?;
+    m.add_function(wrap_pyfunction!(progress, m)?)?;
+    m.add_class::<Progress>()?;
+    m.add_function(wrap_pyfunction!(cancel, m)?)?;
+    m.add_class::<Cancel>()?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;

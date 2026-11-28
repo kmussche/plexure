@@ -1,5 +1,6 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
+use crate::progress::Progress;
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use crate::select::Selected;
@@ -16,6 +17,15 @@ pub struct Run {
     pub elapsed_secs: f64,
     /// Its inputs changed, so its result will be discarded.
     pub stale: bool,
+    /// It can be asked to stop.
+    #[serde(default)]
+    pub cancellable: bool,
+    /// It has been, and has not stopped yet.
+    #[serde(default)]
+    pub cancelling: bool,
+    /// How far it said it is, if it did.
+    #[serde(default)]
+    pub progress: Option<Progress>,
 }
 
 /// Gives a parameter a value (`None` unsets it): the body of `POST /parameter`.
@@ -38,6 +48,12 @@ pub struct NodeAction {
     /// That of the graph the node is of, see [`Snapshot::graph_version`].
     pub graph_version: u64,
     pub node: NodeId,
+}
+
+/// Asks a run to stop: the body of `POST /cancel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRun {
+    pub run: u64,
 }
 
 /// Shows another file, given relative to the root: the body of `POST /open`.
@@ -228,6 +244,9 @@ mod tests {
                 node: NodeId(0),
                 elapsed_secs: 1.5,
                 stale: false,
+                cancellable: false,
+                cancelling: false,
+                progress: None,
             }],
             flushes: Flushes {
                 recomputed: [(NodeId(0), 1)].into(),

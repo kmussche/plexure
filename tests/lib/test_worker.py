@@ -1658,3 +1658,81 @@ def test_setters_only_work_while_handling_the_users_events(setters):
     failed = call(2, 1, sample)
     assert failed["event"] == "failed"
     assert "only works while handling" in failed["failure"]["message"]
+
+
+LONG = """
+import threading
+import time
+from plexure import bind, cancel, node, progress
+
+@node()
+@bind(report=progress(), stop=cancel())
+def slow(report: object, stop: object, obey: bool) -> int:
+    for i in range(100):
+        report(i, 100)
+    report(100)
+    time.sleep(0.5)
+    while not stop():
+        time.sleep(0.01)
+    return 1
+
+@node()
+@bind(stop=cancel())
+def deaf(stop: object) -> int:
+    time.sleep(0.2)
+    return 2
+
+@node()
+@bind(stop=cancel())
+def raises(stop: object) -> int:
+    while not stop():
+        time.sleep(0.01)
+    raise RuntimeError("stopped")
+
+@node()
+@bind(report=progress())
+def wrong(report: object) -> int:
+    report("half")
+    return 1
+"""
+
+
+def long_args(*kinds):
+    names = {"progress": "report", "cancel": "stop"}
+    return [{"kind": kind, "name": names[kind]} for kind in kinds]
+
+
+def test_reports_progress_but_not_every_time(start):
+    worker, loaded = start(LONG)
+    bindings = [i["binding"] for i in loaded["graph"]["nodes"][0]["inputs"][:2]]
+    assert bindings == [{"kind": "progress"}, {"kind": "cancel"}]
+    obey = {"kind": "value", "name": "obey", "ty": "bool", "text": "true"}
+    send(worker, op="run", run=1, node=0, args=[*long_args("progress", "cancel"), obey])
+    assert receive(worker) == {"event": "progress", "run": 1, "n": 0.0, "total": 100.0}
+    # The latest follows those left out.
+    assert receive(worker) == {"event": "progress", "run": 1, "n": 100.0, "total": None}
+    send(worker, op="cancel", runs=[1])
+    assert receive(worker) == {"event": "cancelled", "run": 1}
+
+
+def test_only_runs_which_were_told_to_stop_are_cancelled(start):
+    worker, _ = start(LONG)
+    send(worker, op="run", run=1, node=1, args=long_args("cancel"))
+    send(worker, op="cancel", runs=[1])
+    # It never asked, so what it returned is its result.
+    assert receive(worker)["event"] == "done"
+
+    send(worker, op="run", run=2, node=2, args=long_args("cancel"))
+    send(worker, op="cancel", runs=[2])
+    assert receive(worker) == {"event": "cancelled", "run": 2}
+
+    send(worker, op="run", run=3, node=3, args=long_args("progress"))
+    failed = receive(worker)
+    assert failed["failure"]["message"] == "TypeError: n must be a number, not str"
+
+
+def test_a_worker_left_alone_tells_runs_to_stop(start):
+    worker, _ = start(LONG)
+    send(worker, op="run", run=1, node=2, args=long_args("cancel"))
+    worker.stdin.close()
+    assert worker.wait(timeout=5) == 0

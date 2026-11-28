@@ -6,6 +6,7 @@
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamId, ParamKey};
+use crate::progress::Tracker;
 use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
 use crate::select::{
@@ -71,6 +72,11 @@ pub enum NodeState {
     },
     /// Computed by every browser on its own (see [`Place::Server`]).
     Browser,
+    /// The user stopped `node`, which is this one or (directly or indirectly)
+    /// upstream of it. It does not run again on its own.
+    Cancelled {
+        node: NodeId,
+    },
 }
 
 /// Where a result came from.
@@ -111,7 +117,7 @@ pub enum Place {
 }
 
 /// A run that has not finished yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Active {
     pub run: RunId,
     pub node: NodeId,
@@ -125,6 +131,10 @@ pub struct Active {
     discard: bool,
     /// It only takes the result from the database.
     loading: bool,
+    /// It was asked to stop.
+    pub cancelling: bool,
+    /// What it said about how far it is.
+    pub progress: Option<Tracker>,
 }
 
 #[derive(Debug, Default)]
@@ -257,6 +267,77 @@ impl Engine {
     /// The next run id that has not been used.
     pub fn next_run(&self) -> RunId {
         self.next_run
+    }
+
+    /// Whether an unfinished run can be asked to stop.
+    pub fn is_cancellable(&self, run: RunId) -> bool {
+        // Browsers have no way to tell a run, and loading calls no function.
+        self.place != Place::Browser
+            && self.active.get(&run).is_some_and(|active| {
+                let node = self.graph.node(active.node);
+                !active.loading && node.is_some_and(|n| n.cancellable())
+            })
+    }
+
+    /// Asks an unfinished run to stop, if it can be.
+    fn ask_to_stop(&mut self, run: RunId) {
+        if !self.is_cancellable(run) {
+            return;
+        }
+        if let Some(active) = self.active.get_mut(&run)
+            && !std::mem::replace(&mut active.cancelling, true)
+        {
+            self.requests.push(Request::Cancel { runs: vec![run] });
+        }
+    }
+
+    /// Asks every run which can be to stop, as before the worker is given up;
+    /// returns whether there is any to wait for.
+    pub fn cancel_all(&mut self) -> bool {
+        let runs: Vec<RunId> = self.active.keys().copied().collect();
+        for &run in &runs {
+            self.ask_to_stop(run);
+        }
+        self.stopping()
+    }
+
+    /// Whether a run which was asked to stop has not finished yet.
+    pub fn stopping(&self) -> bool {
+        self.active.values().any(|a| a.cancelling)
+    }
+
+    /// The user wants a run stopped.
+    pub fn cancel(&mut self, run: RunId) {
+        self.ask_to_stop(run);
+    }
+
+    /// A run stopped as it was told to.
+    pub fn cancelled(&mut self, run: RunId) {
+        if let Some(active) = self.active.remove(&run)
+            && !active.stale
+        {
+            let node = active.node;
+            self.nodes[node.0] = NodeState::Cancelled { node };
+        }
+        self.schedule();
+    }
+
+    /// Runs a node the user stopped after all.
+    pub fn resume(&mut self, node: NodeId) {
+        if matches!(self.nodes.get(node.0), Some(NodeState::Cancelled { node: n }) if *n == node) {
+            self.nodes[node.0] = NodeState::Waiting;
+            self.schedule();
+        }
+    }
+
+    /// A run says how far it is, `at` seconds after it started.
+    pub fn progress(&mut self, run: RunId, n: f64, total: Option<f64>, at: f64) {
+        if let Some(active) = self.active.get_mut(&run) {
+            match &mut active.progress {
+                Some(tracker) => tracker.update(n, total, at),
+                None => active.progress = Some(Tracker::new(n, total, at)),
+            }
+        }
     }
 
     /// Whether the result of an unfinished run will be discarded.
@@ -1039,6 +1120,7 @@ impl Engine {
                     if let Some(active) = self.active.get_mut(&run) {
                         active.stale = true;
                     }
+                    self.ask_to_stop(run);
                 }
                 NodeState::Done { run, .. } => forget.push(run),
                 _ => {}
@@ -1406,7 +1488,8 @@ impl Engine {
             if matches!(
                 self.nodes[id.0],
                 NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
-            ) {
+            ) || self.nodes[id.0] == (NodeState::Cancelled { node: id })
+            {
                 continue;
             }
             self.nodes[id.0] = self.next_state(id);
@@ -1481,6 +1564,8 @@ impl Engine {
                 key,
                 discard: false,
                 loading,
+                cancelling: false,
+                progress: None,
             },
         );
         run
@@ -1498,6 +1583,7 @@ impl Engine {
         let mut waiting = false;
         let mut pending = false;
         let mut failed = None;
+        let mut cancelled = None;
         let mut unavailable = None;
         for (i, input) in node.inputs.iter().enumerate() {
             if let Binding::Query { node: from } = input.binding {
@@ -1528,6 +1614,18 @@ impl Engine {
                 }
                 continue;
             }
+            if matches!(input.binding, Binding::Progress) {
+                args.push(Arg::Progress {
+                    name: input.name.clone(),
+                });
+                continue;
+            }
+            if matches!(input.binding, Binding::Cancel) {
+                args.push(Arg::Cancel {
+                    name: input.name.clone(),
+                });
+                continue;
+            }
             if let Binding::Node { node: from } = input.binding {
                 match &self.nodes[from.0] {
                     NodeState::Done { run, .. } => args.push(Arg::Result {
@@ -1538,6 +1636,7 @@ impl Engine {
                     NodeState::Pending | NodeState::Running { .. } => pending = true,
                     NodeState::Failed { .. } => failed = Some(from),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
+                    NodeState::Cancelled { node } => cancelled = Some(*node),
                     // A server node cannot be bound to a pyodide node.
                     NodeState::Browser => waiting = true,
                 }
@@ -1568,6 +1667,7 @@ impl Engine {
                     NodeState::Pending | NodeState::Running { .. } => pending = true,
                     NodeState::Failed { .. } => failed = Some(source),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
+                    NodeState::Cancelled { node } => cancelled = Some(*node),
                     _ => waiting = true,
                 }
                 continue;
@@ -1598,6 +1698,8 @@ impl Engine {
             NodeState::Waiting
         } else if let Some(node) = failed {
             NodeState::UpstreamFailed { node }
+        } else if let Some(node) = cancelled {
+            NodeState::Cancelled { node }
         } else if pending {
             NodeState::Pending
         } else if let Some(failure) = &self.broken {
@@ -3508,5 +3610,105 @@ mod tests {
         assert_eq!(runs(&mut e).iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
         e.set_by_plot(run, vec![(sample, CellValue::Null)]);
         assert_eq!(e.params()[0].state.text, None);
+    }
+
+    /// slow(x, progress, cancel); after(slow)
+    fn long_running() -> Engine {
+        let mut graph = Graph::new();
+        let x = input("x", "int", Binding::Implicit);
+        let report = input("report", "object", Binding::Progress);
+        let stop = input("stop", "object", Binding::Cancel);
+        let slow = graph.add_node("slow", None, vec![x, report, stop], "int").unwrap();
+        let from = input("slow", "int", Binding::Node { node: slow });
+        graph.add_node("after", None, vec![from], "int").unwrap();
+        engine(graph)
+    }
+
+    const SLOW_X: ParamKey = ParamKey::Implicit {
+        node: NodeId(0),
+        input: 0,
+    };
+
+    fn started(e: &mut Engine) -> RunId {
+        let requests = e.take_requests();
+        let Some(Request::Run { run, args, .. }) = requests.last() else {
+            panic!("{requests:?}");
+        };
+        assert!(matches!(args[1], Arg::Progress { .. }), "{args:?}");
+        assert!(matches!(args[2], Arg::Cancel { .. }), "{args:?}");
+        *run
+    }
+
+    #[test]
+    fn stale_runs_are_told_to_stop() {
+        let mut e = long_running();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let first = started(&mut e);
+        e.set_parameter(SLOW_X, Some("2".into()));
+        let requests = e.take_requests();
+        assert_eq!(requests[0], Request::Cancel { runs: vec![first] });
+        e.cancelled(first);
+        // That a stale run stopped says nothing about the node.
+        assert!(matches!(e.node_states()[0], NodeState::Running { .. }));
+    }
+
+    #[test]
+    fn cancelled_nodes_do_not_run_again_on_their_own() {
+        let mut e = long_running();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let run = started(&mut e);
+        e.cancel(run);
+        // Told once.
+        e.cancel(run);
+        assert_eq!(e.take_requests(), [Request::Cancel { runs: vec![run] }]);
+        assert!(e.stopping());
+        e.cancelled(run);
+        assert!(!e.stopping());
+        let cancelled = NodeState::Cancelled { node: NodeId(0) };
+        assert_eq!(e.node_states(), [cancelled.clone(), cancelled.clone()]);
+        e.set_dark(true);
+        assert_eq!(e.node_states()[0], cancelled);
+        assert!(e.take_requests().is_empty());
+
+        e.resume(NodeId(0));
+        let run = started(&mut e);
+        assert_eq!(e.node_states()[1], NodeState::Pending);
+        e.cancel(run);
+        e.cancelled(run);
+        // Another value is another computation.
+        e.take_requests();
+        e.set_parameter(SLOW_X, Some("2".into()));
+        started(&mut e);
+    }
+
+    #[test]
+    fn a_run_which_does_not_stop_keeps_its_result() {
+        let mut e = long_running();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let run = started(&mut e);
+        e.cancel(run);
+        e.done(run, output("1"));
+        assert!(matches!(e.node_states()[0], NodeState::Done { .. }));
+    }
+
+    #[test]
+    fn progress_is_kept_by_run() {
+        let mut e = long_running();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let run = started(&mut e);
+        e.progress(run, 1.0, Some(4.0), 1.0);
+        e.progress(run, 2.0, Some(4.0), 2.0);
+        let active = e.active().next().unwrap();
+        let progress = active.progress.unwrap().progress(2.0);
+        assert_eq!(progress.remaining_secs, Some(2.0));
+    }
+
+    #[test]
+    fn only_cancellable_runs_are_waited_for() {
+        let mut e = engine(sample());
+        assert!(!e.cancel_all());
+        let mut e = long_running();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        assert!(e.cancel_all());
     }
 }

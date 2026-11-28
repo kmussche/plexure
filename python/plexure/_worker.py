@@ -14,10 +14,13 @@ import importlib.util
 import inspect
 import io
 import json
+import math
 import os
 import pickle
+import signal
 import sys
 import threading
+import time
 import tokenize
 import traceback
 import typing
@@ -35,6 +38,10 @@ MAX_CELL = 200
 MAX_PAGE = 1000
 # How many sort orders are kept per data frame.
 MAX_ORDERS = 4
+# The least seconds between two reports of progress of a run.
+PROGRESS_INTERVAL = 0.1
+# How long runs which can be told to stop get to do so when plexure is gone.
+EXIT_GRACE = 10.0
 # The largest single image, in bytes of its values.
 MAX_IMAGE_BYTES = 256 * 1024 * 1024
 # The largest SVG drawing of a plot, which the UI has to draw itself.
@@ -1048,7 +1055,92 @@ def _browser_sources(script: Path) -> dict:
     }
 
 
+class Canceller:
+    """What ``cancel()`` gives a run: whether it is to stop."""
+
+    def __init__(self) -> None:
+        self.requested = False
+        # Whether the node was told, after which its result is not to be had.
+        self.told = False
+
+    def __repr__(self) -> str:
+        return "<cancel of a run>"
+
+    def __call__(self) -> bool:
+        if self.requested:
+            self.told = True
+        return self.requested
+
+
+def _amount(name: str, value: object) -> float:
+    kind = type(value)
+    if isinstance(value, bool) or not (
+        hasattr(kind, "__float__") or hasattr(kind, "__index__")
+    ):
+        raise TypeError(f"{name} must be a number, not {kind.__qualname__}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, not {number}")
+    return number
+
+
+class Reporter:
+    """What ``progress()`` gives a run. Only so many reports are sent; the latest
+    one follows, unless there are no threads to wait on."""
+
+    def __init__(self, send, run: int, threads: bool) -> None:
+        self.send = send
+        self.run = run
+        self.threads = threads
+        self.lock = threading.Lock()
+        self.last = -math.inf
+        self.pending: tuple | None = None
+        self.timer: threading.Timer | None = None
+        self.closed = False
+
+    def __repr__(self) -> str:
+        return "<progress of a run>"
+
+    def __call__(self, n: float, total: float | None = None) -> None:
+        n = _amount("n", n)
+        total = None if total is None else _amount("total", total)
+        with self.lock:
+            if self.closed:
+                return
+            self.pending = (n, total)
+            wait = self.last + PROGRESS_INTERVAL - time.monotonic()
+            if wait <= 0:
+                self.flush()
+            elif self.threads and self.timer is None:
+                self.timer = threading.Timer(wait, self.later)
+                self.timer.daemon = True
+                self.timer.start()
+
+    def later(self) -> None:
+        with self.lock:
+            self.timer = None
+            if not self.closed:
+                self.flush()
+
+    def flush(self) -> None:
+        """With the lock held."""
+        if self.pending is None:
+            return
+        (n, total), self.pending = self.pending, None
+        self.last = time.monotonic()
+        self.send({"event": "progress", "run": self.run, "n": n, "total": total})
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            if self.timer is not None:
+                self.timer.cancel()
+
+
 class Worker:
+    # Whether there are threads to run nodes on.
+    threads = True
+
     def __init__(self, out) -> None:
         self.out = out
         self.lock = threading.Lock()
@@ -1078,6 +1170,9 @@ class Worker:
         self.theme = Theme()
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
+        # Of the unfinished runs which can be told to stop.
+        self.cancellers: dict[int, Canceller] = {}
+        self.finished = threading.Condition()
 
     def spawn(self, target, *args) -> None:
         """Calls ``target`` without waiting for it, so that requests go on being
@@ -1109,9 +1204,23 @@ class Worker:
             self.export(request)
         elif op == "import":
             self.import_result(request["run"], request["data"])
+        elif op == "cancel":
+            self.cancel(request["runs"])
         else:
             for run in request["runs"]:
                 self.forget(run)
+
+    def cancel(self, runs: list[int]) -> None:
+        for run in runs:
+            canceller = self.cancellers.get(run)
+            if canceller is not None:
+                canceller.requested = True
+
+    def wind_down(self) -> None:
+        """Tells the runs which can be to stop, and waits a while for them."""
+        self.cancel(list(self.cancellers))
+        with self.finished:
+            self.finished.wait_for(lambda: not self.cancellers, EXIT_GRACE)
 
     def export(self, request: dict) -> None:
         """Answers on a thread: encoding a large value takes a while."""
@@ -1236,6 +1345,7 @@ class Worker:
     def start(self, request: dict) -> None:
         """Gathers the arguments right away, then calls the function on a thread."""
         run, node = request["run"], request["node"]
+        reporter = canceller = None
         try:
             self.theme.apply(request.get("dark", False))
             function = self.functions[node]
@@ -1250,6 +1360,12 @@ class Worker:
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "query":
                     values[arg["name"]] = _query_frame(arg["data"])
+                elif arg["kind"] == "progress":
+                    reporter = Reporter(self.send, run, self.threads)
+                    values[arg["name"]] = reporter
+                elif arg["kind"] == "cancel":
+                    canceller = canceller or Canceller()
+                    values[arg["name"]] = canceller
                 elif arg["kind"] == "setter":
                     values[arg["name"]] = _setter.Setter(
                         arg["parameter"],
@@ -1272,22 +1388,56 @@ class Worker:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
         store = request.get("store")
-        self.spawn(self.call, run, node, function, positional, values, store)
+        # Before the next request is read, which may be to cancel it.
+        if canceller is not None:
+            self.cancellers[run] = canceller
+        self.spawn(
+            self.call, run, node, function, positional, values, store, reporter
+        )
 
-    def call(self, run, node, function, positional, keywords, store=None) -> None:
+    def call(
+        self, run, node, function, positional, keywords, store=None, reporter=None
+    ) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
         # What is logged meanwhile is of this node.
         _logging.node.name = self.names[node]
+        canceller = self.cancellers.get(run)
         try:
             with lock:
-                self.compute(run, node, function, positional, keywords, store)
+                # Cancelled while waiting to start.
+                if canceller is not None and canceller.requested:
+                    self.send({"event": "cancelled", "run": run})
+                else:
+                    self.compute(
+                        run, node, function, positional, keywords, store, reporter
+                    )
         finally:
             _logging.node.name = None
+            with self.finished:
+                self.cancellers.pop(run, None)
+                self.finished.notify_all()
 
-    def compute(self, run, node, function, positional, keywords, store) -> None:
+    def compute(
+        self, run, node, function, positional, keywords, store, reporter
+    ) -> None:
+        canceller = self.cancellers.get(run)
+
+        def cancelled() -> bool:
+            if canceller is None or not canceller.told:
+                return False
+            self.send({"event": "cancelled", "run": run})
+            return True
+
         try:
-            result = function(*positional, **keywords)
+            try:
+                result = function(*positional, **keywords)
+            finally:
+                if reporter is not None:
+                    reporter.close()
+            # Before anything is written.
+            if cancelled():
+                return
             output, table, images, tree = self.describe(node, result)
             _restore_backend_variable()
             # Last, so that nothing is written for a run which fails.
@@ -1301,7 +1451,10 @@ class Worker:
                     # Before reporting, so that nothing downstream changes it.
                     output["value"] = _store.write(result, about, store)
         except BaseException as error:
-            self.send({"event": "failed", "run": run, "failure": _failure(error)})
+            if not cancelled():
+                self.send(
+                    {"event": "failed", "run": run, "failure": _failure(error)}
+                )
             return
         self.report(run, result, output, table, images, tree)
 
@@ -1519,6 +1672,19 @@ def _restore_backend_variable() -> None:
         os.environ["MPLBACKEND"] = "Agg"
 
 
+def _leave_interrupts_to_plexure() -> None:
+    """Ctrl-C in a terminal reaches this process too, but when it ends is up to
+    plexure, which gives nodes the time to stop. Processes the script starts are
+    interrupted as usual."""
+    own = os.getpid()
+
+    def interrupted(number, frame) -> None:
+        if os.getpid() != own:
+            signal.default_int_handler(number, frame)
+
+    signal.signal(signal.SIGINT, interrupted)
+
+
 def main() -> None:
     # Keep the protocol channels to ourselves: what the script prints goes to
     # stderr, and it reads nothing from stdin.
@@ -1530,6 +1696,7 @@ def main() -> None:
     sys.stdout = sys.stderr
     os.environ["PLEXURE_WORKER"] = "1"
     use_backend()
+    _leave_interrupts_to_plexure()
 
     script = Path(sys.argv[1]).resolve()
     sys.argv = [str(script)]
@@ -1537,6 +1704,7 @@ def main() -> None:
     if worker.load(script):
         for line in requests:
             worker.handle(json.loads(line))
+        worker.wind_down()
     sys.stderr.flush()
     # Do not wait for computations that are still running.
     os._exit(0)

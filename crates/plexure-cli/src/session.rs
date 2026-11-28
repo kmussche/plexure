@@ -20,6 +20,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
+/// How long a reload waits for runs it asked to stop.
+const RELOAD_GRACE: Duration = Duration::from_secs(1);
+/// How long ending a session does, and exiting.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
     id: u64,
@@ -91,6 +96,8 @@ struct State {
     parked: BTreeMap<PathBuf, Parked>,
     /// A worker that is still importing the chosen file.
     loading: Option<Worker>,
+    /// Sessions which were ended, while their runs are stopping.
+    retiring: Vec<Computed>,
     /// Fingerprint of the script as of the latest load that was started.
     loaded: Fingerprint,
     error: Option<String>,
@@ -324,6 +331,15 @@ impl State {
         true
     }
 
+    /// Whether any run which was asked to stop has not yet.
+    fn stopping(&self) -> bool {
+        let parked = self.parked.values().map(|p| &p.computed);
+        !self.retiring.is_empty()
+            || std::iter::once(&self.shown)
+                .chain(parked)
+                .any(|c| c.worker.is_some() && c.engine.stopping())
+    }
+
     /// The names and workers of the files kept, ordered by name.
     fn sessions(&self) -> Vec<(String, &Computed)> {
         let parked = self.parked.values().map(|p| &p.computed);
@@ -534,12 +550,14 @@ impl Session {
         if let Some(path) = parked {
             if let Some(parked) = state.parked.remove(&path) {
                 state.drop_queries(parked.computed.worker.as_ref().map(|w| w.id));
+                self.retire(&mut state, parked.computed);
             }
             state.logs.remove(&Some(path));
         }
         if let Some(path) = state.shown.path().filter(|p| named(&state, p)) {
             let computed = std::mem::take(&mut state.shown);
             state.drop_queries(computed.worker.as_ref().map(|w| w.id));
+            self.retire(&mut state, computed);
             state.shown.engine = state.new_engine();
             state.graph_version += 1;
             state.shown.graph_version = state.graph_version;
@@ -553,6 +571,64 @@ impl Session {
             state.loaded = None;
         }
         self.inner.publish(&mut state);
+    }
+
+    /// Ends a session: right away, unless runs which can be told to stop are
+    /// underway, which then get [`SHUTDOWN_GRACE`] to do so.
+    fn retire(&self, state: &mut State, mut computed: Computed) {
+        let Some(id) = computed.worker.as_ref().map(|w| w.id) else {
+            return;
+        };
+        if !computed.engine.cancel_all() {
+            return;
+        }
+        computed.send();
+        state.retiring.push(computed);
+        let inner = self.inner.clone();
+        std::thread::spawn(move || {
+            let is = |c: &Computed| c.worker.as_ref().is_some_and(|w| w.id == id);
+            let waiting = |s: &mut State| s.retiring.iter().any(|c| is(c) && c.engine.stopping());
+            let state = inner.lock();
+            let (mut state, _) = inner
+                .changed
+                .wait_timeout_while(state, SHUTDOWN_GRACE, waiting)
+                .unwrap_or_else(|e| e.into_inner());
+            state.retiring.retain(|c| !is(c));
+            inner.changed.notify_all();
+        });
+    }
+
+    /// Asks all runs which can be told to stop to do so and waits a while for
+    /// them, before the program exits.
+    pub fn close(&self) {
+        let mut state = self.lock();
+        let State { shown, parked, .. } = &mut *state;
+        let parked = parked.values_mut().map(|p| &mut p.computed);
+        for computed in std::iter::once(shown).chain(parked) {
+            computed.engine.cancel_all();
+            computed.send();
+        }
+        let _state = self
+            .inner
+            .changed
+            .wait_timeout_while(state, SHUTDOWN_GRACE, |s| s.stopping())
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    /// Asks a run of the graph shown to stop.
+    pub fn cancel(&self, run: RunId) {
+        let mut state = self.lock();
+        state.shown.engine.cancel(run);
+        self.inner.publish(&mut state);
+    }
+
+    /// Runs a node which was stopped after all.
+    pub fn resume(&self, action: NodeAction) {
+        let mut state = self.lock();
+        if action.graph_version == state.shown.graph_version {
+            state.shown.engine.resume(action.node);
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Decides who may change the root; nobody at first for [`Self::for_web`].
@@ -889,14 +965,20 @@ impl Session {
             running: shown
                 .engine
                 .active()
-                .map(|a| Run {
-                    id: a.run,
-                    node: a.node,
-                    elapsed_secs: shown
+                .map(|a| {
+                    let elapsed_secs = shown
                         .started
                         .get(&a.run)
-                        .map_or(0.0, |t| t.elapsed().as_secs_f64()),
-                    stale: a.stale,
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64());
+                    Run {
+                        id: a.run,
+                        node: a.node,
+                        elapsed_secs,
+                        stale: a.stale,
+                        cancellable: shown.engine.is_cancellable(a.run),
+                        cancelling: a.cancelling,
+                        progress: a.progress.map(|p| p.progress(elapsed_secs)),
+                    }
                 })
                 .collect(),
         }
@@ -1028,10 +1110,57 @@ impl Inner {
         state.error = Some(error);
     }
 
+    /// Before the graph shown is replaced by that of worker `id`: gives the runs
+    /// of the old one which can be told to stop [`RELOAD_GRACE`] to do so.
+    fn wind_down<'a>(&self, mut state: MutexGuard<'a, State>, id: u64) -> MutexGuard<'a, State> {
+        let reload = state.source.file() == state.shown.path();
+        if !reload || state.shown.worker.is_none() || !state.shown.engine.cancel_all() {
+            return state;
+        }
+        self.publish(&mut state);
+        // Unless the load is abandoned or another file shown meanwhile.
+        let old = state.shown.worker.as_ref().map(|w| w.id);
+        let waiting = |s: &mut State| {
+            s.loading.as_ref().is_some_and(|w| w.id == id)
+                && s.shown.worker.as_ref().map(|w| w.id) == old
+                && s.shown.engine.stopping()
+        };
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, RELOAD_GRACE, waiting)
+            .unwrap_or_else(|e| e.into_inner());
+        state
+    }
+
+    /// What a retired worker says: only that its runs are over matters.
+    fn retired(&self, state: &mut State, id: u64, event: Option<Result<Event, String>>) {
+        let is = |c: &Computed| c.worker.as_ref().is_some_and(|w| w.id == id);
+        let Some(computed) = state.retiring.iter_mut().find(|c| is(c)) else {
+            return;
+        };
+        match event {
+            // What the engine then wants is never sent.
+            Some(Ok(Event::Done { run, output })) => computed.engine.done(run, output),
+            Some(Ok(Event::Failed { run, failure })) => computed.engine.failed(run, failure),
+            Some(Ok(Event::Cancelled { run })) => computed.engine.cancelled(run),
+            None => state.retiring.retain(|c| !is(c)),
+            _ => return,
+        }
+        self.changed.notify_all();
+    }
+
     /// Handles what worker `id` said; `None` when it closed its output, then with
     /// what it wrote to stderr if it never said anything.
     fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
         let mut state = self.lock();
+        if matches!(event, Some(Ok(Event::Loaded { .. })))
+            && state.loading.as_ref().is_some_and(|w| w.id == id)
+        {
+            state = self.wind_down(state, id);
+        }
+        if state.retiring.iter().any(|c| c.worker.as_ref().is_some_and(|w| w.id == id)) {
+            return self.retired(&mut state, id, event);
+        }
         let is = |worker: &Option<Worker>| worker.as_ref().is_some_and(|w| w.id == id);
         let loading = is(&state.loading);
         let current = is(&state.shown.worker);
@@ -1084,6 +1213,19 @@ impl Inner {
                 let computed = computed(&mut state, &parked);
                 computed.started.remove(&run);
                 computed.engine.failed(run, failure);
+            }
+            Some(Ok(Event::Cancelled { run })) if running => {
+                let computed = computed(&mut state, &parked);
+                computed.started.remove(&run);
+                computed.engine.cancelled(run);
+            }
+            Some(Ok(Event::Progress { run, n, total })) if running => {
+                let computed = computed(&mut state, &parked);
+                let Some(started) = computed.started.get(&run) else {
+                    return;
+                };
+                let at = started.elapsed().as_secs_f64();
+                computed.engine.progress(run, n, total, at);
             }
             Some(Ok(Event::Row { id: asked, row })) if running => {
                 let (Some(Query::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {

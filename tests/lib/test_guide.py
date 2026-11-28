@@ -71,6 +71,8 @@ def test_the_example_computes_every_node(source, tmp_path):
                     args.append(
                         {"kind": "result", "name": input["name"], "run": binding["node"]}
                     )
+                elif binding["kind"] in ("progress", "cancel"):
+                    args.append({"kind": binding["kind"], "name": input["name"]})
                 elif binding["kind"] == "setter":
                     parameter = parameters[binding["parameter"]]
                     args.append(
@@ -116,7 +118,7 @@ def test_the_example_computes_every_node(source, tmp_path):
             worker.stdin.flush()
             event = json.loads(worker.stdout.readline())
             # What the examples log comes first.
-            while event["event"] == "log":
+            while event["event"] in ("log", "progress"):
                 event = json.loads(worker.stdout.readline())
             assert event["event"] == "done", (node["name"], event)
             returned[node["id"]] = event["output"].get("parameter")

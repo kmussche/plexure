@@ -599,13 +599,47 @@ def wave() -> plt.Figure:
 - `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).
 - `plexure.clear_graph()`: removes all nodes and parameters.
 
+## Long computations
+
+```python
+import time
+from collections.abc import Callable
+from plexure import bind, cancel, node, progress
+
+@node()
+@bind(set_progress=progress(), stop=cancel())
+def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
+    result = 0
+    for i in range(count):
+        if stop():
+            raise RuntimeError("cancelled")
+        time.sleep(0.01)  # the work
+        result += i
+        set_progress(i + 1, count)
+    return result
+```
+
+- `@bind(name=progress())` gives the input a function `(n, total=None)`: `n` is the amount
+  done so far, `total` the amount to do, if known. Call it as often as you like, from any
+  thread. The UI shows a progress bar and the estimated time left.
+- `@bind(name=cancel())` gives the input a function returning `True` once the run is to
+  stop: the user pressed "Cancel" in Running, its inputs changed, or the file is reloaded
+  or closed. Check it regularly and then return or raise: **whatever the node does after
+  it got `True` is discarded**, also from the cache and database.
+- A cancelled node has a "▶" button to run it again.
+- On reload a node has 1 second to stop, on shutdown 10, before its process is killed.
+- Not for pyodide nodes in the browser, where it is always `False`.
+- To call the function yourself, pass the functions: `total(lambda n, total=None: None,
+  lambda: False)`.
+
 ## Computation
 
 - A node runs when all its inputs have values; without parameters, right after loading.
 - Independent nodes run in parallel threads.
 - Enter or leaving a field commits a value. Every parameter can also be unset.
-- Changing a value reruns what depends on it. A run already underway cannot be stopped:
-  it is listed as stale and its result is dropped.
+- Changing a value reruns what depends on it. A run already underway is listed as stale
+  and its result is dropped; it is only stopped if the node can be cancelled (see "Long
+  computations").
 - Open tables, images, plots and values keep the previous result, with a spinner, until
   the new one is there.
 - An exception is shown in place of the output (traceback on hover); downstream nodes do

@@ -124,11 +124,35 @@ def setter(target: Node[..., Any] | Parameter[Any]) -> Setter:
     as if it were typed. ``target`` must not be upstream of the node.
     """
 
+class Progress:
+    """A function reporting progress, to bind an input to."""
+
+def progress() -> Progress:
+    """A function with which a node says how far it is, for a progress bar and an
+    estimate of the time left: ``@bind(set_progress=progress())``.
+
+    The input gets a ``Callable[[float, float | None], None]``, called as
+    ``set_progress(n, total)``: ``n`` is the amount done so far, and ``total``
+    (optional) the amount there is to do. It may be called often and from any
+    thread.
+    """
+
+class Cancel:
+    """A function telling whether to stop, to bind an input to."""
+
+def cancel() -> Cancel:
+    """A function telling whether a node is to stop: ``@bind(stop=cancel())``.
+
+    The input gets a ``Callable[[], bool]``, which returns ``True`` once the user
+    cancelled the run, or its inputs changed. The node should then return or raise
+    soon; whatever it does is discarded.
+    """
+
 def bind(
-    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter,
+    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter | Progress | Cancel,
 ) -> _Bind:
-    """Bind inputs of a function to other nodes, explicit parameters, queries or
-    setters.
+    """Bind inputs of a function to other nodes, explicit parameters, queries,
+    setters, :func:`progress` or :func:`cancel`.
 
     Bound to a node returning a ``Parameter``, an input gets the value of that
     parameter.

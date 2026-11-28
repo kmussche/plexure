@@ -1,0 +1,69 @@
+"""Long computations: progress bars and cancelling.
+
+Run `python examples/long_running.py` to open it in the native UI, or
+`python examples/long_running.py --web` to serve it in the web UI. Then:
+
+1. `train` starts right away. The Running tab and its row show how far it is and
+   how long it will still take.
+2. Press "Cancel" in the Running tab: the node stops, `report` does not run, and
+   ▶ in the row of `train` runs it again.
+3. Change `epochs` while it runs: the run underway is told to stop, and another
+   one starts.
+4. `search` does not know how much there is to do, so it only counts.
+
+It needs nothing besides plexure.
+"""
+
+import sys
+import time
+from collections.abc import Callable
+
+import plexure
+from plexure import bind, cancel, node, progress
+
+
+@node()
+@bind(set_progress=progress(), stop=cancel())
+def train(
+    set_progress: Callable[[float, float | None], None],
+    stop: Callable[[], bool],
+    epochs: int = 100,
+    seconds_per_epoch: float = 0.1,
+) -> float:
+    """Pretends to train a model."""
+    loss = 1.0
+    for epoch in range(epochs):
+        if stop():
+            # Whatever happens from here on is discarded.
+            raise RuntimeError("cancelled")
+        time.sleep(seconds_per_epoch)
+        loss *= 0.97
+        set_progress(epoch + 1, epochs)
+    return loss
+
+
+@node()
+@bind(loss=train)
+def report(loss: float) -> str:
+    return f"final loss: {loss:.4f}"
+
+
+@node()
+@bind(set_progress=progress(), stop=cancel())
+def search(
+    set_progress: Callable[[float, float | None], None],
+    stop: Callable[[], bool],
+    target: int = 3_000_000,
+) -> int:
+    """The first number whose square is at least `target`, found the slow way."""
+    number = 0
+    while number * number < target and not stop():
+        number += 1
+        if number % 100 == 0:
+            time.sleep(0.1)
+        set_progress(number)
+    return number
+
+
+if __name__ == "__main__":
+    plexure.show(web="--web" in sys.argv)

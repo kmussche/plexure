@@ -362,7 +362,7 @@ impl Follower {
 
     /// Takes in what the worker of `generation` says; `Err` if it cannot be
     /// started or is gone.
-    pub fn event(&mut self, generation: u64, event: Result<Event, String>) {
+    pub fn event(&mut self, generation: u64, event: Result<Event, String>, now: f64) {
         let current = self
             .following
             .as_ref()
@@ -414,6 +414,18 @@ impl Follower {
                 following.busy = following.busy.filter(|&b| b != run);
                 following.started.remove(&run);
                 following.engine.failed(run, failure);
+            }
+            // Never: a browser cannot tell a run to stop.
+            Ok(Event::Cancelled { run }) => {
+                following.busy = following.busy.filter(|&b| b != run);
+                following.started.remove(&run);
+                following.engine.cancelled(run);
+            }
+            Ok(Event::Progress { run, n, total }) => {
+                if let Some(started) = following.started.get(&run) {
+                    let at = (now - started).max(0.0);
+                    following.engine.progress(run, n, total, at);
+                }
             }
             // Pyodide nodes have nothing to select in.
             Ok(Event::Row { .. }) => {}
@@ -637,16 +649,25 @@ impl Follower {
         // A UI adds the time since it got this snapshot, which is later than when
         // the server's arrived.
         for run in &mut snapshot.running {
-            run.elapsed_secs += (now - self.received).max(0.0);
+            let since = (now - self.received).max(0.0);
+            run.elapsed_secs += since;
+            if let Some(progress) = &mut run.progress {
+                progress.remaining_secs = progress.remaining_secs.map(|r| (r - since).max(0.0));
+            }
         }
-        snapshot.running.extend(engine.active().map(|a| Run {
-            id: a.run,
-            node: a.node,
-            elapsed_secs: following
-                .started
-                .get(&a.run)
-                .map_or(0.0, |t| (now - t).max(0.0)),
-            stale: a.stale,
+        snapshot.running.extend(engine.active().map(|a| {
+            let started = following.started.get(&a.run);
+            let elapsed_secs = started.map_or(0.0, |t| (now - t).max(0.0));
+            Run {
+                id: a.run,
+                node: a.node,
+                elapsed_secs,
+                stale: a.stale,
+                // There is no telling a run in Pyodide.
+                cancellable: false,
+                cancelling: false,
+                progress: a.progress.map(|p| p.progress(elapsed_secs)),
+            }
         }));
         snapshot
     }
@@ -885,7 +906,7 @@ mod tests {
         assert!(matches!(shown.nodes[1], NodeState::Running { .. }));
         assert_eq!(shown.running[0].elapsed_secs, 2.0);
 
-        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(loaded()), 0.0);
         assert_eq!(summary(follower.take_actions(3.0)), ["fetch 0"]);
         assert!(follower.take_actions(3.0).is_empty()); // once
         follower.fetched(1, run, value());
@@ -895,7 +916,7 @@ mod tests {
             run: FIRST_BROWSER_RUN,
             output: Output::default(),
         };
-        follower.event(1, Ok(done));
+        follower.event(1, Ok(done), 0.0);
         assert!(matches!(follower.snapshot(3.0).nodes[1], NodeState::Done { .. }));
 
         // A new value replaces the old one.
@@ -917,7 +938,7 @@ mod tests {
         let mut follower = Follower::default();
         server.compute("1");
         follower.follow(server.snapshot(), 0.0);
-        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(loaded()), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["start 1", "fetch 0"]);
         // Gone while asking: wait for the server to say what replaced it.
         follower.fetched(1, 0, Ok(DataReply::Gone));
@@ -946,7 +967,7 @@ mod tests {
         let mut follower = Follower::default();
         let run = server.compute("1");
         follower.follow(server.snapshot(), 0.0);
-        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(loaded()), 0.0);
         follower.take_actions(0.0);
         follower.fetched(1, run, Ok(DataReply::Error("no".into())));
         assert!(follower.take_actions(0.0).is_empty());
@@ -963,7 +984,7 @@ mod tests {
         server.compute("1");
         follower.follow(server.snapshot(), 0.0);
         follower.take_actions(0.0);
-        follower.event(1, Err("Traceback\nImportError: nope".into()));
+        follower.event(1, Err("Traceback\nImportError: nope".into()), 0.0);
         let shown = follower.snapshot(0.0);
         let NodeState::Failed { failure } = &shown.nodes[1] else {
             panic!("not failed");
@@ -992,7 +1013,7 @@ mod tests {
         server.graph_version += 1;
         follower.follow(server.snapshot(), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["stop 1", "start 2"]);
-        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(loaded()), 0.0);
         assert!(follower.take_actions(0.0).is_empty());
     }
 
@@ -1005,13 +1026,13 @@ mod tests {
         assert_eq!(summary(follower.take_actions(0.0)), ["start 1"]);
         // Also when the sources are wrong: they are likely to be edited.
         let error = "ImportError".into();
-        follower.event(1, Ok(Event::LoadError { error }));
+        follower.event(1, Ok(Event::LoadError { error }), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
         // Not when no worker can be had.
         server.graph_version += 1;
         follower.follow(server.snapshot(), 0.0);
         follower.take_actions(0.0);
-        follower.event(2, Err("not installed".into()));
+        follower.event(2, Err("not installed".into()), 0.0);
         assert!(follower.take_actions(0.0).is_empty());
 
         // Without pyodide nodes, none is kept.
@@ -1033,7 +1054,7 @@ mod tests {
         let mut follower = Follower::default();
         follower.follow(server.snapshot(), 0.0);
         follower.take_actions(0.0);
-        follower.event(1, Ok(loaded()));
+        follower.event(1, Ok(loaded()), 0.0);
         assert!(follower.take_actions(0.0).is_empty());
         // Wanted later: prepared right away, as the worker has imported.
         follower.keep_spare(true);
@@ -1053,7 +1074,7 @@ mod tests {
         // Wanted before the worker has imported: once it has.
         follower.keep_spare(true);
         assert!(follower.take_actions(0.0).is_empty());
-        follower.event(2, Ok(loaded()));
+        follower.event(2, Ok(loaded()), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
     }
 
@@ -1115,8 +1136,8 @@ mod tests {
         server.compute("1");
         follower.follow(showing(&mut server, 1, &[1]), 0.0);
         follower.take_actions(0.0);
-        follower.event(1, Ok(loaded()));
-        follower.event(1, Ok(logged("one")));
+        follower.event(1, Ok(loaded()), 0.0);
+        follower.event(1, Ok(logged("one")), 0.0);
         follower.take_actions(0.0);
         follower.fetched(1, 0, value());
         follower.take_actions(0.0);
@@ -1124,7 +1145,7 @@ mod tests {
             run: FIRST_BROWSER_RUN,
             output: Output::default(),
         };
-        follower.event(1, Ok(done));
+        follower.event(1, Ok(done), 0.0);
         assert_eq!(messages(follower.take_logs()), (true, vec!["one".into()]));
 
         // Another file: the first worker stays.
@@ -1132,9 +1153,9 @@ mod tests {
         assert_eq!(summary(follower.take_actions(0.0)), ["start 2"]);
         assert_eq!(messages(follower.take_logs()), (true, vec![]));
         // What it says meanwhile is for later.
-        follower.event(1, Ok(logged("meanwhile")));
+        follower.event(1, Ok(logged("meanwhile")), 0.0);
         assert_eq!(follower.take_logs(), None);
-        follower.event(2, Ok(loaded()));
+        follower.event(2, Ok(loaded()), 0.0);
         assert_eq!(
             follower.workers(),
             [("2.py".into(), 2), ("1.py".into(), 1)]
@@ -1155,7 +1176,7 @@ mod tests {
         assert_eq!(summary(follower.take_actions(0.0)), ["stop 2"]);
 
         // A reload replaces the worker, keeping the log.
-        follower.event(1, Ok(logged("before")));
+        follower.event(1, Ok(logged("before")), 0.0);
         follower.take_logs();
         let mut reloaded = showing(&mut server, 3, &[3]);
         reloaded.graph_file = Some("1.py".into());
@@ -1209,7 +1230,7 @@ mod tests {
             graph,
             browser: None,
         };
-        follower.event(1, Ok(loaded));
+        follower.event(1, Ok(loaded), 0.0);
         follower.take_actions(0.0);
         follower.fetched(1, first, value());
         follower.take_actions(0.0);
@@ -1217,7 +1238,7 @@ mod tests {
             run: FIRST_BROWSER_RUN + run,
             output: Output::default(),
         };
-        follower.event(1, Ok(done(0)));
+        follower.event(1, Ok(done(0)), 0.0);
 
         // Back at an earlier value, while the server still computes for it.
         server.compute("2");

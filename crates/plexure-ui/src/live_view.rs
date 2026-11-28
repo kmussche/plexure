@@ -13,7 +13,7 @@ use egui::{
 };
 use plexure_core::database::unversioned;
 use plexure_core::{
-    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType,
+    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, ValueType,
 };
 
 /// Text typed into a parameter field that has focus.
@@ -33,6 +33,11 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
+        Some(NodeState::Cancelled { node }) if *node == id => "cancelled".into(),
+        Some(NodeState::Cancelled { node }) => format!(
+            "upstream cancelled: {}",
+            graph.node(*node).map_or("?", |n| &n.name)
+        ),
         // The web UI says what it computed instead.
         Some(NodeState::Browser) => "computed in the browser".into(),
         Some(NodeState::Failed { failure }) => failure.message.clone(),
@@ -770,6 +775,13 @@ fn literal(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
     ) {
         spinner(ui);
     }
+    if let Some(NodeState::Running { run }) = app.snapshot.nodes.get(id.0)
+        && let Some(progress) = app.snapshot.running.iter().find(|r| r.id == *run)
+        && let Some(progress) = progress.progress
+    {
+        progress_bar(ui, &progress, since(app, ui), ui.available_width());
+        return;
+    }
     if !shows_more(app, id) {
         value(app, ui, id);
     }
@@ -782,6 +794,9 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         return;
     };
     let (name, supported) = (node.name.clone(), node.has_supported_output());
+    if matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Cancelled { node }) if *node == id) {
+        return run_again_button(app, ui, id, &name);
+    }
     let output = match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { output, .. }) if supported => output,
         _ => return,
@@ -810,6 +825,42 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
             value_button(app, ui, name, "text");
         }
     }
+}
+
+/// Runs a node the user stopped after all.
+fn run_again_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
+    let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::RUN));
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("run {name} again"))
+    });
+    if button.on_hover_text("Run again").clicked()
+        && let Some(backend) = &mut app.backend
+    {
+        backend.resume(ui.ctx(), id);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The seconds since the snapshot was taken.
+pub(crate) fn since(app: &PlexureApp, ui: &Ui) -> f64 {
+    (ui.input(|i| i.time) - app.received).max(0.0)
+}
+
+/// How far a run is: a bar, or only text without a total to be a part of.
+pub(crate) fn progress_bar(ui: &mut Ui, progress: &Progress, since: f64, width: f32) {
+    let text = progress.describe(since);
+    let response = match progress.fraction() {
+        Some(fraction) => {
+            let bar = egui::ProgressBar::new(fraction as f32)
+                .desired_width(width)
+                .text(RichText::new(&text).small());
+            ui.add(bar)
+        }
+        None => ui.add(egui::Label::new(&text).truncate()),
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text)
+    });
 }
 
 /// The value of a node, or why there is none.
@@ -934,13 +985,14 @@ pub(crate) fn warning_symbol(ui: &mut Ui) -> Response {
     response
 }
 
-pub(crate) fn running(app: &PlexureApp, ui: &mut Ui) {
+pub(crate) fn running(app: &mut PlexureApp, ui: &mut Ui) {
     if app.snapshot.running.is_empty() {
         ui.weak("none");
         return;
     }
     // Time passed since the snapshot was taken.
-    let since = (ui.input(|i| i.time) - app.received).max(0.0);
+    let since = since(app, ui);
+    let mut cancel = None;
     for run in &app.snapshot.running {
         let name = app
             .snapshot
@@ -951,6 +1003,28 @@ pub(crate) fn running(app: &PlexureApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             spinner(ui);
             ui.label(format!("{name}{stale} · {:.1} s", run.elapsed_secs + since));
+            if run.cancelling {
+                ui.weak("cancelling…");
+            } else if run.cancellable {
+                let enabled = app.backend.is_some();
+                let button = ui.add_enabled(enabled, egui::Button::new("Cancel").small());
+                button.widget_info(|| {
+                    let label = format!("cancel {name}");
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+                });
+                if button.on_hover_text("Ask the node to stop").clicked() {
+                    cancel = Some(run.id);
+                }
+            }
         });
+        if let Some(progress) = &run.progress {
+            progress_bar(ui, progress, since, ui.available_width().min(320.0));
+        }
+    }
+    if let Some(run) = cancel
+        && let Some(backend) = &mut app.backend
+    {
+        backend.cancel(ui.ctx(), run);
+        ui.ctx().request_repaint();
     }
 }
