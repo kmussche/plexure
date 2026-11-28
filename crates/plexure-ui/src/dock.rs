@@ -467,7 +467,14 @@ impl TabViewer for Viewer<'_> {
                 let icon = if figure { icons::PLOT } else { icons::IMAGE };
                 format!("{icon} {}", target.label).into()
             }
-            Tab::Value(node) => format!("{} {node}", icons::VALUE).into(),
+            Tab::Value(node) => {
+                let text = value_view::done(self.app, node).map_or_else(
+                    || self.app.trees.get(node).is_some_and(|t| t.text.is_some()),
+                    |(_, output)| !output.tree,
+                );
+                let icon = if text { icons::OPEN } else { icons::VALUE };
+                format!("{icon} {node}").into()
+            }
         }
     }
 

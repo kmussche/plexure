@@ -1468,6 +1468,48 @@ fn arrays_that_cannot_be_shown_as_images_say_why() {
     harness.get_by_label_contains("Cannot show this as an image: ValueError: wrong shape");
 }
 
+#[test]
+fn text_which_does_not_fit_can_be_opened_in_a_tab() {
+    let mut g = Graph::new();
+    for name in ["short", "long", "lines"] {
+        g.add_node(name, None, vec![], "str").unwrap();
+    }
+    let long = "a long text ".repeat(30);
+    let (mock, mut harness) = connected(g);
+    let requests = mock.0.borrow_mut().engine.take_requests();
+    mock.update(|s| {
+        for request in requests {
+            let Request::Run { run, node, .. } = request else {
+                continue;
+            };
+            let output = Output {
+                text: ["brief", &long, "first\nsecond"][node].into(),
+                ty: "str".into(),
+                ..Output::default()
+            };
+            s.engine.done(run, output);
+        }
+    });
+    steps(&mut harness);
+    assert!(harness.query_by_label("show text of short").is_none());
+    harness.get_by_label("show text of lines");
+
+    // The buttons are right of the values, however long these are.
+    let rect = |harness: &Harness<'static, PlexureApp>, label: &str| {
+        harness.get_by_label(label).rect()
+    };
+    let open = rect(&harness, "show text of long");
+    let menu = rect(&harness, "details of long");
+    assert!(open.right() <= menu.left());
+    assert_eq!(menu.left(), rect(&harness, "details of short").left());
+    assert!(menu.right() <= 1200.0);
+
+    harness.get_by_label("show text of lines").click();
+    steps(&mut harness);
+    assert!(has_tab(&harness, &format!("{} lines", icons::OPEN)));
+    harness.get_by_label("first\nsecond");
+}
+
 /// Opens the menu of a node in the output table; `of` is its name, followed by
 /// ", with warnings" if it has any.
 fn open_details(harness: &mut Harness<'static, PlexureApp>, of: &str) {
@@ -2731,7 +2773,7 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     open_details(&mut harness, "answer");
     harness.get_by_label(&info);
 
-    // The buttons of the menus are in the same place, so the rows line up.
+    // The buttons of the menus are at the right, one below the other.
     let left = |label: &str| harness.get_by_label(label).rect().left();
     assert_eq!(left("details of bar"), left("details of compute"));
     assert_eq!(left("details of answer"), left("details of compute"));

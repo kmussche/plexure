@@ -259,7 +259,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
 - A tab per opened data frame, image, plot or structured value.
 
 The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
-Running (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images and values are
+Running (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
 titled with the icon of the button which opens them (see "Layout") and the name, such as
 "📋 frame".
 
@@ -279,12 +279,22 @@ again after panning or zooming.
   indirectly.
 
 ### Output table
-Per node a row, in aligned columns, with only:
+Per node a row, in four aligned columns:
 - its name;
-- a "…" button which opens a menu with everything else;
-- its result: for a data frame, image, plot or structured value the button which shows it
-  (see "Supported data types"), else the value as text. While it is computed there is a
-  spinner, and if there is no value the row says why.
+- its value as text, cut off if it does not fit (a further line counts as not fitting).
+  While it is computed there is a spinner, and if there is no value the row says why.
+  Empty for a data frame, image, plot or structured value;
+- a button which shows the result in a tab: for a data frame, image, plot or structured
+  value (see "Supported data types"), and "Show text" (🗗) for a value which is cut off;
+- a "…" button which opens a menu with everything else.
+
+The two columns of buttons are at the right of the view, so that the value has all the room
+in between. Long names are cut off before the value gets narrower than a few words; in a
+view narrower still, it scrolls sideways.
+
+The tab of "Show text" is titled "🗗 <node>" and shows the whole text, wrapped and
+scrolling. Texts are cut off after 10000 characters. It behaves like the tab of a
+structured value. Why there is no value, such as an exception, has no such button.
 
 The menu of a node has:
 - its warnings, each with a warning symbol. The "…" of a node with warnings is outlined and

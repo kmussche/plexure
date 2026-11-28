@@ -15,6 +15,8 @@ pub(crate) const TABLE: &str = "📋";
 pub(crate) const PLOT: &str = "📈";
 pub(crate) const IMAGE: &str = "🖼";
 pub(crate) const VALUE: &str = "🔍";
+/// For text which does not fit where it is.
+pub(crate) const OPEN: &str = "🗗";
 
 pub(crate) const RECOMPUTE: &str = "🔄";
 pub(crate) const CLEAR: &str = "🗑";
@@ -31,5 +33,5 @@ pub(crate) const ZOOM: &str = "🔍";
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, RECOMPUTE, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
+    VALUE, OPEN, RECOMPUTE, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
 ];

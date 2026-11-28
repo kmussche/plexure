@@ -7,7 +7,10 @@ use crate::icons;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection};
 use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{Id, Key, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke, Ui};
+use egui::{
+    Align, Color32, Id, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
+    TextStyle, TextWrapMode, Ui, UiBuilder,
+};
 use plexure_core::database::unversioned;
 use plexure_core::{Choices, Kind, NodeId, NodeState, Origin, ParamKey, ParamState, ValueType};
 
@@ -48,11 +51,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     // With what the bar just changed.
     let highlight = app.current_highlight();
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        // Of what is in view, whatever the width of the inputs.
+        let width = ui.available_width();
         ui.strong("Inputs");
         inputs(app, ui, &highlight);
         ui.separator();
         ui.strong("Outputs");
-        outputs(app, ui, &highlight);
+        outputs(app, ui, &highlight, width);
     });
 }
 
@@ -326,25 +331,68 @@ fn text_input(
     rect
 }
 
-/// A row per node: its name, the button of the menu with everything else about
-/// it, and its result. The button is before the result, so that a narrow panel
-/// cuts off neither it nor the start of the result.
-fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    egui::Grid::new("outputs")
-        .num_columns(3)
-        .striped(true)
-        .show(ui, |ui| {
-            for i in 0..app.snapshot.graph.nodes.len() {
-                let node = &app.snapshot.graph.nodes[i];
-                let (id, label) = (node.id, node.name.clone());
-                let supported = node.has_supported_output();
-                let relation = highlight.nodes.get(&id).copied();
-                name(app, ui, &label, relation, !supported, Selection::Node(id));
-                details_button(app, ui, id);
-                ui.horizontal(|ui| result(app, ui, id));
-                ui.end_row();
-            }
+/// The height of a row of the output table, and the width of its columns of
+/// buttons.
+const ROW_HEIGHT: f32 = 20.0;
+const BUTTON_WIDTH: f32 = 28.0;
+/// The room for values which long names leave.
+const MIN_VALUE_WIDTH: f32 = 60.0;
+
+/// A row per node, `width` wide: its name, its value as text, the button which
+/// shows its result in a tab and the button of the menu with everything else.
+/// The buttons are at the right, so that the value has all the room in between.
+fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32) {
+    let font = TextStyle::Button.resolve(ui.style());
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let gap = ui.spacing().item_spacing.x;
+    let longest = app.snapshot.graph.nodes.iter().fold(0.0_f32, |longest, node| {
+        let name = ui
+            .painter()
+            .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
+        longest.max(name.size().x.ceil() + padding)
+    });
+    let buttons = 2.0 * (BUTTON_WIDTH + gap);
+    let name_width = longest.min((width - buttons - gap - MIN_VALUE_WIDTH).max(MIN_VALUE_WIDTH));
+    let width = width.max(name_width + gap + MIN_VALUE_WIDTH + buttons);
+    for i in 0..app.snapshot.graph.nodes.len() {
+        let node = &app.snapshot.graph.nodes[i];
+        let (id, label) = (node.id, node.name.clone());
+        let supported = node.has_supported_output();
+        let relation = highlight.nodes.get(&id).copied();
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::hover());
+        if i % 2 == 1 {
+            let stripe = ui.visuals().faint_bg_color;
+            ui.painter().rect_filled(row, 0.0, stripe);
+        }
+        let columns = |left: f32, right: f32| {
+            Rect::from_x_y_ranges(left..=right, row.y_range())
+        };
+        let more = columns(row.right() - BUTTON_WIDTH, row.right());
+        let show = columns(more.left() - gap - BUTTON_WIDTH, more.left() - gap);
+        let named = columns(row.left(), row.left() + name_width);
+        let text = columns(named.right() + gap, show.left() - gap);
+        cell(ui, (id.0, "name"), named, |ui| {
+            name(app, ui, &label, relation, !supported, Selection::Node(id));
         });
+        cell(ui, (id.0, "value"), text, |ui| literal(app, ui, id));
+        cell(ui, (id.0, "show"), show, |ui| {
+            show_result_button(app, ui, id, text.width());
+        });
+        cell(ui, (id.0, "more"), more, |ui| details_button(app, ui, id));
+    }
+}
+
+/// A part of a row of the output table, cutting off what does not fit.
+fn cell(ui: &mut Ui, salt: (usize, &str), rect: Rect, add: impl FnOnce(&mut Ui)) {
+    let builder = UiBuilder::new()
+        .id_salt(salt)
+        .max_rect(rect)
+        .layout(Layout::left_to_right(Align::Center));
+    let mut cell = ui.new_child(builder);
+    // With room for the outline of a button which fills its column.
+    cell.shrink_clip_rect(rect.expand(2.0));
+    cell.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+    add(&mut cell);
 }
 
 /// The button opening the menu of a node, in the warning color if the menu has
@@ -591,20 +639,30 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
     warnings
 }
 
-/// The result of a node: the button which shows more of it, else the value as
-/// text, or why there is none.
-fn result(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+/// The value of a node as text, or why there is none. Nothing for a result
+/// which is only shown in a tab.
+fn literal(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
+    if matches!(
+        app.snapshot.nodes.get(id.0),
+        Some(NodeState::Pending | NodeState::Running { .. })
+    ) {
+        spinner(ui);
+    }
+    if !shows_more(app, id) {
+        value(app, ui, id);
+    }
+}
+
+/// The button which shows the result of a node in a tab: for what is not shown
+/// as text, and for text which does not fit in `width`.
+fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
     let (name, supported) = (node.name.clone(), node.has_supported_output());
     let output = match app.snapshot.nodes.get(id.0) {
-        Some(NodeState::Pending | NodeState::Running { .. }) => {
-            spinner(ui);
-            return value(app, ui, id);
-        }
         Some(NodeState::Done { output, .. }) if supported => output,
-        _ => return value(app, ui, id),
+        _ => return,
     };
     if output.table.is_some() {
         let target = Target::result(&name);
@@ -617,9 +675,18 @@ fn result(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         let buttons = &mut app.image_buttons;
         image_button(ui, open, &mut app.requests, buttons, target, figure);
     } else if output.tree {
-        value_button(app, ui, name);
+        value_button(app, ui, name, "value");
     } else {
-        value(app, ui, id);
+        let text = output_text(app, id);
+        let short = first_line(&text);
+        let cut = short != text || {
+            let font = TextStyle::Body.resolve(ui.style());
+            let galley = ui.painter().layout_no_wrap(short, font, Color32::PLACEHOLDER);
+            galley.size().x > width
+        };
+        if cut {
+            value_button(app, ui, name, "text");
+        }
     }
 }
 
@@ -669,6 +736,7 @@ fn show_button(
         "table" => icons::TABLE,
         "plot" => icons::PLOT,
         "image" => icons::IMAGE,
+        "text" => icons::OPEN,
         _ => icons::VALUE,
     };
     let button = ui.add(egui::Button::new(icon).selected(open));
@@ -713,10 +781,11 @@ pub(crate) fn image_button(
     }
 }
 
-/// Asks for the tab showing a node's structured result.
-fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
+/// Asks for the tab showing a node's structured result, or all of its text;
+/// `what` says which.
+fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
     let open = app.trees.get(&node).is_some_and(|t| t.open);
-    if show_button(ui, &mut app.value_buttons, open, "value", &node) {
+    if show_button(ui, &mut app.value_buttons, open, what, &node) {
         app.requests.push(Request {
             tab: Tab::Value(node),
             figure: false,

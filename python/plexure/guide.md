@@ -317,7 +317,8 @@ above, these are shown:
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.
 
-The annotation decides this. Large data stays in the Python process, so size is no
+The annotation decides this. Other values are shown as text in the output table, with
+"Show text" (🗗) where it does not fit. Large data stays in the Python process, so size is no
 problem.
 
 ```python

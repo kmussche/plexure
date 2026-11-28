@@ -124,6 +124,9 @@ pub(crate) struct ValueView {
     /// The run whose result was drawn last.
     #[serde(skip)]
     pub run: Option<u64>,
+    /// The text drawn last, of a result which is not a tree.
+    #[serde(skip)]
+    pub text: Option<String>,
     /// The width of the widest row drawn of that result, kept so that scrolling
     /// does not change how far one can scroll sideways.
     #[serde(skip)]
@@ -340,7 +343,7 @@ impl Tree<'_> {
     }
 }
 
-/// The tab of the tree of a node.
+/// The tab of the tree of a node, or of all of its text.
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
     let Some(mut view) = app.trees.remove(name) else {
         return;
@@ -352,6 +355,24 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         .iter()
         .find(|n| n.name == name)
         .map(|n| n.id);
+    // A result which is not a tree is shown as text, also while it is computed
+    // again.
+    let computing = id.is_some_and(|id| matches!(not_done(app, id), NotThere::Computing(_)));
+    let (text, stale) = match done(app, name) {
+        Some((_, output)) => ((!output.tree).then(|| output.text.clone()), false),
+        None => (view.text.take().filter(|_| computing), true),
+    };
+    view.text = text;
+    if let Some(text) = &view.text {
+        view.run = None;
+        let area = ui.available_rect_before_wrap();
+        whole_text(ui, name, text);
+        if stale {
+            updating_overlay(ui, area, name);
+        }
+        app.trees.insert(name.to_owned(), view);
+        return;
+    }
     let result = done(app, name).map(|(run, output)| (run, output.tree));
     // The run to draw, and whether it is an earlier one.
     let drawn = match (result, id) {
@@ -407,6 +428,16 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         }
     }
     app.trees.insert(name.to_owned(), view);
+}
+
+/// All of a result shown as text, wrapped.
+fn whole_text(ui: &mut Ui, node: &str, text: &str) {
+    egui::ScrollArea::vertical()
+        .id_salt(("value-text", node))
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(text).wrap());
+        });
 }
 
 fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
