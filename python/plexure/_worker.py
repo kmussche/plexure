@@ -502,8 +502,34 @@ class FigureImage(PilImage):
                 self.source = pickle.dumps(value)
             except Exception:
                 self.source = value
+        # The object itself, which interactive plots use: copies lose callbacks
+        # and widgets.
+        self.value = value
+        self.interaction = None
+        # The node being computed, for what its callbacks log.
+        self.node: str | None = getattr(_logging.node, "name", None)
         super().__init__(drawing)
         self.info["figure"] = True
+
+    def interact(self, query: dict) -> tuple[dict, bytes]:
+        """See :meth:`plexure._interact.Interaction.handle`."""
+        from plexure import _interact
+
+        with PLOT_LOCK:
+            if self.interaction is None:
+                figure = self.value
+                if _is_ggplot(figure):
+                    figure = _draw_ggplot(figure, None)
+                    _close(figure)
+                self.interaction = _interact.Interaction(figure)
+            _logging.node.name = self.node
+            try:
+                with _dark_geoms(self.value) if _is_ggplot(self.value) else (
+                    contextlib.nullcontext()
+                ):
+                    return self.interaction.handle(query)
+            finally:
+                _logging.node.name = None
 
     def render(self, plot: dict) -> dict:
         """What the UI shows when drawn as ``plot`` (a ``PlotRender``) says."""
@@ -983,6 +1009,8 @@ class Worker:
             self.image(request)
         elif op == "value":
             self.value(request)
+        elif op == "interact":
+            self.interact(request)
         elif op == "export":
             self.export(request)
         elif op == "import":
@@ -1025,11 +1053,17 @@ class Worker:
         output = {"text": _text(value), "ty": annotation, "mismatch": False}
         self.send({"event": "done", "run": run, "output": output})
 
-    def send(self, event: dict) -> None:
+    def send(self, event: dict, data: bytes = b"") -> None:
+        """A line of JSON, followed by ``data`` if the line says how much."""
+        if data:
+            event = {**event, "bytes": len(data)}
         line = json.dumps(event)
         with self.lock:
             self.out.write(line + "\n")
             self.out.flush()
+            if data:
+                self.out.buffer.write(data)
+                self.out.buffer.flush()
 
     def load(self, script: Path) -> bool:
         try:
@@ -1043,6 +1077,7 @@ class Worker:
             # Compiled from the source every time: the bytecode cache can miss an
             # edit made within a second of the previous one.
             exec(compile(script.read_bytes(), str(script), "exec"), module.__dict__)
+            _restore_backend_variable()
             graph = plexure.graph()
             self.functions = node_functions()
             self.returns = [node["returns"] for node in graph["nodes"]]
@@ -1155,6 +1190,7 @@ class Worker:
                 value = _stored(result, self.returns[node])
                 if value is not None:
                     output["value"] = value
+            _restore_backend_variable()
             if (images is not None and images.info.get("figure")) or (
                 tree is not None and _has_pictures(tree, figures=True)
             ):
@@ -1235,6 +1271,22 @@ class Worker:
             result = {"Err": _failure(error)["message"]}
         self.send({"event": "page", "id": request["id"], "rows": result})
 
+    def interact(self, request: dict) -> None:
+        """Answers on a thread: it waits while a node returning figures runs."""
+        self.spawn(self.send_interact, request)
+
+    def send_interact(self, request: dict) -> None:
+        query, data = request["query"], b""
+        try:
+            images = self.find(query, self.images, Picture)
+            if not isinstance(images, FigureImage):
+                raise TypeError("only plots can be interactive")
+            meta, data = images.interact(query)
+            result = {"Ok": meta}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "frame", "id": request["id"], "content": result}, data)
+
     def image(self, request: dict) -> None:
         """Answers on a thread: encoding a large image takes a while."""
         self.spawn(self.send_image, request)
@@ -1253,6 +1305,23 @@ class Worker:
         self.send({"event": "image", "id": request["id"], "content": result})
 
 
+# Figures are only drawn into images: matplotlib's windows do not work from the
+# threads nodes run on.
+BACKEND = "module://plexure._backend"
+
+
+def use_backend() -> None:
+    """Before anything imports matplotlib, which reads this when it is."""
+    os.environ["MPLBACKEND"] = BACKEND
+
+
+def _restore_backend_variable() -> None:
+    """Once matplotlib has read it, processes the script starts, which may not
+    have plexure, get plain Agg."""
+    if "matplotlib" in sys.modules and os.environ.get("MPLBACKEND") == BACKEND:
+        os.environ["MPLBACKEND"] = "Agg"
+
+
 def main() -> None:
     # Keep the protocol channels to ourselves: what the script prints goes to
     # stderr, and it reads nothing from stdin.
@@ -1263,9 +1332,7 @@ def main() -> None:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     os.environ["PLEXURE_WORKER"] = "1"
-    # Figures are only drawn into images; matplotlib's windows do not work from
-    # the threads nodes run on.
-    os.environ["MPLBACKEND"] = "Agg"
+    use_backend()
 
     script = Path(sys.argv[1]).resolve()
     sys.argv = [str(script)]

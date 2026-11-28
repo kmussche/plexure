@@ -471,11 +471,16 @@ impl PlotDecorator {
 }
 
 /// Sets how the plots the decorated node returns are drawn by default, e.g.
-/// `@plot(backend="svg")` or `@plot(resolution=(800, 600))`. Apply it below
+/// `@plot(backend="svg")`, `@plot(resolution=(800, 600))` or
+/// `@plot(interactive=True)`. Apply it below
 /// `@node()`.
 #[pyfunction]
-#[pyo3(signature = (*, backend=None, resolution=None))]
-fn plot(backend: Option<&str>, resolution: Option<&Bound<'_, PyAny>>) -> PyResult<PlotDecorator> {
+#[pyo3(signature = (*, backend=None, resolution=None, interactive=false))]
+fn plot(
+    backend: Option<&str>,
+    resolution: Option<&Bound<'_, PyAny>>,
+    interactive: bool,
+) -> PyResult<PlotDecorator> {
     // A name, or a width and height.
     let mut name = None;
     let mut size = None;
@@ -489,7 +494,8 @@ fn plot(backend: Option<&str>, resolution: Option<&Bound<'_, PyAny>>) -> PyResul
         }
     }
     let settings =
-        PlotSettings::new(backend, name.as_deref(), size).map_err(PyValueError::new_err)?;
+        PlotSettings::new(backend, name.as_deref(), size, interactive)
+            .map_err(PyValueError::new_err)?;
     Ok(PlotDecorator { settings })
 }
 

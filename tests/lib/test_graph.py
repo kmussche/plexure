@@ -307,13 +307,20 @@ def test_plot_defaults_are_recorded_on_the_node():
     def undecorated() -> list:
         return []
 
+    @node()
+    @plot(interactive=True)
+    def interactive() -> list:
+        return []
+
     nodes = plexure.graph()["nodes"]
+    assert nodes[4]["plot"]["interactive"] is True
     assert nodes[0]["plot"]["backend"] == "svg"
     assert nodes[1]["plot"] == {
         "backend": "agg",
         "resolution": "fixed",
         "width": 800,
         "height": 600,
+        "interactive": False,
     }
     assert nodes[2]["plot"]["resolution"] == "plot_area"
     assert "plot" not in nodes[3]
@@ -328,6 +335,8 @@ def test_plot_rejects_mistakes():
         plot(backend="pdf")
     with pytest.raises(ValueError, match="SVG has no resolution"):
         plot(backend="svg", resolution="area")
+    with pytest.raises(ValueError, match="interactive plot"):
+        plot(interactive=True, backend="svg")
     with pytest.raises(ValueError, match="`figure`, `area`"):
         plot(resolution="huge")
     with pytest.raises(ValueError, match="50 to 8192"):

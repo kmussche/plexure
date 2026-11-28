@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
-    DirQuery, FolderQuery, Folders, ImageData, ImageQuery, Listing, LogCursor, NodeAction, NodeId,
+    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, Stats, ValueQuery,
 };
@@ -24,6 +24,8 @@ struct LocalBackend {
     pages: (Sender<Page>, Receiver<Page>),
     /// Likewise for image requests.
     images: (Sender<ImageData>, Receiver<ImageData>),
+    /// And for the frames of interactive plots.
+    frames: (Sender<FrameData>, Receiver<FrameData>),
     /// Likewise for parts of structured results.
     values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
@@ -79,6 +81,18 @@ impl Backend for LocalBackend {
 
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
         self.pages.1.try_iter().collect()
+    }
+
+    fn request_frame(&mut self, ctx: &Context, query: InteractQuery) {
+        let (frames, ctx) = (self.frames.0.clone(), ctx.clone());
+        self.session.interact(query, move |frame| {
+            let _ = frames.send(frame);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
+        self.frames.1.try_iter().collect()
     }
 
     fn request_image(&mut self, ctx: &Context, query: ImageQuery) {
@@ -228,6 +242,7 @@ pub fn run(source: Source) -> eframe::Result {
                 graph_version,
                 pages: channel(),
                 images: channel(),
+                frames: channel(),
                 listings: Vec::new(),
                 folders: Vec::new(),
                 stats: None,

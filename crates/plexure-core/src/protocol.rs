@@ -1,8 +1,10 @@
 //! Messages between plexure and the Python worker (`plexure._worker`), sent as one
-//! JSON document per line.
+//! JSON document per line. An event may be followed by bytes (see
+//! [`Event::bytes_following`]).
 
 use crate::graph::Graph;
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
+use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
 use crate::table::{PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
@@ -35,7 +37,7 @@ pub enum Arg {
 }
 
 /// Sent to the worker.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     /// Call the function of `node`. Inputs without an argument keep their default.
@@ -65,6 +67,9 @@ pub enum Request {
     Page { id: u64, query: PageQuery },
     /// Fetch an image a run returned; answered with [`Event::Image`].
     Image { id: u64, query: ImageQuery },
+    /// Deal with what was done with an interactive plot and draw it; answered
+    /// with [`Event::Frame`].
+    Interact { id: u64, query: InteractQuery },
     /// Fetch part of a structured result; answered with [`Event::Value`].
     Value { id: u64, query: ValueQuery },
 }
@@ -152,9 +157,37 @@ pub enum Event {
         id: u64,
         content: Result<ImageContent, String>,
     },
+    /// The answer to [`Request::Interact`]. Its pixels follow it, `bytes` of
+    /// them.
+    Frame {
+        id: u64,
+        content: Result<Frame, String>,
+        #[serde(default)]
+        bytes: u64,
+    },
     /// The answer to [`Request::Value`].
     Value {
         id: u64,
         page: Result<ValuePage, String>,
     },
+}
+
+impl Event {
+    /// How many bytes follow its line, before the next one.
+    pub fn bytes_following(&self) -> u64 {
+        match self {
+            Self::Frame { bytes, .. } => *bytes,
+            _ => 0,
+        }
+    }
+
+    /// Takes those bytes.
+    pub fn attach(&mut self, data: Vec<u8>) {
+        if let Self::Frame { content, .. } = self
+            && let Ok(frame) = content
+            && let Err(error) = frame.set_data(data)
+        {
+            *content = Err(error);
+        }
+    }
 }

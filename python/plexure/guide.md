@@ -285,7 +285,7 @@ def squares(count: int = 20) -> ggplot:
 
 plotnine needs pyarrow to plot Polars data frames.
 
-### @plot(backend=None, resolution=None)
+### @plot(backend=None, resolution=None, interactive=False)
 
 Chooses how the plots a node returns are drawn, also those inside a dict, list, tuple or
 model. It goes below `@node()`.
@@ -294,6 +294,8 @@ model. It goes below `@node()`.
 - `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),
   `"area"` (the size of the tab, laid out again when resized) or `(width, height)` in
   pixels, 50 to 8192.
+- `interactive`: the mouse and keyboard go to matplotlib (see "Interactive plots"). It
+  takes neither `backend="svg"` nor a `resolution`.
 
 ```python
 import matplotlib.pyplot as plt
@@ -314,6 +316,43 @@ def parabola(count: int = 50) -> plt.Figure:
 - In dark mode matplotlib figures use `dark_background` colours on top of your settings,
   and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
   complete theme in a node wins. Switching runs those nodes again.
+
+### Interactive plots
+
+With `@plot(interactive=True)`, or the "Interactive" checkbox of a plot's tab, you can
+pan, zoom (also with the wheel) and rotate 3D plots, and the figure's callbacks, widgets
+and animations work.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.widgets import Slider
+from plexure import node, plot
+
+@node()
+@plot(interactive=True)
+def wave() -> plt.Figure:
+    x = np.linspace(0, 10, 500)
+    figure, axes = plt.subplots()
+    figure.subplots_adjust(bottom=0.2)
+    (line,) = axes.plot(x, np.sin(x))
+    frequency = Slider(figure.add_axes((0.2, 0.05, 0.6, 0.05)), "frequency", 0.1, 5, valinit=1)
+
+    def draw(value):
+        line.set_ydata(np.sin(value * x))
+        figure.canvas.draw_idle()
+
+    frequency.on_changed(draw)
+    figure.frequency = frequency  # keep widgets and animations referred to
+    return figure
+```
+
+- Call `figure.canvas.draw_idle()` after changing the figure in a callback.
+- Animate with `FuncAnimation` (keep it, e.g. `figure.animation = ...`); `blit=True` is
+  much faster. Make the figure with `pyplot`.
+- Interaction changes the figure the node returned, which downstream nodes also get.
+- Computing the node again starts over.
+- Make nodes `pyodide=True` for interaction without a server round trip in the web UI.
 
 ## Other functions
 

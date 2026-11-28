@@ -77,7 +77,9 @@ async function load({ step, sources, version }) {
     pyodide.FS.writeFile(file, source);
   }
   handle = browser.start(
-    (line) => postMessage(line),
+    // Bytes, such as the pixels of a frame, are handed over instead of copied.
+    (line, bytes) =>
+      bytes ? postMessage([line, bytes], [bytes.buffer]) : postMessage(line),
     `${DIRECTORY}/${sources.script}`,
   );
 }

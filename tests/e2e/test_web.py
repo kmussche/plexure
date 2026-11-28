@@ -5,6 +5,7 @@ from pathlib import Path
 
 from conftest import serve
 
+import pytest
 from playwright.sync_api import Page, expect
 
 
@@ -941,3 +942,74 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
     expect_output(canvas, "greet", "three", timeout=60_000)
     state = page.request.get(f"{url}/state.json").json()
     assert all(node["state"] == "done" for node in state["nodes"])
+
+
+# --- Interactive plots ------------------------------------------------------------
+
+INTERACTIVE = """
+import matplotlib.pyplot as plt
+from plexure import node, plot
+
+@node(PYODIDE)
+@plot(interactive=True)
+def curve() -> plt.Figure:
+    figure, axes = plt.subplots()
+    axes.plot([0, 10], [0, 10])
+    figure.canvas.mpl_connect(
+        "key_press_event", lambda event: print(1 / 0) if event.key == "e" else None
+    )
+    return figure
+"""
+
+
+def interactive_plot(canvas) -> dict | None:
+    images = json.loads(canvas.get_attribute("data-images") or "{}")
+    return images.get("curve")
+
+
+def check_interactive_plot(page: Page, canvas, timeout: int):
+    click_at(page, canvas, "data-image-buttons", "curve")
+    expect(canvas).to_have_attribute(
+        "data-images", re.compile(r'"frames":1,'), timeout=timeout
+    )
+    left, top, width, height = interactive_plot(canvas)["rect"]
+    middle = (left + width / 2, top + height / 2)
+
+    def at(x, y):
+        box = canvas.bounding_box()
+        return box["x"] + x, box["y"] + y
+
+    # What matplotlib says about what is under the pointer.
+    page.mouse.move(*at(*middle))
+    expect(canvas).to_have_attribute("data-images", re.compile(r"\(x, y\) = \("))
+    before = interactive_plot(canvas)["plot"]["frames"]
+    page.mouse.wheel(0, -200)
+    expect(canvas).not_to_have_attribute(
+        "data-images", re.compile(rf'"frames":{before},')
+    )
+    # A callback which fails.
+    page.keyboard.press("e")
+    expect(canvas).to_have_attribute("data-images", re.compile("ZeroDivisionError"))
+
+
+@pytest.mark.parametrize("pyodide", ["", "pyodide=True"], ids=["server", "browser"])
+def test_interactive_plots_follow_the_mouse(page: Page, serve_script, pyodide):
+    _, url = serve_script(INTERACTIVE.replace("PYODIDE", pyodide))
+    errors = open_app(page, url)
+    canvas = page.locator("canvas#plexure_canvas")
+    check_interactive_plot(page, canvas, 120_000)
+    assert errors == []
+
+
+def test_the_interactive_example_runs(page: Page):
+    parents = Path(__file__).parents
+    examples = next(p for p in (parents[1], parents[2]) if (p / "examples").is_dir())
+    with serve(examples / "examples" / "interactive.py") as url:
+        errors = open_app(page, url)
+        canvas = page.locator("canvas#plexure_canvas")
+        # Animations go on by themselves.
+        click_at(page, canvas, "data-image-buttons", "animation")
+        expect(canvas).to_have_attribute(
+            "data-images", re.compile(r'"frames":\d\d,'), timeout=60_000
+        )
+        assert errors == []

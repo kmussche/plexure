@@ -11,6 +11,7 @@ pub mod engine;
 pub mod files;
 pub mod graph;
 pub mod image;
+pub mod interact;
 pub mod logs;
 pub mod mirror;
 pub mod protocol;
@@ -35,6 +36,10 @@ pub use graph::{
     Parameter, Storage,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
+pub use interact::{
+    AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,
+    ToolMode, Transform,
+};
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOT_SIZES,
     PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,

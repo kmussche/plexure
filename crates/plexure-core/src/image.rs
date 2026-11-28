@@ -76,6 +76,9 @@ pub struct PlotSettings {
     /// For [`PlotResolution::Fixed`].
     pub width: u32,
     pub height: u32,
+    /// The mouse and keyboard go to matplotlib (see [`crate::interact`]); the
+    /// plot is then drawn at the size of its tab, whatever else is chosen.
+    pub interactive: bool,
 }
 
 impl Default for PlotSettings {
@@ -85,17 +88,20 @@ impl Default for PlotSettings {
             resolution: PlotResolution::Figure,
             width: 1280,
             height: 960,
+            interactive: false,
         }
     }
 }
 
 impl PlotSettings {
     /// Settings with `backend` (`agg` or `svg`) and either the `resolution`
-    /// `figure` or `area`, or a fixed `size`.
+    /// `figure` or `area`, or a fixed `size`; or `interactive`, which takes none of
+    /// those.
     pub fn new(
         backend: Option<&str>,
         resolution: Option<&str>,
         size: Option<(i64, i64)>,
+        interactive: bool,
     ) -> Result<Self, String> {
         let backend = match backend {
             None | Some("agg") => PlotBackend::Agg,
@@ -106,8 +112,16 @@ impl PlotSettings {
                 ));
             }
         };
+        if interactive && (backend == PlotBackend::Svg || resolution.is_some() || size.is_some()) {
+            return Err(
+                "an interactive plot is drawn with agg at the size of its tab: give it \
+                 no `backend=\"svg\"` or `resolution`"
+                    .into(),
+            );
+        }
         let mut settings = Self {
             backend,
+            interactive,
             ..Self::default()
         };
         if backend == PlotBackend::Svg && (resolution.is_some() || size.is_some()) {
@@ -702,12 +716,12 @@ mod tests {
 
     #[test]
     fn plot_settings_are_checked() {
-        let fixed = PlotSettings::new(None, None, Some((800, 600))).unwrap();
+        let fixed = PlotSettings::new(None, None, Some((800, 600)), false).unwrap();
         assert_eq!(fixed.resolution, PlotResolution::Fixed);
         assert_eq!((fixed.width, fixed.height), (800, 600));
-        let area = PlotSettings::new(Some("agg"), Some("area"), None).unwrap();
+        let area = PlotSettings::new(Some("agg"), Some("area"), None, false).unwrap();
         assert_eq!(area.resolution, PlotResolution::PlotArea);
-        let svg = PlotSettings::new(Some("svg"), None, None).unwrap();
+        let svg = PlotSettings::new(Some("svg"), None, None, false).unwrap();
         assert_eq!(svg.backend, PlotBackend::Svg);
         for (backend, resolution, size) in [
             (Some("pdf"), None, None),
@@ -716,7 +730,11 @@ mod tests {
             (None, None, Some((10, 600))),
             (None, None, Some((800, -1))),
         ] {
-            assert!(PlotSettings::new(backend, resolution, size).is_err());
+            assert!(PlotSettings::new(backend, resolution, size, false).is_err());
         }
+        let interactive = PlotSettings::new(Some("agg"), None, None, true).unwrap();
+        assert!(interactive.interactive);
+        assert!(PlotSettings::new(Some("svg"), None, None, true).is_err());
+        assert!(PlotSettings::new(None, Some("area"), None, true).is_err());
     }
 }

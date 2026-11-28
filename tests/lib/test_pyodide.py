@@ -261,7 +261,7 @@ _browser.prepare(json.dumps({
 assert {"xml.dom", "email", "colorsys"} <= set(sys.modules)
 # Local modules are not imported, even though one of that name could be.
 assert "helpers" not in sys.modules
-assert os.environ["MPLBACKEND"] == "Agg" and os.environ["PLEXURE_WORKER"] == "1"
+assert os.environ["MPLBACKEND"] == "module://plexure._backend" and os.environ["PLEXURE_WORKER"] == "1"
 """
 
 

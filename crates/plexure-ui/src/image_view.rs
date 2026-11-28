@@ -6,8 +6,10 @@
 //!
 //! Plots are images too. How they are drawn can be chosen (see [`PlotSettings`]);
 //! those drawn by the SVG backend are rendered here, at the size they are viewed.
+//! Interactive ones are another matter, see [`crate::plot_view`].
 //! While a result is computed again, the one before stays, with a spinner on top.
 
+use crate::plot_view::{Live, ShownPlot};
 use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
@@ -91,6 +93,9 @@ pub(crate) struct ImageView {
     size: (u32, u32),
     #[serde(skip)]
     shown: Option<ShownImage>,
+    /// While it is an interactive plot.
+    #[serde(skip)]
+    pub live: Option<Box<Live>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -209,6 +214,8 @@ pub struct ShownImage {
     pub image_rect: Rect,
     /// The tooltip of the pixel under the pointer.
     pub hover: Option<String>,
+    /// For an interactive plot.
+    pub plot: Option<ShownPlot>,
 }
 
 impl ImageView {
@@ -257,6 +264,7 @@ impl ImageView {
         self.loaded = None;
         self.next = None;
         self.pending = None;
+        self.live = None;
     }
 
     /// The query to send for the wanted image of `run`, unless it is there or one is
@@ -291,7 +299,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
     match image {
         Ok(current) => contents(app, ui, target, &mut view, Some(current)),
         // What there was stays while it is computed again.
-        Err(NotThere::Computing(_)) if view.loaded.is_some() => {
+        Err(NotThere::Computing(_)) if view.loaded.is_some() || view.live.is_some() => {
             view.pending = None;
             contents(app, ui, target, &mut view, None);
         }
@@ -347,6 +355,14 @@ fn contents(
         batch_controls(ui, node, view, count);
     }
     view.figure = info.figure;
+    let settings = view
+        .plot
+        .unwrap_or_else(|| default_settings(app, &target.node));
+    if info.figure && settings.interactive {
+        interactive(app, ui, target, view, current.map(|(run, _)| run));
+        return;
+    }
+    view.live = None;
     // The size a plot happens to be drawn at is of no interest.
     if !info.figure {
         let text = match &view.loaded {
@@ -356,6 +372,10 @@ fn contents(
         ui.add(egui::Label::new(text).truncate());
     }
     ui.horizontal(|ui| {
+        if info.figure {
+            interactive_toggle(app, ui, node, view, settings);
+            ui.separator();
+        }
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
         if fit.on_hover_text("Also: double click the image").clicked() {
             view.zoom = None;
@@ -372,9 +392,6 @@ fn contents(
     });
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current {
-        let settings = view
-            .plot
-            .unwrap_or_else(|| default_settings(app, &target.node));
         let plot = info
             .figure
             .then(|| render(settings, area, ui.ctx().pixels_per_point()))
@@ -410,6 +427,80 @@ fn contents(
     }
 }
 
+/// Chooses whether the plot is interactive.
+fn interactive_toggle(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    node: &str,
+    view: &mut ImageView,
+    mut settings: PlotSettings,
+) -> bool {
+    let response = ui
+        .checkbox(&mut settings.interactive, "Interactive")
+        .on_hover_text("The mouse and keyboard go to matplotlib");
+    let checked = settings.interactive;
+    response.widget_info(|| {
+        let label = format!("interactive {node}");
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, label)
+    });
+    app.setting_rects
+        .push((format!("Interactive {node}"), response.rect));
+    if response.changed() {
+        view.plot = Some(settings);
+        view.zoom = None;
+        ui.ctx().request_repaint();
+    }
+    response.changed()
+}
+
+/// The tab of an interactive plot. `run` is `None` while it is computed again.
+fn interactive(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    target: &Target,
+    view: &mut ImageView,
+    run: Option<u64>,
+) {
+    let node = target.label.as_str();
+    // A picture drawn before is of no use.
+    view.loaded = None;
+    view.next = None;
+    view.pending = None;
+    let settings = view
+        .plot
+        .unwrap_or_else(|| default_settings(app, &target.node));
+    // Taken out, so that the toggle can have the view.
+    let mut live = view.live.take().unwrap_or_default();
+    let shown_at = ui.available_rect_before_wrap();
+    let mut toggled = false;
+    let (query, area, plot) = live.show(ui, node, run, &target.path, |ui| {
+        toggled = interactive_toggle(app, ui, node, view, settings);
+    });
+    if toggled {
+        return;
+    }
+    view.live = Some(live);
+    if let Some(query) = query
+        && let Some(backend) = &mut app.backend
+    {
+        backend.request_frame(ui.ctx(), query);
+    }
+    if run.is_none() {
+        updating_overlay(ui, shown_at, node);
+    }
+    view.shown = Some(ShownImage {
+        node: node.to_owned(),
+        index: view.index,
+        size: [area.width() as u32, area.height() as u32],
+        svg: None,
+        updating: run.is_none(),
+        view: area,
+        image_rect: area,
+        hover: None,
+        plot: Some(plot),
+    });
+}
+
 /// The window choosing how a plot is drawn, while it is open.
 pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
     let Some(target) = app.plot_settings.clone() else {
@@ -441,6 +532,16 @@ pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
                 .on_hover_text("Draw it as the node says, with its `@plot` if it has one");
             rects.push((text.to_owned(), button.rect));
             reset = button.clicked();
+            ui.separator();
+            let text = "Interactive";
+            let checkbox = ui
+                .checkbox(&mut settings.interactive, text)
+                .on_hover_text("The mouse and keyboard go to matplotlib");
+            rects.push((text.to_owned(), checkbox.rect));
+            if settings.interactive {
+                ui.label("Drawn by Agg at the size of the plot area.");
+                return;
+            }
             ui.separator();
             ui.strong("Matplotlib backend");
             for (backend, text) in [
@@ -715,6 +816,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         view: area,
         image_rect,
         hover,
+        plot: None,
     });
 }
 

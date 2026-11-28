@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from plexure._worker import Worker
+from plexure._worker import Worker, use_backend
 
 
 class BrowserWorker(Worker):
@@ -22,8 +22,14 @@ class BrowserWorker(Worker):
         super().__init__(None)
         self.post = post
 
-    def send(self, event: dict) -> None:
-        self.post(json.dumps(event))
+    def send(self, event: dict, data: bytes = b"") -> None:
+        if not data:
+            self.post(json.dumps(event))
+            return
+        # As an array of JavaScript, which is passed on without copying it again.
+        from pyodide.ffi import to_js
+
+        self.post(json.dumps(event), to_js(data))
 
     def spawn(self, target, *args) -> None:
         target(*args)
@@ -33,7 +39,7 @@ def _environment() -> None:
     # As in the process of the worker. Before importing anything: matplotlib reads
     # these when it is.
     os.environ["PLEXURE_WORKER"] = "1"
-    os.environ["MPLBACKEND"] = "Agg"
+    use_backend()
 
 
 def _imports(source: str) -> list[str]:

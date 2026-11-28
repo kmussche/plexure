@@ -9,6 +9,7 @@ use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
+use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
 use plexure_core::{Page, PageQuery, Sort};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -91,6 +92,13 @@ struct MockState {
     error: Option<String>,
     queries: Vec<PageQuery>,
     pages: Vec<Page>,
+    /// Requests of interactive plots, and the answers not taken yet.
+    frame_queries: Vec<InteractQuery>,
+    frames: Vec<FrameData>,
+    hold_frames: bool,
+    tool: ToolMode,
+    frame_error: Option<String>,
+    timer_ms: Option<u32>,
     image_queries: Vec<ImageQuery>,
     images: Vec<ImageData>,
     /// The size of the images, if not 4 × 2.
@@ -228,6 +236,48 @@ impl Backend for Mock {
     }
     fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
         std::mem::take(&mut self.0.borrow_mut().pages)
+    }
+    /// Answers right away, unless told to hold frames back: a picture of the size
+    /// asked for, with one navigable area in its middle. The tool mode follows
+    /// the toolbar buttons, and the message says how many requests there were.
+    fn request_frame(&mut self, _: &Context, query: InteractQuery) {
+        let mut state = self.0.borrow_mut();
+        for event in &query.events {
+            let toggled = |mode, wanted| if mode == wanted { ToolMode::None } else { wanted };
+            match event {
+                PlotEvent::Pan => state.tool = toggled(state.tool, ToolMode::Pan),
+                PlotEvent::Zoom => state.tool = toggled(state.tool, ToolMode::Zoom),
+                _ => {}
+            }
+        }
+        state.frame_queries.push(query.clone());
+        let (width, height) = (query.width, query.height);
+        let frame = Frame {
+            width,
+            height,
+            data: vec![255; width as usize * height as usize * 4],
+            axes: vec![AxesArea {
+                rect: [
+                    width as f32 * 0.1,
+                    height as f32 * 0.1,
+                    width as f32 * 0.9,
+                    height as f32 * 0.9,
+                ],
+                color: [255; 4],
+            }],
+            mode: state.tool,
+            message: format!("request {}", state.frame_queries.len()),
+            error: state.frame_error.clone(),
+            timer_ms: state.timer_ms,
+        };
+        state.frames.push(FrameData::new(&query, Ok(frame)));
+    }
+    fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
+        let mut state = self.0.borrow_mut();
+        if state.hold_frames {
+            return Vec::new();
+        }
+        std::mem::take(&mut state.frames)
     }
     /// Answers right away with a 4 × 2 RGB image; its red values count the pixels,
     /// green is the index in the batch.
@@ -2736,4 +2786,141 @@ impl plexure_core::Results for NoResults {
     fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// A plot whose node says it is interactive.
+fn with_interactive_plot() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut graph = plot_graph();
+    let interactive = PlotSettings {
+        interactive: true,
+        ..PlotSettings::default()
+    };
+    graph.set_plot(NodeId(0), interactive);
+    with_plot_of(graph)
+}
+
+fn plot_events(mock: &Mock) -> Vec<PlotEvent> {
+    let state = mock.0.borrow();
+    state
+        .frame_queries
+        .iter()
+        .flat_map(|q| q.events.clone())
+        .collect()
+}
+
+#[test]
+fn interactive_plots_are_drawn_at_the_size_of_their_tab() {
+    let (mock, harness) = with_interactive_plot();
+    let shown = harness.state().shown_images()[0].clone();
+    let state = mock.0.borrow();
+    assert!(state.image_queries.is_empty());
+    let query = &state.frame_queries[0];
+    assert!(query.full);
+    let ppp = harness.ctx.pixels_per_point();
+    assert!((query.width as f32 - shown.view.width() * ppp).abs() <= 1.0);
+    assert!((query.height as f32 - shown.view.height() * ppp).abs() <= 1.0);
+    // Once it has the picture, nothing more is asked.
+    assert_eq!(state.frame_queries.len(), 1);
+    assert_eq!(shown.plot.unwrap().frames, 1);
+}
+
+#[test]
+fn the_mouse_and_toolbar_go_to_an_interactive_plot() {
+    let (mock, mut harness) = with_interactive_plot();
+    harness.get_by_label("pan plot").click();
+    steps(&mut harness);
+    assert_eq!(plot_events(&mock), [PlotEvent::Pan]);
+    let shown = harness.state().shown_images()[0].clone();
+    assert_eq!(shown.plot.unwrap().mode, ToolMode::Pan);
+
+    let from = shown.view.center();
+    let to = from + egui::vec2(40.0, 10.0);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    steps(&mut harness);
+    let at = |pos: egui::Pos2| pos - shown.view.min;
+    let events = plot_events(&mock);
+    let press = events
+        .iter()
+        .position(|e| matches!(e, PlotEvent::Press { button: 1, .. }))
+        .unwrap();
+    let PlotEvent::Press { x, y, .. } = events[press] else {
+        unreachable!()
+    };
+    assert_eq!((x, y), (at(from).x, at(from).y));
+    assert!(events[press..].contains(&PlotEvent::Release {
+        x: at(to).x,
+        y: at(to).y,
+        button: 1
+    }));
+
+    harness.hover_at(from);
+    harness.event(egui::Event::Text("a".into()));
+    steps(&mut harness);
+    let down = |e: &PlotEvent| matches!(e, PlotEvent::Key { key, down: true, .. } if key == "a");
+    assert!(plot_events(&mock).iter().any(down));
+}
+
+#[test]
+fn panning_is_previewed_and_events_wait_for_the_answer() {
+    let (mock, mut harness) = with_interactive_plot();
+    harness.get_by_label("pan plot").click();
+    steps(&mut harness);
+    let before = mock.0.borrow().frame_queries.len();
+    mock.0.borrow_mut().hold_frames = true;
+    let from = harness.state().shown_images()[0].view.center();
+    harness.drag_at(from);
+    harness.step();
+    for i in 1..5 {
+        harness.hover_at(from + egui::vec2(10.0 * i as f32, 0.0));
+        harness.step();
+    }
+    // One request until it is answered, and the picture moves meanwhile.
+    assert_eq!(mock.0.borrow().frame_queries.len(), before + 1);
+    assert!(harness.state().shown_images()[0].plot.as_ref().unwrap().preview);
+    mock.0.borrow_mut().hold_frames = false;
+    harness.drop_at(from + egui::vec2(40.0, 0.0));
+    steps(&mut harness);
+    // The motions meanwhile were merged.
+    let state = mock.0.borrow();
+    let next = &state.frame_queries[before + 1].events;
+    let motions = next.iter().filter(|e| matches!(e, PlotEvent::Motion { .. }));
+    assert_eq!(motions.count(), 1);
+    drop(state);
+    assert!(!harness.state().shown_images()[0].plot.as_ref().unwrap().preview);
+}
+
+#[test]
+fn plots_become_interactive_in_their_tab() {
+    let (mock, mut harness) = with_plot();
+    assert!(mock.0.borrow().frame_queries.is_empty());
+    harness.get_by_label("interactive plot").click();
+    steps(&mut harness);
+    assert_eq!(mock.0.borrow().frame_queries.len(), 1);
+    assert!(has(&harness, "home plot"));
+    harness.get_by_label("interactive plot").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "home plot"));
+}
+
+#[test]
+fn failing_callbacks_and_timers_of_interactive_plots() {
+    let (mock, mut harness) = with_interactive_plot();
+    mock.0.borrow_mut().frame_error = Some("ValueError: in a callback".into());
+    mock.0.borrow_mut().timer_ms = Some(1);
+    harness.get_by_label("home plot").click();
+    steps(&mut harness);
+    // Time passes with the steps, so ticks are asked for.
+    assert!(plot_events(&mock).contains(&PlotEvent::Tick));
+    assert!(has(&harness, "ValueError: in a callback"));
+    mock.0.borrow_mut().frame_error = None;
+    mock.0.borrow_mut().timer_ms = None;
+    steps(&mut harness);
+    // Kept until dismissed.
+    harness.get_by_label("dismiss the error of plot").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "ValueError: in a callback"));
 }

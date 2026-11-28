@@ -8,16 +8,19 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use flate2::Compression;
 use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::{
+    InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
     Folders, ImageQuery, LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery,
 };
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
@@ -113,6 +116,33 @@ async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) ->
             .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// What an interactive plot looks like after what an [`InteractQuery`] says was
+/// done with it, as [`FrameData::into_bytes`] puts it; compressed, as a drawing is
+/// large and mostly one color.
+async fn interact(
+    State(session): State<Session>,
+    headers: HeaderMap,
+    Json(query): Json<InteractQuery>,
+) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.interact(query, move |frame| {
+        let _ = sender.send(frame);
+    });
+    let Ok(frame) = receiver.await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let kind = [(header::CONTENT_TYPE, "application/octet-stream")];
+    let bytes = frame.into_bytes();
+    if accepts_gzip(&headers) {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        if let Ok(compressed) = encoder.write_all(&bytes).and_then(|()| encoder.finish()) {
+            let encoding = [(header::CONTENT_ENCODING, "gzip")];
+            return (kind, encoding, compressed).into_response();
+        }
+    }
+    (kind, bytes).into_response()
 }
 
 /// The result of a run, encoded for a browser to compute with.
@@ -489,6 +519,7 @@ pub fn router(session: Session) -> Router {
         .route("/root", post(root))
         .route("/table", post(table))
         .route("/image", post(image))
+        .route("/interact", post(interact))
         .route("/value", post(value))
         .with_state(session)
         .fallback(serve_asset)

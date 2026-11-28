@@ -17,6 +17,7 @@ mod graph_view;
 mod highlight;
 mod icons;
 mod image_view;
+mod plot_view;
 pub mod layout;
 mod live_view;
 mod log_view;
@@ -37,7 +38,7 @@ pub use highlight::{Highlight, Relation, Selection};
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{
-    DirQuery, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, NodeId, NodeState, Page,
+    DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, Snapshot, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
@@ -46,6 +47,7 @@ pub use persist::{Store, Window};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 pub use image_view::ShownImage;
+pub use plot_view::ShownPlot;
 pub use log_view::LogUpdate;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
@@ -104,6 +106,11 @@ pub trait Backend {
     fn request_image(&mut self, ctx: &Context, query: ImageQuery);
     /// The answers that arrived since the last call.
     fn poll_images(&mut self, ctx: &Context) -> Vec<ImageData>;
+    /// Tells an interactive plot what was done with it; answered like
+    /// [`Backend::request_page`], through [`Backend::poll_frames`].
+    fn request_frame(&mut self, ctx: &Context, query: InteractQuery);
+    /// The answers that arrived since the last call.
+    fn poll_frames(&mut self, ctx: &Context) -> Vec<FrameData>;
     /// Asks for part of a structured result; answered like
     /// [`Backend::request_page`], through [`Backend::poll_values`].
     fn request_value(&mut self, ctx: &Context, query: ValueQuery);
@@ -698,6 +705,7 @@ impl PlexureApp {
         }
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
+        let frames = backend.poll_frames(ctx);
         let snapshot = backend.poll(ctx);
         // After polling, which may hear of more from a browser's worker.
         for update in backend.poll_logs(ctx) {
@@ -722,6 +730,13 @@ impl PlexureApp {
             let mut views = self.images.values_mut();
             if let Some(view) = views.find(|v| v.awaits(&image.query)) {
                 view.receive(image);
+            }
+        }
+        for frame in frames {
+            let mut live = self.images.values_mut().filter_map(|v| v.live.as_mut());
+            if let Some(live) = live.find(|l| l.awaits(&frame)) {
+                live.receive(frame);
+                ctx.request_repaint();
             }
         }
         new_snapshot

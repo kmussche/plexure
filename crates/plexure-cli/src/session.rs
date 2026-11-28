@@ -6,7 +6,7 @@ use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, Listing, LogBatch,
+    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
     LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
 };
@@ -135,6 +135,7 @@ pub enum RootAccess {
 enum Query {
     Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
+    Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
 }
@@ -147,6 +148,10 @@ impl Query {
                 query: query.clone(),
             },
             Self::Image(query, _) => Request::Image {
+                id,
+                query: query.clone(),
+            },
+            Self::Interact(query, _) => Request::Interact {
                 id,
                 query: query.clone(),
             },
@@ -169,6 +174,7 @@ impl Query {
                 query,
                 content: Err(error.into()),
             }),
+            Self::Interact(query, reply) => reply(FrameData::new(&query, Err(error.into()))),
             Self::Value(query, reply) => reply(ValueData {
                 query,
                 page: Err(error.into()),
@@ -628,6 +634,12 @@ impl Session {
         self.ask(Query::Image(query, Box::new(reply)));
     }
 
+    /// Deals with what was done with an interactive plot, answering with what it
+    /// then looks like, like [`Self::page`] does with rows.
+    pub fn interact(&self, query: InteractQuery, reply: impl FnOnce(FrameData) + Send + 'static) {
+        self.ask(Query::Interact(query, Box::new(reply)));
+    }
+
     /// Fetches part of a structured result, like [`Self::page`] does rows.
     pub fn value(&self, query: ValueQuery, reply: impl FnOnce(ValueData) + Send + 'static) {
         self.ask(Query::Value(query, Box::new(reply)));
@@ -997,6 +1009,12 @@ impl Inner {
                 }
                 return;
             }
+            Some(Ok(Event::Frame { id: frame, content, .. })) if running => {
+                if let Some(Query::Interact(query, reply)) = state.answered(frame) {
+                    reply(FrameData::new(&query, content));
+                }
+                return;
+            }
             Some(Ok(Event::Value { id: value, page })) if running => {
                 if let Some(Query::Value(query, reply)) = state.answered(value) {
                     reply(ValueData { query, page });
@@ -1088,11 +1106,28 @@ fn spawn(inner: &Arc<Inner>, mut command: Command, id: u64) -> std::io::Result<W
     let session: Weak<Inner> = Arc::downgrade(inner);
     std::thread::spawn(move || {
         let mut spoke = false;
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+        let mut stdout = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if !matches!(stdout.read_line(&mut line), Ok(1..)) {
+                break;
+            }
             spoke = true;
-            let event = serde_json::from_str(&line)
+            let mut event = serde_json::from_str::<Event>(line.trim_end())
                 .map_err(|e| format!("unexpected output of the Python worker: {e}"));
+            if let Ok(event) = &mut event {
+                let length = event.bytes_following();
+                if length > 0 {
+                    // Not allocated before it arrives: the length could be anything.
+                    let mut data = Vec::new();
+                    let read = (&mut stdout).take(length).read_to_end(&mut data);
+                    if read.ok() != usize::try_from(length).ok() {
+                        break;
+                    }
+                    event.attach(data);
+                }
+            }
             let Some(inner) = session.upgrade() else {
                 return;
             };

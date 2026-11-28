@@ -155,6 +155,10 @@ and the resolution. Nodes returning plots run one at a time, so they can use `py
 `examples/plots.py`; matplotlib comes with `plexure[plot]`, plotnine with
 `plexure[plotnine]`.
 
+With `@plot(interactive=True)`, or "Interactive" in its tab, a plot can be panned, zoomed
+and rotated, and the figure's callbacks, widgets and animations work. See
+`examples/interactive.py`.
+
 For AI coding agents, `plexure agent setup claude` (or `pi`) installs the documentation as
 a skill of the project in the current directory.
 

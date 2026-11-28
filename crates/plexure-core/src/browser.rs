@@ -13,6 +13,7 @@
 use crate::engine::{Engine, NodeState};
 use crate::graph::{Graph, NodeId};
 use crate::image::{ImageData, ImageQuery};
+use crate::interact::{FrameData, InteractQuery};
 use crate::logs::{LogRecord, MAX_LOG_ENTRIES};
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
 use crate::state::{PyodideMode, Run, Snapshot};
@@ -102,6 +103,7 @@ enum Interpreter {
 enum Query {
     Page(PageQuery),
     Image(ImageQuery),
+    Interact(InteractQuery),
     Value(ValueQuery),
 }
 
@@ -155,6 +157,7 @@ pub struct Follower {
     next_query: u64,
     pages: Vec<Page>,
     images: Vec<ImageData>,
+    frames: Vec<FrameData>,
     values: Vec<ValueData>,
     /// What the shown graph's worker logged, not yet taken.
     logs: Vec<LogRecord>,
@@ -421,6 +424,11 @@ impl Follower {
                     self.images.push(ImageData { query, content });
                 }
             }
+            Ok(Event::Frame { id, content, .. }) => {
+                if let Some(Query::Interact(query)) = self.queries.remove(&id) {
+                    self.frames.push(FrameData::new(&query, content));
+                }
+            }
             Ok(Event::Value { id, page }) => {
                 if let Some(Query::Value(query)) = self.queries.remove(&id) {
                     self.values.push(ValueData { query, page });
@@ -660,6 +668,10 @@ impl Follower {
                 id,
                 query: query.clone(),
             },
+            Query::Interact(query) => Request::Interact {
+                id,
+                query: query.clone(),
+            },
             Query::Value(query) => Request::Value {
                 id,
                 query: query.clone(),
@@ -683,6 +695,9 @@ impl Follower {
                 query,
                 content: Err(GONE.into()),
             }),
+            Query::Interact(query) => self
+                .frames
+                .push(FrameData::new(&query, Err(GONE.into()))),
             Query::Value(query) => self.values.push(ValueData {
                 query,
                 page: Err(GONE.into()),
@@ -711,6 +726,14 @@ impl Follower {
         }
     }
 
+    /// Asks what an interactive plot of a browser run looks like after what was
+    /// done with it.
+    pub fn interact(&mut self, query: InteractQuery) {
+        if let Some(query) = self.ask(Query::Interact(query)) {
+            self.fail(query);
+        }
+    }
+
     /// Asks for part of a structured result of a browser run.
     pub fn value(&mut self, query: ValueQuery) {
         if let Some(query) = self.ask(Query::Value(query)) {
@@ -724,6 +747,10 @@ impl Follower {
 
     pub fn take_images(&mut self) -> Vec<ImageData> {
         std::mem::take(&mut self.images)
+    }
+
+    pub fn take_frames(&mut self) -> Vec<FrameData> {
+        std::mem::take(&mut self.frames)
     }
 
     pub fn take_values(&mut self) -> Vec<ValueData> {

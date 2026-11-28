@@ -811,21 +811,23 @@ def plot() -> plt.Figure:
 ```
 The figure is drawn as `savefig` would (by default as PNG, at twice the figure's dpi) and
 the "Show plot" button opens it in an image tab, which zooms and pans but shows no pixel
-values. It is a picture: matplotlib's own interactivity is not available. Figures inside
-structured values have their own "Show plot" button.
+values. It is a picture, unless the plot is interactive (see "Interactive plots"). Figures
+inside structured values have their own "Show plot" button.
 
 ### Defaults of a node
 The `plot` decorator, which like `bind` goes below `node`, says how the plots a node
 returns are drawn:
 ```python
 @node()
-@plot(resolution=(800, 600))  # or: @plot(backend="svg")
+@plot(resolution=(800, 600))  # or: @plot(backend="svg"), @plot(interactive=True)
 def curves() -> plt.Figure: ...
 ```
 - `backend` is `"agg"` (default) or `"svg"`.
 - `resolution` is `"figure"` (default), `"area"` (the size of the plot area) or a
   `(width, height)` in pixels (50 to 8192), as described below. SVG takes none.
-- Both are keyword arguments. Mistakes are reported when the file is imported.
+- `interactive` (default `False`) makes the plot interactive. It takes neither
+  `backend="svg"` nor a `resolution`.
+- All are keyword arguments. Mistakes are reported when the file is imported.
 
 It applies to every figure of the node's result, also those inside structured values, and
 to plotnine plots alike. It only sets the defaults: what is chosen in the settings of a
@@ -838,6 +840,8 @@ which are kept (see "Keeping state"). A tab where nothing was chosen follows the
 `plot` decorator, also after a reload which changes it; "Use the defaults" goes back to
 that.
 
+- **Interactive** (also a checkbox in the plot's tab): see "Interactive plots". While it is
+  on, the choices below do not apply.
 - **Matplotlib backend**:
   - **Agg** (default): the worker draws pixels.
   - **SVG**: the worker draws an SVG (text as outlines), which plexure renders itself, at
@@ -871,7 +875,10 @@ object itself instead.
   again, and everything downstream of them. Figures created while the script is imported
   keep their colors, and if the script does not import matplotlib itself (only inside a
   node), the first figure drawn may be light.
-- plexure sets matplotlib's backend to `Agg` in the worker (`MPLBACKEND`); `plt.show()`
+- plexure sets matplotlib's backend in the worker (`MPLBACKEND`) to one of its own,
+  `module://plexure._backend`: Agg, with timers plexure runs (see "Interactive plots").
+  Once matplotlib is imported the variable says `Agg`, for processes the script starts.
+  `plt.show()`
   does nothing there.
 - Nodes whose return annotation is or contains a figure type run one at a time, so they
   can use `pyplot`'s global state. Other nodes still run in parallel and should not use
@@ -882,3 +889,47 @@ object itself instead.
 - A returned figure is closed in `pyplot` once drawn, so figures do not pile up. The
   figure object is passed downstream and remains usable (not through `plt.gcf()`).
 - A node changing a figure it receives does not change the picture already drawn.
+
+### Interactive plots
+A plot can be made interactive, with `@plot(interactive=True)` or the "Interactive"
+checkbox of its tab. The mouse and keyboard then go to matplotlib, and the plot is drawn
+again as it changes. It works in the native and the web UI, for pyodide nodes (in the
+browser, without the server) as for others (in the server's Python).
+
+- It is drawn by Agg at the pixels of the tab, laid out again when the tab is resized. On
+  screens with more than one pixel per point, a drag is drawn at one pixel per point.
+- The toolbar has matplotlib's "Home", "Back", "Forward", "Pan" and "Zoom", and shows what
+  matplotlib says about the pointer, such as its coordinates.
+- The wheel (or pinching) zooms around the pointer, in 2D and 3D. A figure with its own
+  `scroll_event` callbacks gets those instead; with a key held, matplotlib's own handling
+  applies. 3D plots rotate when dragged, while neither "Pan" nor "Zoom" is chosen.
+- The figure's own callbacks (`mpl_connect`), picking and widgets work. Key presses go to
+  the plot under the pointer. As usual in matplotlib, widgets and animations stop working
+  once nothing refers to them, so keep them, e.g. `figure.widgets = slider`. A callback
+  which changes the figure asks for it to be drawn with `figure.canvas.draw_idle()`.
+- What callbacks print or log is their node's (see "Logging"). A callback which raises
+  shows its traceback above the plot until dismissed.
+- Animations and timers (`FuncAnimation`, `canvas.new_timer`) run while the tab of the
+  plot is in view, as fast as frames are drawn, at most at their interval. `blit=True`
+  redraws only what moves, which is much faster. Only timers of canvases made by
+  plexure's backend run: of figures made with `pyplot` (not after
+  `matplotlib.use("Agg")`), or of figures already shown interactively.
+
+**Responsiveness.** One request is made at a time per plot; mouse motions and wheel steps
+meanwhile are merged. While panning or zooming with the wheel, the picture of the axes
+under the pointer is moved right away and replaced by the real drawing when that arrives
+(other axes sharing their limits follow then). While a button is held, constrained or tight
+layout is not computed again. Drawing speed is matplotlib's: simple plots follow the mouse
+closely, plots of very many points do not.
+
+**What it works on.** Unlike other drawings, which are of a copy, interaction is with the
+figure the node returned, since copies lose callbacks and widgets. So:
+- downstream nodes have the same figure and see what was done to it, and what they change
+  shows up. Its size and dpi are put back after each frame;
+- for server nodes all browser tabs (and views) interact with one figure; one sees what
+  was done elsewhere once it draws again;
+- computing the node again gives a new figure, as it came;
+- while a node returning figures runs, interaction waits; in the browser it waits while
+  any pyodide node runs.
+
+plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.

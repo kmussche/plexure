@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -813,7 +814,7 @@ def test_figures_are_drawn_as_images(start):
     # The figure itself goes downstream, but is no longer kept by pyplot; changes
     # there do not change the drawing. Nothing needs a display.
     figure = {"kind": "result", "name": "f", "run": 1}
-    assert run(worker, 1, 2, [figure])["text"].lower() == "agg []"
+    assert run(worker, 1, 2, [figure])["text"] == "module://plexure._backend []"
     assert fetch(worker, 1) == drawn
 
     assert run(worker, 2, 3)["image"]["width"] == 20
@@ -1184,3 +1185,189 @@ def test_results_for_a_database_are_exact_and_can_be_loaded(start):
     send(worker, op="run", run=3, node=2, args=[], dark=False)
     assert "value" not in receive(worker)["output"]
 
+
+
+INTERACTIVE = """
+import logging
+import os
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from matplotlib.widgets import Slider
+from plexure import node
+
+@node()
+def plot() -> plt.Figure:
+    figure, axes = plt.subplots()
+    figure.subplots_adjust(bottom=0.2)
+    (line,) = axes.plot([0, 10], [0, 10])
+    slider = Slider(figure.add_axes((0.1, 0.02, 0.8, 0.1)), "y", 0, 1, valinit=0)
+    slider.on_changed(lambda v: line.set_ydata([v, v]) or figure.canvas.draw_idle())
+
+    def key(event):
+        if event.key == "e":
+            raise ValueError("from a callback")
+        logging.warning("typed %s, backend %s", event.key, os.environ["MPLBACKEND"])
+
+    def scroll(event):
+        axes.set_title(f"scrolled {event.step}")
+
+    figure.canvas.mpl_connect("key_press_event", key)
+    figure.keep = slider
+    return figure
+
+@node()
+def moving() -> plt.Figure:
+    figure, axes = plt.subplots()
+    (line,) = axes.plot([0, 1], [0, 0])
+    axes.set_ylim(0, 100)
+
+    def step(i):
+        line.set_ydata([i, i])
+        return (line,)
+
+    figure.animation = FuncAnimation(
+        figure, step, interval=10, blit=True, cache_frame_data=False
+    )
+    return figure
+"""
+
+
+class Interactive:
+    """A worker, read as bytes, as frames are followed by their pixels."""
+
+    def __init__(self, tmp_path, source):
+        script = tmp_path / "nodebook.py"
+        script.write_text(source)
+        env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "plexure._worker", str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=env,
+        )
+        self.logs = []
+        assert self.receive()[0]["event"] == "loaded"
+
+    def send(self, **request):
+        self.process.stdin.write((json.dumps(request) + "\n").encode())
+        self.process.stdin.flush()
+
+    def receive(self):
+        while True:
+            event = json.loads(self.process.stdout.readline())
+            if event["event"] != "log":
+                return event, self.process.stdout.read(event.get("bytes", 0))
+            self.logs.append(event["record"])
+
+    def run(self, node, run):
+        self.send(op="run", run=run, node=node, args=[], dark=False)
+        event, _ = self.receive()
+        assert event["event"] == "done", event
+
+    def interact(self, run, *events, width=400, height=300, full=False):
+        query = {
+            "run": run,
+            "serial": 1,
+            "width": width,
+            "height": height,
+            "dpi_percent": 100,
+            "full": full,
+            "events": list(events),
+        }
+        self.send(op="interact", id=5, query=query)
+        event, data = self.receive()
+        assert (event["event"], event["id"]) == ("frame", 5), event
+        frame = event["content"]["Ok"]
+        if data:
+            assert len(data) == frame["width"] * frame["height"] * 4
+        return frame, data
+
+
+@pytest.fixture
+def interactive(tmp_path):
+    require("matplotlib")
+    worker = Interactive(tmp_path, INTERACTIVE)
+    yield worker
+    worker.process.kill()
+    worker.process.wait()
+
+
+def drag(start, end):
+    return [
+        {"kind": "press", "x": start[0], "y": start[1], "button": 1},
+        {"kind": "motion", "x": end[0], "y": end[1]},
+        {"kind": "release", "x": end[0], "y": end[1], "button": 1},
+    ]
+
+
+def scroll(x, y, step):
+    return {"kind": "scroll", "x": x, "y": y, "step": step}
+
+
+def test_interactive_plots_are_navigated(interactive):
+    interactive.run(0, 1)
+    first, drawn = interactive.interact(1)
+    assert (first["width"], first["height"], bool(drawn)) == (400, 300, True)
+    assert (first["mode"], first["timer_ms"], first["error"]) == ("none", None, None)
+    # The slider's axes cannot be navigated.
+    (area,) = first["axes"]
+    left, top, right, bottom = area["rect"]
+    middle = ((left + right) / 2, (top + bottom) / 2)
+
+    # Nothing changed, so no pixels, unless asked for.
+    assert interactive.interact(1)[1] == b""
+    assert interactive.interact(1, full=True)[1] == drawn
+    hover = interactive.interact(1, {"kind": "motion", "x": middle[0], "y": middle[1]})
+    assert hover[0]["message"].startswith("(x, y) = (5.")
+
+    panned = interactive.interact(
+        1, {"kind": "pan"}, *drag(middle, (middle[0] + 50, middle[1]))
+    )
+    assert panned[0]["mode"] == "pan" and panned[1] not in (b"", drawn)
+    assert interactive.interact(1, {"kind": "home"})[1] == drawn
+    assert interactive.interact(1, scroll(*middle, 2))[1] not in (b"", drawn)
+    assert interactive.interact(1, {"kind": "home"})[1] == drawn
+
+    resized, data = interactive.interact(1, width=500, height=200)
+    assert (resized["width"], resized["height"], bool(data)) == (500, 200, True)
+
+
+def test_interactive_plots_run_callbacks_and_widgets(interactive):
+    interactive.run(0, 1)
+    _, drawn = interactive.interact(1)
+    # The slider, below the plot.
+    moved = interactive.interact(1, *drag((200, 280), (200, 280)))
+    assert moved[0]["error"] is None and moved[1] not in (b"", drawn)
+
+    key = {"kind": "key", "key": "a", "down": True, "x": 200, "y": 100}
+    interactive.interact(1, key)
+    # Logging is the node's; subprocesses are not given the worker's backend.
+    interactive.interact(1)
+    (record,) = [r for r in interactive.logs if r["message"].startswith("typed")]
+    assert record["message"] == "typed a, backend Agg"
+    assert record["node"] == "plot"
+
+    failed = interactive.interact(1, {**key, "key": "e"})[0]
+    assert "ValueError: from a callback" in failed["error"]
+    assert interactive.interact(1, key)[0]["error"] is None
+
+
+def test_animations_run_as_ticks_arrive(interactive):
+    interactive.run(1, 7)
+    first, drawn = interactive.interact(7)
+    assert first["timer_ms"] == 10
+    seen = {drawn}
+    for _ in range(3):
+        time.sleep(0.02)
+        _, data = interactive.interact(7, {"kind": "tick"})
+        assert data
+        seen.add(data)
+    assert len(seen) >= 3
+
+
+def test_interacting_with_what_is_gone_or_no_plot_fails(interactive):
+    query = {"run": 99, "serial": 1, "width": 100, "height": 100}
+    query |= {"dpi_percent": 100, "events": []}
+    interactive.send(op="interact", id=1, query=query)
+    event, _ = interactive.receive()
+    assert "no longer available" in event["content"]["Err"]

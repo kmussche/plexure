@@ -6,13 +6,14 @@ mod web {
     use plexure_core::{
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
         Connection, FolderQuery, Folders,
-        DataReply, DirQuery, Event, ExportQuery, Follower, ImageData, ImageQuery, LOG_EVENT,
+        DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
+        InteractQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
         NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror,
     };
-    use js_sys::Uint8Array;
+    use js_sys::{Array, Uint8Array};
     use plexure_ui::{Backend, LogUpdate, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
@@ -184,15 +185,15 @@ mod web {
         Ok(text.as_string().unwrap_or_default())
     }
 
-    /// Asks for an image, see [`ImageData::into_bytes`].
-    async fn fetch_image(query: &ImageQuery) -> Result<ImageData, String> {
-        let body = serde_json::to_string(query).expect("serializable");
-        let response = fetch_response("/image", Some(body), true).await?;
+    /// Posts to `path`, which answers with the length of a header, the header and
+    /// then values.
+    async fn fetch_binary(path: &str, body: String) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let response = fetch_response(path, Some(body), true).await?;
         let buffer = JsFuture::from(response.array_buffer().map_err(describe)?)
             .await
             .map_err(describe)?;
         let bytes = Uint8Array::new(&buffer);
-        let short = || "the answer about an image is cut short".to_owned();
+        let short = || format!("the answer of `{path}` is cut short");
         let mut length = [0; 4];
         if bytes.length() < 4 {
             return Err(short());
@@ -205,7 +206,21 @@ mod web {
         // The values are copied into WebAssembly memory only once.
         let header = bytes.subarray(4, end).to_vec();
         let values = bytes.subarray(end, bytes.length()).to_vec();
+        Ok((header, values))
+    }
+
+    /// Asks for an image, see [`ImageData::into_bytes`].
+    async fn fetch_image(query: &ImageQuery) -> Result<ImageData, String> {
+        let body = serde_json::to_string(query).expect("serializable");
+        let (header, values) = fetch_binary("/image", body).await?;
         ImageData::from_parts(&header, values)
+    }
+
+    /// Asks for a frame of an interactive plot, see [`FrameData::into_bytes`].
+    async fn fetch_frame(query: &InteractQuery) -> Result<FrameData, String> {
+        let body = serde_json::to_string(query).expect("serializable");
+        let (header, values) = fetch_binary("/interact", body).await?;
+        FrameData::from_parts(&header, values)
     }
 
     /// Requests `path` and parses the JSON the server answers with.
@@ -286,11 +301,21 @@ mod web {
                     broken.set(true);
                     return;
                 }
-                let event = message
-                    .data()
+                // A line of the protocol, with bytes following it as a pair.
+                let data = message.data();
+                let (line, bytes) = match data.dyn_ref::<Array>() {
+                    Some(pair) => (pair.get(0), pair.get(1).dyn_into::<Uint8Array>().ok()),
+                    None => (data, None),
+                };
+                let mut event = line
                     .as_string()
                     .ok_or_else(|| "unexpected message".to_owned())
-                    .and_then(|line| serde_json::from_str(&line).map_err(|e| e.to_string()));
+                    .and_then(|line| {
+                        serde_json::from_str::<Event>(&line).map_err(|e| e.to_string())
+                    });
+                if let (Ok(event), Some(bytes)) = (&mut event, bytes) {
+                    event.attach(bytes.to_vec());
+                }
                 arrive(&to, &context, Arrival::Event(current.get(), event));
             });
             let (to, context) = (arrivals.clone(), ctx.clone());
@@ -554,6 +579,8 @@ mod web {
         pages: Rc<RefCell<Vec<Page>>>,
         /// Image answers not yet handed to the app.
         images: Rc<RefCell<Vec<ImageData>>>,
+        /// Frames of interactive plots not yet handed to the app.
+        frames: Rc<RefCell<Vec<FrameData>>>,
         /// Parts of structured results not yet handed to the app.
         values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
@@ -734,6 +761,30 @@ mod web {
                 images.borrow_mut().push(answer);
                 ctx.request_repaint();
             });
+        }
+
+        fn request_frame(&mut self, ctx: &Context, q: InteractQuery) {
+            if is_browser_run(q.run) {
+                self.browser.follower.interact(q);
+                // Sent right away: waiting for the next frame would cost one.
+                self.browser.update(ctx);
+                ctx.request_repaint();
+                return;
+            }
+            let (frames, ctx) = (self.frames.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let answer = fetch_frame(&q)
+                    .await
+                    .unwrap_or_else(|error| FrameData::new(&q, Err(error)));
+                frames.borrow_mut().push(answer);
+                ctx.request_repaint();
+            });
+        }
+
+        fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
+            let mut frames = std::mem::take(&mut *self.frames.borrow_mut());
+            frames.extend(self.browser.follower.take_frames());
+            frames
         }
 
         fn request_value(&mut self, ctx: &Context, q: ValueQuery) {
@@ -923,7 +974,9 @@ mod web {
     /// click to open or close them, `toggles`, by label). Tables and images inside a
     /// tree are listed by their label, such as `node['a']`. Images also say the size
     /// an SVG was rendered at (`svg`) and whether they are of an earlier result
-    /// (`updating`). The tabs are `data-tabs`, and the controls of plot settings
+    /// (`updating`). Interactive plots also say their `plot` state: the navigation
+    /// `mode`, how many `frames` arrived, matplotlib's `message` and the `error` of
+    /// a callback. The tabs are `data-tabs`, and the controls of plot settings
     /// `data-plot-settings` (JSON, text to `[x, y]`). For choosing
     /// files: the chosen one as `data-file`
     /// and the rows of the file browser as `data-files` (JSON, path to
@@ -992,6 +1045,12 @@ mod web {
                         "hover": i.hover,
                         "svg": i.svg,
                         "updating": i.updating,
+                        "plot": i.plot.map(|p| serde_json::json!({
+                            "mode": p.mode,
+                            "frames": p.frames,
+                            "message": p.message,
+                            "error": p.error,
+                        })),
                     });
                     (i.node, value)
                 })
