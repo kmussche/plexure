@@ -524,12 +524,13 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         click_row(page, canvas, "state.py")
         enter(page, canvas, "frame.rows", "3")
         expect_output(canvas, "frame", "3 rows × 1 columns")
+        # The toggle is below the graph, which the table's tab then covers.
+        click(page, canvas, "upstream")
+        expect(canvas).to_have_attribute("data-upstream", "true")
         click_at(page, canvas, "data-table-buttons", "frame")
         expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
         toggle_setting(page, canvas, "watch")
-        click(page, canvas, "upstream")
-        expect(canvas).to_have_attribute("data-upstream", "true")
-        wait_saved(page, '"upstream":true')
+        wait_saved(page, '"watch":true')  # the last change
 
     def check():
         canvas = canvas_of(page, url)

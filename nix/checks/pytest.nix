@@ -13,6 +13,8 @@ let
   ]);
 in
 pkgs.runCommand "pytest" { nativeBuildInputs = [ python ]; } ''
+  # Matplotlib logs a warning without one, which the worker passes on.
+  export HOME=$TMPDIR
   cp -r ${../../tests/lib} tests
   pytest tests
   touch $out

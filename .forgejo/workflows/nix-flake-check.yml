@@ -4,5 +4,8 @@ jobs:
   flake-check:
     runs-on: native
     steps:
+      - name: Show builder hostname
+        run: echo "Building on $(hostname)"
       - uses: https://data.forgejo.org/actions/checkout@v4
-      - run: nix flake check
+      # Show the logs of what fails, and every failure rather than the first.
+      - run: nix flake check -L --keep-going
