@@ -81,6 +81,10 @@ impl Backend for LocalBackend {
         self.session.cancel(run);
     }
 
+    fn confirm(&mut self, _: &Context, run: u64) {
+        self.session.confirm(run);
+    }
+
     fn resume(&mut self, _: &Context, node: NodeId) {
         let graph_version = self.graph_version;
         self.session.resume(NodeAction {

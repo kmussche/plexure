@@ -54,7 +54,7 @@ pub use protocol::{BrowserSources, Event, Request};
 pub use logs::{
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
-pub use state::{ChangeRoot, CancelRun, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use state::{ChangeRoot, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

@@ -236,6 +236,14 @@ impl Follower {
         true
     }
 
+    /// Confirms a call of a pyodide node, asked about as `run`.
+    pub fn confirm(&mut self, run: RunId) {
+        if let Some(following) = &mut self.following {
+            following.engine.confirm(run);
+            self.changed = true;
+        }
+    }
+
     /// Keeps a spare worker ready from now on, or not (as at first), as the
     /// server's snapshots say.
     fn keep_spare(&mut self, keep: bool) {

@@ -77,6 +77,13 @@ pub enum NodeState {
     Cancelled {
         node: NodeId,
     },
+    /// Waiting for the user to confirm the call of `node`, which is this one or
+    /// (directly or indirectly) upstream of it. `run` tells confirmations apart:
+    /// it is another one once the inputs of `node` change.
+    Blocked {
+        node: NodeId,
+        run: RunId,
+    },
 }
 
 /// Where a result came from.
@@ -150,6 +157,8 @@ pub struct Engine {
     /// Unfinished runs, by id.
     active: BTreeMap<RunId, Active>,
     next_run: RunId,
+    /// The node whose call was just confirmed.
+    confirmed: Option<NodeId>,
     requests: Vec<Request>,
     /// Set when there is no worker to run anything: the reason.
     broken: Option<Failure>,
@@ -320,6 +329,25 @@ impl Engine {
             self.nodes[node.0] = NodeState::Cancelled { node };
         }
         self.schedule();
+    }
+
+    /// The user confirms the call asked about as `run`; nothing happens if the
+    /// inputs have changed since.
+    pub fn confirm(&mut self, run: RunId) {
+        let asked = |(i, state): (usize, &NodeState)| {
+            let this = NodeState::Blocked {
+                node: NodeId(i),
+                run,
+            };
+            (*state == this).then_some(NodeId(i))
+        };
+        let Some(node) = self.nodes.iter().enumerate().find_map(asked) else {
+            return;
+        };
+        self.nodes[node.0] = NodeState::Waiting;
+        self.confirmed = Some(node);
+        self.schedule();
+        self.confirmed = None;
     }
 
     /// Runs a node the user stopped after all.
@@ -1584,6 +1612,7 @@ impl Engine {
         let mut pending = false;
         let mut failed = None;
         let mut cancelled = None;
+        let mut blocked = None;
         let mut unavailable = None;
         for (i, input) in node.inputs.iter().enumerate() {
             if let Binding::Query { node: from } = input.binding {
@@ -1637,6 +1666,7 @@ impl Engine {
                     NodeState::Failed { .. } => failed = Some(from),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
                     NodeState::Cancelled { node } => cancelled = Some(*node),
+                    NodeState::Blocked { node, run } => blocked = Some((*node, *run)),
                     // A server node cannot be bound to a pyodide node.
                     NodeState::Browser => waiting = true,
                 }
@@ -1668,6 +1698,7 @@ impl Engine {
                     NodeState::Failed { .. } => failed = Some(source),
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
                     NodeState::Cancelled { node } => cancelled = Some(*node),
+                    NodeState::Blocked { node, run } => blocked = Some((*node, *run)),
                     _ => waiting = true,
                 }
                 continue;
@@ -1700,6 +1731,8 @@ impl Engine {
             NodeState::UpstreamFailed { node }
         } else if let Some(node) = cancelled {
             NodeState::Cancelled { node }
+        } else if let Some((node, run)) = blocked {
+            NodeState::Blocked { node, run }
         } else if pending {
             NodeState::Pending
         } else if let Some(failure) = &self.broken {
@@ -1715,6 +1748,15 @@ impl Engine {
             }
         } else if self.held && !self.graph.parameter_set(id).is_empty() {
             NodeState::Pending
+        } else if node.confirm && self.confirmed != Some(id) {
+            let run = match self.nodes[id.0] {
+                NodeState::Blocked { node, run } if node == id => run,
+                _ => {
+                    self.next_run += 1;
+                    self.next_run - 1
+                }
+            };
+            NodeState::Blocked { node: id, run }
         } else {
             let store = self.store_to(id, key.as_ref());
             let run = self.start(id, key, false);
@@ -3710,5 +3752,59 @@ mod tests {
         let mut e = long_running();
         e.set_parameter(SLOW_X, Some("1".into()));
         assert!(e.cancel_all());
+    }
+
+    /// costly(x), which is to be confirmed; after(costly)
+    fn confirming() -> Engine {
+        let mut graph = Graph::new();
+        let x = input("x", "int", Binding::Implicit);
+        let costly = graph.add_node("costly", None, vec![x], "int").unwrap();
+        graph.set_confirm(costly);
+        let from = input("costly", "int", Binding::Node { node: costly });
+        graph.add_node("after", None, vec![from], "int").unwrap();
+        engine(graph)
+    }
+
+    fn ticket(e: &Engine) -> RunId {
+        let NodeState::Blocked { node, run } = e.node_states()[0] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert_eq!(node, NodeId(0));
+        // What is downstream waits with it.
+        assert_eq!(e.node_states()[1], NodeState::Blocked { node, run });
+        run
+    }
+
+    #[test]
+    fn calls_wait_until_confirmed() {
+        let mut e = confirming();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let first = ticket(&e);
+        assert!(e.take_requests().is_empty());
+        // Nothing about the inputs changed, so the question is the same.
+        e.set_dark(true);
+        assert_eq!(ticket(&e), first);
+
+        e.confirm(first);
+        let run = runs(&mut e)[0].0;
+        e.done(run, output("1"));
+        assert!(matches!(e.node_states()[0], NodeState::Done { .. }));
+        // What is downstream runs, being none to ask about.
+        assert_eq!(runs(&mut e).len(), 1);
+        // Every call is asked about.
+        e.recompute(NodeId(0));
+        ticket(&e);
+        assert!(runs(&mut e).is_empty());
+    }
+
+    #[test]
+    fn a_confirmation_is_of_the_inputs_asked_about() {
+        let mut e = confirming();
+        e.set_parameter(SLOW_X, Some("1".into()));
+        let old = ticket(&e);
+        e.set_parameter(SLOW_X, Some("2".into()));
+        assert_ne!(ticket(&e), old);
+        e.confirm(old);
+        assert!(runs(&mut e).is_empty());
     }
 }

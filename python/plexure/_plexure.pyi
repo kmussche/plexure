@@ -76,6 +76,7 @@ def node(
     cache_size: int | None = None,
     db: bool | Literal["file", "inline", "compress"] = False,
     version: str | None = None,
+    confirm: bool = False,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
@@ -96,6 +97,10 @@ def node(
     the data storage. ``"file"`` says the latter, ``"inline"`` keeps arrays and
     structured data in the database and ``"compress"`` compresses the files of
     arrays, images and the arrays and images in structured data.
+
+    With ``confirm=True`` the user has to confirm every call of the function;
+    until then it, and what depends on it, does not run. Stored results are used
+    without asking.
     """
 
 class _Query:

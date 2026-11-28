@@ -22,6 +22,7 @@ pub(crate) const OPEN: &str = "🗗";
 pub(crate) const RECOMPUTE: &str = "🔄";
 /// Runs what was stopped, or not run yet.
 pub(crate) const RUN: &str = "▶";
+pub(crate) const CONFIRM: &str = "✔";
 pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
@@ -36,5 +37,5 @@ pub(crate) const ZOOM: &str = "🔍";
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNNING, LOGGING, UPSTREAM, DOWNSTREAM, DEFINITIONS, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, OPEN, RECOMPUTE, RUN, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
+    VALUE, OPEN, RECOMPUTE, RUN, CONFIRM, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
 ];

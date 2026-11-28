@@ -178,6 +178,9 @@ pub struct Node {
     /// [`crate::browser`]). Only such nodes can be bound to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pyodide: bool,
+    /// The user has to confirm every call of its function.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
     /// What its results are stored as, if its return annotation names one of
     /// [`ResultKind`]; `returns` alone does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,6 +378,7 @@ impl Graph {
             plot: None,
             displayable: false,
             pyodide: false,
+            confirm: false,
             stored_as: None,
             select: Vec::new(),
             storage: Storage::default(),
@@ -388,6 +392,13 @@ impl Graph {
     pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
+        }
+    }
+
+    /// Has every call of the function of `node` wait to be confirmed.
+    pub fn set_confirm(&mut self, node: NodeId) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.confirm = true;
         }
     }
 

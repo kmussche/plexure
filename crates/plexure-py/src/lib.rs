@@ -1135,6 +1135,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 #[pyclass(module = "plexure", frozen)]
 struct NodeDecorator {
     pyodide: bool,
+    confirm: bool,
     storage: Storage,
 }
 
@@ -1174,7 +1175,11 @@ impl NodeDecorator {
             plot,
         };
         let storage = self.storage.clone();
-        register(py, &func, &bindings, decorations, self.pyodide, storage)
+        let node = register(py, &func, &bindings, decorations, self.pyodide, storage)?;
+        if self.confirm {
+            global().graph.set_confirm(node.id);
+        }
+        Ok(node)
     }
 }
 
@@ -1642,13 +1647,14 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 /// result (or the `cache_size` last used) is kept in memory, and with `db` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None))]
+#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None, confirm=false))]
 fn node(
     pyodide: bool,
     cache: bool,
     cache_size: Option<&Bound<'_, PyAny>>,
     db: Option<&Bound<'_, PyAny>>,
     version: Option<String>,
+    confirm: bool,
 ) -> PyResult<NodeDecorator> {
     let db_mode = db_mode(db)?;
     let db = db_mode.is_some();
@@ -1674,7 +1680,11 @@ fn node(
         db_mode: db_mode.unwrap_or_default(),
         version,
     };
-    Ok(NodeDecorator { pyodide, storage })
+    Ok(NodeDecorator {
+        pyodide,
+        confirm,
+        storage,
+    })
 }
 
 /// The global compute graph as a JSON document.

@@ -327,9 +327,9 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
   row a parameter input, and below it an output table (see "Output table").
-- The **Running** view lists all running computations with the node name and elapsed
-  time, and for some a progress bar and a "Cancel" button (see "Long-running
-  computations").
+- The **Running** view lists the nodes waiting to be confirmed and all running
+  computations with the node name and elapsed time, and for some a progress bar and a
+  "Cancel" button (see "Long-running computations").
 - The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value.
@@ -675,6 +675,27 @@ told and given time to, before the process is killed:
 Without such runs there is no waiting. Pyodide nodes computed in the browser cannot be
 told: the function always returns `False` there, and they have no "Cancel" button.
 Progress works there.
+
+### Confirmation
+`@node(confirm=True)` has every call of the function wait for the user to confirm it.
+```python
+@node(confirm=True)
+def submit(samples: int) -> str: ...
+```
+Once all its inputs are there, the node is **blocked** instead of running. It, and what is
+downstream of it, does not run: its row says "needs confirmation", those downstream
+"waiting for confirmation of <node>". The Running view lists it first, as
+"<node> · blocked" with a "Confirm" button; its row in the output table has a "✔" button
+doing the same.
+
+- Every call is confirmed on its own: after a change of an input, Recompute, a reload, or
+  a change of the theme which would draw its figures again.
+- A confirmation is for the inputs which were asked about: if they change before the
+  click arrives (as from another browser tab), it does nothing and the node asks anew.
+- A result found in memory or in the database is no call, and is used without asking.
+- Open tabs of a blocked node, and of those downstream, keep the previous result, marked
+  "outdated: waiting for confirmation". As while computing, nothing more is fetched of it.
+- A pyodide node computed in the browser is confirmed in each tab.
 
 ## Caching and persistence
 

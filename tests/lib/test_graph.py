@@ -989,3 +989,19 @@ def test_setters_refuse_what_cannot_be_set():
     assert plexure.graph() == before
     with pytest.raises(TypeError, match="can only set"):
         plexure.setter(uses)
+
+
+def test_nodes_say_whether_calls_are_confirmed():
+    plexure.clear_graph()
+
+    @plexure.node(confirm=True)
+    def costly() -> int:
+        return 1
+
+    @plexure.node()
+    def cheap() -> int:
+        return 1
+
+    nodes = plexure.graph()["nodes"]
+    assert nodes[0]["confirm"] is True
+    assert "confirm" not in nodes[1]

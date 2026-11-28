@@ -632,6 +632,24 @@ def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
 - To call the function yourself, pass the functions: `total(lambda n, total=None: None,
   lambda: False)`.
 
+### Confirming: @node(confirm=True)
+
+For what should not run by accident, such as what takes hours or costs money.
+
+```python
+from plexure import node
+
+@node(confirm=True)
+def submit(samples: int = 100) -> str:
+    return f"submitted {samples} samples"
+```
+
+The node shows as blocked in Running, with a "Confirm" button (also ✔ in its row), and it
+and everything downstream waits. Every call asks: after a change of an input, Recompute,
+reload, or a change of the theme if it draws figures. Results found in the cache or
+database are used without asking. Meanwhile open tabs keep the previous result, marked as
+outdated.
+
 ## Computation
 
 - A node runs when all its inputs have values; without parameters, right after loading.

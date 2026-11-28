@@ -105,6 +105,8 @@ pub trait Backend {
     fn clear_results(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Asks a run to stop.
     fn cancel(&mut self, _ctx: &Context, _run: u64) {}
+    /// Confirms a call, see [`NodeState::Blocked`].
+    fn confirm(&mut self, _ctx: &Context, _run: u64) {}
     /// Runs a node which was stopped after all.
     fn resume(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Asks for rows of a data frame. Every request must be answered, through
@@ -825,7 +827,7 @@ impl PlexureApp {
         }
         self.sync_dock();
         self.forget_shown();
-        self.share_progress(ui);
+        self.share_overlays(ui);
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
@@ -1136,21 +1138,23 @@ impl PlexureApp {
         moved.insert(identity, rect.min);
     }
 
-    /// Hands on how far the running nodes are, see [`NodeProgress`].
-    fn share_progress(&self, ui: &Ui) {
+    /// Hands on what the nodes await, see [`NodeOverlays`].
+    fn share_overlays(&self, ui: &Ui) {
         let since = live_view::since(self, ui);
-        let progress: BTreeMap<_, _> = self
-            .snapshot
-            .running
-            .iter()
-            .filter(|run| !run.stale)
-            .filter_map(|run| {
-                let node = self.snapshot.graph.node(run.node)?;
-                Some((node.name.clone(), (run.progress?, since)))
-            })
-            .collect();
+        let graph = &self.snapshot.graph;
+        let name = |id: plexure_core::NodeId| Some(graph.node(id)?.name.clone());
+        let running = self.snapshot.running.iter().filter(|run| !run.stale);
+        let progress = running.filter_map(|run| {
+            Some((name(run.node)?, Awaited::Progress(run.progress?, since)))
+        });
+        let blocked = self.snapshot.nodes.iter().enumerate().filter_map(|(i, state)| {
+            let blocked = matches!(state, NodeState::Blocked { .. });
+            let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
+            Some((name, Awaited::Confirmation))
+        });
+        let overlays: BTreeMap<_, _> = progress.chain(blocked).collect();
         ui.data_mut(|data| {
-            data.insert_temp(egui::Id::unique(PROGRESS), NodeProgress::new(progress));
+            data.insert_temp(egui::Id::unique(OVERLAYS), NodeOverlays::new(overlays));
         });
     }
 
@@ -1162,23 +1166,48 @@ impl PlexureApp {
     }
 }
 
-/// What the running nodes say of how far they are, by name, and the seconds
-/// since: for what is drawn without the app at hand.
-type NodeProgress = std::sync::Arc<BTreeMap<String, (plexure_core::Progress, f64)>>;
-const PROGRESS: &str = "plexure-progress";
+/// What is to be said on top of the previous result of a node.
+#[derive(Clone, Copy)]
+enum Awaited {
+    /// How far its run is, and the seconds since that was so.
+    Progress(plexure_core::Progress, f64),
+    /// Nothing happens until the user confirms.
+    Confirmation,
+}
+
+/// That by node name, for what is drawn without the app at hand.
+type NodeOverlays = std::sync::Arc<BTreeMap<String, Awaited>>;
+const OVERLAYS: &str = "plexure-overlays";
 
 /// A spinner on top of what is shown, while it is computed again.
 pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     const SIZE: f32 = 32.0;
     let center = area.center();
     let backdrop = ui.visuals().window_fill.gamma_multiply(0.85);
+    // Of the node, also for what is inside its result.
+    let node = label.split('[').next().unwrap_or(label);
+    let overlays = ui.data(|data| data.get_temp::<NodeOverlays>(egui::Id::unique(OVERLAYS)));
+    let awaited = overlays.as_ref().and_then(|all| all.get(node)).copied();
+    if let Some(Awaited::Confirmation) = awaited {
+        let text = "outdated: waiting for confirmation";
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        let painter = ui.painter_at(area);
+        let galley = painter.layout_no_wrap(text.into(), font, color);
+        let rect = Rect::from_center_size(center, galley.size());
+        painter.rect_filled(rect.expand(6.0), 4.0, backdrop);
+        painter.galley(rect.min, galley, color);
+        let id = egui::Id::unique(("outdated", label, ui.scope_id()));
+        let response = ui.interact(rect, id, egui::Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} is {text}"))
+        });
+        return;
+    }
     ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
     spinner::paint_at(ui, rect);
-    // Of the node, also for what is inside its result.
-    let node = label.split('[').next().unwrap_or(label);
-    let progress = ui.data(|data| data.get_temp::<NodeProgress>(egui::Id::unique(PROGRESS)));
-    if let Some((progress, since)) = progress.as_ref().and_then(|all| all.get(node)) {
+    if let Some(Awaited::Progress(progress, since)) = awaited {
         let width = (area.width() - 16.0).min(240.0);
         let top = center.y + SIZE;
         let below = Rect::from_x_y_ranges(
@@ -1188,7 +1217,7 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
         if width > 40.0 && area.contains_rect(below) {
             ui.painter().rect_filled(below, 4.0, backdrop);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(below));
-            live_view::progress_bar(&mut child, progress, *since, width);
+            live_view::progress_bar(&mut child, &progress, since, width);
         }
     }
     let id = egui::Id::unique(("updating", label, ui.scope_id()));

@@ -9,7 +9,7 @@ mod web {
         DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT,
         Listing, LogBatch, OpenFile, Page, PageAction,
-        CancelRun, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
+        RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
@@ -718,8 +718,19 @@ mod web {
         }
 
         fn cancel(&mut self, ctx: &Context, run: u64) {
-            let body = serde_json::to_string(&CancelRun { run }).expect("serializable");
+            let body = serde_json::to_string(&RunAction { run }).expect("serializable");
             self.request("/cancel", Some(body), ctx);
+        }
+
+        fn confirm(&mut self, ctx: &Context, run: u64) {
+            // This browser tab's own.
+            if is_browser_run(run) {
+                self.browser.follower.confirm(run);
+                ctx.request_repaint();
+                return;
+            }
+            let body = serde_json::to_string(&RunAction { run }).expect("serializable");
+            self.request("/confirm", Some(body), ctx);
         }
 
         fn resume(&mut self, ctx: &Context, node: NodeId) {

@@ -33,6 +33,11 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
+        Some(NodeState::Blocked { node, .. }) if *node == id => "needs confirmation".into(),
+        Some(NodeState::Blocked { node, .. }) => format!(
+            "waiting for confirmation of {}",
+            graph.node(*node).map_or("?", |n| &n.name)
+        ),
         Some(NodeState::Cancelled { node }) if *node == id => "cancelled".into(),
         Some(NodeState::Cancelled { node }) => format!(
             "upstream cancelled: {}",
@@ -797,6 +802,21 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
     if matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Cancelled { node }) if *node == id) {
         return run_again_button(app, ui, id, &name);
     }
+    if let Some(&NodeState::Blocked { node, run }) = app.snapshot.nodes.get(id.0)
+        && node == id
+    {
+        let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::CONFIRM));
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("confirm {name}"))
+        });
+        if button.on_hover_text("Confirm: run this node").clicked()
+            && let Some(backend) = &mut app.backend
+        {
+            backend.confirm(ui.ctx(), run);
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
     let output = match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { output, .. }) if supported => output,
         _ => return,
@@ -985,10 +1005,45 @@ pub(crate) fn warning_symbol(ui: &mut Ui) -> Response {
     response
 }
 
+/// The calls waiting to be confirmed, as node and what to confirm.
+fn blocked(app: &PlexureApp) -> Vec<(NodeId, u64)> {
+    let states = app.snapshot.nodes.iter().enumerate();
+    states
+        .filter_map(|(i, state)| match *state {
+            NodeState::Blocked { node, run } if node.0 == i => Some((node, run)),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) fn running(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.snapshot.running.is_empty() {
+    let blocked = blocked(app);
+    if app.snapshot.running.is_empty() && blocked.is_empty() {
         ui.weak("none");
         return;
+    }
+    // First, as they are for the user to act on.
+    let mut confirm = None;
+    for (node, run) in blocked {
+        let name = app.snapshot.graph.node(node).map_or("?", |n| n.name.as_str());
+        ui.horizontal(|ui| {
+            ui.label(format!("{name} · blocked"));
+            let enabled = app.backend.is_some();
+            let button = ui.add_enabled(enabled, egui::Button::new("Confirm").small());
+            button.widget_info(|| {
+                let label = format!("confirm running {name}");
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+            });
+            if button.on_hover_text("Run this node").clicked() {
+                confirm = Some(run);
+            }
+        });
+    }
+    if let Some(run) = confirm
+        && let Some(backend) = &mut app.backend
+    {
+        backend.confirm(ui.ctx(), run);
+        ui.ctx().request_repaint();
     }
     // Time passed since the snapshot was taken.
     let since = since(app, ui);

@@ -15,7 +15,7 @@ use futures_util::stream::{self, StreamExt};
 use plexure_core::{
     InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, CancelRun, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    Folders, ImageQuery, LOG_EVENT, LogCursor, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -395,7 +395,7 @@ async fn add_headers(mut response: Response) -> Response {
 /// value query with part of a structured result. `GET /stats` says how much memory
 /// is used. `POST /files` lists a directory below the root and `POST /open` shows
 /// another file below it, keeping the Python session of the one before, which
-/// `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
+/// `POST /confirm` confirms a call, `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
 /// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
@@ -450,8 +450,17 @@ pub fn router(session: Session) -> Router {
         .route(
             "/cancel",
             post(
-                |State(s): State<Session>, Json(body): Json<CancelRun>| async move {
+                |State(s): State<Session>, Json(body): Json<RunAction>| async move {
                     s.cancel(body.run);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/confirm",
+            post(
+                |State(s): State<Session>, Json(body): Json<RunAction>| async move {
+                    s.confirm(body.run);
                     state(&s)
                 },
             ),

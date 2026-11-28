@@ -248,6 +248,25 @@ fn stays_responsive_and_marks_replaced_runs_as_stale() {
     assert!(snapshot.running.iter().any(|r| r.stale), "{snapshot:#?}");
 }
 
+#[test]
+fn nodes_to_be_confirmed_wait_for_it() {
+    let source = "
+from plexure import node
+
+@node(confirm=True)
+def costly() -> int:
+    return 7
+";
+    let session = session(&script(source));
+    let snapshot = wait_until(&session, |s| !s.graph.nodes.is_empty());
+    let NodeState::Blocked { run, .. } = *node(&snapshot, "costly") else {
+        panic!("{snapshot:#?}");
+    };
+    assert!(snapshot.running.is_empty());
+    session.confirm(run);
+    assert_eq!(result(&session, "costly").0, "7");
+}
+
 /// Waits to be told to stop, then notes that it was.
 const COOPERATIVE: &str = "
 import pathlib, time

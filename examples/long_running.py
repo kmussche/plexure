@@ -1,4 +1,4 @@
-"""Long computations: progress bars and cancelling.
+"""Long computations: progress bars, cancelling and confirming.
 
 Run `python examples/long_running.py` to open it in the native UI, or
 `python examples/long_running.py --web` to serve it in the web UI. Then:
@@ -10,6 +10,8 @@ Run `python examples/long_running.py` to open it in the native UI, or
 3. Change `epochs` while it runs: the run underway is told to stop, and another
    one starts.
 4. `search` does not know how much there is to do, so it only counts.
+5. Once `train` is done, `publish` waits to be confirmed: press "Confirm" in the
+   Running tab, or ✔ in its row. It asks again after every change.
 
 It needs nothing besides plexure.
 """
@@ -46,6 +48,15 @@ def train(
 @bind(loss=train)
 def report(loss: float) -> str:
     return f"final loss: {loss:.4f}"
+
+
+# For what should not happen by accident, such as what costs money.
+@node(confirm=True)
+@bind(loss=train)
+def publish(loss: float) -> str:
+    """Pretends to publish the model."""
+    time.sleep(1)
+    return f"published a model with a loss of {loss:.4f}"
 
 
 @node()

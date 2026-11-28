@@ -243,7 +243,10 @@ pub(crate) enum NotThere {
 fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
     let text = crate::live_view::output_text(app, id);
     match app.snapshot.nodes.get(id.0) {
-        Some(NodeState::Pending | NodeState::Running { .. }) => NotThere::Computing(text),
+        // The previous result stays until the call is confirmed and over.
+        Some(NodeState::Pending | NodeState::Running { .. } | NodeState::Blocked { .. }) => {
+            NotThere::Computing(text)
+        }
         _ => NotThere::Gone(text),
     }
 }

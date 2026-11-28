@@ -441,6 +441,9 @@ impl Backend for Mock {
     fn cancel(&mut self, _: &Context, run: u64) {
         self.update(|s| s.engine.cancel(run));
     }
+    fn confirm(&mut self, _: &Context, run: u64) {
+        self.update(|s| s.engine.confirm(run));
+    }
     fn resume(&mut self, _: &Context, node: NodeId) {
         self.update(|s| s.engine.resume(node));
     }
@@ -3530,4 +3533,33 @@ fn long_runs_show_progress_and_can_be_cancelled() {
     harness.get_by_label("run slow again").click();
     steps(&mut harness);
     assert!(has(&harness, "cancel slow"));
+}
+
+#[test]
+fn calls_are_confirmed_in_the_running_panel_or_the_row() {
+    let mut g = Graph::new();
+    let costly = g.add_node("costly", None, vec![], "dict").unwrap();
+    g.set_displayable(costly);
+    g.set_confirm(costly);
+    let (mock, mut harness) = connected(g);
+    assert!(has(&harness, "needs confirmation"));
+    assert!(has(&harness, "costly · blocked"));
+
+    harness.get_by_label("confirm running costly").click();
+    steps(&mut harness);
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    steps(&mut harness);
+    harness.get_by_label("show value of costly").click();
+    steps(&mut harness);
+    steps(&mut harness);
+
+    // The previous result stays, said to be outdated.
+    mock.update(|s| s.engine.recompute(NodeId(0)));
+    steps(&mut harness);
+    assert!(has(&harness, "costly is outdated: waiting for confirmation"));
+    harness.get_by_label("confirm costly").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "needs confirmation"));
+    mock.run_of(0);
 }

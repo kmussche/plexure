@@ -622,6 +622,13 @@ impl Session {
         self.inner.publish(&mut state);
     }
 
+    /// Confirms a call of the graph shown, asked about as `run`.
+    pub fn confirm(&self, run: RunId) {
+        let mut state = self.lock();
+        state.shown.engine.confirm(run);
+        self.inner.publish(&mut state);
+    }
+
     /// Runs a node which was stopped after all.
     pub fn resume(&self, action: NodeAction) {
         let mut state = self.lock();

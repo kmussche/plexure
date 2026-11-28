@@ -50,9 +50,9 @@ pub struct NodeAction {
     pub node: NodeId,
 }
 
-/// Asks a run to stop: the body of `POST /cancel`.
+/// Says something about a run: the body of `POST /cancel` and `POST /confirm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CancelRun {
+pub struct RunAction {
     pub run: u64,
 }
 
