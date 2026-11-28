@@ -301,6 +301,7 @@ impl Backend for Mock {
         state.frame_queries.push(query.clone());
         let (width, height) = (query.width, query.height);
         let frame = Frame {
+            set: Vec::new(),
             width,
             height,
             data: vec![255; width as usize * height as usize * 4],

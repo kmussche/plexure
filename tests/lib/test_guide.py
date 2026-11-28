@@ -71,6 +71,17 @@ def test_the_example_computes_every_node(source, tmp_path):
                     args.append(
                         {"kind": "result", "name": input["name"], "run": binding["node"]}
                     )
+                elif binding["kind"] == "setter":
+                    parameter = parameters[binding["parameter"]]
+                    args.append(
+                        {
+                            "kind": "setter",
+                            "name": input["name"],
+                            "parameter": binding["parameter"],
+                            "ty": parameter["ty"],
+                            "choices": parameter.get("choices"),
+                        }
+                    )
                 elif binding["kind"] == "query":
                     data = no_results(graph["nodes"][binding["node"]])
                     args.append({"kind": "query", "name": input["name"], "data": data})

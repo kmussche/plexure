@@ -2,7 +2,7 @@
 
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to all
 stored results of one, with :func:`query`), set parameters by selecting rows with
-:func:`select`, show arrays
+:func:`select` or from callbacks of plots with :func:`setter`, show arrays
 with :func:`image` and choose how plots are drawn with :func:`plot`, then run ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
@@ -26,6 +26,7 @@ from ._plexure import (
     plot,
     query,
     select,
+    setter,
     version,
 )
 
@@ -43,6 +44,7 @@ __all__ = [
     "plot",
     "query",
     "select",
+    "setter",
     "show",
     "version",
 ]

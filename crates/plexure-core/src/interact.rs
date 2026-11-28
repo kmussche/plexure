@@ -4,6 +4,8 @@
 //! meanwhile is collected, and what can be merged is ([`Events`]). Panning and
 //! zooming are previewed by moving the picture there is ([`Events::preview`]).
 
+use crate::graph::ParamId;
+use crate::select::CellValue;
 use crate::protocol::RunId;
 use crate::tree::Path;
 use serde::{Deserialize, Serialize};
@@ -128,6 +130,9 @@ pub struct Frame {
     /// And one to go forward to.
     #[serde(default)]
     pub forward: bool,
+    /// What callbacks set while handling the events.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<(ParamId, CellValue)>,
 }
 
 impl Frame {
@@ -498,6 +503,7 @@ mod tests {
             events: vec![PlotEvent::Tick],
         };
         let frame = Frame {
+            set: Vec::new(),
             width: 2,
             height: 1,
             data: vec![1, 2, 3, 4, 5, 6, 7, 8],

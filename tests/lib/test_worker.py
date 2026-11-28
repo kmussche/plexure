@@ -1568,3 +1568,93 @@ def test_selected_rows_are_read_and_found_again(start):
     assert marked({"run": 0, "row": None, "values": [["n", 9]]}) is None
     assert marked({"run": 0, "row": None, "values": [["gone", 1]]}) is None
     assert marked(None) is None
+
+
+SETTERS = """
+import enum
+
+import matplotlib.pyplot as plt
+import plexure
+from plexure import Parameter, bind, node, setter
+
+class Colour(enum.Enum):
+    RED = 1
+    GREEN = 2
+
+sample = Parameter(int, name="sample")
+colour = Parameter(Colour, name="colour")
+
+@node()
+@bind(choose=setter(sample), paint=setter(colour))
+def clicks(choose: object, paint: object) -> plt.Figure:
+    figure, axes = plt.subplots()
+    axes.plot([0, 1])
+
+    def pressed(event):
+        if event.button == 1:
+            choose(event.x > 200)
+        else:
+            choose(7)
+            paint(Colour.GREEN)
+
+    figure.canvas.mpl_connect("button_press_event", pressed)
+    timer = figure.canvas.new_timer(interval=1)
+    timer.add_callback(choose, 1)
+    timer.start()
+    figure.timer = timer
+    return figure
+
+@node()
+@bind(choose=setter(sample))
+def eager(choose: object) -> int:
+    choose(1)
+    return 1
+"""
+
+
+@pytest.fixture
+def setters(tmp_path):
+    require("matplotlib")
+    worker = Interactive(tmp_path, SETTERS)
+    yield worker
+    worker.process.kill()
+    worker.process.wait()
+
+
+def test_setters_only_work_while_handling_the_users_events(setters):
+    def call(run, node, *names):
+        args = [
+            {
+                "kind": "setter",
+                "name": name,
+                "parameter": parameter,
+                "ty": ty,
+                "choices": choices,
+            }
+            for name, parameter, ty, choices in names
+        ]
+        setters.send(op="run", run=run, node=node, args=args, dark=False)
+        return setters.receive()[0]
+
+    colours = {"options": ["RED", "GREEN"], "multiple": False}
+    sample = ("choose", 0, "int", None)
+    done = call(1, 0, sample, ("paint", 1, "Colour", colours))
+    assert done["event"] == "done", done
+    assert setters.interact(1)[0]["set"] == []
+
+    def press(button):
+        return {"kind": "press", "x": 250, "y": 150, "button": button}
+
+    # A bool is not an int: the callback raises, which the plot shows.
+    frame = setters.interact(1, press(1))[0]
+    assert "this setter takes int or None, not bool" in frame["error"]
+    assert frame["set"] == []
+    frame = setters.interact(1, press(3))[0]
+    assert (frame["error"], frame["set"]) == (None, [[0, 7], [1, "GREEN"]])
+
+    # Neither from timers nor while computing.
+    time.sleep(0.05)
+    assert setters.interact(1, {"kind": "tick"})[0]["set"] == []
+    failed = call(2, 1, sample)
+    assert failed["event"] == "failed"
+    assert "only works while handling" in failed["failure"]["message"]

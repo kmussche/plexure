@@ -2,14 +2,14 @@
 //! JSON document per line. An event may be followed by bytes (see
 //! [`Event::bytes_following`]).
 
-use crate::graph::Graph;
+use crate::graph::{Graph, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
 use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
-use crate::value::Limits;
+use crate::value::{Choices, Limits};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -39,6 +39,15 @@ pub enum Arg {
     Result { name: String, run: RunId },
     /// A data frame of what the database has of a node.
     Query { name: String, data: QueryData },
+    /// A function which sets a parameter of type `ty`.
+    Setter {
+        name: String,
+        parameter: ParamId,
+        ty: String,
+        /// Set if the parameter has the values of an enum, flag or `Literal`,
+        /// which are those of the input.
+        choices: Option<Choices>,
+    },
 }
 
 /// The stored results of a node, by column, see [`crate::database::Table::data`].

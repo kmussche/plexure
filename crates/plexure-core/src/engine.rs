@@ -5,7 +5,7 @@
 
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::{Binding, Graph, NodeId, ParamKey};
+use crate::graph::{Binding, Graph, NodeId, ParamId, ParamKey};
 use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
 use crate::saved::SavedValue;
 use crate::select::{
@@ -741,6 +741,24 @@ impl Engine {
     /// The selected rows of data frames.
     pub fn selected(&self) -> &[Selected] {
         &self.selected
+    }
+
+    /// Takes what callbacks of the plot of run `run` set.
+    pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
+        let shown = |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
+        // Else the plot is of a result which is gone.
+        if set.is_empty() || !self.nodes.iter().any(shown) {
+            return;
+        }
+        let changes = set.into_iter().filter_map(|(parameter, value)| {
+            // Only what there is a setter of.
+            self.graph.setting(parameter).next()?;
+            let key = ParamKey::Explicit { parameter };
+            let kind = self.graph.parameter_kind(key)?;
+            Some((key, select::entry(kind, self.limits.get(&key), &value)))
+        });
+        let changes = changes.collect();
+        self.set_parameters(changes);
     }
 
     /// Selects a row of the stored results of a node: gives the parameters
@@ -1499,6 +1517,17 @@ impl Engine {
                 }
                 continue;
             }
+            if let Binding::Setter { parameter } = input.binding {
+                if let Some(p) = self.graph.parameter(parameter) {
+                    args.push(Arg::Setter {
+                        name: input.name.clone(),
+                        parameter,
+                        ty: p.ty.clone(),
+                        choices: p.choices.clone(),
+                    });
+                }
+                continue;
+            }
             if let Binding::Node { node: from } = input.binding {
                 match &self.nodes[from.0] {
                     NodeState::Done { run, .. } => args.push(Arg::Result {
@@ -1746,7 +1775,7 @@ mod tests {
     use super::*;
     use crate::database::{Cell, Results, Stored, Table};
     use crate::graph::ResultKind;
-    use crate::graph::{DefaultValue, Input, ParamId, Storage};
+    use crate::graph::{DefaultValue, Input, Storage};
     use std::sync::{Arc, Mutex};
     use crate::value::Choices;
 
@@ -3451,5 +3480,33 @@ mod tests {
             ..query
         });
         assert!(e.selected().is_empty());
+    }
+
+    #[test]
+    fn setters_set_parameters_for_the_plot_of_a_current_result() {
+        let mut graph = Graph::new();
+        let sample = graph.add_parameter("int", Some("sample".into()));
+        let setter = input("choose", "object", Binding::Setter { parameter: sample });
+        graph.add_node("plot", None, vec![setter], "int").unwrap();
+        let which = input("which", "int", Binding::Parameter { parameter: sample });
+        graph.add_node("detail", None, vec![which], "int").unwrap();
+        graph.validate().unwrap();
+        let mut e = engine(graph);
+        // It does not wait for the value of what it sets.
+        let requests = e.take_requests();
+        let [Request::Run { run, args, .. }] = &requests[..] else {
+            panic!("{requests:?}");
+        };
+        assert!(matches!(&args[..], [Arg::Setter { ty, .. }] if ty == "int"));
+        let run = *run;
+        e.done(run, output("plot"));
+        e.set_by_plot(run + 100, vec![(sample, 3.into())]);
+        assert_eq!(e.params()[0].state.text, None);
+        e.set_by_plot(run, vec![(sample, 3.into())]);
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("3"));
+        // Only what depends on it runs.
+        assert_eq!(runs(&mut e).iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
+        e.set_by_plot(run, vec![(sample, CellValue::Null)]);
+        assert_eq!(e.params()[0].state.text, None);
     }
 }

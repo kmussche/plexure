@@ -1220,7 +1220,6 @@ figure the node returned, since copies lose callbacks and widgets. So:
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
 ## Selecting from results
-*`select` is implemented, on data frames and stored results; `setter` is not yet.*
 
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
 by selecting something in its result: with `select` for what plexure knows how to select

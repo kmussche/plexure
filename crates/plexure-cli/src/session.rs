@@ -1114,11 +1114,24 @@ impl Inner {
                 }
                 return;
             }
-            Some(Ok(Event::Frame { id: frame, content, .. })) if running => {
-                if let Some(Query::Interact(query, reply)) = state.answered(frame) {
-                    reply(FrameData::new(&query, content));
+            Some(Ok(Event::Frame {
+                id: frame,
+                mut content,
+                ..
+            })) if running => {
+                let Some(Query::Interact(query, reply)) = state.answered(frame) else {
+                    return;
+                };
+                // What callbacks set is for the engine, not the UI.
+                let set = content
+                    .as_mut()
+                    .map(|frame| std::mem::take(&mut frame.set))
+                    .unwrap_or_default();
+                reply(FrameData::new(&query, content));
+                if set.is_empty() {
+                    return;
                 }
-                return;
+                computed(&mut state, &parked).engine.set_by_plot(query.run, set);
             }
             Some(Ok(Event::Value { id: value, page })) if running => {
                 if let Some(Query::Value(query, reply)) = state.answered(value) {

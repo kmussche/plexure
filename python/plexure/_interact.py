@@ -6,6 +6,7 @@ The figure is the one the node returned, so that its callbacks and widgets work.
 Importing this imports matplotlib.
 """
 
+import contextlib
 import time
 import traceback
 
@@ -17,7 +18,7 @@ from matplotlib.backend_bases import (
     ResizeEvent,
 )
 
-from plexure import _backend
+from plexure import _backend, _setter
 
 # How much one step of the scroll wheel zooms (as ``SCROLL_ZOOM`` in
 # ``plexure-core/src/interact.rs``, which previews it).
@@ -98,6 +99,8 @@ class Interaction:
                 errors.append("".join(text).strip())
                 traceback.print_exception(type(error), error, tb)
 
+        # What callbacks set, by parameter.
+        calls: dict = {}
         original = figure.get_size_inches().copy(), figure.dpi
         try:
             size = query["width"], query["height"], query["dpi_percent"]
@@ -114,7 +117,14 @@ class Interaction:
                     attempt(ResizeEvent("resize_event", canvas)._process)
                 attempt(self.draw)
             for event in query["events"]:
-                attempt(self.event, event)
+                # Only the user's own actions may set parameters, not timers.
+                user = (
+                    contextlib.nullcontext()
+                    if event["kind"] == "tick"
+                    else _setter.handling(calls)
+                )
+                with user:
+                    attempt(self.event, event)
                 # Zooming and hit testing need the limits and layout as drawn.
                 if canvas.wanted and event["kind"] in ("home", "back", "forward"):
                     attempt(self.draw)
@@ -147,6 +157,7 @@ class Interaction:
                 "timer_ms": _backend.interval(figure),
                 "back": stack._pos > 0,
                 "forward": stack._pos < len(stack) - 1,
+                "set": [[parameter, value] for parameter, value in calls.items()],
             }
             return meta, data
         finally:

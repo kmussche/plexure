@@ -146,7 +146,8 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     let p = layout.parameters[parameter.0];
                     curve(ui, out_port(p, p.center().y), to, param_stroke);
                 }
-                Binding::Implicit => {}
+                // Drawn from the node, below.
+                Binding::Setter { .. } | Binding::Implicit => {}
             }
         }
     }
@@ -161,12 +162,12 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
-    // Dotted: from a node to what selecting in its result sets.
+    // Dotted: from a node to what it sets.
     for node in &graph.nodes {
         let from = layout.nodes[node.id.0];
         let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-        for selector in &node.select {
-            let p = layout.parameters[selector.parameter.0];
+        for parameter in graph.set_by(node.id) {
+            let p = layout.parameters[parameter.0];
             let to = Pos2::new(p.left(), p.center().y);
             let points = bezier(port, to, param_stroke).flatten(Some(0.5));
             ui.painter()
@@ -217,7 +218,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             ),
             egui::RichText::new(&parameter.ty).weak().small(),
         );
-        if parameter.source.is_some() || graph.selecting(parameter.id).next().is_some() {
+        if parameter.source.is_some() || graph.setting(parameter.id).next().is_some() {
             let port = Pos2::new(rect.left(), rect.center().y);
             ui.painter().circle_filled(port, 3.5, param_stroke.color);
         }
@@ -324,6 +325,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                         PARAM_COLOR,
                     )
                 }
+                Binding::Setter { .. } => (
+                    format!("{}  · setter", input.name),
+                    visuals.text_color(),
+                ),
                 Binding::Query { .. } => (
                     format!("{}: {}  · query", input.name, input.ty),
                     visuals.text_color(),

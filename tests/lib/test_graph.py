@@ -166,7 +166,7 @@ def test_bind_errors():
         def b(x: int) -> int:
             return x
 
-    with pytest.raises(TypeError, match="only be bound to a node, a Parameter or a query"):
+    with pytest.raises(TypeError, match="only be bound to a node, a Parameter, a query"):
         bind(x=3)
 
     with pytest.raises(TypeError):
@@ -934,3 +934,58 @@ def test_select_applies_to_stored_results_of_db_nodes():
         @plexure.select(x=baseline)
         def plain() -> float:
             return 1.0
+
+
+def test_setters_are_no_data_dependency():
+    sample = plexure.Parameter(int, name="sample")
+
+    @plexure.node()
+    @plexure.bind(choose=plexure.setter(sample))
+    def plot(choose: object) -> int:
+        return 1
+
+    g = plexure.graph()
+    assert [p["name"] for p in g["parameters"]] == ["sample"]
+    assert g["nodes"][0]["inputs"][0]["binding"] == {"kind": "setter", "parameter": 0}
+    # Called directly, any function can be passed.
+    assert plot(print) == 1
+
+
+def test_setters_refuse_what_cannot_be_set():
+    sample = plexure.Parameter(int, name="sample")
+    other = plexure.Parameter(int, name="other")
+
+    @plexure.node()
+    @plexure.bind(x=sample)
+    def uses(x: int) -> int:
+        return x
+
+    before = plexure.graph()
+
+    def sets(choose: object) -> int:
+        return 1
+
+    def refused(match, node, *decorators):
+        function = sets
+        for decorate in decorators:
+            function = decorate(function)
+        with pytest.raises((TypeError, ValueError), match=match):
+            node(function)
+        assert plexure.graph() == before
+
+    to = plexure.bind(choose=plexure.setter(other))
+    refused("cannot have db", plexure.node(db=True, version="1"), to)
+    refused("pyodide", plexure.node(pyodide=True), to)
+    refused("interactive", plexure.node(), to, plexure.plot(interactive=False))
+    refused("interactive", plexure.node(), to, plexure.plot(backend="svg"))
+
+    def downstream(x: int, choose: object) -> int:
+        return x
+
+    with pytest.raises(ValueError, match="upstream"):
+        plexure.node()(
+            plexure.bind(x=uses, choose=plexure.setter(sample))(downstream)
+        )
+    assert plexure.graph() == before
+    with pytest.raises(TypeError, match="can only set"):
+        plexure.setter(uses)

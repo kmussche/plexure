@@ -356,6 +356,45 @@ def experiment(r: float, steps: int = 100) -> float:
 - For other rows or columns than the table's, bind a node to `query(experiment)` and use
   `@select` there.
 
+### setter(parameter): plots and your own callbacks
+
+`@bind(choose=setter(parameter))` gives the input a function which sets the parameter.
+Call it from callbacks of an interactive plot: picking, mouse and key events, widgets.
+
+```python
+from collections.abc import Callable
+
+import matplotlib.pyplot as plt
+from plexure import Parameter, bind, node, setter
+
+sample = Parameter(int, name="sample")
+
+@node()
+@bind(choose=setter(sample))
+def squares(choose: Callable[[int | None], None], count: int = 20) -> plt.Figure:
+    figure, axes = plt.subplots()
+    axes.scatter(range(count), [n * n for n in range(count)], picker=True)
+    figure.canvas.mpl_connect("pick_event", lambda event: choose(int(event.ind[0])))
+    return figure
+
+@node()
+@bind(which=sample)
+def detail(which: int) -> str:
+    return f"sample {which}"
+```
+
+- `choose(value)` takes a value of the parameter's type, NumPy scalars too, or `None`,
+  which unsets. A value the limits do not allow is marked invalid.
+- It only works while handling something the user did. It raises while the node is
+  computed, and from timers, animations and threads.
+- Several parameters take several setters; what one event sets is applied together.
+- The target is a `Parameter` or a node returning one, not one upstream of the node.
+- A traceback of a callback is shown above the plot. Picking does nothing while pan or
+  zoom is chosen. Highlight what was selected by changing the figure and calling
+  `figure.canvas.draw_idle()`.
+- Not with `db`, `pyodide=True` or `@plot(interactive=False)`.
+- Calling the function of the node yourself, pass any function.
+
 ## Nodes in the browser
 
 With `@node(pyodide=True)` the web UI computes the node in the browser, with Pyodide:

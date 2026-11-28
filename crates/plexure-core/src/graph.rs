@@ -37,6 +37,9 @@ pub enum Binding {
     Query { node: NodeId },
     /// An explicit [`Parameter`], possibly shared with other inputs.
     Parameter { parameter: ParamId },
+    /// A function which sets a parameter, for the user's actions. It is no data
+    /// dependency.
+    Setter { parameter: ParamId },
     /// Not bound: an implicit parameter owned by this input alone.
     Implicit,
 }
@@ -248,7 +251,7 @@ pub enum GraphError {
     BadSource(String),
     /// A node which runs in the browser queries the database.
     BrowserQuery(String),
-    /// A node which runs in the browser lets the user select.
+    /// A node which runs in the browser sets parameters.
     BrowserSelect(String),
     /// A node sets a parameter which is upstream of it.
     SelectUpstream {
@@ -279,7 +282,7 @@ impl fmt::Display for GraphError {
                 "node `{node}` cannot use `query`: a pyodide node has no database"
             ),
             Self::BrowserSelect(node) => {
-                write!(f, "node `{node}` cannot use `select`: it is a pyodide node")
+                write!(f, "node `{node}` cannot set parameters: it is a pyodide node")
             }
             Self::SelectUpstream { node, parameter } => write!(
                 f,
@@ -451,7 +454,7 @@ impl Graph {
                 Some(Binding::Parameter { parameter }) if found.insert(parameter) => {
                     // What says what it is like, and what sets it.
                     nodes.extend(self.parameter(parameter).and_then(|p| p.source));
-                    nodes.extend(self.selecting(parameter));
+                    nodes.extend(self.setting(parameter));
                 }
                 Some(_) => {}
                 None => {
@@ -468,10 +471,23 @@ impl Graph {
         }
     }
 
-    /// The nodes in whose results selecting sets `parameter`.
-    pub fn selecting(&self, parameter: ParamId) -> impl Iterator<Item = NodeId> + '_ {
-        let sets = move |n: &&Node| n.select.iter().any(|s| s.parameter == parameter);
+    /// The nodes which set `parameter`, with `select` or a setter.
+    pub fn setting(&self, parameter: ParamId) -> impl Iterator<Item = NodeId> + '_ {
+        let sets = move |n: &&Node| self.set_by(n.id).contains(&parameter);
         self.nodes.iter().filter(sets).map(|n| n.id)
+    }
+
+    /// The parameters `node` sets.
+    pub fn set_by(&self, node: NodeId) -> BTreeSet<ParamId> {
+        let Some(node) = self.node(node) else {
+            return BTreeSet::new();
+        };
+        let setters = node.inputs.iter().filter_map(|i| match i.binding {
+            Binding::Setter { parameter } => Some(parameter),
+            _ => None,
+        });
+        let selectors = node.select.iter().map(|s| s.parameter);
+        selectors.chain(setters).collect()
     }
 
     /// Has `node` computed in the browser by the web UI. Fails if a node that is
@@ -490,6 +506,10 @@ impl Graph {
             let queries = |i: &Input| matches!(i.binding, Binding::Query { .. });
             if node.inputs.iter().any(queries) {
                 return Err(GraphError::BrowserQuery(node.name.clone()));
+            }
+            let sets = |i: &Input| matches!(i.binding, Binding::Setter { .. });
+            if node.inputs.iter().any(sets) {
+                return Err(GraphError::BrowserSelect(node.name.clone()));
             }
             return Ok(());
         }
@@ -619,7 +639,9 @@ impl Graph {
                 Binding::Node { node } | Binding::Query { node } if node.0 >= node_limit => {
                     return Err(GraphError::UnknownNode(node));
                 }
-                Binding::Parameter { parameter } if parameter.0 >= self.parameters.len() => {
+                Binding::Parameter { parameter } | Binding::Setter { parameter }
+                    if parameter.0 >= self.parameters.len() =>
+                {
                     return Err(GraphError::UnknownParameter(parameter));
                 }
                 Binding::Parameter { .. } => {
@@ -718,7 +740,7 @@ impl Graph {
     /// The parameter feeding input `input` of `node`, if it is fed by one.
     pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
         match self.node(node)?.inputs.get(input)?.binding {
-            Binding::Node { .. } | Binding::Query { .. } => None,
+            Binding::Node { .. } | Binding::Query { .. } | Binding::Setter { .. } => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
@@ -907,7 +929,7 @@ impl Graph {
                 Binding::Parameter { parameter } => Some(parameter),
                 _ => None,
             });
-            used.flat_map(|p| self.selecting(p))
+            used.flat_map(|p| self.setting(p))
                 .map(move |from| (from, n.id))
         });
         let edges = self.edges().map(|e| (e.from, e.to));
@@ -953,7 +975,7 @@ impl Graph {
                     Binding::Parameter { parameter } => {
                         self.parameter_layer(parameter, &layers) + 1
                     }
-                    Binding::Implicit => 0,
+                    Binding::Setter { .. } | Binding::Implicit => 0,
                 })
                 .max()
                 .unwrap_or(0);
@@ -965,7 +987,7 @@ impl Graph {
     /// but after the node defining it and those setting it.
     pub fn parameter_layer(&self, parameter: ParamId, layers: &[usize]) -> usize {
         let source = self.parameter(parameter).and_then(|p| p.source);
-        let before = source.into_iter().chain(self.selecting(parameter));
+        let before = source.into_iter().chain(self.setting(parameter));
         before.map(|node| layers[node.0] + 1).max().unwrap_or(0)
     }
 

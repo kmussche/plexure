@@ -112,8 +112,23 @@ def query(node: Node[..., Any]) -> _Query:
     changes what is stored.
     """
 
-def bind(**bindings: Node[..., Any] | Parameter[Any] | _Query) -> _Bind:
-    """Bind inputs of a function to other nodes, explicit parameters or queries.
+class Setter:
+    """A function setting a parameter, to bind an input to."""
+
+def setter(target: Node[..., Any] | Parameter[Any]) -> Setter:
+    """A function which sets ``target``, an explicit parameter or a node returning
+    one, for the callbacks of a plot: ``@bind(choose=setter(sample))``.
+
+    The input gets a ``Callable[[T | None], None]``; ``None`` unsets. It only works
+    while a user's event is handled, such as a pick or a click, and sets a value
+    as if it were typed. ``target`` must not be upstream of the node.
+    """
+
+def bind(
+    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter,
+) -> _Bind:
+    """Bind inputs of a function to other nodes, explicit parameters, queries or
+    setters.
 
     Bound to a node returning a ``Parameter``, an input gets the value of that
     parameter.

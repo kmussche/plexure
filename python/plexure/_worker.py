@@ -24,7 +24,7 @@ import typing
 from pathlib import Path
 
 import plexure
-from plexure import _codec, _logging, _store
+from plexure import _codec, _logging, _store, _setter
 from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -1250,6 +1250,13 @@ class Worker:
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "query":
                     values[arg["name"]] = _query_frame(arg["data"])
+                elif arg["kind"] == "setter":
+                    values[arg["name"]] = _setter.Setter(
+                        arg["parameter"],
+                        arg["ty"],
+                        arg["choices"],
+                        self.choices[node].get(arg["name"]),
+                    )
                 elif arg["kind"] == "choice":
                     options = self.choices[node][arg["name"]]
                     values[arg["name"]] = _combine(

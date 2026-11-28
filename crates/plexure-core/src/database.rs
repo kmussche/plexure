@@ -473,6 +473,9 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Parameter { parameter } => json!({
                     "parameter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
+                Binding::Setter { parameter } => json!({
+                    "setter": graph.parameter(parameter).map(|p| p.display_name())
+                }),
                 Binding::Implicit => Json::Null,
             };
             // What the function gets which no column says.

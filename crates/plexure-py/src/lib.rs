@@ -727,8 +727,35 @@ fn query(node: &Bound<'_, PyAny>) -> PyResult<Query> {
     })
 }
 
+/// A function setting a parameter, as `setter` gives it to `bind`.
+#[pyclass(module = "plexure", frozen, name = "Setter")]
+struct Setter {
+    target: Target,
+}
+
+#[pymethods]
+impl Setter {
+    fn __repr__(&self) -> String {
+        match &self.target {
+            Target::Node(n) => format!("setter({})", n.get().name),
+            Target::Parameter(p) => format!("setter({})", p.get().__repr__()),
+        }
+    }
+}
+
+/// Binds an input to a function which sets `target`, an explicit parameter or a
+/// node returning one, for callbacks of plots:
+/// `@bind(choose=setter(sample))`.
+#[pyfunction]
+fn setter(target: &Bound<'_, PyAny>) -> PyResult<Setter> {
+    Ok(Setter {
+        target: Target::of("`setter`", target)?,
+    })
+}
+
 /// What a bind decoration binds an input to.
 enum Source {
+    Setter(Target),
     Node(Py<Node>),
     Query(Py<Node>),
     Parameter(Py<Parameter>),
@@ -737,6 +764,7 @@ enum Source {
 impl Source {
     fn clone_ref(&self, py: Python<'_>) -> Self {
         match self {
+            Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Query(n) => Self::Query(n.clone_ref(py)),
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
@@ -764,6 +792,39 @@ impl Target {
             (Self::Node(a), Self::Node(b)) => a.is(b),
             (Self::Parameter(a), Self::Parameter(b)) => a.is(b),
             _ => false,
+        }
+    }
+
+    /// The values of the parameter, if it is of an enum, flag or `Literal`.
+    fn choice(&self, py: Python<'_>) -> Option<Choice> {
+        match self {
+            Self::Node(n) => {
+                let node = n.get();
+                node.parameter.and_then(|id| defined(py, node, id)?.1)
+            }
+            Self::Parameter(p) => p.get().choice.as_ref().map(|c| Choice {
+                choices: c.choices.clone(),
+                values: c.clone_values(py),
+            }),
+        }
+    }
+
+    /// The epoch it is from, and its place in the graph if it has one.
+    fn place(&self) -> (u64, Option<ParamId>) {
+        match self {
+            Self::Node(n) => (n.get().epoch, n.get().parameter),
+            Self::Parameter(p) => {
+                let p = p.get();
+                (p.epoch, *p.id.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+        }
+    }
+
+    /// Its place in the graph, adding it if it is not there yet.
+    fn register(&self, py: Python<'_>, g: &mut Global) -> Option<ParamId> {
+        match self {
+            Self::Node(n) => n.get().parameter,
+            Self::Parameter(p) => Some(p.get().register(py, g)),
         }
     }
 
@@ -1007,9 +1068,12 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Parameter(param.clone().unbind())
         } else if let Ok(query) = value.cast::<Query>() {
             Source::Query(query.get().node.clone_ref(py))
+        } else if let Ok(setter) = value.cast::<Setter>() {
+            Source::Setter(setter.get().target.clone_ref(py))
         } else {
             return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node, a Parameter or a query, not {}",
+                "input `{name}` can only be bound to a node, a Parameter, a query or a setter, \
+                 not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -1020,7 +1084,6 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             "`bind` needs at least one input to bind",
         ));
     }
-    let _ = py;
     Ok(Bind { bindings: out })
 }
 
@@ -1144,10 +1207,22 @@ fn register(
         };
         // Whether a node feeds it, and else whether a value can be given.
         let from_node = parameter.is_none()
-            && matches!(bound, Some(Source::Node(_) | Source::Query(_)));
+            && matches!(
+                bound,
+                Some(Source::Node(_) | Source::Query(_) | Source::Setter(_))
+            );
+        // The worker translates what a setter is given by the values of its
+        // parameter.
+        let set = match bound {
+            Some(Source::Setter(target)) => Some(target.choice(py)),
+            _ => None,
+        };
         let (fed, choice) = match parameter {
             Some((fed, choice)) => (Some(fed), choice),
-            None => (None, Choice::of(&annotation)?),
+            None => match set {
+                Some(choice) => (None, choice),
+                None => (None, Choice::of(&annotation)?),
+            },
         };
         let fillable = choice.is_some()
             || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
@@ -1217,6 +1292,29 @@ fn register(
             )));
         }
     }
+    let setters: Vec<(&str, &Target)> = bindings
+        .iter()
+        .filter_map(|&(input, source)| match source {
+            Source::Setter(target) => Some((input, target)),
+            _ => None,
+        })
+        .collect();
+    if !setters.is_empty() {
+        let refused = |why: &str| {
+            Err(PyValueError::new_err(format!(
+                "node `{name}`: a node with a setter {why}"
+            )))
+        };
+        if pyodide {
+            return Err(graph_error(GraphError::BrowserSelect(name)));
+        }
+        if storage.db {
+            return refused("cannot have db: callbacks cannot be stored");
+        }
+        if decorations.plot.is_some_and(|plot| !plot.interactive) {
+            return refused("needs interactive plots: nothing can be selected in a picture");
+        }
+    }
     if storage.db {
         let image = decorations.image.is_some();
         check_mode(&returns, stored_as, image, storage.db_mode)
@@ -1260,6 +1358,15 @@ fn register(
                 }
                 Binding::Query { node: n.id }
             }
+            // Added to the graph below, like what `select` sets.
+            Some((_, Source::Setter(target))) => {
+                if target.place().0 != epoch {
+                    return Err(stale(&iname));
+                }
+                Binding::Setter {
+                    parameter: ParamId(usize::MAX),
+                }
+            }
             Some((_, Source::Parameter(p))) => {
                 let p = p.get();
                 if p.epoch != epoch {
@@ -1281,17 +1388,12 @@ fn register(
     }
     // Before adding it, so that nothing is added if it is refused. Parameters not
     // in the graph yet cannot be upstream of anything.
+    let selected = decorations.select.iter().copied();
     let mut existing = Vec::new();
-    for (column, target) in &decorations.select {
-        let (target_epoch, id) = match target {
-            Target::Node(n) => (n.get().epoch, n.get().parameter),
-            Target::Parameter(p) => {
-                let p = p.get();
-                (p.epoch, *p.id.lock().unwrap_or_else(PoisonError::into_inner))
-            }
-        };
+    for (what, target) in selected.chain(setters.iter().copied()) {
+        let (target_epoch, id) = target.place();
         if target_epoch != epoch {
-            return Err(stale(column));
+            return Err(stale(what));
         }
         existing.extend(id);
     }
@@ -1309,6 +1411,14 @@ fn register(
             from: from.name.clone(),
         }));
     }
+    // Now that nothing can be refused.
+    for (input, target) in &setters {
+        let parameter = target.register(py, &mut g);
+        let found = graph_inputs.iter_mut().find(|i| i.name == *input);
+        if let (Some(input), Some(parameter)) = (found, parameter) {
+            input.binding = Binding::Setter { parameter };
+        }
+    }
     let id = g
         .graph
         .add_node(name.clone(), doc, graph_inputs, returns)
@@ -1318,10 +1428,7 @@ fn register(
     }
     let mut selectors = Vec::new();
     for (column, target) in &decorations.select {
-        let parameter = match target {
-            Target::Node(n) => n.get().parameter,
-            Target::Parameter(p) => Some(p.get().register(py, &mut g)),
-        };
+        let parameter = target.register(py, &mut g);
         selectors.extend(parameter.map(|parameter| Selector {
             column: (*column).to_owned(),
             parameter,
@@ -1575,6 +1682,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Query>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;
+    m.add_function(wrap_pyfunction!(setter, m)?)?;
+    m.add_class::<Setter>()?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;

@@ -1,4 +1,5 @@
-"""Selecting: set parameters by clicking a row of a data frame or of stored results.
+"""Selecting: set parameters by clicking a row of a data frame or of stored results,
+or from the callbacks of a plot.
 
 Run `python examples/selection.py` to open it in the native UI, or
 `python examples/selection.py --web` to serve it in the web UI. Then:
@@ -20,18 +21,28 @@ Stored results can be selected in too:
    comes from the database. `@select(result=target)` also sets `target` to the
    row's result, which `gap` compares with.
 
-In the graph, the dotted edges lead from a node to what selecting in its table
-sets.
+Plots set parameters with `setter`:
 
-It needs Polars.
+7. Open the plot of `chart` (📈) and click a point: `city` and `country` are set
+   to it, and the point is circled. This works while neither pan (✋) nor zoom
+   (🔍) is chosen.
+
+In the graph, the dotted edges lead from a node to what it sets.
+
+It needs matplotlib and Polars.
 """
 
 import sys
+from collections.abc import Callable
 
+import matplotlib.pyplot as plt
+
+# matplotlib imports numpy, which has to come before polars: the other way round
+# crashes with nixpkgs.
 import polars as pl
 
 import plexure
-from plexure import Parameter, bind, node, select
+from plexure import Parameter, bind, node, select, setter
 
 city = Parameter(str, name="city")
 country = Parameter(str, name="country")
@@ -73,6 +84,35 @@ def detail(frame: pl.DataFrame, name: str, code: str) -> str:
     if size.is_empty():
         return f"there is no city called {name}"
     return f"{name} ({code}) has {size[0]} thousand inhabitants"
+
+
+# `setter(parameter)` gives the input a function which sets it, to be called from
+# the callbacks of a plot. What one event sets is applied together.
+@node()
+@bind(frame=cities, choose_city=setter(city), choose_country=setter(country))
+def chart(
+    frame: pl.DataFrame,
+    choose_city: Callable[[str | None], None],
+    choose_country: Callable[[str | None], None],
+) -> plt.Figure:
+    "Click a point"
+    figure, axes = plt.subplots()
+    names = frame["city"].to_list()
+    axes.scatter(range(len(names)), frame["thousands"], picker=True, pickradius=8)
+    axes.set_xticks(range(len(names)), names)
+    axes.set_ylabel("thousand inhabitants")
+    # Highlighting is up to the node: it lasts until it is computed again.
+    (mark,) = axes.plot([], [], "o", markersize=14, fillstyle="none")
+
+    def picked(event):
+        index = int(event.ind[0])
+        choose_city(names[index])
+        choose_country(frame["country"][index])
+        mark.set_data([index], [frame["thousands"][index]])
+        figure.canvas.draw_idle()
+
+    figure.canvas.mpl_connect("pick_event", picked)
+    return figure
 
 
 # Clicking a stored result restores `learning_rate` and `steps` by itself;
