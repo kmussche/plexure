@@ -13,6 +13,8 @@ pkgs.runCommand "examples"
   }
   ''
     cp -r ${../../examples} examples
+    # For the database of results.
+    export XDG_DATA_HOME=$TMPDIR/data
     for example in examples/*.py; do
       plexure web --port 0 "$example" > out.txt &
       pid=$!
@@ -35,6 +37,8 @@ pkgs.runCommand "examples"
     assert state["error"] is None, state["error"]
     assert state["graph"]["nodes"], "example defines no nodes"
     assert not state["running"], "the computations did not finish"
+    storing = state["storing"]
+    assert not storing["disabled"] and not storing["warnings"], storing
     for node, result in zip(state["graph"]["nodes"], state["nodes"]):
         # Pyodide nodes are left to browsers (see the browser tests).
         expected = ("browser",) if node.get("pyodide") else ("done", "waiting")
