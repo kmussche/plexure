@@ -471,21 +471,6 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
-    // Above "Eject" and "Close".
-    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _path: NodePath) {
-        if let Tab::Image(target) = tab
-            && self.app.images.get(target).is_some_and(|i| i.figure)
-        {
-            let button = ui.button("Plot settings…");
-            let entry = ("Plot settings…".to_owned(), button.rect);
-            self.app.setting_rects.push(entry);
-            if button.clicked() {
-                self.app.plot_settings = Some(target.clone());
-                ui.close();
-            }
-        }
-    }
-
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let app = &mut *self.app;
         match tab {

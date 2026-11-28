@@ -84,18 +84,18 @@ def plot(
     *,
     backend: Literal["agg", "svg"] | None = None,
     resolution: Literal["figure", "area"] | tuple[int, int] | None = None,
-    interactive: bool = False,
+    interactive: bool | None = None,
 ) -> _PlotDecorator:
-    """Set how the plots a node returns are drawn, unless "Plot settings" of a
-    plot's tab say otherwise.
+    """Set how the plots a node returns are shown, unless the tab of a plot says
+    otherwise.
 
-    ``backend`` is ``"agg"`` (pixels, the default) or ``"svg"``. For agg,
-    ``resolution`` is ``"figure"`` (the figure's size at twice its dpi, the
-    default), ``"area"`` (the size of the tab) or ``(width, height)`` in pixels.
-
-    ``interactive`` makes the mouse and keyboard go to matplotlib: panning,
-    zooming, rotating, the figure's own callbacks, widgets and animations. It
-    takes no ``backend="svg"`` or ``resolution``. Apply below ``@node()``.
+    Plots are interactive by default: the mouse and keyboard go to matplotlib, for
+    panning, zooming, rotating, the figure's own callbacks, widgets and animations.
+    ``interactive=False`` shows a picture instead, as do ``backend`` and
+    ``resolution``, which say how it is drawn: ``backend`` is ``"agg"`` (pixels) or
+    ``"svg"``; for agg, ``resolution`` is ``"figure"`` (the figure's size at twice
+    its dpi), ``"area"`` (the size of the tab) or ``(width, height)`` in pixels.
+    Apply below ``@node()``.
     """
 
 def graph_json() -> str:

@@ -308,12 +308,12 @@ def test_plot_defaults_are_recorded_on_the_node():
         return []
 
     @node()
-    @plot(interactive=True)
-    def interactive() -> list:
+    @plot(interactive=False)
+    def picture() -> list:
         return []
 
     nodes = plexure.graph()["nodes"]
-    assert nodes[4]["plot"]["interactive"] is True
+    assert nodes[4]["plot"]["interactive"] is False
     assert nodes[0]["plot"]["backend"] == "svg"
     assert nodes[1]["plot"] == {
         "backend": "agg",
@@ -322,6 +322,8 @@ def test_plot_defaults_are_recorded_on_the_node():
         "height": 600,
         "interactive": False,
     }
+    # What describes a picture makes one.
+    assert [n["plot"]["interactive"] for n in nodes[:3]] == [False] * 3
     assert nodes[2]["plot"]["resolution"] == "plot_area"
     assert "plot" not in nodes[3]
 
@@ -337,6 +339,8 @@ def test_plot_rejects_mistakes():
         plot(backend="svg", resolution="area")
     with pytest.raises(ValueError, match="interactive plot"):
         plot(interactive=True, backend="svg")
+    with pytest.raises(ValueError, match="interactive plot"):
+        plot(interactive=True, resolution="area")
     with pytest.raises(ValueError, match="`figure`, `area`"):
         plot(resolution="huge")
     with pytest.raises(ValueError, match="50 to 8192"):

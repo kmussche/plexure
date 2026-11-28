@@ -99,6 +99,7 @@ struct MockState {
     tool: ToolMode,
     frame_error: Option<String>,
     timer_ms: Option<u32>,
+    history: (bool, bool),
     image_queries: Vec<ImageQuery>,
     images: Vec<ImageData>,
     /// The size of the images, if not 4 × 2.
@@ -269,6 +270,8 @@ impl Backend for Mock {
             message: format!("request {}", state.frame_queries.len()),
             error: state.frame_error.clone(),
             timer_ms: state.timer_ms,
+            back: state.history.0,
+            forward: state.history.1,
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
     }
@@ -2011,8 +2014,19 @@ fn finish_plot(mock: &Mock, run: u64) {
 }
 
 /// A computed plot, its tab open.
+/// A plot whose node says it is a picture.
+fn picture_graph() -> Graph {
+    let mut graph = plot_graph();
+    let picture = PlotSettings {
+        interactive: false,
+        ..PlotSettings::default()
+    };
+    graph.set_plot(NodeId(0), picture);
+    graph
+}
+
 fn with_plot() -> (Mock, Harness<'static, PlexureApp>) {
-    with_plot_of(plot_graph())
+    with_plot_of(picture_graph())
 }
 
 fn with_plot_of(graph: Graph) -> (Mock, Harness<'static, PlexureApp>) {
@@ -2039,15 +2053,6 @@ fn plots_have_their_own_button_and_no_pixel_tooltip() {
     assert_eq!(harness.state().shown_images()[0].hover, None);
 }
 
-fn open_plot_settings(harness: &mut Harness<'static, PlexureApp>) {
-    harness
-        .get_by_role_and_label(Role::Tab, "📈 plot")
-        .click_secondary();
-    steps(harness);
-    harness.get_by_label("Plot settings…").click();
-    steps(harness);
-}
-
 fn choose(harness: &mut Harness<'static, PlexureApp>, label: &str) {
     harness.get_by_label(label).click();
     steps(harness);
@@ -2060,9 +2065,7 @@ fn last_plot(mock: &Mock) -> Option<PlotRender> {
 #[test]
 fn plot_settings_choose_how_the_plot_is_drawn() {
     let (mock, mut harness) = with_plot();
-    open_plot_settings(&mut harness);
-
-    choose(&mut harness, "Fixed size in pixels");
+    choose(&mut harness, "resolution fixed plot");
     let fixed = PlotRender {
         backend: PlotBackend::Agg,
         size: Some(RenderSize {
@@ -2074,7 +2077,7 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
     assert_eq!(last_plot(&mock), Some(fixed));
     assert_eq!(harness.state().shown_images()[0].size, [1280, 960]);
 
-    choose(&mut harness, "Size of the plot area");
+    choose(&mut harness, "resolution area plot");
     let size = last_plot(&mock).unwrap().size.unwrap();
     let view = harness.state().shown_images()[0].view;
     let ppp = harness.ctx.pixels_per_point();
@@ -2087,7 +2090,7 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
     steps(&mut harness);
     assert_ne!(last_plot(&mock).unwrap().size.unwrap(), size);
 
-    choose(&mut harness, "SVG (vector graphics)");
+    choose(&mut harness, "backend svg plot");
     assert_eq!(
         last_plot(&mock),
         Some(PlotRender {
@@ -2102,8 +2105,8 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
     let ppp = harness.ctx.pixels_per_point();
     assert!((width as f32 - shown.image_rect.width() * ppp).abs() <= 2.0);
 
-    choose(&mut harness, "Agg (pixels)");
-    choose(&mut harness, "Figure size, at twice its dpi");
+    choose(&mut harness, "backend agg plot");
+    choose(&mut harness, "resolution figure plot");
     assert_eq!(last_plot(&mock), None);
 }
 
@@ -2112,35 +2115,31 @@ fn plots_are_drawn_as_the_node_says_until_chosen() {
     let mut graph = plot_graph();
     let svg = PlotSettings {
         backend: PlotBackend::Svg,
+        interactive: false,
         ..PlotSettings::default()
     };
     graph.set_plot(NodeId(0), svg);
     let (mock, mut harness) = with_plot_of(graph);
     assert_eq!(last_plot(&mock).map(|p| p.backend), Some(PlotBackend::Svg));
 
-    open_plot_settings(&mut harness);
-    assert!(disabled(&harness, "Use the defaults"));
-    choose(&mut harness, "Agg (pixels)");
+    assert!(disabled(&harness, "defaults plot"));
+    choose(&mut harness, "backend agg plot");
     // Agg at the figure's size: as drawn when the node ran.
     assert_eq!(harness.state().shown_images()[0].svg, None);
-    choose(&mut harness, "Use the defaults");
+    choose(&mut harness, "defaults plot");
     assert!(harness.state().shown_images()[0].svg.is_some());
 }
 
 #[test]
 fn images_have_no_plot_settings() {
-    let (_mock, mut harness) = with_open_image();
-    harness
-        .get_by_role_and_label(Role::Tab, "🖼 img")
-        .click_secondary();
-    steps(&mut harness);
-    assert!(!has(&harness, "Plot settings…"));
-    harness.get_by_label("Close");
+    let (_mock, harness) = with_open_image();
+    assert!(!has(&harness, "interactive img"));
+    assert!(!has(&harness, "backend svg img"));
 }
 
 #[test]
 fn plot_settings_are_as_they_were_after_a_restart() {
-    let mock = of_file(plot_graph());
+    let mock = of_file(picture_graph());
     let memory = Memory::default();
     let mut harness = started(&mock, &memory);
     let run = mock.run_of(0);
@@ -2148,8 +2147,7 @@ fn plot_settings_are_as_they_were_after_a_restart() {
     steps(&mut harness);
     harness.get_by_label("show plot of plot").click();
     steps(&mut harness);
-    open_plot_settings(&mut harness);
-    choose(&mut harness, "SVG (vector graphics)");
+    choose(&mut harness, "backend svg plot");
     drop(harness);
 
     mock.0.borrow_mut().image_queries.clear();
@@ -2639,6 +2637,9 @@ fn icon_buttons_say_what_they_do_on_hover() {
     };
     hover(&mut harness, "show plot of plot");
     harness.get_by_label("Show plot");
+    choose(&mut harness, "interactive plot");
+    hover(&mut harness, "pan plot");
+    harness.get_by_label_contains("Pan: drag to pan");
     hover(&mut harness, "Dark mode");
     harness.get_by_label_contains("Dark mode: switch");
 }
@@ -2788,15 +2789,9 @@ impl plexure_core::Results for NoResults {
     }
 }
 
-/// A plot whose node says it is interactive.
+/// A plot of a node which says nothing: interactive.
 fn with_interactive_plot() -> (Mock, Harness<'static, PlexureApp>) {
-    let mut graph = plot_graph();
-    let interactive = PlotSettings {
-        interactive: true,
-        ..PlotSettings::default()
-    };
-    graph.set_plot(NodeId(0), interactive);
-    with_plot_of(graph)
+    with_plot_of(plot_graph())
 }
 
 fn plot_events(mock: &Mock) -> Vec<PlotEvent> {
@@ -2894,16 +2889,36 @@ fn panning_is_previewed_and_events_wait_for_the_answer() {
 }
 
 #[test]
-fn plots_become_interactive_in_their_tab() {
-    let (mock, mut harness) = with_plot();
-    assert!(mock.0.borrow().frame_queries.is_empty());
-    harness.get_by_label("interactive plot").click();
-    steps(&mut harness);
-    assert_eq!(mock.0.borrow().frame_queries.len(), 1);
+fn the_bar_switches_between_interactive_and_picture() {
+    let (mock, mut harness) = with_interactive_plot();
     assert!(has(&harness, "home plot"));
-    harness.get_by_label("interactive plot").click();
-    steps(&mut harness);
+    // The choices of a picture are not for interactive plots.
+    assert!(!has(&harness, "backend svg plot"));
+    assert!(disabled(&harness, "defaults plot"));
+
+    choose(&mut harness, "interactive plot");
     assert!(!has(&harness, "home plot"));
+    assert_eq!(mock.0.borrow().image_queries.len(), 1);
+    choose(&mut harness, "resolution fixed plot");
+    assert!(has(&harness, "plot width"));
+    // SVG has no resolution.
+    choose(&mut harness, "backend svg plot");
+    assert!(!has(&harness, "resolution fixed plot"));
+
+    choose(&mut harness, "defaults plot");
+    assert!(has(&harness, "home plot"));
+    assert!(!has(&harness, "backend svg plot"));
+}
+
+#[test]
+fn back_and_forward_need_somewhere_to_go() {
+    let (mock, mut harness) = with_interactive_plot();
+    assert!(disabled(&harness, "back plot"));
+    assert!(disabled(&harness, "forward plot"));
+    mock.0.borrow_mut().history = (true, false);
+    choose(&mut harness, "home plot");
+    assert!(!disabled(&harness, "back plot"));
+    assert!(disabled(&harness, "forward plot"));
 }
 
 #[test]

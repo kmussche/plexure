@@ -6,6 +6,7 @@ The figure is the one the node returned, so that its callbacks and widgets work.
 Importing this imports matplotlib.
 """
 
+import time
 import traceback
 
 from matplotlib.backend_bases import (
@@ -21,6 +22,8 @@ from plexure import _backend
 # How much one step of the scroll wheel zooms (as ``SCROLL_ZOOM`` in
 # ``plexure-core/src/interact.rs``, which previews it).
 SCROLL_ZOOM = 1.2
+# Seconds without scrolling after which more of it is another step of the history.
+SCROLL_GAP = 0.5
 
 
 class Toolbar(NavigationToolbar2):
@@ -73,6 +76,8 @@ class Interaction:
         self.size = None
         # Whether a mouse button is held.
         self.held = set()
+        # When scrolling last happened, while nothing else was done since.
+        self.scrolled: float | None = None
 
     def handle(self, query: dict) -> tuple[dict, bytes]:
         """Deals with the events of a query: what the figure now looks like (but
@@ -115,6 +120,12 @@ class Interaction:
                     attempt(self.draw)
             if canvas.wanted:
                 attempt(self.draw)
+            # Drawing a heavy plot is not a pause in scrolling.
+            if self.scrolled is not None and any(
+                event["kind"] == "scroll" for event in query["events"]
+            ):
+                self.scrolled = time.monotonic()
+            stack = self.toolbar._nav_stack
             data = b""
             width, height = size[0], size[1]
             if canvas.changed or query.get("full"):
@@ -134,6 +145,8 @@ class Interaction:
                 "message": str(self.toolbar.message),
                 "error": errors[-1] if errors else None,
                 "timer_ms": _backend.interval(figure),
+                "back": stack._pos > 0,
+                "forward": stack._pos < len(stack) - 1,
             }
             return meta, data
         finally:
@@ -171,6 +184,9 @@ class Interaction:
 
     def event(self, event: dict) -> None:
         canvas, kind = self.canvas, event["kind"]
+        # What may happen in the middle of scrolling, or else ends it.
+        if kind not in ("scroll", "motion", "leave", "tick"):
+            self.scrolled = None
         if kind == "tick":
             _backend.tick(self.figure)
             return
@@ -191,12 +207,17 @@ class Interaction:
         elif kind in ("press", "release"):
             button = event["button"]
             if kind == "press":
+                # For Home to come back from, also after dragging a 3D plot,
+                # which does not note the view it started from.
+                self.remember_first()
                 self.held.add(button)
                 name, double = "button_press_event", event.get("double", False)
             else:
                 self.held.discard(button)
                 name, double = "button_release_event", False
             MouseEvent(name, canvas, x, y, button, dblclick=double)._process()
+            if kind == "release":
+                self.forget_repeat()
             # The layout may have been held back.
             if not self.held and self.figure.get_layout_engine() is not None:
                 canvas.draw_idle()
@@ -208,9 +229,29 @@ class Interaction:
         else:
             raise ValueError(f"unknown event {kind}")
 
+    def remember_first(self) -> None:
+        """Notes the view as the first of the history, if there is none yet."""
+        if self.toolbar._nav_stack() is None:
+            self.toolbar.push_current()
+
+    def forget_repeat(self) -> None:
+        """Drops the latest view of the history if it is the one before again, as
+        after a click which moved nothing."""
+        stack = self.toolbar._nav_stack
+        if stack._pos < 1 or stack._pos != len(stack) - 1:
+            return
+        latest, before = (
+            repr([view for view, _ in entry.values()])
+            for entry in (stack[-1], stack[-2])
+        )
+        if latest == before:
+            del stack._elements[-1]
+            stack._pos -= 1
+
     def scroll(self, x: float, y: float, step: float) -> None:
         """A ``scroll_event`` for the figure; unless it has callbacks for those,
-        also zooms the axes under the pointer, which matplotlib itself does not."""
+        also zooms the axes under the pointer, which matplotlib itself does not.
+        Scrolling without a pause is one step of the history."""
         canvas = self.canvas
         own = _own_scrolling(self.figure)
         button = "up" if step > 0 else "down"
@@ -220,11 +261,14 @@ class Interaction:
         # With a key held, matplotlib 3.11 and later zoom themselves.
         if own or event.key or axes is None or not axes.get_navigate():
             return
+        if axes.name not in ("rectilinear", "3d"):
+            return
+        now = time.monotonic()
+        going_on = self.scrolled is not None and now - self.scrolled < SCROLL_GAP
+        self.scrolled = now
+        self.remember_first()
         factor = SCROLL_ZOOM**-step
         if axes.name == "rectilinear":
-            # For Home to come back from.
-            if self.toolbar._nav_stack() is None:
-                self.toolbar.push_current()
             box = axes.bbox
             corners = [
                 (x + (box.x0 - x) * factor, y + (box.y0 - y) * factor),
@@ -233,10 +277,13 @@ class Interaction:
             (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
             axes.set_xlim(x0, x1)
             axes.set_ylim(y0, y1)
-            self.toolbar.push_current()
-        elif axes.name == "3d":
+        else:
             for name in "xyz":
                 low, high = getattr(axes, f"get_{name}lim")()
                 middle, half = (low + high) / 2, (high - low) / 2 * factor
                 getattr(axes, f"set_{name}lim")(middle - half, middle + half)
+        if going_on:
+            # In place of what the scrolling led to so far.
+            self.toolbar._nav_stack.back()
+        self.toolbar.push_current()
         canvas.draw_idle()

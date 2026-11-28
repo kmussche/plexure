@@ -264,14 +264,11 @@ pub struct PlexureApp {
     told_theme: Option<bool>,
     /// The "About" window, while open.
     about: Option<about::About>,
-    /// The plot whose settings window is open.
-    plot_settings: Option<Target>,
     /// Where the tabs were drawn, by title.
     tab_rects: Vec<(String, Rect)>,
     /// Where the highlight toggles were drawn, as `panel upstream`.
     highlight_buttons: Vec<(String, Rect)>,
-    /// Where the controls of plot settings were drawn, by their text: also the
-    /// entry of the tab's context menu.
+    /// Where the controls in the bars of plot tabs were drawn, by their label.
     setting_rects: Vec<(String, Rect)>,
     /// The node whose stored results are about to be cleared, while asking.
     confirm_clear: Option<NodeId>,
@@ -323,7 +320,6 @@ impl Default for PlexureApp {
             dark: None,
             told_theme: None,
             about: None,
-            plot_settings: None,
             tab_rects: Vec::new(),
             highlight_buttons: Vec::new(),
             setting_rects: Vec::new(),
@@ -392,7 +388,6 @@ impl PlexureApp {
             self.images.clear();
             self.trees.clear();
             self.values.clear();
-            self.plot_settings = None;
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
         self.restore_due = snapshot.awaiting_restore;
@@ -590,8 +585,8 @@ impl PlexureApp {
         &self.tab_rects
     }
 
-    /// Where the controls of plot settings were drawn last frame, by their text:
-    /// the "Plot settings…" entry of a tab's context menu and those of the window.
+    /// Where the controls choosing how plots are shown, in the bars of their tabs,
+    /// were drawn last frame, by their label, such as `interactive node`.
     pub fn setting_rects(&self) -> &[(String, Rect)] {
         &self.setting_rects
     }
@@ -802,7 +797,6 @@ impl PlexureApp {
         self.forget_shown();
         dock::show(self, ui);
         self.handle_requests(ui.ctx());
-        image_view::settings_window(self, ui.ctx());
         reload_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());

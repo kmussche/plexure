@@ -122,6 +122,12 @@ pub struct Frame {
     /// runs.
     #[serde(default)]
     pub timer_ms: Option<u32>,
+    /// Whether there is a view in the history to go back to.
+    #[serde(default)]
+    pub back: bool,
+    /// And one to go forward to.
+    #[serde(default)]
+    pub forward: bool,
 }
 
 impl Frame {

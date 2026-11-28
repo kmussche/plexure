@@ -1371,3 +1371,69 @@ def test_interacting_with_what_is_gone_or_no_plot_fails(interactive):
     interactive.send(op="interact", id=1, query=query)
     event, _ = interactive.receive()
     assert "no longer available" in event["content"]["Err"]
+
+
+def test_scrolling_without_a_pause_is_one_step_of_the_history(interactive):
+    interactive.run(0, 1)
+    first, start = interactive.interact(1)
+    assert (first["back"], first["forward"]) == (False, False)
+    (area,) = first["axes"]
+    left, top, right, bottom = area["rect"]
+    x, y = (left + right) / 2, (top + bottom) / 2
+
+    def view(*events):
+        frame, data = interactive.interact(1, *events, full=True)
+        # Where the pointer was does not show in the pixels.
+        return (frame["back"], frame["forward"]), data
+
+    interactive.interact(1, scroll(x, y, 1))
+    state, zoomed = view(scroll(x, y, 1))
+    assert state == (True, False) and zoomed != start
+    assert view({"kind": "back"}) == ((False, True), start)
+    assert view({"kind": "forward"}) == ((True, False), zoomed)
+
+    # After a pause it is a step of its own.
+    time.sleep(0.7)
+    _, further = view(scroll(x, y, 1))
+    assert view({"kind": "back"})[1] == zoomed
+    assert view({"kind": "forward"})[1] == further
+    assert view({"kind": "home"})[1] == start
+
+
+def test_clicks_which_move_nothing_are_no_steps(interactive):
+    interactive.run(0, 1)
+    first, _ = interactive.interact(1)
+    left, top, right, bottom = first["axes"][0]["rect"]
+    middle = ((left + right) / 2, (top + bottom) / 2)
+    for events in ([], [{"kind": "pan"}]):
+        frame, _ = interactive.interact(1, *events, *drag(middle, middle))
+        assert (frame["back"], frame["forward"]) == (False, False)
+
+
+def test_scroll_zoomed_3d_plots_go_back_home(tmp_path):
+    require("matplotlib")
+    source = """
+import matplotlib.pyplot as plt
+from plexure import node
+
+@node()
+def surface() -> plt.Figure:
+    figure = plt.figure()
+    figure.add_subplot(projection="3d").plot([0, 1], [0, 1], [0, 1])
+    return figure
+"""
+    worker = Interactive(tmp_path, source)
+    try:
+        worker.run(0, 1)
+        _, start = worker.interact(1)
+        _, zoomed = worker.interact(1, scroll(200, 150, 2))
+        assert zoomed not in (b"", start)
+        frame, home = worker.interact(1, {"kind": "home"})
+        assert home == start and frame["back"]
+        # A drag rotates; home comes back from that too.
+        _, rotated = worker.interact(1, *drag((150, 100), (250, 160)))
+        assert rotated != start
+        assert worker.interact(1, {"kind": "home"})[1] == start
+    finally:
+        worker.process.kill()
+        worker.process.wait()

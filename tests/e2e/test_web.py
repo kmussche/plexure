@@ -445,8 +445,10 @@ def test_choices_are_made_in_dropdowns(page: Page, serve_script):
 PLOT = """
 import matplotlib.pyplot as plt
 from plexure import node
+from plexure import plot as plot_settings
 
 @node()
+@plot_settings(interactive=False)
 def plot() -> plt.Figure:
     fig, axes = plt.subplots(figsize=(2, 1.5))
     axes.plot([1, 3, 2])
@@ -463,12 +465,8 @@ def test_plots_are_shown(page: Page, serve_script):
     shown = re.compile(r'"size":\[400,300\]')
     expect(canvas).to_have_attribute("data-images", shown, timeout=30_000)
 
-    # The SVG backend, chosen from the context menu of the tab, rendered by the page.
-    page.wait_for_timeout(500)
-    x, y = json.loads(canvas.get_attribute("data-tabs"))["📈 plot"]
-    canvas.click(position={"x": x, "y": y}, button="right")
-    click_at(page, canvas, "data-plot-settings", "Plot settings…")
-    click_at(page, canvas, "data-plot-settings", "SVG (vector graphics)")
+    # The SVG backend, chosen in the bar of the tab, rendered by the page.
+    click_at(page, canvas, "data-plot-settings", "backend svg plot")
     # 2 × 1.5 inches at 96 pixels per inch.
     svg = re.compile(r'"size":\[192,144\],"svg":\[\d+,\d+\]')
     expect(canvas).to_have_attribute("data-images", svg, timeout=30_000)
@@ -948,10 +946,9 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
 
 INTERACTIVE = """
 import matplotlib.pyplot as plt
-from plexure import node, plot
+from plexure import node
 
 @node(PYODIDE)
-@plot(interactive=True)
 def curve() -> plt.Figure:
     figure, axes = plt.subplots()
     axes.plot([0, 10], [0, 10])

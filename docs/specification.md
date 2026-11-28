@@ -440,7 +440,7 @@ Kept per file (by its full path), also while another file is shown:
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open;
-- how each plot is drawn (its "Plot settings");
+- how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
@@ -809,24 +809,24 @@ def plot() -> plt.Figure:
     axes.plot([1, 3, 2])
     return fig
 ```
-The figure is drawn as `savefig` would (by default as PNG, at twice the figure's dpi) and
-the "Show plot" button opens it in an image tab, which zooms and pans but shows no pixel
-values. It is a picture, unless the plot is interactive (see "Interactive plots"). Figures
-inside structured values have their own "Show plot" button.
+The "Show plot" button opens it in an image tab. Plots are **interactive** by default (see
+"Interactive plots"). Otherwise the tab shows a picture, drawn as `savefig` would (by
+default as PNG, at twice the figure's dpi), which zooms and pans but shows no pixel values.
+Figures inside structured values have their own "Show plot" button.
 
 ### Defaults of a node
 The `plot` decorator, which like `bind` goes below `node`, says how the plots a node
-returns are drawn:
+returns are shown:
 ```python
 @node()
-@plot(resolution=(800, 600))  # or: @plot(backend="svg"), @plot(interactive=True)
+@plot(resolution=(800, 600))  # or: @plot(backend="svg"), @plot(interactive=False)
 def curves() -> plt.Figure: ...
 ```
 - `backend` is `"agg"` (default) or `"svg"`.
 - `resolution` is `"figure"` (default), `"area"` (the size of the plot area) or a
   `(width, height)` in pixels (50 to 8192), as described below. SVG takes none.
-- `interactive` (default `False`) makes the plot interactive. It takes neither
-  `backend="svg"` nor a `resolution`.
+- `interactive=False` shows a picture. Giving `backend` or `resolution`, which describe a
+  picture, does so too; with `interactive=True` they are an error.
 - All are keyword arguments. Mistakes are reported when the file is imported.
 
 It applies to every figure of the node's result, also those inside structured values, and
@@ -834,30 +834,30 @@ to plotnine plots alike. It only sets the defaults: what is chosen in the settin
 plot's tab wins.
 
 ### Plot settings
-The context menu (right-click) of a plot's tab has "Plot settings…", which opens a window
-choosing how that plot is drawn. Changes apply at once. Each plot tab has its own settings,
-which are kept (see "Keeping state"). A tab where nothing was chosen follows the node's
-`plot` decorator, also after a reload which changes it; "Use the defaults" goes back to
-that.
+The bar of a plot's tab chooses how that plot is shown. Changes apply at once. Each plot
+tab has its own settings, which are kept (see "Keeping state"). A tab where nothing was
+chosen follows the node's `plot` decorator, also after a reload which changes it; the "↺"
+button goes back to that.
 
-- **Interactive** (also a checkbox in the plot's tab): see "Interactive plots". While it is
-  on, the choices below do not apply.
-- **Matplotlib backend**:
+The bar starts with the "Interactive" checkbox and "↺". For an interactive plot the
+navigation follows (see "Interactive plots"); for a picture these choices, and "Fit":
+
+- **Backend**:
   - **Agg** (default): the worker draws pixels.
   - **SVG**: the worker draws an SVG (text as outlines), which plexure renders itself, at
     the resolution it is viewed at, so it is sharp at any zoom. It has the figure's own
     size. SVGs over 32 MiB (such as of very many points) are refused, saying to use Agg.
-- **Resolution** (Agg only):
+- **Resolution** (shown for Agg only):
   - **Figure size** (default): the figure's size at twice its dpi, such as 1280 × 960 for
     matplotlib's default figure.
-  - **Size of the plot area**: as many pixels as the tab has for the plot, at the dpi of
+  - **Plot area**: as many pixels as the tab has for the plot, at the dpi of
     the figure times the scaling of the screen, so that text has its natural size. The
     plot is laid out again, and drawn again when the area is resized. Without this,
     resizing the tab only scales the picture.
-  - **Fixed size**: a width and height in pixels (50 to 8192), at twice the figure's dpi,
+  - **Fixed**: a width and height in pixels (50 to 8192), at twice the figure's dpi,
     laid out for that size.
 
-Drawing with other settings than the defaults happens when a tab asks for it, in the
+Drawing a picture other than the one made when the node ran happens when a tab asks for it, in the
 worker, which takes a moment and waits while a node returning figures is running. It
 draws a copy of the figure as the node returned it, so changes made downstream do not show.
 A figure that cannot be pickled (such as with a `lambda` as formatter) is drawn from the
@@ -888,18 +888,24 @@ object itself instead.
   succeeds, with a warning in the output table saying why.
 - A returned figure is closed in `pyplot` once drawn, so figures do not pile up. The
   figure object is passed downstream and remains usable (not through `plt.gcf()`).
-- A node changing a figure it receives does not change the picture already drawn.
+- A node changing a figure it receives does not change the picture already drawn (it does
+  show in interactive plots).
 
 ### Interactive plots
-A plot can be made interactive, with `@plot(interactive=True)` or the "Interactive"
-checkbox of its tab. The mouse and keyboard then go to matplotlib, and the plot is drawn
-again as it changes. It works in the native and the web UI, for pyodide nodes (in the
+Unless the `plot` decorator or the checkbox of its tab says otherwise, a plot is
+interactive: the mouse and keyboard go to matplotlib, and the plot is drawn again as it
+changes. It works in the native and the web UI, for pyodide nodes (in the
 browser, without the server) as for others (in the server's Python).
 
 - It is drawn by Agg at the pixels of the tab, laid out again when the tab is resized. On
   screens with more than one pixel per point, a drag is drawn at one pixel per point.
-- The toolbar has matplotlib's "Home", "Back", "Forward", "Pan" and "Zoom", and shows what
-  matplotlib says about the pointer, such as its coordinates.
+- The bar has matplotlib's Home (🏠), Back (⬅), Forward (➡), Pan (✋) and Zoom (🔍) as
+  icons which say what they are on hover, and shows what matplotlib says about the pointer,
+  such as its coordinates. Nothing is chosen at first, so dragging does nothing but what the
+  figure makes of it until Pan or Zoom is.
+- Back and Forward step through the views: those of each pan, zoom and rotation, and of
+  scrolling, where scrolling without a pause (half a second) is one step. They are disabled
+  when there is nothing to go to. Home returns to the first view.
 - The wheel (or pinching) zooms around the pointer, in 2D and 3D. A figure with its own
   `scroll_event` callbacks gets those instead; with a key held, matplotlib's own handling
   applies. 3D plots rotate when dragged, while neither "Pan" nor "Zoom" is chosen.
@@ -922,7 +928,7 @@ under the pointer is moved right away and replaced by the real drawing when that
 layout is not computed again. Drawing speed is matplotlib's: simple plots follow the mouse
 closely, plots of very many points do not.
 
-**What it works on.** Unlike other drawings, which are of a copy, interaction is with the
+**What it works on.** Unlike pictures, which are drawn from a copy, interaction is with the
 figure the node returned, since copies lose callbacks and widgets. So:
 - downstream nodes have the same figure and see what was done to it, and what they change
   shows up. Its size and dpi are put back after each frame;

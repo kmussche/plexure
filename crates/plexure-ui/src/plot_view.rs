@@ -6,6 +6,7 @@
 //! The plot is drawn at the pixels of the tab. On screens with more pixels than
 //! points, a drag is drawn at one pixel per point, and sharp again after it.
 
+use crate::icons;
 use egui::{
     Color32, ColorImage, Context, CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect,
     Sense, TextureHandle, TextureOptions, Ui, Vec2,
@@ -252,30 +253,55 @@ impl Live {
         ui.horizontal(|ui| {
             first(ui);
             ui.separator();
-            let mode = self.frame.mode;
-            for (text, hint, event, chosen) in [
-                ("Home", "The view the figure came with", PlotEvent::Home, false),
-                ("Back", "The previous view", PlotEvent::Back, false),
-                ("Forward", "The next view", PlotEvent::Forward, false),
+            let (mode, back, forward) = (self.frame.mode, self.frame.back, self.frame.forward);
+            for (name, icon, hint, event, enabled, chosen) in [
                 (
-                    "Pan",
-                    "Drag to pan, drag with the right button to zoom",
+                    "home",
+                    icons::HOME,
+                    "Home: the view the figure came with",
+                    PlotEvent::Home,
+                    true,
+                    false,
+                ),
+                (
+                    "back",
+                    icons::BACK,
+                    "Back: the previous view",
+                    PlotEvent::Back,
+                    back,
+                    false,
+                ),
+                (
+                    "forward",
+                    icons::FORWARD,
+                    "Forward: the next view",
+                    PlotEvent::Forward,
+                    forward,
+                    false,
+                ),
+                (
+                    "pan",
+                    icons::PAN,
+                    "Pan: drag to pan, drag with the right button to zoom",
                     PlotEvent::Pan,
+                    true,
                     mode == ToolMode::Pan,
                 ),
                 (
-                    "Zoom",
-                    "Drag a rectangle to zoom to",
+                    "zoom",
+                    icons::ZOOM,
+                    "Zoom: drag a rectangle to zoom to",
                     PlotEvent::Zoom,
+                    true,
                     mode == ToolMode::Zoom,
                 ),
             ] {
                 let button = ui
-                    .add(egui::Button::new(text).selected(chosen))
+                    .add_enabled(enabled, egui::Button::new(icon).selected(chosen))
                     .on_hover_text(hint);
                 button.widget_info(|| {
-                    let label = format!("{} {node}", text.to_lowercase());
-                    egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label)
+                    let label = format!("{name} {node}");
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, chosen, label)
                 });
                 if button.clicked() {
                     // Shown right away.

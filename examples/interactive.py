@@ -1,9 +1,9 @@
 """Interactive matplotlib plots: the mouse and keyboard go to matplotlib.
 
-Open a plot with its button. "Pan" and "Zoom" work as in matplotlib, the wheel
+Open a plot with its button. Pan (✋) and zoom (🔍) work as in matplotlib, the wheel
 zooms around the pointer, and 3D plots rotate when dragged. Widgets, callbacks and
-animations of the figure work too. Any other plot can be made interactive with the
-checkbox in its tab.
+animations of the figure work too. Plots are interactive unless their node or the
+checkbox in their tab says otherwise.
 
 Run `python examples/interactive.py` to open it in the native UI, or
 `python examples/interactive.py --web` to serve it in the web UI.
@@ -18,11 +18,10 @@ from matplotlib.animation import FuncAnimation
 from matplotlib.widgets import Button, Slider
 
 import plexure
-from plexure import node, plot
+from plexure import node
 
 
 @node()
-@plot(interactive=True)
 def walk(steps: int = 100_000, seed: int = 1) -> plt.Figure:
     "Pan and zoom into a long random walk; two axes which share x"
     random = np.random.default_rng(seed)
@@ -36,7 +35,6 @@ def walk(steps: int = 100_000, seed: int = 1) -> plt.Figure:
 
 
 @node()
-@plot(interactive=True)
 def surface(ripples: float = 1.0) -> plt.Figure:
     "Drag to rotate, scroll to zoom"
     x, y = np.meshgrid(np.linspace(-3, 3, 60), np.linspace(-3, 3, 60))
@@ -47,7 +45,6 @@ def surface(ripples: float = 1.0) -> plt.Figure:
 
 
 @node()
-@plot(interactive=True)
 def widgets() -> plt.Figure:
     "Matplotlib's own widgets"
     x = np.linspace(0, 2 * np.pi, 500)
@@ -72,7 +69,6 @@ def widgets() -> plt.Figure:
 
 
 @node()
-@plot(interactive=True)
 def picking(points: int = 60) -> plt.Figure:
     "Callbacks of the figure: click points, click elsewhere to add one"
     random = np.random.default_rng(2)
@@ -108,7 +104,6 @@ def picking(points: int = 60) -> plt.Figure:
 
 
 @node()
-@plot(interactive=True)
 def animation(speed: float = 1.0) -> plt.Figure:
     "An animation; blit=True redraws only what moves, which is much faster"
     x = np.linspace(0, 4 * np.pi, 400)
@@ -138,7 +133,6 @@ def animation(speed: float = 1.0) -> plt.Figure:
 
 
 @node(pyodide=True)
-@plot(interactive=True)
 def in_the_browser(harmonics: int = 3) -> plt.Figure:
     "A pyodide node: the web UI computes and draws it in the browser"
     x = np.linspace(-np.pi, np.pi, 1000)

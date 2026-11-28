@@ -150,14 +150,12 @@ Images can be zoomed and panned, hovering shows pixel values, and batches can be
 through. See `examples/images.py`; numpy and Pillow come with `plexure[image]`.
 
 A node annotated `-> plt.Figure` (matplotlib) or `-> plotnine.ggplot` shows its plot with
-"Show plot", as a zoomable picture. Right-click its tab to choose the backend (Agg or SVG)
-and the resolution. Nodes returning plots run one at a time, so they can use `pyplot`. See
-`examples/plots.py`; matplotlib comes with `plexure[plot]`, plotnine with
-`plexure[plotnine]`.
-
-With `@plot(interactive=True)`, or "Interactive" in its tab, a plot can be panned, zoomed
-and rotated, and the figure's callbacks, widgets and animations work. See
-`examples/interactive.py`.
+"Show plot". It is interactive: it can be panned, zoomed and rotated, and the figure's
+callbacks, widgets and animations work. Unchecking "Interactive" in its tab (or
+`@plot(interactive=False)`) shows a zoomable picture, with a choice of backend (Agg or
+SVG) and resolution. Nodes returning plots run one at a time, so they can use `pyplot`.
+See `examples/interactive.py` and `examples/plots.py`; matplotlib comes with
+`plexure[plot]`, plotnine with `plexure[plotnine]`.
 
 For AI coding agents, `plexure agent setup claude` (or `pi`) installs the documentation as
 a skill of the project in the current directory.

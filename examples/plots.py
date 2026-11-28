@@ -1,7 +1,8 @@
 """Matplotlib figures and plotnine plots as node outputs.
 
-Right-click the tab of a plot for its settings: the backend and the resolution.
-``@plot`` says how the plots of a node are drawn until chosen there.
+Plots are interactive (see ``interactive.py``). Unchecking "Interactive" in the bar
+of a plot's tab shows a picture instead, with a choice of backend and resolution.
+``@plot`` says how the plots of a node are shown until chosen there.
 
 Run `python examples/plots.py` to open it in the native UI, or
 `python examples/plots.py --web` to serve it in the web UI.
@@ -27,7 +28,7 @@ def waves(frequency: float = 1.0, points: int = 500) -> dict:
 @node()
 @bind(data=waves)
 def curves(data: dict) -> plt.Figure:
-    "A figure is shown as a picture of the plot"
+    "A figure, which can be panned and zoomed"
     fig, axes = plt.subplots()
     axes.plot(data["x"], data["sin"], label="sin")
     axes.plot(data["x"], data["cos"], label="cos")
@@ -64,7 +65,7 @@ def lines(data: dict) -> p9.ggplot:
 @node()
 @plot(resolution="area")
 def scatter(points: int = 200, groups: int = 3) -> p9.ggplot:
-    "Drawn at the size of its tab; shapes without a color follow dark mode"
+    "A picture drawn at the size of its tab; shapes without a color follow dark mode"
     rng = np.random.default_rng(0)
     table = pd.DataFrame(
         {

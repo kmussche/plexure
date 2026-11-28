@@ -10,6 +10,7 @@
 //! While a result is computed again, the one before stays, with a spinner on top.
 
 use crate::plot_view::{Live, ShownPlot};
+use crate::icons;
 use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
@@ -355,9 +356,8 @@ fn contents(
         batch_controls(ui, node, view, count);
     }
     view.figure = info.figure;
-    let settings = view
-        .plot
-        .unwrap_or_else(|| default_settings(app, &target.node));
+    let defaults = default_settings(app, &target.node);
+    let settings = view.plot.unwrap_or(defaults);
     if info.figure && settings.interactive {
         interactive(app, ui, target, view, current.map(|(run, _)| run));
         return;
@@ -371,25 +371,29 @@ fn contents(
         };
         ui.add(egui::Label::new(text).truncate());
     }
-    ui.horizontal(|ui| {
+    let mut switched = false;
+    ui.horizontal_wrapped(|ui| {
         if info.figure {
-            interactive_toggle(app, ui, node, view, settings);
+            switched = plot_controls(app, ui, node, view, defaults);
             ui.separator();
         }
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
-        if fit.on_hover_text("Also: double click the image").clicked() {
+        let hint = "Show the whole image. Also: double click it. Scroll to zoom, drag to pan";
+        if fit.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
             view.zoom = None;
         }
-        let hint = if info.figure {
-            "scroll to zoom, drag to pan, right-click the tab for settings"
-        } else {
-            "scroll to zoom, drag to pan"
-        };
-        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
+        if !info.figure {
+            let hint = egui::RichText::new("scroll to zoom, drag to pan").weak();
+            ui.add(egui::Label::new(hint).truncate());
+        }
         if view.pending.is_some() || view.next.is_some() {
             spinner(ui);
         }
     });
+    // Interactive from the next frame on.
+    if switched {
+        return;
+    }
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current {
         let plot = info
@@ -427,30 +431,114 @@ fn contents(
     }
 }
 
-/// Chooses whether the plot is interactive.
-fn interactive_toggle(
+/// How a plot is shown, in the bar of its tab: whether it is interactive, and if
+/// not, how its picture is drawn. Returns whether that switched between the two.
+fn plot_controls(
     app: &mut PlexureApp,
     ui: &mut Ui,
     node: &str,
     view: &mut ImageView,
-    mut settings: PlotSettings,
+    defaults: PlotSettings,
 ) -> bool {
-    let response = ui
+    let before = view.plot.unwrap_or(defaults);
+    let mut settings = before;
+    // Where they are, to be found by the browser tests.
+    let mut rects = Vec::new();
+    let mut named = |response: &egui::Response, name: &str, selected: bool| {
+        let label = format!("{name} {node}");
+        rects.push((label.clone(), response.rect));
+        let role = egui::Role::Button;
+        response.widget_info(|| egui::WidgetInfo::selected(role, true, selected, &label));
+    };
+
+    let checkbox = ui
         .checkbox(&mut settings.interactive, "Interactive")
         .on_hover_text("The mouse and keyboard go to matplotlib");
-    let checked = settings.interactive;
-    response.widget_info(|| {
-        let label = format!("interactive {node}");
-        egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, label)
-    });
-    app.setting_rects
-        .push((format!("Interactive {node}"), response.rect));
-    if response.changed() {
+    named(&checkbox, "interactive", settings.interactive);
+
+    let reset = ui
+        .add_enabled(view.plot.is_some(), egui::Button::new(icons::RESET_VIEW))
+        .on_hover_text("Use the defaults: as the node says, with its `@plot` if it has one");
+    named(&reset, "defaults", false);
+
+    if !settings.interactive {
+        ui.separator();
+        for (backend, name, text, hint) in [
+            (PlotBackend::Agg, "agg", "Agg", "Pixels, drawn by matplotlib"),
+            (
+                PlotBackend::Svg,
+                "svg",
+                "SVG",
+                "Vector graphics, sharp at any zoom, at the figure's own size",
+            ),
+        ] {
+            let chosen = settings.backend == backend;
+            let button = ui.selectable_label(chosen, text).on_hover_text(hint);
+            named(&button, &format!("backend {name}"), chosen);
+            if button.clicked() {
+                settings.backend = backend;
+            }
+        }
+    }
+    if !settings.interactive && settings.backend == PlotBackend::Agg {
+        ui.separator();
+        for (resolution, name, text, hint) in [
+            (
+                PlotResolution::Figure,
+                "figure",
+                "Figure size",
+                "The figure's size, at twice its dpi",
+            ),
+            (
+                PlotResolution::PlotArea,
+                "area",
+                "Plot area",
+                "The size of the plot area, laid out again when resized",
+            ),
+            (
+                PlotResolution::Fixed,
+                "fixed",
+                "Fixed",
+                "A size in pixels, at twice the figure's dpi",
+            ),
+        ] {
+            let chosen = settings.resolution == resolution;
+            let button = ui.selectable_label(chosen, text).on_hover_text(hint);
+            named(&button, &format!("resolution {name}"), chosen);
+            if button.clicked() {
+                settings.resolution = resolution;
+            }
+        }
+        if settings.resolution == PlotResolution::Fixed {
+            let side = |ui: &mut Ui, value: &mut u32, name: &str| {
+                let drag = egui::DragValue::new(value)
+                    .range(PLOT_SIZES)
+                    .update_while_editing(false);
+                let response = ui.add(drag);
+                response.widget_info(|| {
+                    let label = format!("{name} {node}");
+                    egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label)
+                });
+            };
+            side(ui, &mut settings.width, "plot width");
+            ui.label("×");
+            side(ui, &mut settings.height, "plot height");
+        }
+    }
+
+    app.setting_rects.extend(rects);
+    if reset.clicked() {
+        view.plot = None;
+    } else if settings != before {
         view.plot = Some(settings);
+    }
+    let after = view.plot.unwrap_or(defaults);
+    if after != before {
+        // The new drawing may be another size, to be fitted.
         view.zoom = None;
         ui.ctx().request_repaint();
     }
-    response.changed()
+    after.interactive != before.interactive
 }
 
 /// The tab of an interactive plot. `run` is `None` while it is computed again.
@@ -466,17 +554,15 @@ fn interactive(
     view.loaded = None;
     view.next = None;
     view.pending = None;
-    let settings = view
-        .plot
-        .unwrap_or_else(|| default_settings(app, &target.node));
-    // Taken out, so that the toggle can have the view.
+    let defaults = default_settings(app, &target.node);
+    // Taken out, so that the controls can have the view.
     let mut live = view.live.take().unwrap_or_default();
     let shown_at = ui.available_rect_before_wrap();
-    let mut toggled = false;
+    let mut switched = false;
     let (query, area, plot) = live.show(ui, node, run, &target.path, |ui| {
-        toggled = interactive_toggle(app, ui, node, view, settings);
+        switched = plot_controls(app, ui, node, view, defaults);
     });
-    if toggled {
+    if switched {
         return;
     }
     view.live = Some(live);
@@ -499,104 +585,6 @@ fn interactive(
         hover: None,
         plot: Some(plot),
     });
-}
-
-/// The window choosing how a plot is drawn, while it is open.
-pub(crate) fn settings_window(app: &mut PlexureApp, ctx: &Context) {
-    let Some(target) = app.plot_settings.clone() else {
-        return;
-    };
-    let defaults = default_settings(app, &target.node);
-    let Some(view) = app.images.get_mut(&target).filter(|v| v.open) else {
-        app.plot_settings = None;
-        return;
-    };
-    let chosen = view.plot.is_some();
-    let before = view.plot.unwrap_or(defaults);
-    let mut edited = before;
-    let settings = &mut edited;
-    let mut reset = false;
-    let mut open = true;
-    // Where the choices are, to be found by the browser tests.
-    let mut rects = Vec::new();
-    egui::Window::new(format!("Plot settings: {}", target.label))
-        .id(egui::Id::unique("plot-settings"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_pos(ctx.content_rect().center() - egui::vec2(150.0, 120.0))
-        .show(ctx, |ui| {
-            let text = "Use the defaults";
-            let button = ui
-                .add_enabled(chosen, egui::Button::new(text))
-                .on_hover_text("Draw it as the node says, with its `@plot` if it has one");
-            rects.push((text.to_owned(), button.rect));
-            reset = button.clicked();
-            ui.separator();
-            let text = "Interactive";
-            let checkbox = ui
-                .checkbox(&mut settings.interactive, text)
-                .on_hover_text("The mouse and keyboard go to matplotlib");
-            rects.push((text.to_owned(), checkbox.rect));
-            if settings.interactive {
-                ui.label("Drawn by Agg at the size of the plot area.");
-                return;
-            }
-            ui.separator();
-            ui.strong("Matplotlib backend");
-            for (backend, text) in [
-                (PlotBackend::Agg, "Agg (pixels)"),
-                (PlotBackend::Svg, "SVG (vector graphics)"),
-            ] {
-                let radio = ui.radio_value(&mut settings.backend, backend, text);
-                rects.push((text.to_owned(), radio.rect));
-            }
-            ui.separator();
-            ui.strong("Resolution");
-            if settings.backend == PlotBackend::Svg {
-                ui.label("SVG is sharp at any zoom, at the figure's own size.");
-                return;
-            }
-            for (resolution, text) in [
-                (PlotResolution::Figure, "Figure size, at twice its dpi"),
-                (PlotResolution::PlotArea, "Size of the plot area"),
-                (PlotResolution::Fixed, "Fixed size in pixels"),
-            ] {
-                let radio = ui.radio_value(&mut settings.resolution, resolution, text);
-                rects.push((text.to_owned(), radio.rect));
-            }
-            let fixed = settings.resolution == PlotResolution::Fixed;
-            ui.add_enabled_ui(fixed, |ui| {
-                ui.horizontal(|ui| {
-                    let side = |ui: &mut Ui, value: &mut u32, name: &str| {
-                        let drag = egui::DragValue::new(value)
-                            .range(PLOT_SIZES)
-                            .update_while_editing(false);
-                        ui.add(drag).widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::SpinButton, fixed, name)
-                        });
-                    };
-                    side(ui, &mut settings.width, "plot width");
-                    ui.label("×");
-                    side(ui, &mut settings.height, "plot height");
-                });
-            });
-        });
-    if reset {
-        view.plot = None;
-    } else if edited != before {
-        view.plot = Some(edited);
-    }
-    if view.plot.unwrap_or(defaults) != before || reset {
-        // The new drawing is another size, to be fitted.
-        view.zoom = None;
-        ctx.request_repaint();
-    }
-    app.setting_rects.extend(rects);
-    if !open {
-        app.plot_settings = None;
-        ctx.request_repaint();
-    }
 }
 
 /// Previous and next buttons and the index of the image shown (from 0).

@@ -976,8 +976,8 @@ mod web {
     /// an SVG was rendered at (`svg`) and whether they are of an earlier result
     /// (`updating`). Interactive plots also say their `plot` state: the navigation
     /// `mode`, how many `frames` arrived, matplotlib's `message` and the `error` of
-    /// a callback. The tabs are `data-tabs`, and the controls of plot settings
-    /// `data-plot-settings` (JSON, text to `[x, y]`). For choosing
+    /// a callback. The tabs are `data-tabs`, and the controls in the bars of plot
+    /// tabs `data-plot-settings` (JSON, label to `[x, y]`). For choosing
     /// files: the chosen one as `data-file`
     /// and the rows of the file browser as `data-files` (JSON, path to
     /// `[x, y]`; directories end in `/`).

@@ -285,17 +285,17 @@ def squares(count: int = 20) -> ggplot:
 
 plotnine needs pyarrow to plot Polars data frames.
 
-### @plot(backend=None, resolution=None, interactive=False)
+### @plot(backend=None, resolution=None, interactive=None)
 
-Chooses how the plots a node returns are drawn, also those inside a dict, list, tuple or
-model. It goes below `@node()`.
+Chooses how the plots a node returns are shown, also those inside a dict, list, tuple or
+model. It goes below `@node()`. Plots are interactive by default (see "Interactive
+plots"); `interactive=False` shows a picture instead, which these describe (giving one
+also makes it a picture):
 
 - `backend`: `"agg"` (pixels, the default) or `"svg"`, which stays sharp at any zoom.
 - `resolution`, for agg: `"figure"` (the figure's size at twice its dpi, the default),
   `"area"` (the size of the tab, laid out again when resized) or `(width, height)` in
   pixels, 50 to 8192.
-- `interactive`: the mouse and keyboard go to matplotlib (see "Interactive plots"). It
-  takes neither `backend="svg"` nor a `resolution`.
 
 ```python
 import matplotlib.pyplot as plt
@@ -311,26 +311,26 @@ def parabola(count: int = 50) -> plt.Figure:
 
 - Nodes annotated to return plots run one at a time, so they can use `pyplot`; other
   nodes should not. `plt.show()` does nothing.
-- Right-click the tab of a plot for "Plot settings…" to choose its backend and size
-  there instead, kept per plot; "Use the defaults" goes back to what `@plot` says.
+- The bar of a plot's tab can switch "Interactive" off and choose the backend and size,
+  kept per plot; "↺" goes back to what `@plot` says.
 - In dark mode matplotlib figures use `dark_background` colours on top of your settings,
   and plotnine plots a dark theme on top of `theme_set`; a `+ theme_bw()` or other
   complete theme in a node wins. Switching runs those nodes again.
 
 ### Interactive plots
 
-With `@plot(interactive=True)`, or the "Interactive" checkbox of a plot's tab, you can
-pan, zoom (also with the wheel) and rotate 3D plots, and the figure's callbacks, widgets
-and animations work.
+In an interactive plot you can pan (✋), zoom (🔍, or the wheel) and rotate 3D plots, and
+the figure's callbacks, widgets and animations work. Use `@plot(interactive=False)` for
+plots which are slow to draw, as pictures zoom smoothly, or when the figure's own size
+matters.
 
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.widgets import Slider
-from plexure import node, plot
+from plexure import node
 
 @node()
-@plot(interactive=True)
 def wave() -> plt.Figure:
     x = np.linspace(0, 10, 500)
     figure, axes = plt.subplots()

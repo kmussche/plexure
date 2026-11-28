@@ -77,7 +77,8 @@ pub struct PlotSettings {
     pub width: u32,
     pub height: u32,
     /// The mouse and keyboard go to matplotlib (see [`crate::interact`]); the
-    /// plot is then drawn at the size of its tab, whatever else is chosen.
+    /// plot is then drawn at the size of its tab, whatever else is chosen. The
+    /// default; otherwise it is a picture, drawn as the rest says.
     pub interactive: bool,
 }
 
@@ -88,21 +89,22 @@ impl Default for PlotSettings {
             resolution: PlotResolution::Figure,
             width: 1280,
             height: 960,
-            interactive: false,
+            interactive: true,
         }
     }
 }
 
 impl PlotSettings {
     /// Settings with `backend` (`agg` or `svg`) and either the `resolution`
-    /// `figure` or `area`, or a fixed `size`; or `interactive`, which takes none of
-    /// those.
+    /// `figure` or `area`, or a fixed `size`. They describe a picture, so unless
+    /// `interactive` says otherwise, a plot is interactive if neither is given.
     pub fn new(
         backend: Option<&str>,
         resolution: Option<&str>,
         size: Option<(i64, i64)>,
-        interactive: bool,
+        interactive: Option<bool>,
     ) -> Result<Self, String> {
+        let picture = backend.is_some() || resolution.is_some() || size.is_some();
         let backend = match backend {
             None | Some("agg") => PlotBackend::Agg,
             Some("svg") => PlotBackend::Svg,
@@ -112,13 +114,14 @@ impl PlotSettings {
                 ));
             }
         };
-        if interactive && (backend == PlotBackend::Svg || resolution.is_some() || size.is_some()) {
+        if interactive == Some(true) && picture {
             return Err(
-                "an interactive plot is drawn with agg at the size of its tab: give it \
-                 no `backend=\"svg\"` or `resolution`"
+                "an interactive plot is drawn at the size of its tab: `backend` and \
+                 `resolution` are for `interactive=False`"
                     .into(),
             );
         }
+        let interactive = interactive.unwrap_or(!picture);
         let mut settings = Self {
             backend,
             interactive,
@@ -716,25 +719,30 @@ mod tests {
 
     #[test]
     fn plot_settings_are_checked() {
-        let fixed = PlotSettings::new(None, None, Some((800, 600)), false).unwrap();
-        assert_eq!(fixed.resolution, PlotResolution::Fixed);
-        assert_eq!((fixed.width, fixed.height), (800, 600));
-        let area = PlotSettings::new(Some("agg"), Some("area"), None, false).unwrap();
+        let fixed = PlotSettings::new(None, None, Some((800, 600)), None).unwrap();
+        assert_eq!(
+            (fixed.resolution, fixed.width, fixed.height),
+            (PlotResolution::Fixed, 800, 600)
+        );
+        let area = PlotSettings::new(Some("agg"), Some("area"), None, Some(false)).unwrap();
         assert_eq!(area.resolution, PlotResolution::PlotArea);
-        let svg = PlotSettings::new(Some("svg"), None, None, false).unwrap();
+        let svg = PlotSettings::new(Some("svg"), None, None, None).unwrap();
         assert_eq!(svg.backend, PlotBackend::Svg);
+        // What describes a picture makes one; else a plot is interactive.
+        assert!(!fixed.interactive && !area.interactive && !svg.interactive);
+        assert!(PlotSettings::new(None, None, None, None).unwrap().interactive);
+        assert!(!PlotSettings::new(None, None, None, Some(false)).unwrap().interactive);
         for (backend, resolution, size) in [
             (Some("pdf"), None, None),
             (Some("svg"), Some("area"), None),
             (None, Some("huge"), None),
             (None, None, Some((10, 600))),
-            (None, None, Some((800, -1))),
+            (None, None, Some((800, 100_000))),
         ] {
-            assert!(PlotSettings::new(backend, resolution, size, false).is_err());
+            assert!(PlotSettings::new(backend, resolution, size, None).is_err());
         }
-        let interactive = PlotSettings::new(Some("agg"), None, None, true).unwrap();
-        assert!(interactive.interactive);
-        assert!(PlotSettings::new(Some("svg"), None, None, true).is_err());
-        assert!(PlotSettings::new(None, Some("area"), None, true).is_err());
+        for (backend, resolution) in [(Some("agg"), None), (None, Some("area"))] {
+            assert!(PlotSettings::new(backend, resolution, None, Some(true)).is_err());
+        }
     }
 }
