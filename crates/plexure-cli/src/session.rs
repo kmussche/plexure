@@ -7,6 +7,7 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
+    RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     RowQuery, SavedSelection, SelectRow, Unselect,
     SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
@@ -48,7 +49,8 @@ struct Computed {
     engine: Engine,
     /// `None` if it exited.
     worker: Option<Worker>,
-    started: HashMap<u64, Instant>,
+    /// When the runs underway started, and at what time of day that was.
+    started: HashMap<u64, (Instant, String)>,
     graph_version: u64,
     /// What browsers need to compute the pyodide nodes of the graph.
     browser: Option<Box<BrowserSources>>,
@@ -65,11 +67,30 @@ impl Computed {
         self.source.as_ref()?.file()
     }
 
+    /// The runs which ended since the last call.
+    fn ended(&mut self) -> Vec<RunRecord> {
+        let ended = self.engine.take_ended().into_iter();
+        ended
+            .filter_map(|ended| {
+                // Nothing to say about what never started.
+                let (at, started) = self.started.remove(&ended.run)?;
+                Some(RunRecord {
+                    node: ended.node,
+                    params: ended.params,
+                    started,
+                    duration_secs: at.elapsed().as_secs_f64(),
+                    outcome: ended.outcome,
+                })
+            })
+            .collect()
+    }
+
     /// Sends what the engine wants.
     fn send(&mut self) {
         for request in self.engine.take_requests() {
             if let Request::Run { run, .. } = request {
-                self.started.insert(run, Instant::now());
+                let clock = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
+                self.started.insert(run, (Instant::now(), clock));
             }
             if let Some(worker) = &self.worker {
                 let _ = worker.requests.send(request);
@@ -131,6 +152,8 @@ struct State {
     /// What the workers of each file logged, with a number telling the logs apart.
     logs: BTreeMap<Option<PathBuf>, (u64, LogBuffer)>,
     next_log: u64,
+    /// The runs of each file which ended, likewise.
+    runs: BTreeMap<Option<PathBuf>, (u64, RunBuffer)>,
     /// The file whose log subscribers were last told of.
     log_file: Option<PathBuf>,
     /// Who may change the root.
@@ -292,6 +315,15 @@ impl State {
         self.logs.entry(path).or_insert_with(|| {
             *next += 1;
             (id + *next, LogBuffer::default())
+        })
+    }
+
+    fn runs_of(&mut self, path: Option<PathBuf>) -> &mut (u64, RunBuffer) {
+        let next = &mut self.next_log;
+        let id = self.id;
+        self.runs.entry(path).or_insert_with(|| {
+            *next += 1;
+            (id + *next, RunBuffer::default())
         })
     }
 
@@ -507,6 +539,23 @@ impl Session {
         self.inner.logs_changed(&state);
     }
 
+    /// The runs of the file shown which ended, after the one numbered `after` (0
+    /// for all); [`Self::subscribe_logs`] tells of new ones too.
+    pub fn runs(&self, after: u64) -> RunBatch {
+        let mut state = self.lock();
+        let path = state.log_path();
+        let (source, runs) = state.runs_of(path);
+        runs.since(*source, after)
+    }
+
+    /// Forgets the runs of the file shown which ended.
+    pub fn clear_runs(&self) {
+        let mut state = self.lock();
+        let path = state.log_path();
+        state.runs_of(path).1.clear();
+        self.inner.logs_changed(&state);
+    }
+
     /// Imports the script in a new worker, which replaces the current one if that
     /// succeeds. Does nothing while already loading.
     pub fn reload(&self) {
@@ -564,6 +613,7 @@ impl Session {
                 state.drop_queries(parked.computed.worker.as_ref().map(|w| w.id));
                 self.retire(&mut state, parked.computed);
             }
+            state.runs.remove(&Some(path.clone()));
             state.logs.remove(&Some(path));
         }
         if let Some(path) = state.shown.path().filter(|p| named(&state, p)) {
@@ -573,6 +623,7 @@ impl Session {
             state.shown.engine = state.new_engine();
             state.graph_version += 1;
             state.shown.graph_version = state.graph_version;
+            state.runs.remove(&Some(path.clone()));
             state.logs.remove(&Some(path));
         }
         // Also if it is only being loaded.
@@ -1028,10 +1079,8 @@ impl Session {
                 .engine
                 .active()
                 .map(|a| {
-                    let elapsed_secs = shown
-                        .started
-                        .get(&a.run)
-                        .map_or(0.0, |t| t.elapsed().as_secs_f64());
+                    let started = shown.started.get(&a.run);
+                    let elapsed_secs = started.map_or(0.0, |(t, _)| t.elapsed().as_secs_f64());
                     Run {
                         id: a.run,
                         node: a.node,
@@ -1040,6 +1089,8 @@ impl Session {
                         cancellable: shown.engine.is_cancellable(a.run),
                         cancelling: a.cancelling,
                         progress: a.progress.map(|p| p.progress(elapsed_secs)),
+                        params: a.params.clone(),
+                        started: started.map_or_else(String::new, |(_, clock)| clock.clone()),
                     }
                 })
                 .collect(),
@@ -1082,9 +1133,12 @@ impl Inner {
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();
         let mut selections = Vec::new();
+        let mut ended = Vec::new();
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(&mut state.shown).chain(parked) {
             computed.send();
+            let path = computed.path();
+            ended.extend(computed.ended().into_iter().map(|run| (path.clone(), run)));
             if !state.awaiting_restore
                 && let Some(path) = computed.path()
             {
@@ -1094,6 +1148,10 @@ impl Inner {
         }
         state.values.extend(values);
         state.selections.extend(selections);
+        let any_ended = !ended.is_empty();
+        for (path, run) in ended {
+            state.runs_of(path).1.push(run);
+        }
         state.revision += 1;
         self.revisions.send_if_modified(|revision| {
             let subscribed = revision.is_some();
@@ -1104,7 +1162,7 @@ impl Inner {
         });
         // Another file's log is shown.
         let log_file = state.log_path();
-        if log_file != state.log_file {
+        if log_file != state.log_file || any_ended {
             state.log_file = log_file;
             self.logs_changed(state);
         }
@@ -1144,7 +1202,6 @@ impl Inner {
             // A reload: values are kept by the engine.
             let old = state.shown.worker.as_ref().map(|w| w.id);
             state.drop_queries(old);
-            state.shown.started.clear();
             state.graph_version += 1;
             state.shown.engine.set_database(database);
             state.shown.engine.set_graph(graph);
@@ -1268,22 +1325,19 @@ impl Inner {
             }
             Some(Ok(Event::Done { run, output })) if running => {
                 let computed = computed(&mut state, &parked);
-                computed.started.remove(&run);
                 computed.engine.done(run, output);
             }
             Some(Ok(Event::Failed { run, failure })) if running => {
                 let computed = computed(&mut state, &parked);
-                computed.started.remove(&run);
                 computed.engine.failed(run, failure);
             }
             Some(Ok(Event::Cancelled { run })) if running => {
                 let computed = computed(&mut state, &parked);
-                computed.started.remove(&run);
                 computed.engine.cancelled(run);
             }
             Some(Ok(Event::Progress { run, n, total })) if running => {
                 let computed = computed(&mut state, &parked);
-                let Some(started) = computed.started.get(&run) else {
+                let Some((started, _)) = computed.started.get(&run) else {
                     return;
                 };
                 let at = started.elapsed().as_secs_f64();

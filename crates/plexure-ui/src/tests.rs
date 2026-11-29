@@ -3,6 +3,7 @@ use crate::icons;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use plexure_core::RunRecord;
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{
     PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
@@ -77,6 +78,8 @@ struct Mock(Rc<RefCell<MockState>>);
 #[derive(Default)]
 struct MockState {
     engine: Engine,
+    /// The runs which ended, not yet told.
+    runs: Vec<RunRecord>,
     awaiting_restore: bool,
     restores: Vec<Restore>,
     /// As in snapshots.
@@ -171,6 +174,8 @@ impl Mock {
                     cancellable: state.engine.is_cancellable(a.run),
                     cancelling: a.cancelling,
                     progress: a.progress.map(|p| p.progress(2.0)),
+                    params: a.params.clone(),
+                    started: "13:05:09".into(),
                 })
                 .collect(),
             ..Snapshot::default()
@@ -180,6 +185,17 @@ impl Mock {
     fn update(&self, change: impl FnOnce(&mut MockState)) {
         let mut state = self.0.borrow_mut();
         change(&mut state);
+        let ended = state.engine.take_ended().into_iter();
+        let records: Vec<RunRecord> = ended
+            .map(|ended| RunRecord {
+                node: ended.node,
+                params: ended.params,
+                started: "14:00:00".into(),
+                duration_secs: 1.5,
+                outcome: ended.outcome,
+            })
+            .collect();
+        state.runs.extend(records);
         state.changed = true;
     }
 
@@ -472,6 +488,17 @@ impl Backend for Mock {
     fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
         std::mem::take(&mut self.0.borrow_mut().logs)
     }
+    fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
+        let records = std::mem::take(&mut self.0.borrow_mut().runs);
+        let update = RunUpdate::Browser {
+            records,
+            replaces: false,
+        };
+        vec![update]
+    }
+    fn clear_runs(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("clear runs".into());
+    }
     fn clear_logs(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("clear logs".into());
     }
@@ -689,7 +716,7 @@ fn values_are_committed_on_enter_and_computations_are_shown() {
     let (mock, mut harness) = connected(sample());
     let compute = mock.run_of(0);
     assert!(has(&harness, "computing…"));
-    assert!(has(&harness, "compute · "));
+    harness.get_by_label("compute: running");
 
     type_into(&mut harness, "scale", "2.5");
     assert_eq!(mock.calls(), ["set scale Some(\"2.5\")"]);
@@ -851,6 +878,24 @@ fn failures_and_unexpected_types_are_shown() {
 }
 
 #[test]
+fn runs_which_ended_stay_listed_until_cleared() {
+    let (mock, mut harness) = connected(sample());
+    let compute = mock.run_of(0);
+    assert!(!has(&harness, "Clear the runs"));
+    mock.update(|s| s.engine.done(compute, Output::default()));
+    steps(&mut harness);
+    harness.get_by_label("compute: done");
+    assert!(!has(&harness, "compute: running"));
+    harness.get_by_label("14:00:00");
+    harness.get_by_label("1.5 s");
+
+    harness.get_by_label("Clear the runs").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "compute: done"));
+    assert_eq!(mock.calls(), ["clear runs"]);
+}
+
+#[test]
 fn replaced_runs_are_listed_as_stale() {
     let mut g = Graph::new();
     g.add_node(
@@ -864,7 +909,7 @@ fn replaced_runs_are_listed_as_stale() {
     type_into(&mut harness, "slow.x", "1");
     harness.get_by_label("unset slow.x").click();
     steps(&mut harness);
-    assert!(has(&harness, "slow (stale) · "));
+    harness.get_by_label("slow: stale");
     assert!(has(&harness, "waiting for input"));
 }
 
@@ -1026,7 +1071,7 @@ fn the_log_is_shown_filtered_and_cleared() {
     // Behind the running computations by default.
     assert_eq!(
         tab_rect(&harness, "Logging").top(),
-        tab_rect(&harness, "Running").top()
+        tab_rect(&harness, "Runs").top()
     );
     click_tab(&mut harness, "Logging");
     harness.get_by_label("nothing logged");
@@ -2630,7 +2675,7 @@ fn titled(name: &str) -> String {
         "Graph" => icons::GRAPH,
         "Files" => icons::FILES,
         "Inputs & Outputs" => icons::LIVE,
-        "Running" => icons::RUNNING,
+        "Runs" => icons::RUNS,
         "Logging" => icons::LOGGING,
         _ => return name.to_owned(),
     };
@@ -2700,7 +2745,7 @@ fn documents_open_as_tabs_of_the_main_area() {
 #[test]
 fn panels_can_be_closed_and_shown_again() {
     let (_, mut harness) = connected(sample());
-    let panels = ["Graph", "Inputs & Outputs", "Running", "Logging"];
+    let panels = ["Graph", "Inputs & Outputs", "Runs", "Logging"];
     for title in panels {
         assert!(has_tab(&harness, title), "{title}");
     }
@@ -2750,7 +2795,7 @@ fn the_file_browser_can_only_be_moved_to_the_left_or_right() {
     let graph = tab_rect(&harness, "Graph");
     for to in [
         graph.center_bottom() + egui::vec2(100.0, 200.0),
-        tab_rect(&harness, "Running").center() + egui::vec2(0.0, 60.0),
+        tab_rect(&harness, "Runs").center() + egui::vec2(0.0, 60.0),
     ] {
         drag_tab(&mut harness, "Files", to);
         assert_eq!(harness.state().docking.files_side(), Some(false), "{to:?}");
@@ -2775,8 +2820,8 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     // The running computations join the group of the inputs, the table floats.
     let inputs = tab_rect(&harness, "Inputs & Outputs");
-    drag_tab(&mut harness, "Running", inputs.right_center() + egui::vec2(40.0, 0.0));
-    let running = tab_rect(&harness, "Running");
+    drag_tab(&mut harness, "Runs", inputs.right_center() + egui::vec2(40.0, 0.0));
+    let running = tab_rect(&harness, "Runs");
     assert_eq!(running.top(), inputs.top());
     let surface = harness
         .state_mut()
@@ -2792,7 +2837,7 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     harness.get_by_label("sort by n").click();
     steps(&mut harness);
-    let titles = ["Graph", "Inputs & Outputs", "Running", "📋 frame"];
+    let titles = ["Graph", "Inputs & Outputs", "Runs", "📋 frame"];
     let places = |harness: &Harness<'static, PlexureApp>| titles.map(|t| tab_rect(harness, t));
     let before = places(&harness);
     drop(harness);
@@ -3578,7 +3623,7 @@ fn long_runs_show_progress_and_can_be_cancelled() {
     let run = mock.run_of(0);
     mock.update(|s| s.engine.progress(run, 1.0, Some(4.0), 1.0));
     steps(&mut harness);
-    // In the Running panel and the output table.
+    // In the Runs panel and the output table.
     assert_eq!(harness.query_all_by_label_contains("25% (1/4)").count(), 2);
 
     // Both places have a button; this is that of the output table.
@@ -3597,14 +3642,14 @@ fn long_runs_show_progress_and_can_be_cancelled() {
 }
 
 #[test]
-fn calls_are_confirmed_in_the_running_panel_or_the_row() {
+fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
     let mut g = Graph::new();
     let costly = g.add_node("costly", None, vec![], "dict").unwrap();
     g.set_displayable(costly);
     g.set_confirm(costly);
     let (mock, mut harness) = connected(g);
     assert!(has(&harness, "needs confirmation"));
-    assert!(has(&harness, "costly · blocked"));
+    harness.get_by_label("costly: blocked");
 
     harness.get_by_label("confirm running costly").click();
     steps(&mut harness);

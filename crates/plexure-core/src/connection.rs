@@ -153,6 +153,8 @@ mod tests {
                 cancellable: false,
                 cancelling: false,
                 progress: None,
+                params: Vec::new(),
+                started: String::new(),
             }],
             ..snapshot(1, 1)
         };

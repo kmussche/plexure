@@ -3,18 +3,20 @@
 Run `python examples/long_running.py` to open it in the native UI, or
 `python examples/long_running.py --web` to serve it in the web UI. Then:
 
-1. `train` starts right away. The Running tab and its row show how far it is and
+1. `train` starts right away. The Runs tab and its row show how far it is and
    how long it will still take.
-2. Press ⏹ in the row of `train`, or "Cancel" in the Running tab: the node stops, `report` does not run, and
+2. Press ⏹ in the row of `train`, or "Cancel" in the Runs tab: the node stops, `report` does not run, and
    ▶ in the row of `train` runs it again.
 3. Change `epochs` while it runs: the run underway is told to stop, and another
    one starts.
 4. `search` does not know how much there is to do, so it only counts.
 5. Once `train` is done, `publish` waits to be confirmed: press "Confirm" in the
-   Running tab, or ✔ in its row. It asks again after every change.
+   Runs tab, or ✔ in its row. It asks again after every change.
 6. `history` and `score` are lazy: nothing computes them yet. Open the value of
    `history` (🔍) and it is computed, and again after every change while its tab
    is open. `score` is only a number, which has no tab: ▶ in its row computes it.
+7. The Runs tab keeps what ran, also what was cancelled or discarded as `epochs`
+   changed, each with the parameter values it ran with.
 
 It needs nothing besides plexure.
 """

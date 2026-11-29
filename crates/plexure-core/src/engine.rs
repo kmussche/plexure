@@ -3,6 +3,7 @@
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
+use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamId, ParamKey};
@@ -144,6 +145,21 @@ pub struct Active {
     pub cancelling: bool,
     /// What it said about how far it is.
     pub progress: Option<Tracker>,
+    /// The name of the node and the parameters upstream of it when it started;
+    /// empty for what is only loaded.
+    name: String,
+    pub params: Vec<RunParam>,
+    /// The worker it runs in is being given up.
+    ending: bool,
+}
+
+/// A run which has ended, as [`Engine::take_ended`] tells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    pub run: RunId,
+    pub node: String,
+    pub params: Vec<RunParam>,
+    pub outcome: Outcome,
 }
 
 #[derive(Debug, Default)]
@@ -166,6 +182,7 @@ pub struct Engine {
     /// The node whose call was just confirmed.
     confirmed: Option<NodeId>,
     requests: Vec<Request>,
+    ended: Vec<Ended>,
     /// Set when there is no worker to run anything: the reason.
     broken: Option<Failure>,
     /// Nodes with parameters are not run yet.
@@ -312,6 +329,9 @@ impl Engine {
         let runs: Vec<RunId> = self.active.keys().copied().collect();
         for &run in &runs {
             self.ask_to_stop(run);
+            if let Some(active) = self.active.get_mut(&run) {
+                active.ending = true;
+            }
         }
         self.stopping()
     }
@@ -328,13 +348,49 @@ impl Engine {
 
     /// A run stopped as it was told to.
     pub fn cancelled(&mut self, run: RunId) {
-        if let Some(active) = self.active.remove(&run)
-            && !active.stale
-        {
-            let node = active.node;
-            self.nodes[node.0] = NodeState::Cancelled { node };
+        if let Some(active) = self.active.remove(&run) {
+            let outcome = if active.ending {
+                Outcome::Interrupted
+            } else {
+                Outcome::Cancelled
+            };
+            let (node, stale) = (active.node, active.stale);
+            self.end(active, outcome);
+            if !stale {
+                self.nodes[node.0] = NodeState::Cancelled { node };
+            }
         }
         self.schedule();
+    }
+
+    /// The runs which ended since the last call. Loading a stored result is no
+    /// run.
+    pub fn take_ended(&mut self) -> Vec<Ended> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// Ends every unfinished run, as the graph or the worker is given up.
+    pub fn interrupt(&mut self) {
+        for active in std::mem::take(&mut self.active).into_values() {
+            self.end(active, Outcome::Interrupted);
+        }
+    }
+
+    /// Notes how a run ended. That of a stale one does not matter: its result
+    /// is discarded.
+    fn end(&mut self, active: Active, outcome: Outcome) {
+        if !active.loading {
+            self.ended.push(Ended {
+                run: active.run,
+                node: active.name,
+                params: active.params,
+                outcome: if active.stale {
+                    Outcome::Discarded
+                } else {
+                    outcome
+                },
+            });
+        }
     }
 
     /// The user confirms the call asked about as `run`; nothing happens if the
@@ -838,7 +894,7 @@ impl Engine {
         self.nodes = vec![NodeState::Waiting; graph.nodes.len()];
         self.graph = graph;
         self.wanted.clear();
-        self.active.clear();
+        self.interrupt();
         self.requests.clear();
         self.broken = None;
         self.forget_stored();
@@ -1401,6 +1457,7 @@ impl Engine {
             };
             self.apply(active.node);
         }
+        self.end(active, Outcome::Done);
         self.forget_unused(unused);
         self.schedule();
     }
@@ -1551,9 +1608,18 @@ impl Engine {
 
     /// A run raised an exception.
     pub fn failed(&mut self, run: RunId, failure: Failure) {
-        if let Some(active) = self.active.remove(&run)
-            && !active.stale
-        {
+        if let Some(active) = self.active.remove(&run) {
+            self.end(
+                active.clone(),
+                Outcome::Failed {
+                    message: failure.message.clone(),
+                    details: failure.details.clone(),
+                },
+            );
+            if active.stale {
+                self.schedule();
+                return;
+            }
             match active.key.filter(|_| active.loading) {
                 // What is stored cannot be used: the node computes it instead,
                 // which replaces it.
@@ -1571,7 +1637,13 @@ impl Engine {
 
     /// The worker is gone: running nodes fail, as will any run from now on.
     pub fn worker_lost(&mut self, failure: Failure) {
-        self.active.clear();
+        for active in std::mem::take(&mut self.active).into_values() {
+            let outcome = Outcome::Failed {
+                message: failure.message.clone(),
+                details: failure.details.clone(),
+            };
+            self.end(active, outcome);
+        }
         self.requests.clear();
         // And with it what it kept.
         self.memory.clear();
@@ -1691,6 +1763,12 @@ impl Engine {
     fn start(&mut self, node: NodeId, key: Option<Key>, loading: bool) -> RunId {
         let run = self.next_run;
         self.next_run += 1;
+        let (name, params) = if loading {
+            Default::default()
+        } else {
+            let name = self.graph.nodes[node.0].name.clone();
+            (name, self.run_params(node))
+        };
         self.active.insert(
             run,
             Active {
@@ -1703,9 +1781,23 @@ impl Engine {
                 loading,
                 cancelling: false,
                 progress: None,
+                name,
+                params,
+                ending: false,
             },
         );
         run
+    }
+
+    /// What the parameters upstream of `node` are.
+    pub fn run_params(&self, node: NodeId) -> Vec<RunParam> {
+        let keys = self.graph.parameter_set(node);
+        keys.into_iter()
+            .map(|key| RunParam {
+                name: self.graph.parameter_label(key),
+                value: self.params.get(&key).and_then(|state| state.text.clone()),
+            })
+            .collect()
     }
 
     fn next_state(&mut self, id: NodeId, needed: bool) -> NodeState {
@@ -3628,6 +3720,37 @@ mod tests {
         let mut e = Engine::default();
         e.set_graph_with(with_default("int", &[Some("5")]), &saved);
         assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn runs_which_end_say_what_they_were_of() {
+        let mut e = engine(with_default("int", &[Some("3")]));
+        let p = e.graph().parameter_keys()[0];
+        let first = runs(&mut e)[0].0;
+        e.set_parameter(p, Some("4".into()));
+        let second = runs(&mut e)[0].0;
+        assert!(e.take_ended().is_empty());
+        // Its input changed while it ran.
+        e.done(first, output("a"));
+        e.failed(
+            second,
+            Failure {
+                message: "no".into(),
+                details: String::new(),
+            },
+        );
+        let ended = e.take_ended();
+        let value = |i: usize| ended[i].params[0].value.as_deref();
+        assert_eq!((ended[0].run, value(0)), (first, Some("3")));
+        assert_eq!(ended[0].outcome, Outcome::Discarded);
+        assert_eq!((ended[1].run, value(1)), (second, Some("4")));
+        assert!(matches!(ended[1].outcome, Outcome::Failed { .. }));
+        assert_eq!(ended[1].node, "n0");
+
+        // A new graph ends what is underway.
+        e.set_parameter(p, Some("5".into()));
+        e.set_graph(with_default("int", &[Some("3")]));
+        assert_eq!(e.take_ended()[0].outcome, Outcome::Interrupted);
     }
 
     #[test]

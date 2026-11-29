@@ -11,6 +11,7 @@
 //! The file browser is limited to the left and right: it has to be beside the main
 //! area, not above or below it, in a tab group with it, or floating.
 
+use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
@@ -31,7 +32,7 @@ pub(crate) enum Tab {
     Files,
     /// The tables of parameters and of outputs.
     Live,
-    Running,
+    Runs,
     /// What Python logged.
     Logging,
     /// The user documentation.
@@ -59,7 +60,7 @@ impl Tab {
 pub(crate) const PANELS: [(Tab, &str); 4] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
-    (Tab::Running, "Running"),
+    (Tab::Runs, "Runs"),
     (Tab::Logging, "Logging"),
 ];
 
@@ -77,7 +78,7 @@ fn default_state() -> DockState<Tab> {
     let mut state = DockState::new(vec![Tab::Graph]);
     let tree = state.main_surface_mut();
     let [main, _] = tree.split_right(NodeIndex::root(), 1.0 - RIGHT_WIDTH, vec![Tab::Live]);
-    tree.split_below(main, 1.0 - BOTTOM_HEIGHT, vec![Tab::Running, Tab::Logging]);
+    tree.split_below(main, 1.0 - BOTTOM_HEIGHT, vec![Tab::Runs, Tab::Logging]);
     state
 }
 
@@ -247,12 +248,12 @@ impl Docking {
         }
         match tab {
             Tab::Graph => self.add_to_main(tab),
-            Tab::Running | Tab::Logging => {
+            Tab::Runs | Tab::Logging => {
                 // With the other panel of the bottom area, if that is there.
-                let other = if tab == Tab::Running {
+                let other = if tab == Tab::Runs {
                     Tab::Logging
                 } else {
-                    Tab::Running
+                    Tab::Runs
                 };
                 if let Some(path) = self.state.find_tab(&other)
                     && let Ok(leaf) = self.state.leaf_mut(path.node_path())
@@ -306,7 +307,7 @@ impl Docking {
             } else {
                 leaf.append_tab(tab.clone());
             }
-        } else if !(self.split_at(&Tab::Running, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
+        } else if !(self.split_at(&Tab::Runs, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
             || self.split_at(&Tab::Logging, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
             || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
         {
@@ -457,7 +458,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Graph => format!("{} Graph", icons::GRAPH).into(),
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
-            Tab::Running => format!("{} Running", icons::RUNNING).into(),
+            Tab::Runs => format!("{} Runs", icons::RUNS).into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
             // The icon of the button which opens it.
@@ -484,7 +485,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
             Tab::Live => live_view::show(app, ui),
-            Tab::Running => live_view::running(app, ui),
+            Tab::Runs => runs_view::show(app, ui),
             Tab::Logging => log_view::show(app, ui),
             Tab::Docs => docs_view::show(ui, &mut app.docs),
             Tab::Table(target) => table_view::show(app, ui, target),
@@ -512,7 +513,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Running => [true, true],
+            Tab::Runs => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.
@@ -592,7 +593,7 @@ mod tests {
         let cases = [
             (Tab::Live, Split::Below, true),
             (Tab::Graph, Split::Left, true),
-            (Tab::Running, Split::Left, false),
+            (Tab::Runs, Split::Left, false),
             (Tab::Graph, Split::Above, false),
             (Tab::Graph, Split::Below, false),
         ];
@@ -649,7 +650,7 @@ mod tests {
         assert!(is_valid(&docking.state));
         let node = |tab: &Tab| docking.state.find_tab(tab).unwrap().node_path();
         assert_eq!(node(&first), node(&second));
-        assert_ne!(node(&first), node(&Tab::Running));
+        assert_ne!(node(&first), node(&Tab::Runs));
         // The graph joins them.
         docking.add_panel(Tab::Graph);
         let node = |tab: &Tab| docking.state.find_tab(tab).unwrap().node_path();

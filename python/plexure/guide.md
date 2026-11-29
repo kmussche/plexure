@@ -623,7 +623,7 @@ def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
   done so far, `total` the amount to do, if known. Call it as often as you like, from any
   thread. The UI shows a progress bar and the estimated time left.
 - `@bind(name=cancel())` gives the input a function returning `True` once the run is to
-  stop: the user pressed "Cancel" in Running or ⏹ in its row, its inputs changed, or the file is reloaded
+  stop: the user pressed "Cancel" in Runs or ⏹ in its row, its inputs changed, or the file is reloaded
   or closed. Check it regularly and then return or raise: **whatever the node does after
   it got `True` is discarded**, also from the cache and database.
 - A cancelled node has a "▶" button to run it again.
@@ -644,7 +644,7 @@ def submit(samples: int = 100) -> str:
     return f"submitted {samples} samples"
 ```
 
-The node shows as blocked in Running, with a "Confirm" button (also ✔ in its row), and it
+The node shows as blocked in Runs, with a "Confirm" button (also ✔ in its row), and it
 and everything downstream waits. Every call asks: after a change of an input, Recompute,
 reload, or a change of the theme if it draws figures. Results found in the cache or
 database are used without asking. Meanwhile open tabs keep the previous result, marked as
@@ -711,6 +711,12 @@ def answer(question: float) -> float:
 
 ## User interface
 
+- Inputs & Outputs has the parameters (hover a name for its type and limits) and a row
+  per node. "↺ Reset" gives all parameters their defaults again, or unsets them. "Parameter
+  nodes" hides the rows of nodes returning a `Parameter`.
+- Runs lists what waits for confirmation, what is running and what has run, each with the
+  parameter values, the time it started and how long it took. Results found in the cache
+  or database are no runs. It is not kept across restarts.
 - The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
   table show what it depends on and what depends on it, with 🔗 also through the nodes

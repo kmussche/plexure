@@ -9,7 +9,7 @@ use plexure_core::{
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
-use plexure_ui::{Backend, LogUpdate, PlexureApp, Window};
+use plexure_ui::{Backend, LogUpdate, RunUpdate, PlexureApp, Window};
 use std::collections::BTreeSet;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -37,6 +37,7 @@ struct LocalBackend {
     stats: Option<Stats>,
     /// How much of the log the app was handed.
     logged: LogCursor,
+    ran: LogCursor,
 }
 
 impl Backend for LocalBackend {
@@ -224,6 +225,23 @@ impl Backend for LocalBackend {
         self.session.clear_logs();
     }
 
+    fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
+        let mut batch = self.session.runs(self.ran.after);
+        // Other runs are read from their start.
+        if self.ran.after(batch.source) != self.ran.after {
+            batch = self.session.runs(0);
+        }
+        if self.ran.take(&batch) {
+            vec![RunUpdate::Server(batch)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn clear_runs(&mut self, _: &Context) {
+        self.session.clear_runs();
+    }
+
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
         if self.session.revision() == self.seen {
             return None;
@@ -294,6 +312,7 @@ pub fn run(source: Source) -> eframe::Result {
                 stats: None,
                 values: channel(),
                 logged: LogCursor::default(),
+                ran: LogCursor::default(),
             });
             if let Some((db, entries)) = state {
                 app = app.with_store(entries, BackgroundStore::new(db));

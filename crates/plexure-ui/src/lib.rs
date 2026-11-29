@@ -21,6 +21,8 @@ mod plot_view;
 pub mod layout;
 mod live_view;
 mod log_view;
+mod records;
+mod runs_view;
 mod persist;
 mod pyodide_icon;
 mod reload_settings;
@@ -37,6 +39,7 @@ use highlight::{DOWNSTREAM_COLOR, UPSTREAM_COLOR, tint};
 pub use highlight::{Highlight, Relation, Selection};
 pub use docs_view::GUIDE;
 use layout::Layout;
+use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
     DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
@@ -49,6 +52,7 @@ use std::rc::Rc;
 pub use image_view::ShownImage;
 pub use plot_view::ShownPlot;
 pub use log_view::LogUpdate;
+pub use runs_view::RunUpdate;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
 use value_view::Target;
@@ -167,6 +171,12 @@ pub trait Backend {
     }
     /// Forgets what was logged so far.
     fn clear_logs(&mut self, _ctx: &Context) {}
+    /// The runs which ended since the last call, like [`Backend::poll_logs`].
+    fn poll_runs(&mut self, _ctx: &Context) -> Vec<RunUpdate> {
+        Vec::new()
+    }
+    /// Forgets the runs which ended so far.
+    fn clear_runs(&mut self, _ctx: &Context) {}
     /// Whether it computes pyodide nodes in workers of its own, so that there is
     /// something to choose about that.
     fn computes_in_browser(&self) -> bool {
@@ -273,6 +283,8 @@ pub struct PlexureApp {
     /// The roots there were, the latest first.
     recent_roots: Vec<String>,
     log: log_view::Log,
+    /// The runs which ended.
+    runs: records::Records<RunRecord, MAX_RUN_ENTRIES>,
     /// How structured results are viewed, by node name.
     trees: BTreeMap<String, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
@@ -341,6 +353,7 @@ impl Default for PlexureApp {
             folder_dialog: None,
             recent_roots: Vec::new(),
             log: log_view::Log::default(),
+            runs: Default::default(),
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
@@ -747,7 +760,10 @@ impl PlexureApp {
         let snapshot = backend.poll(ctx);
         // After polling, which may hear of more from a browser's worker.
         for update in backend.poll_logs(ctx) {
-            self.log.receive(update);
+            self.log.records.receive(update);
+        }
+        for update in backend.poll_runs(ctx) {
+            self.runs.receive(update);
         }
         let new_snapshot = snapshot.is_some();
         if let Some(snapshot) = snapshot {
@@ -936,7 +952,7 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Graph | Tab::Live | Tab::Running | Tab::Logging | Tab::Docs => {}
+            Tab::Graph | Tab::Live | Tab::Runs | Tab::Logging | Tab::Docs => {}
         }
     }
 

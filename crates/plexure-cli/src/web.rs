@@ -12,10 +12,11 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
+use serde::Serialize;
 use plexure_core::{
     InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    Folders, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -299,12 +300,17 @@ const EVENT_INTERVAL: Duration = Duration::from_millis(20);
 /// How soon a browser connects again after losing the stream of events.
 const EVENT_RETRY: Duration = Duration::from_secs(1);
 
-/// What is new in the log, as events, whenever there is something.
-fn log_events(session: Session) -> impl stream::Stream<Item = Event> {
+/// What is new in the records `of` gets, as events named `name`, whenever there
+/// is something.
+fn record_events<T: Serialize + Send + 'static>(
+    session: Session,
+    name: &'static str,
+    of: fn(&Session, u64) -> Batch<T>,
+) -> impl stream::Stream<Item = Event> {
     let changes = session.subscribe_logs();
     stream::unfold(
         (session, changes, LogCursor::default(), true),
-        |(session, mut changes, mut seen, mut first)| async move {
+        move |(session, mut changes, mut seen, mut first)| async move {
             loop {
                 if !std::mem::take(&mut first) {
                     tokio::time::sleep(EVENT_INTERVAL).await;
@@ -312,14 +318,14 @@ fn log_events(session: Session) -> impl stream::Stream<Item = Event> {
                 }
                 // `None`: the server is shutting down.
                 (*changes.borrow_and_update())?;
-                let mut batch = session.logs(seen.after);
-                // Another log is told from its start.
+                let mut batch = of(&session, seen.after);
+                // Other records are told from their start.
                 if seen.after(batch.source) != seen.after {
-                    batch = session.logs(0);
+                    batch = of(&session, 0);
                 }
                 if seen.take(&batch) {
                     let json = serde_json::to_string(&batch).expect("serializable");
-                    let event = Event::default().event(LOG_EVENT).data(json);
+                    let event = Event::default().event(name).data(json);
                     return Some((event, (session, changes, seen, false)));
                 }
             }
@@ -363,7 +369,8 @@ async fn events(
         .event(COMMIT_EVENT)
         .retry(EVENT_RETRY)
         .data(COMMIT);
-    let logs = log_events(session.clone());
+    let logs = record_events(session.clone(), LOG_EVENT, Session::logs);
+    let runs = record_events(session.clone(), RUNS_EVENT, Session::runs);
     let snapshots = stream::unfold(
         (session, changes, true),
         |(session, mut changes, first)| async move {
@@ -380,7 +387,7 @@ async fn events(
     );
     // It ends when both do.
     let events = stream::iter([commit])
-        .chain(stream::select(snapshots, logs))
+        .chain(stream::select(snapshots, stream::select(logs, runs)))
         .map(move |event| {
             let _ = &present;
             Ok::<_, Infallible>(event)
@@ -434,7 +441,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// pyodide nodes. `POST /reset` gives all
 /// parameters their defaults again. `POST /select` sets parameters from a row of a data frame and
 /// `POST /unselect` unsets them. `POST /recompute` computes a node and what depends on it again,
-/// and `POST /clear` removes what is stored of them. `POST /logs/clear` forgets what was logged. `POST /restore` is how a browser hands a new server what
+/// and `POST /clear` removes what is stored of them. `POST /logs/clear` forgets what was logged,
+/// `POST /runs/clear` the runs which ended. `POST /restore` is how a browser hands a new server what
 /// it stored of an earlier one. For computing pyodide nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
 /// compute with, and `GET /pyodide/FILE` the files of Pyodide.
@@ -547,6 +555,13 @@ pub fn router(session: Session) -> Router {
             }),
         )
         .route("/events", get(events))
+        .route(
+            "/runs/clear",
+            post(|State(s): State<Session>| async move {
+                s.clear_runs();
+                StatusCode::NO_CONTENT
+            }),
+        )
         .route(
             "/logs/clear",
             post(|State(s): State<Session>| async move {

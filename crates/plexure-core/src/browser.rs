@@ -14,6 +14,7 @@ use crate::engine::{Engine, NodeState};
 use crate::graph::{Graph, NodeId};
 use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
+use crate::history::{MAX_RUN_ENTRIES, RunRecord};
 use crate::logs::{LogRecord, MAX_LOG_ENTRIES};
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
 use crate::state::{PyodideMode, Run, Snapshot};
@@ -117,6 +118,8 @@ struct Following {
     graph: Graph,
     /// What its worker logged.
     history: VecDeque<LogRecord>,
+    /// The runs which ended.
+    runs: VecDeque<RunRecord>,
     engine: Engine,
     interpreter: Interpreter,
     /// Runs not given to the worker yet.
@@ -135,6 +138,31 @@ struct Following {
     started: HashMap<RunId, f64>,
     /// The worker is through importing, successfully or not.
     imported_sources: bool,
+}
+
+/// The runs of `following` which ended, as of `now`.
+fn ended(following: &mut Following, now: f64) -> Vec<RunRecord> {
+    let ended = following.engine.take_ended().into_iter();
+    ended
+        .filter_map(|ended| {
+            // Nothing to say about what never started.
+            let started = following.started.remove(&ended.run)?;
+            Some(RunRecord {
+                node: ended.node,
+                params: ended.params,
+                started: String::new(),
+                duration_secs: (now - started).max(0.0),
+                outcome: ended.outcome,
+            })
+        })
+        .collect()
+}
+
+fn keep(runs: &mut VecDeque<RunRecord>, record: RunRecord) {
+    runs.push_back(record);
+    while runs.len() > MAX_RUN_ENTRIES {
+        runs.pop_front();
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +191,10 @@ pub struct Follower {
     logs: Vec<LogRecord>,
     /// `logs` replaces what was taken before, as another file is shown.
     logs_replaced: bool,
+    /// Runs of the shown graph which ended, not yet taken, and whether they
+    /// replace those taken before.
+    runs: Vec<RunRecord>,
+    runs_replaced: bool,
     /// [`Self::snapshot`] differs from what it was.
     changed: bool,
     keep_spare: bool,
@@ -312,6 +344,9 @@ impl Follower {
         let off = self.server.pyodide == Some(PyodideMode::Off);
         let mut history = VecDeque::new();
         let mut kept_logs = false;
+        let mut runs = VecDeque::new();
+        // What ends here was not taken yet.
+        let now = self.received;
         let had = self.following.take();
         let replaced = had.is_some();
         if let Some(mut following) = had {
@@ -323,8 +358,14 @@ impl Follower {
                 following.fetching = None;
                 self.parked.insert(version, following);
             } else {
-                // A reload keeps the log of the file.
+                // A reload keeps the log and the runs of the file.
                 if following.file == self.server.graph_file {
+                    following.engine.interrupt();
+                    for record in ended(&mut following, now) {
+                        keep(&mut following.runs, record.clone());
+                        self.runs.push(record);
+                    }
+                    runs = following.runs;
                     history = following.history;
                     kept_logs = true;
                 }
@@ -336,6 +377,8 @@ impl Follower {
         if !off && let Some(following) = self.parked.remove(&version) {
             self.logs = following.history.iter().cloned().collect();
             self.logs_replaced = true;
+            self.runs = following.runs.iter().cloned().collect();
+            self.runs_replaced = true;
             if self.keep_spare && following.imported_sources {
                 self.actions.push(Action::Prepare);
             }
@@ -343,6 +386,10 @@ impl Follower {
             return;
         }
         self.logs_replaced = !kept_logs;
+        if !kept_logs {
+            self.runs.clear();
+            self.runs_replaced = true;
+        }
         if off || !self.server.graph.has_pyodide() {
             if replaced {
                 self.drop_unneeded_spare();
@@ -358,6 +405,7 @@ impl Follower {
             file: self.server.graph_file.clone(),
             graph: self.server.graph.clone(),
             history,
+            runs,
             engine: Engine::follower(self.server.graph.clone(), first_run),
             interpreter: Interpreter::Starting,
             queue: VecDeque::new(),
@@ -391,6 +439,11 @@ impl Follower {
     /// Takes in what the worker of `generation` says; `Err` if it cannot be
     /// started or is gone.
     pub fn event(&mut self, generation: u64, event: Result<Event, String>, now: f64) {
+        self.receive(generation, event, now);
+        self.collect(now);
+    }
+
+    fn receive(&mut self, generation: u64, event: Result<Event, String>, now: f64) {
         let current = self
             .following
             .as_ref()
@@ -435,18 +488,15 @@ impl Follower {
             Ok(Event::LoadError { error }) | Err(error) => self.lose(generation, &error),
             Ok(Event::Done { run, output }) => {
                 following.busy = following.busy.filter(|&b| b != run);
-                following.started.remove(&run);
                 following.engine.done(run, output);
             }
             Ok(Event::Failed { run, failure }) => {
                 following.busy = following.busy.filter(|&b| b != run);
-                following.started.remove(&run);
                 following.engine.failed(run, failure);
             }
             // Never: a browser cannot tell a run to stop.
             Ok(Event::Cancelled { run }) => {
                 following.busy = following.busy.filter(|&b| b != run);
-                following.started.remove(&run);
                 following.engine.cancelled(run);
             }
             Ok(Event::Progress { run, n, total }) => {
@@ -519,7 +569,6 @@ impl Follower {
         following.interpreter = Interpreter::Failed;
         following.queue.clear();
         following.busy = None;
-        following.started.clear();
         // The last line of a traceback says what is wrong.
         let reason = error.trim().lines().next_back().unwrap_or("unknown error");
         following.engine.worker_lost(Failure {
@@ -556,7 +605,40 @@ impl Follower {
     /// What is to be done now, at `now` seconds.
     pub fn take_actions(&mut self, now: f64) -> Vec<Action> {
         self.pump(now);
+        self.collect(now);
         std::mem::take(&mut self.actions)
+    }
+
+    /// Notes the runs which ended, as of `now`.
+    fn collect(&mut self, now: f64) {
+        if let Some(following) = &mut self.following {
+            for record in ended(following, now) {
+                keep(&mut following.runs, record.clone());
+                self.runs.push(record);
+                self.changed = true;
+            }
+        }
+        for following in self.parked.values_mut() {
+            for record in ended(following, now) {
+                keep(&mut following.runs, record);
+            }
+        }
+    }
+
+    /// Like [`Self::take_logs`], for the runs which ended. When they started is
+    /// not filled in.
+    pub fn take_runs(&mut self) -> Option<(bool, Vec<RunRecord>)> {
+        let replaced = std::mem::take(&mut self.runs_replaced);
+        let records = std::mem::take(&mut self.runs);
+        (replaced || !records.is_empty()).then_some((replaced, records))
+    }
+
+    /// Forgets the runs which ended so far.
+    pub fn clear_runs(&mut self) {
+        self.runs.clear();
+        if let Some(following) = &mut self.following {
+            following.runs.clear();
+        }
     }
 
     fn pump(&mut self, now: f64) {
@@ -624,7 +706,6 @@ impl Follower {
                     details: format!("input `{name}` cannot be sent to the browser: {error}"),
                 };
                 following.queue.pop_front();
-                following.started.remove(&run);
                 following.engine.failed(run, failure);
                 self.changed = true;
                 continue;
@@ -695,6 +776,8 @@ impl Follower {
                 cancellable: false,
                 cancelling: false,
                 progress: a.progress.map(|p| p.progress(elapsed_secs)),
+                params: a.params.clone(),
+                started: String::new(),
             }
         }));
         snapshot

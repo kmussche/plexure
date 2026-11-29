@@ -327,15 +327,14 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table (see
   "Input table"), and below it an output table (see "Output table").
-- The **Running** view lists the nodes waiting to be confirmed and all running
-  computations with the node name and elapsed time, and for some a progress bar and a
-  "Cancel" button (see "Long-running computations").
+- The **Runs** view lists what is waiting to be confirmed, what is running and what has
+  run (see "Runs").
 - The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value.
 
 The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
-Running (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
+Runs (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
 titled with the icon of the button which opens them (see "Layout") and the name, such as
 "📋 frame".
 
@@ -403,7 +402,7 @@ The menu of a node has:
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
-Running and Logging in the **bottom** area below the graph (as two tabs, Running in
+Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
 front), and the file browser, when open, in the
 **left** area.
 
@@ -417,7 +416,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs, Running and Logging (which return to where they are by default; the file
+Graph, Inputs & Outputs, Runs and Logging (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -429,6 +428,28 @@ graph), in front. They are opened with "Show table" (📋), "Show plot" (📈), 
 button is pressed while its tab is open. Clicking it
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
+
+### Runs
+The Runs view is a table with per row the node, its status, the time of day the run
+started, how long it took and the parameters upstream of the node, as `name=value` with
+the values as they were entered when it started (`unset` without one; long values are cut
+off, and hovering shows all of them). First come the calls waiting to be confirmed (with a
+"Confirm" button), then the runs underway and then those which ended, each with the latest
+first. A run underway has a spinner, for some a progress bar and a "Cancel" button, and
+says if it is stale or "cancelling…".
+
+A run which ended is
+- **done**;
+- **failed**: hovering shows the error;
+- **cancelled**, as the user asked;
+- **discarded**: an input changed, or it was computed again, while it ran;
+- **interrupted**: the file was reloaded before it was over.
+
+Only calls of functions are runs: a result found in memory or in the database adds no row.
+Results are not kept for the rows. "🗑 Clear" forgets the runs which ended, for all browser
+tabs. They are kept across reloads, but not across restarts; at most the latest 300. Each
+file has its own, and the view shows those of the chosen file. In the web UI the runs of
+pyodide nodes in the browser are listed too, only in the tab that computes them.
 
 ### Logging
 The Logging view shows the records of Python's `logging`, one line each with the time of
@@ -661,7 +682,7 @@ numbers (`int`, `float`, or what converts to them); anything else raises in the 
 - The time left is estimated as `tqdm` does, from the rate since the first report, so a
   run which resumes halfway is not thought to be fast. An `n` lower than the one before
   starts the estimate anew.
-- It is shown in the Running view, in the node's row of the output table, and below the
+- It is shown in the Runs view, in the node's row of the output table, and below the
   spinner of open tabs of the node.
 
 ### Cancellation
@@ -669,7 +690,7 @@ numbers (`int`, `float`, or what converts to them); anything else raises in the 
 to stop. Cancellation is cooperative: nothing interrupts a node which does not ask.
 
 A run is told to stop
-- when the user presses "Cancel" in the Running view, or "⏹" in the node's row of the
+- when the user presses "Cancel" in the Runs view, or "⏹" in the node's row of the
   output table (in the column of buttons; for a lazy node whose tab button is there, at
   the end of the room for its value), and
 - when it becomes stale: an input changed, or it is computed again.
@@ -677,7 +698,7 @@ A run is told to stop
 **Whatever a node returns or raises after the function has returned `True` is
 discarded**: it is not shown, passed on or stored. A run which finishes without having been
 told keeps its result, even if "Cancel" was pressed. A run which had not started yet is not
-started. Meanwhile the Running view says "cancelling…".
+started. Meanwhile the Runs view says "cancelling…".
 
 A node the user cancelled is **cancelled**: its row says so, nodes downstream show
 "upstream cancelled: <node>" and do not run, and it does not run again on its own. A "▶"
@@ -701,8 +722,8 @@ def submit(samples: int) -> str: ...
 ```
 Once all its inputs are there, the node is **blocked** instead of running. It, and what is
 downstream of it, does not run: its row says "needs confirmation", those downstream
-"waiting for confirmation of <node>". The Running view lists it first, as
-"<node> · blocked" with a "Confirm" button; its row in the output table has a "✔" button
+"waiting for confirmation of <node>". The Runs view lists it first, with a "Confirm"
+button; its row in the output table has a "✔" button
 doing the same.
 
 - Every call is confirmed on its own: after a change of an input, Recompute, a reload, or

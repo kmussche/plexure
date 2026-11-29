@@ -1,4 +1,4 @@
-//! The live view (parameter and output tables) and the running computations.
+//! The live view: the parameter and output tables.
 
 use crate::spinner::spinner;
 use crate::dock::Tab;
@@ -1159,83 +1159,4 @@ pub(crate) fn warning_symbol(ui: &mut Ui) -> Response {
     ui.painter()
         .circle_filled(egui::pos2(x, r.bottom() - 2.5), 1.0, color);
     response
-}
-
-/// The calls waiting to be confirmed, as node and what to confirm.
-fn blocked(app: &PlexureApp) -> Vec<(NodeId, u64)> {
-    let states = app.snapshot.nodes.iter().enumerate();
-    states
-        .filter_map(|(i, state)| match *state {
-            NodeState::Blocked { node, run } if node.0 == i => Some((node, run)),
-            _ => None,
-        })
-        .collect()
-}
-
-pub(crate) fn running(app: &mut PlexureApp, ui: &mut Ui) {
-    let blocked = blocked(app);
-    if app.snapshot.running.is_empty() && blocked.is_empty() {
-        ui.weak("none");
-        return;
-    }
-    // First, as they are for the user to act on.
-    let mut confirm = None;
-    for (node, run) in blocked {
-        let name = app.snapshot.graph.node(node).map_or("?", |n| n.name.as_str());
-        ui.horizontal(|ui| {
-            ui.label(format!("{name} · blocked"));
-            let enabled = app.backend.is_some();
-            let button = ui.add_enabled(enabled, egui::Button::new("Confirm").small());
-            button.widget_info(|| {
-                let label = format!("confirm running {name}");
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
-            });
-            if button.on_hover_text("Run this node").clicked() {
-                confirm = Some(run);
-            }
-        });
-    }
-    if let Some(run) = confirm
-        && let Some(backend) = &mut app.backend
-    {
-        backend.confirm(ui.ctx(), run);
-        ui.ctx().request_repaint();
-    }
-    // Time passed since the snapshot was taken.
-    let since = since(app, ui);
-    let mut cancel = None;
-    for run in &app.snapshot.running {
-        let name = app
-            .snapshot
-            .graph
-            .node(run.node)
-            .map_or("?", |n| n.name.as_str());
-        let stale = if run.stale { " (stale)" } else { "" };
-        ui.horizontal(|ui| {
-            spinner(ui);
-            ui.label(format!("{name}{stale} · {:.1} s", run.elapsed_secs + since));
-            if run.cancelling {
-                ui.weak("cancelling…");
-            } else if run.cancellable {
-                let enabled = app.backend.is_some();
-                let button = ui.add_enabled(enabled, egui::Button::new("Cancel").small());
-                button.widget_info(|| {
-                    let label = format!("cancel running {name}");
-                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
-                });
-                if button.on_hover_text("Ask the node to stop").clicked() {
-                    cancel = Some(run.id);
-                }
-            }
-        });
-        if let Some(progress) = &run.progress {
-            progress_bar(ui, progress, since, ui.available_width().min(320.0));
-        }
-    }
-    if let Some(run) = cancel
-        && let Some(backend) = &mut app.backend
-    {
-        backend.cancel(ui.ctx(), run);
-        ui.ctx().request_repaint();
-    }
 }

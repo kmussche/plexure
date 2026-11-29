@@ -27,42 +27,57 @@ pub struct LogRecord {
     pub node: Option<String>,
 }
 
-/// A record of a session, numbered from 1 on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogEntry {
+/// A record of a session, numbered from 1 on. Also used for the runs, see
+/// [`crate::history`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Numbered<T> {
     pub seq: u64,
     #[serde(flatten)]
-    pub record: LogRecord,
+    pub record: T,
 }
 
-/// What is new in the log of a session.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogBatch {
-    /// Tells the logs of different files and sessions apart.
+/// What is new in the records of a session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Batch<T> {
+    /// Tells the records of different files and sessions apart.
     pub source: u64,
     /// Entries numbered below this are gone: cleared, or too old.
     pub first: u64,
-    pub entries: Vec<LogEntry>,
+    pub entries: Vec<Numbered<T>>,
 }
 
-/// The latest records of a session.
-#[derive(Debug, Default)]
-pub struct LogBuffer {
-    entries: VecDeque<LogEntry>,
+/// The latest `MAX` records of a session.
+#[derive(Debug)]
+pub struct Buffer<T, const MAX: usize> {
+    entries: VecDeque<Numbered<T>>,
     /// The number of the latest record.
     last: u64,
-    /// See [`LogBatch::first`].
+    /// See [`Batch::first`].
     first: u64,
 }
 
-impl LogBuffer {
-    pub fn push(&mut self, record: LogRecord) {
+impl<T, const MAX: usize> Default for Buffer<T, MAX> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            last: 0,
+            first: 0,
+        }
+    }
+}
+
+pub type LogEntry = Numbered<LogRecord>;
+pub type LogBatch = Batch<LogRecord>;
+pub type LogBuffer = Buffer<LogRecord, MAX_LOG_ENTRIES>;
+
+impl<T: Clone, const MAX: usize> Buffer<T, MAX> {
+    pub fn push(&mut self, record: T) {
         self.last += 1;
-        self.entries.push_back(LogEntry {
+        self.entries.push_back(Numbered {
             seq: self.last,
             record,
         });
-        while self.entries.len() > MAX_LOG_ENTRIES {
+        while self.entries.len() > MAX {
             self.entries.pop_front();
             self.first = self.entries.front().map_or(self.last + 1, |e| e.seq);
         }
@@ -74,9 +89,9 @@ impl LogBuffer {
     }
 
     /// The entries after the one numbered `after`, 0 for all.
-    pub fn since(&self, source: u64, after: u64) -> LogBatch {
+    pub fn since(&self, source: u64, after: u64) -> Batch<T> {
         let start = self.entries.partition_point(|e| e.seq <= after);
-        LogBatch {
+        Batch {
             source,
             first: self.first,
             entries: self.entries.range(start..).cloned().collect(),
@@ -84,7 +99,7 @@ impl LogBuffer {
     }
 }
 
-/// How much of a session's log somebody has seen, to ask only for what is new.
+/// How much of a session's records somebody has seen, to ask only for what is new.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LogCursor {
     source: u64,
@@ -101,7 +116,7 @@ impl LogCursor {
 
     /// Whether `batch`, asked for after [`Self::after`], says something new; notes
     /// it as seen.
-    pub fn take(&mut self, batch: &LogBatch) -> bool {
+    pub fn take<T>(&mut self, batch: &Batch<T>) -> bool {
         let same = batch.source == self.source;
         let news = !batch.entries.is_empty()
             || (same && batch.first > self.first)

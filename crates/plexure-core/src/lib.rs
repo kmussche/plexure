@@ -10,6 +10,7 @@ pub mod database;
 pub mod engine;
 pub mod files;
 pub mod graph;
+pub mod history;
 pub mod image;
 pub mod interact;
 pub mod logs;
@@ -32,7 +33,7 @@ pub use connection::Connection;
 pub use database::{Database, Results};
 pub use mirror::wants_mirror;
 pub use progress::{Progress, Tracker};
-pub use engine::{Active, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
+pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use graph::{
     Binding, DbMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
@@ -51,7 +52,11 @@ pub use image::{
     PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,
 };
 pub use protocol::{BrowserSources, Event, Request};
+pub use history::{
+    MAX_RUN_ENTRIES, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord,
+};
 pub use logs::{
+    Batch, Numbered,
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
 pub use state::{ChangeRoot, Demand, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};

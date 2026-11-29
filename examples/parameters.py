@@ -2,6 +2,10 @@
 
 Run `python examples/parameters.py` to open it in the native UI, or
 `python examples/parameters.py --web` to serve it in the web UI.
+
+Change some values: the Runs tab lists what ran, with the values it ran with. "↺ Reset"
+above the inputs restores the defaults, and "Parameter nodes" above the outputs hides the
+rows of `threshold`, `pick` and `sample`.
 """
 
 import sys

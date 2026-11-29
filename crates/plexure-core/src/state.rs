@@ -1,5 +1,6 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
+use crate::history::RunParam;
 use crate::progress::Progress;
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
@@ -26,6 +27,12 @@ pub struct Run {
     /// How far it said it is, if it did.
     #[serde(default)]
     pub progress: Option<Progress>,
+    /// Those upstream of the node, as they were when it started.
+    #[serde(default)]
+    pub params: Vec<RunParam>,
+    /// The time of day it started; empty if not known.
+    #[serde(default)]
+    pub started: String,
 }
 
 /// Gives a parameter a value (`None` unsets it): the body of `POST /parameter`.
@@ -258,6 +265,8 @@ mod tests {
                 cancellable: false,
                 cancelling: false,
                 progress: None,
+                params: Vec::new(),
+                started: String::new(),
             }],
             flushes: Flushes {
                 recomputed: [(NodeId(0), 1)].into(),

@@ -7,7 +7,7 @@ mod web {
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
         Connection, FolderQuery, Folders,
         DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
-        InteractQuery, LOG_EVENT,
+        InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
         Listing, LogBatch, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
@@ -15,7 +15,7 @@ mod web {
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
-    use plexure_ui::{Backend, LogUpdate, PlexureApp, Store, window_title};
+    use plexure_ui::{Backend, LogUpdate, RunUpdate, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
@@ -90,6 +90,14 @@ mod web {
     /// Seconds since some moment in the past.
     fn seconds() -> f64 {
         js_sys::Date::now() / 1000.0
+    }
+
+    /// The time of day it was `ago` seconds, e.g. `13:05:09`.
+    fn time_of_day(ago: f64) -> String {
+        let then = js_sys::Date::now() - ago * 1000.0;
+        let date = js_sys::Date::new(&JsValue::from_f64(then));
+        let (h, m, s) = (date.get_hours(), date.get_minutes(), date.get_seconds());
+        format!("{h:02}:{m:02}:{s:02}")
     }
 
     /// Session storage key of the server commit the page was last reloaded for.
@@ -481,13 +489,14 @@ mod web {
     type Server = Rc<RefCell<Connection>>;
     /// Batches of the server's log not yet handed to the app.
     type Logs = Rc<RefCell<Vec<LogBatch>>>;
+    type Runs = Rc<RefCell<Vec<RunBatch>>>;
 
     /// The stream of events of the server, which says what to show. Dropping it
     /// closes it.
     struct Events {
         source: EventSource,
         // Kept alive as long as the source.
-        _listeners: [Closure<dyn FnMut(MessageEvent)>; 3],
+        _listeners: [Closure<dyn FnMut(MessageEvent)>; 4],
         _on_open: Closure<dyn FnMut()>,
         _on_error: Closure<dyn FnMut()>,
     }
@@ -502,6 +511,7 @@ mod web {
         fn open(
             server: &Server,
             logs: &Logs,
+            runs: &Runs,
             opened: &Rc<Cell<bool>>,
             client: u64,
             ctx: &Context,
@@ -521,6 +531,20 @@ mod web {
                 context.request_repaint();
             });
             source.add_event_listener_with_callback(LOG_EVENT, on_log.as_ref().unchecked_ref())?;
+
+            let (to, context) = (runs.clone(), ctx.clone());
+            let on_runs = Closure::new(move |event: MessageEvent| {
+                let json = event.data().as_string().unwrap_or_default();
+                match serde_json::from_str(&json) {
+                    Ok(batch) => to.borrow_mut().push(batch),
+                    Err(error) => {
+                        let error = error.to_string().into();
+                        web_sys::console::warn_2(&"cannot read the runs:".into(), &error);
+                    }
+                }
+                context.request_repaint();
+            });
+            source.add_event_listener_with_callback(RUNS_EVENT, on_runs.as_ref().unchecked_ref())?;
 
             let (to, context) = (server.clone(), ctx.clone());
             let on_snapshot = Closure::new(move |event: MessageEvent| {
@@ -567,7 +591,7 @@ mod web {
 
             Ok(Self {
                 source,
-                _listeners: [on_snapshot, on_commit, on_log],
+                _listeners: [on_snapshot, on_commit, on_log, on_runs],
                 _on_open: on_open,
                 _on_error: on_error,
             })
@@ -582,6 +606,7 @@ mod web {
         /// Of the graph shown.
         graph_version: u64,
         logs: Logs,
+        runs: Runs,
         /// Opened when first polled.
         events: Option<Events>,
         /// Set whenever the events are connected, anew too.
@@ -705,7 +730,7 @@ mod web {
             }
             self.reopen_at = None;
             let client = self.client();
-            match Events::open(&self.server, &self.logs, &self.opened, client, ctx) {
+            match Events::open(&self.server, &self.logs, &self.runs, &self.opened, client, ctx) {
                 Ok(events) => self.events = Some(events),
                 Err(error) => {
                     web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
@@ -1023,6 +1048,29 @@ mod web {
             });
         }
 
+        fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
+            let batches = std::mem::take(&mut *self.runs.borrow_mut());
+            let mut updates: Vec<_> = batches.into_iter().map(RunUpdate::Server).collect();
+            if let Some((replaces, mut records)) = self.browser.follower.take_runs() {
+                for record in &mut records {
+                    record.started = time_of_day(record.duration_secs);
+                }
+                updates.push(RunUpdate::Browser { records, replaces });
+            }
+            updates
+        }
+
+        fn clear_runs(&mut self, ctx: &Context) {
+            self.browser.follower.clear_runs();
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(error) = fetch_text("/runs/clear", None, true).await {
+                    web_sys::console::warn_1(&error.into());
+                }
+                ctx.request_repaint();
+            });
+        }
+
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
             let now = ctx.input(|i| i.time);
             self.listen(ctx);
@@ -1040,7 +1088,14 @@ mod web {
             }
             self.browser.update(ctx);
             let follower = &mut self.browser.follower;
-            follower.take_changed().then(|| follower.snapshot(now))
+            follower.take_changed().then(|| {
+                let mut snapshot = follower.snapshot(now);
+                // Those of the browser.
+                for run in snapshot.running.iter_mut().filter(|r| r.started.is_empty()) {
+                    run.started = time_of_day(run.elapsed_secs);
+                }
+                snapshot
+            })
         }
     }
 

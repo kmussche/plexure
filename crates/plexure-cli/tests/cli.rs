@@ -7,6 +7,7 @@ use std::io::Read;
 use plexure_cli::source::Source;
 use plexure_cli::session::Session;
 use plexure_cli::web;
+use plexure_core::{Outcome, RUNS_EVENT};
 use plexure_core::{Demand, NodeAction, NodeId, Origin};
 use plexure_core::{
     COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
@@ -568,6 +569,37 @@ async fn next_event(body: &mut Body) -> Option<(String, String)> {
     }
 }
 
+#[test]
+fn runs_which_ended_are_kept_across_reloads_until_cleared() {
+    let session = session(&script(MATHS));
+    set(&session, "double.x", "4");
+    wait_until(&session, |s| finished(s, "label"));
+    let runs = session.runs(0);
+    let of = |node: &str| {
+        let entry = runs.entries.iter().find(|e| e.record.node == node);
+        entry.expect("it ran").record.clone()
+    };
+    let double = of("double");
+    assert_eq!(double.outcome, Outcome::Done);
+    assert_eq!(double.params[0].name, "double.x");
+    assert_eq!(double.params[0].value.as_deref(), Some("4"));
+    // The time of day, e.g. `13:05:09`.
+    assert_eq!(double.started.len(), 8);
+    // Also of the parameters further up.
+    assert_eq!(of("label").params, double.params);
+
+    session.reload();
+    session.wait_loaded();
+    let after = session.runs(0);
+    assert_eq!(after.source, runs.source);
+    assert!(after.entries.starts_with(&runs.entries));
+
+    session.clear_runs();
+    wait_until(&session, |s| finished(s, "label"));
+    let cleared = session.runs(0);
+    assert!(cleared.first > runs.entries.len() as u64);
+}
+
 #[tokio::test]
 async fn changes_are_sent_as_events_until_the_server_shuts_down() {
     let session = session(&script(MATHS));
@@ -579,17 +611,22 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
         next_event(&mut body).await,
         Some((COMMIT_EVENT.into(), COMMIT.into()))
     );
-    let snapshot = |event: Option<(String, String)>| {
-        let (name, data) = event.expect("more events");
-        assert_eq!(name, "");
-        Snapshot::from_json(&data).unwrap()
-    };
+    // Past what is said about the runs.
+    async fn snapshot(body: &mut Body) -> Snapshot {
+        loop {
+            let (name, data) = next_event(body).await.expect("more events");
+            if name != RUNS_EVENT {
+                assert_eq!(name, "");
+                return Snapshot::from_json(&data).unwrap();
+            }
+        }
+    }
     // The current one right away. The session may have changed again since.
-    let first = snapshot(next_event(&mut body).await);
+    let first = snapshot(&mut body).await;
     assert!(first.revision <= session.revision());
 
     set(&session, "double.x", "4");
-    let changed = snapshot(next_event(&mut body).await);
+    let changed = snapshot(&mut body).await;
     assert!(changed.revision > first.revision);
     assert!(changed.params.iter().any(|p| p.state.text.as_deref() == Some("4")));
 

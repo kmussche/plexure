@@ -2,23 +2,13 @@
 //! logger.
 
 use crate::PlexureApp;
+use crate::records::{Records, Update};
 use egui::{RichText, Ui};
-use plexure_core::{LogBatch, LogRecord, MAX_LOG_ENTRIES};
+use plexure_core::{LogRecord, MAX_LOG_ENTRIES};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
-/// What is new in the log.
-#[derive(Debug)]
-pub enum LogUpdate {
-    /// Of the session.
-    Server(LogBatch),
-    /// What the browser's own Python worker logged, computing pyodide nodes. With
-    /// `replaces`, instead of what the browser told before.
-    Browser {
-        records: Vec<LogRecord>,
-        replaces: bool,
-    },
-}
+pub type LogUpdate = Update<LogRecord>;
 
 /// The levels which can be shown and hidden. Python's other levels count as the one
 /// below them.
@@ -73,55 +63,15 @@ impl LogFilter {
 
 #[derive(Debug, Default)]
 pub(crate) struct Log {
-    /// With the number of those of the session.
-    records: VecDeque<(Option<u64>, LogRecord)>,
-    /// The session they are of, and the latest of its numbers seen.
-    source: u64,
-    latest: u64,
+    pub records: Records<LogRecord, MAX_LOG_ENTRIES>,
     pub filter: LogFilter,
 }
 
 impl Log {
-    pub fn receive(&mut self, update: LogUpdate) {
-        match update {
-            LogUpdate::Server(batch) => {
-                if batch.source != self.source {
-                    // Those of the browser are replaced by themselves.
-                    self.records.retain(|(seq, _)| seq.is_none());
-                    self.source = batch.source;
-                    self.latest = 0;
-                }
-                self.records
-                    .retain(|(seq, _)| seq.is_none_or(|seq| seq >= batch.first));
-                for entry in batch.entries {
-                    // Told again after reconnecting.
-                    if entry.seq > self.latest {
-                        self.latest = entry.seq;
-                        self.records.push_back((Some(entry.seq), entry.record));
-                    }
-                }
-            }
-            LogUpdate::Browser { records, replaces } => {
-                if replaces {
-                    self.records.retain(|(seq, _)| seq.is_some());
-                }
-                self.records
-                    .extend(records.into_iter().map(|record| (None, record)));
-            }
-        }
-        let excess = self.records.len().saturating_sub(MAX_LOG_ENTRIES);
-        self.records.drain(..excess);
-    }
-
-    fn clear(&mut self) {
-        self.records.clear();
-    }
-
     /// The lines of the records the filter shows, with their record.
     fn lines(&self) -> Vec<(&LogRecord, usize, &str)> {
         self.records
             .iter()
-            .map(|(_, record)| record)
             .filter(|record| self.filter.shows(record))
             .flat_map(|record| {
                 let lines = record.message.split('\n').enumerate();
@@ -153,7 +103,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the log")
         });
         if clear.clicked() {
-            app.log.clear();
+            app.log.records.clear();
             if let Some(backend) = &mut app.backend {
                 backend.clear_logs(ui.ctx());
             }
@@ -184,7 +134,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     ui.separator();
     let lines = app.log.lines();
     if lines.is_empty() {
-        let hidden = !app.log.records.is_empty();
+        let hidden = app.log.records.iter().next().is_some();
         ui.weak(if hidden {
             "nothing passes the filters"
         } else {
@@ -214,7 +164,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plexure_core::LogEntry;
+    use plexure_core::{LogBatch, LogEntry};
 
     fn record(level: u32, logger: &str, message: &str) -> LogRecord {
         LogRecord {
@@ -251,18 +201,18 @@ mod tests {
     #[test]
     fn batches_are_merged() {
         let mut log = Log::default();
-        log.receive(batch(1, 0, &[1, 2]));
-        log.receive(browser(vec![record(20, "b", "browser")], false));
+        log.records.receive(batch(1, 0, &[1, 2]));
+        log.records.receive(browser(vec![record(20, "b", "browser")], false));
         // Again, as after reconnecting.
-        log.receive(batch(1, 0, &[1, 2, 3]));
+        log.records.receive(batch(1, 0, &[1, 2, 3]));
         assert_eq!(messages(&log), ["1", "2", "browser", "3"]);
         // Cleared elsewhere.
-        log.receive(batch(1, 3, &[]));
+        log.records.receive(batch(1, 3, &[]));
         assert_eq!(messages(&log), ["browser", "3"]);
         // Another session.
-        log.receive(batch(2, 0, &[1]));
+        log.records.receive(batch(2, 0, &[1]));
         assert_eq!(messages(&log), ["browser", "1"]);
-        log.receive(browser(vec![record(20, "b", "other file")], true));
+        log.records.receive(browser(vec![record(20, "b", "other file")], true));
         assert_eq!(messages(&log), ["1", "other file"]);
     }
 
@@ -274,7 +224,7 @@ mod tests {
             record(25, "Model", "notice"),
             record(50, "urllib3", "critical"),
         ];
-        log.receive(browser(records, false));
+        log.records.receive(browser(records, false));
         assert_eq!(messages(&log).len(), 4);
         log.filter.hidden.insert(Level::Info);
         assert_eq!(messages(&log), ["debug", "second line", "critical"]);
