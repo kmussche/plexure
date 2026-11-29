@@ -1,5 +1,5 @@
-//! Finds the Python files below the root which define plexure nodes, by reading
-//! them: importing would run whatever they do.
+//! Finds the Python files below the root, all or those which define plexure nodes.
+//! The latter by reading them: importing would run whatever they do.
 
 use crate::files::listed;
 use serde::{Deserialize, Serialize};
@@ -12,17 +12,19 @@ const MAX_ENTRIES: usize = 50_000;
 /// Larger files are not read.
 const MAX_SIZE: u64 = 1 << 20;
 
-/// Asks which files below the root define nodes.
+/// Asks which Python files there are below the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModulesQuery {
+pub struct SearchQuery {
     /// Tells answers apart: only that to the latest query counts.
     pub request: u64,
+    /// Only those which define nodes.
+    pub nodes_only: bool,
 }
 
-/// The answer to a [`ModulesQuery`]: what was found, or why nothing could be.
+/// The answer to a [`SearchQuery`]: what was found, or why nothing could be.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Modules {
-    pub query: ModulesQuery,
+pub struct Search {
+    pub query: SearchQuery,
     pub found: Result<Found, String>,
 }
 
@@ -34,14 +36,14 @@ pub struct Found {
     pub incomplete: bool,
 }
 
-/// The files below `root` which [`defines_nodes`]. Leaves out what the file browser
+/// The Python files below `root`, or those which [`defines_nodes`]. Leaves out what the file browser
 /// does not show, installed packages and virtual environments, and does not follow
 /// links to directories (which may lead anywhere, also in circles).
-pub fn find(root: &Path) -> Result<Found, String> {
-    find_in(root, MAX_ENTRIES)
+pub fn find(root: &Path, nodes_only: bool) -> Result<Found, String> {
+    find_in(root, nodes_only, MAX_ENTRIES)
 }
 
-fn find_in(root: &Path, mut left: usize) -> Result<Found, String> {
+fn find_in(root: &Path, nodes_only: bool, mut left: usize) -> Result<Found, String> {
     std::fs::read_dir(root).map_err(|e| format!("cannot list {}: {e}", root.display()))?;
     let mut found = Found::default();
     // Breadth first, so that what is near the root is found when giving up.
@@ -72,7 +74,12 @@ fn find_in(root: &Path, mut left: usize) -> Result<Found, String> {
                 if listed(&name, true) && !installed {
                     dirs.push_back((path, format!("{prefix}{name}/")));
                 }
-            } else if listed(&name, false) && read_source(&path).is_some_and(|s| defines_nodes(&s))
+            } else if listed(&name, false)
+                && if nodes_only {
+                    read_source(&path).is_some_and(|s| defines_nodes(&s))
+                } else {
+                    path.is_file()
+                }
             {
                 found.files.push(format!("{prefix}{name}"));
             }
@@ -208,11 +215,13 @@ mod tests {
         for (target, link) in [(top.join("outside"), "out"), (root.clone(), "deep/loop")] {
             std::os::unix::fs::symlink(target, root.join(link)).unwrap();
         }
-        let found = find(&root).unwrap();
+        let all = find(&root, false).unwrap();
+        assert_eq!(all.files, ["deep/er/B.py", "other.py", "z.py"]);
+        let found = find(&root, true).unwrap();
         assert_eq!(found.files, ["deep/er/B.py", "z.py"]);
         assert!(!found.incomplete);
-        assert!(find_in(&root, 2).unwrap().incomplete);
-        assert!(find(&root.join("nowhere")).is_err());
+        assert!(find_in(&root, true, 2).unwrap().incomplete);
+        assert!(find(&root.join("nowhere"), true).is_err());
         std::fs::remove_dir_all(top).unwrap();
     }
 }

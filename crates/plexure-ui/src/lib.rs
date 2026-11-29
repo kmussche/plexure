@@ -43,7 +43,7 @@ use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
     Edit,
-    DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Modules, ModulesQuery, NodeId, NodeState, Page,
+    DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
@@ -157,11 +157,11 @@ pub trait Backend {
     fn list_dir(&mut self, ctx: &Context, query: DirQuery);
     /// The answers that arrived since the last call.
     fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
-    /// Asks which files below the root define nodes; answered through
-    /// [`Backend::poll_modules`].
-    fn list_modules(&mut self, ctx: &Context, query: ModulesQuery);
+    /// Asks which Python files there are below the root; answered through
+    /// [`Backend::poll_searches`].
+    fn search_files(&mut self, ctx: &Context, query: SearchQuery);
     /// The answers that arrived since the last call.
-    fn poll_modules(&mut self, ctx: &Context) -> Vec<Modules>;
+    fn poll_searches(&mut self, ctx: &Context) -> Vec<Search>;
     /// Asks what directories there are in one, to choose another root; answered
     /// through [`Backend::poll_folders`].
     fn list_folders(&mut self, _ctx: &Context, _query: FolderQuery) {}
@@ -752,8 +752,8 @@ impl PlexureApp {
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
         }
-        for modules in backend.poll_modules(ctx) {
-            self.files.receive_modules(modules);
+        for search in backend.poll_searches(ctx) {
+            self.files.receive_search(search);
         }
         for folders in backend.poll_folders(ctx) {
             if let Some(dialog) = &mut self.folder_dialog {

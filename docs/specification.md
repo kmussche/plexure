@@ -36,6 +36,19 @@ listed even if they define no nodes.
   and on "🔃 Refresh"; the files are not watched. After 50 000 files and directories it
   gives up, and the list says that it is incomplete.
 
+The field "Filter by name" below filters both. While it has text, the browser shows a
+flat list of the files whose path below the root matches, the best first, with what
+matched marked: of all Python files under "Files" (also in directories not opened), of the
+modules under "Modules". Matching is fuzzy, as in fzf: each word separated by spaces has
+to match as a subsequence; `'word` as written, `^word` at the start, `word$` at the end
+and `!word` not at all. Case matters only for words with capitals.
+
+- Enter opens the best match; "✖" or Escape clear the filter.
+- At most 200 matches are listed, followed by how many more there are.
+- Under "Files" the same is searched and left out as for modules (but files of any size),
+  anew when starting to type.
+- The filter is kept while switching modes, but not across restarts or roots.
+
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
 - Choosing another file keeps the **Python session** of the one shown (see below).

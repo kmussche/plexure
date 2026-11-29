@@ -8,7 +8,7 @@ mod web {
         Connection, FolderQuery, Folders,
         AnnotateRequest, Edit, DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
-        Listing, LogBatch, Modules, ModulesQuery, OpenFile, Page, PageAction,
+        Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
         ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
@@ -629,8 +629,8 @@ mod web {
         values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
-        /// Files with nodes, not yet handed to the app.
-        modules: Rc<RefCell<Vec<Modules>>>,
+        /// Searches for files, not yet handed to the app.
+        searches: Rc<RefCell<Vec<Search>>>,
         /// Directories to choose a root from, not yet handed to the app.
         folders: Rc<RefCell<Vec<Folders>>>,
         /// The server's latest answer about memory, not yet handed to the app.
@@ -1009,15 +1009,15 @@ mod web {
             std::mem::take(&mut *self.listings.borrow_mut())
         }
 
-        fn list_modules(&mut self, ctx: &Context, q: ModulesQuery) {
-            query(ctx, "/modules", q, self.modules.clone(), |query, error| Modules {
+        fn search_files(&mut self, ctx: &Context, q: SearchQuery) {
+            query(ctx, "/search", q, self.searches.clone(), |query, error| Search {
                 query,
                 found: Err(error),
             });
         }
 
-        fn poll_modules(&mut self, _: &Context) -> Vec<Modules> {
-            std::mem::take(&mut *self.modules.borrow_mut())
+        fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
+            std::mem::take(&mut *self.searches.borrow_mut())
         }
 
         fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {

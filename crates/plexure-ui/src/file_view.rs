@@ -1,25 +1,31 @@
 //! The file browser: a panel to choose the file to show, either from the tree of
 //! directories and Python files below the root (a directory is listed when it is
-//! opened) or from the list of the files there which define nodes.
+//! opened) or from the list of the files there which define nodes. A filter turns
+//! either into a list of the files whose paths match it.
 
 use crate::spinner::spinner;
 use crate::{PlexureApp, folder_dialog};
 use egui::collapsing_header::CollapsingState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    CollapsingHeader, Color32, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, WidgetText,
+    CollapsingHeader, Color32, Key, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, WidgetText,
 };
-use plexure_core::{DirQuery, Entry, Found, Listing, Modules, ModulesQuery, format_bytes};
+use plexure_core::{DirQuery, Entry, Found, Listing, Search, SearchQuery, format_bytes, fuzzy};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// How many matches are listed at most.
+const MAX_MATCHES: usize = 200;
 
 #[derive(Debug, Default)]
 pub(crate) struct FileBrowser {
     pub open: bool,
     /// Whether it shows the files with nodes rather than the tree.
     pub modules: bool,
-    /// The files with nodes, if asked for; `None` inside while there is no answer.
-    found: Option<Option<Result<Found, String>>>,
-    /// The number of the latest query for them.
+    /// What was typed to filter the files by.
+    filter: String,
+    /// The latest search, and its answer once there is one.
+    found: Option<(SearchQuery, Option<Result<Found, String>>)>,
+    /// The number of the latest query.
     request: u64,
     /// Which directories were opened or closed.
     pub dirs_open: BTreeMap<String, bool>,
@@ -44,12 +50,12 @@ impl FileBrowser {
         self.found = None;
     }
 
-    pub(crate) fn receive_modules(&mut self, modules: Modules) {
-        // Not if it was asked for before refreshing.
-        if modules.query.request == self.request
-            && let Some(found) = &mut self.found
+    pub(crate) fn receive_search(&mut self, search: Search) {
+        // Not if it was asked for before refreshing, or for something else.
+        if let Some((query, found)) = &mut self.found
+            && *query == search.query
         {
-            *found = Some(modules.found);
+            *found = Some(search.found);
         }
     }
 
@@ -64,6 +70,7 @@ impl FileBrowser {
     /// closed.
     pub(crate) fn reset(&mut self, dirs_open: BTreeMap<String, bool>) {
         self.refresh();
+        self.filter.clear();
         self.dirs_open = dirs_open;
     }
 
@@ -82,8 +89,8 @@ impl FileBrowser {
 struct Actions {
     /// Directories to list.
     list: Vec<String>,
-    /// To search for files with nodes.
-    search: Option<ModulesQuery>,
+    /// To search for files.
+    search: Option<SearchQuery>,
     /// The file to show.
     file: Option<String>,
     /// The file whose session to end.
@@ -194,10 +201,12 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             browser.found = None;
         }
     });
+    let submitted = filter_field(browser, ui);
     ui.separator();
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        if browser.modules {
-            module_list(browser, ui, current.as_deref(), &sessions, &mut actions);
+        if browser.modules || !browser.filter.trim().is_empty() {
+            let current = current.as_deref();
+            file_list(browser, ui, current, &sessions, submitted, &mut actions);
         } else {
             directory(browser, ui, "", current.as_deref(), &sessions, &mut actions);
         }
@@ -231,8 +240,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     if let Some(query) = actions.search
         && let Some(backend) = &mut app.backend
     {
-        app.files.found = Some(None);
-        backend.list_modules(ui.ctx(), query);
+        app.files.found = Some((query, None));
+        backend.search_files(ui.ctx(), query);
     }
     if let Some(file) = actions.shutdown
         && let Some(backend) = &mut app.backend
@@ -310,58 +319,147 @@ fn directory(
     }
 }
 
-/// The files with nodes, by name, with the directories they are in.
-fn module_list(
+/// The field to filter by; whether Enter was pressed in it.
+fn filter_field(browser: &mut FileBrowser, ui: &mut Ui) -> bool {
+    ui.horizontal(|ui| {
+        let was_empty = browser.filter.trim().is_empty();
+        let clear = !browser.filter.is_empty() && {
+            let right = ui.small_button("✖").on_hover_text("Clear the filter");
+            right.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the filter")
+            });
+            right.clicked()
+        };
+        let edit = egui::TextEdit::singleline(&mut browser.filter)
+            // Its own, as the button coming and going would change an automatic one.
+            .id(egui::Id::unique("files filter"))
+            .hint_text("Filter by name")
+            .desired_width(f32::INFINITY);
+        let response = ui.add(edit);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Filter files")
+        });
+        let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+        if clear || escaped {
+            browser.filter.clear();
+        }
+        // Files may have changed since the last time they were searched.
+        if was_empty && !browser.filter.trim().is_empty() && !browser.modules {
+            browser.found = None;
+        }
+        response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    })
+    .inner
+}
+
+/// The files found by a search: those matching the filter, the best first, or
+/// without one all, by name. `submitted` chooses the first.
+fn file_list(
     browser: &mut FileBrowser,
     ui: &mut Ui,
     current: Option<&str>,
     sessions: &Sessions,
+    submitted: bool,
     actions: &mut Actions,
 ) {
+    let nodes_only = browser.modules;
     let found = match &browser.found {
-        None => {
+        Some((query, found)) if query.nodes_only == nodes_only => match found {
+            None => {
+                spinner(ui);
+                return;
+            }
+            Some(Err(error)) => {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                return;
+            }
+            Some(Ok(found)) => found.clone(),
+        },
+        _ => {
             browser.request += 1;
-            actions.search = Some(ModulesQuery {
+            actions.search = Some(SearchQuery {
                 request: browser.request,
+                nodes_only,
             });
             spinner(ui);
             return;
         }
-        Some(None) => {
-            spinner(ui);
-            return;
-        }
-        Some(Some(Err(error))) => {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            return;
-        }
-        Some(Some(Ok(found))) => found.clone(),
     };
     // Files with a session stay, so that it can be ended.
-    let known: BTreeSet<&String> = found.files.iter().collect();
+    let known: BTreeSet<&str> = found.files.iter().map(String::as_str).collect();
     let others = sessions
         .keys()
+        .map(String::as_str)
         .filter(|file| !file.starts_with('/') && !known.contains(file));
-    let files: Vec<&String> = found.files.iter().chain(others).collect();
-    if files.is_empty() {
-        ui.weak("no files with plexure nodes");
+    let files = found.files.iter().map(String::as_str).chain(others);
+    let filter = browser.filter.trim().to_owned();
+    let matches = if filter.is_empty() {
+        files
+            .map(|path| fuzzy::Match {
+                path,
+                chars: Vec::new(),
+            })
+            .collect()
+    } else {
+        fuzzy::rank(&filter, files)
+    };
+    if matches.is_empty() {
+        ui.weak(if !filter.is_empty() {
+            "no matching files"
+        } else {
+            "no files with plexure nodes"
+        });
     }
-    for file in files {
-        let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let mut text = LayoutJob::default();
-        let color = Color32::PLACEHOLDER;
-        text.append(name, 0.0, TextFormat::simple(font.clone(), color));
-        if !dir.is_empty() {
-            let weak = ui.visuals().weak_text_color();
-            text.append(&format!("{dir}/"), 8.0, TextFormat::simple(font, weak));
-        }
-        let text = text.into();
-        file_row(browser, ui, file.clone(), text, current, sessions, actions);
+    if submitted
+        && !filter.is_empty()
+        && let Some(best) = matches.first()
+    {
+        actions.file = Some(best.path.to_owned());
+    }
+    // Without a filter all, which are few if they define nodes.
+    let shown = if filter.is_empty() {
+        matches.len()
+    } else {
+        matches.len().min(MAX_MATCHES)
+    };
+    for found in &matches[..shown] {
+        let text = path_text(ui, found).into();
+        let path = found.path.to_owned();
+        file_row(browser, ui, path, text, current, sessions, actions);
+    }
+    if shown < matches.len() {
+        ui.weak(format!("{} more match", matches.len() - shown));
     }
     if found.incomplete {
         ui.weak("Incomplete: there is too much in this folder to search all of it.");
     }
+}
+
+/// The name of a file followed by its directory, with what matched marked.
+fn path_text(ui: &Ui, found: &fuzzy::Match) -> LayoutJob {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let plain = |color| TextFormat::simple(font.clone(), color);
+    let mut text = LayoutJob::default();
+    // Where the name starts, in characters.
+    let (dir, name) = found.path.split_at(found.path.rfind('/').map_or(0, |i| i + 1));
+    let start = dir.chars().count();
+    let parts = [
+        (name, start, Color32::PLACEHOLDER, 0.0),
+        (dir, 0, ui.visuals().weak_text_color(), 8.0),
+    ];
+    for (part, offset, color, mut space) in parts {
+        for (i, c) in part.chars().enumerate() {
+            let at = (offset + i) as u32;
+            let format = if found.chars.binary_search(&at).is_ok() {
+                plain(ui.visuals().warn_fg_color)
+            } else {
+                plain(color)
+            };
+            text.append(c.encode_utf8(&mut [0; 4]), space, format);
+            space = 0.0;
+        }
+    }
+    text
 }
 
 /// A file to choose, with the button ending its session if it has one.

@@ -10,7 +10,7 @@ use plexure_cli::web;
 use plexure_core::{Outcome, RUNS_EVENT};
 use plexure_core::{Demand, NodeAction, NodeId, Origin};
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, Modules, ModulesQuery, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, Search, SearchQuery, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
 use std::os::unix::fs::PermissionsExt;
@@ -884,12 +884,15 @@ async fn the_web_lists_and_opens_files() {
     let found: Vec<_> = listing.entries.unwrap().into_iter().map(|e| e.name).collect();
     assert_eq!(found, ["sub", "a.py"]);
 
-    let query = ModulesQuery { request: 7 };
-    let (status, _, body) = send(&router, post_json("/modules", &query)).await;
+    let query = SearchQuery {
+        request: 7,
+        nodes_only: true,
+    };
+    let (status, _, body) = send(&router, post_json("/search", &query)).await;
     assert_eq!(status, StatusCode::OK);
-    let modules: Modules = serde_json::from_slice(&body).unwrap();
-    assert_eq!(modules.query, query);
-    assert_eq!(modules.found.unwrap().files, ["a.py", "sub/b.py"]);
+    let answer: Search = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer.query, query);
+    assert_eq!(answer.found.unwrap().files, ["a.py", "sub/b.py"]);
 
     let open = OpenFile {
         file: "sub/b.py".into(),

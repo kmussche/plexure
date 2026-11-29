@@ -10,16 +10,17 @@ pub mod connection;
 pub mod database;
 pub mod engine;
 pub mod files;
+pub mod fuzzy;
 pub mod graph;
 pub mod history;
 pub mod image;
 pub mod interact;
 pub mod logs;
 pub mod mirror;
-pub mod modules;
 pub mod progress;
 pub mod protocol;
 pub mod saved;
+pub mod search;
 pub mod select;
 pub mod shapes;
 pub mod state;
@@ -39,7 +40,7 @@ pub use mirror::wants_mirror;
 pub use progress::{Progress, Tracker};
 pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
-pub use modules::{Found, Modules, ModulesQuery};
+pub use search::{Found, Search, SearchQuery};
 pub use graph::{
     Binding, PersistMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter, ResultKind, Selector, Storage, ViewKind,

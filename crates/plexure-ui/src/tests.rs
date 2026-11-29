@@ -8,7 +8,7 @@ use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{
     PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{Limits, ValueChoice};
-use plexure_core::{DirQuery, Entry, Found, Listing, Modules, ModulesQuery};
+use plexure_core::{DirQuery, Entry, Found, Listing, Search, SearchQuery};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
@@ -130,8 +130,10 @@ struct MockState {
     dirs: std::collections::HashMap<String, Vec<Entry>>,
     listings: Vec<Listing>,
     /// The files with nodes there are.
-    module_files: Vec<String>,
-    modules: Vec<Modules>,
+    node_files: Vec<String>,
+    /// All Python files there are.
+    all_files: Vec<String>,
+    modules: Vec<Search>,
     value_queries: Vec<ValueQuery>,
     values: Vec<ValueData>,
 }
@@ -453,16 +455,22 @@ impl Backend for Mock {
             entries: entries.ok_or_else(|| "no such directory".into()),
         });
     }
-    fn list_modules(&mut self, _: &Context, query: ModulesQuery) {
+    fn search_files(&mut self, _: &Context, query: SearchQuery) {
         let mut state = self.0.borrow_mut();
-        state.calls.push("search".into());
+        let (call, files) = if query.nodes_only {
+            ("search", &state.node_files)
+        } else {
+            ("search all", &state.all_files)
+        };
+        let files = files.clone();
+        state.calls.push(call.into());
         let found = Ok(Found {
-            files: state.module_files.clone(),
+            files,
             incomplete: false,
         });
-        state.modules.push(Modules { query, found });
+        state.modules.push(Search { query, found });
     }
-    fn poll_modules(&mut self, _: &Context) -> Vec<Modules> {
+    fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
         std::mem::take(&mut self.0.borrow_mut().modules)
     }
     /// Every folder has the folders `a` and `b`.
@@ -2297,7 +2305,7 @@ fn files_with_a_session_can_be_shut_down() {
 fn only_the_files_with_nodes_can_be_listed() {
     let memory = Memory::default();
     let (mock, _) = browsing();
-    mock.update(|s| s.module_files = vec!["sub/inner.py".into()]);
+    mock.update(|s| s.node_files = vec!["sub/inner.py".into()]);
     let mut harness = started(&mock, &memory);
     harness.get_by_label("open top.py");
     assert!(!mock.calls().contains(&"search".to_owned()));
@@ -2310,7 +2318,7 @@ fn only_the_files_with_nodes_can_be_listed() {
     assert!(mock.calls().contains(&"open sub/inner.py".to_owned()));
 
     // Refreshing searches again.
-    mock.update(|s| s.module_files.clear());
+    mock.update(|s| s.node_files.clear());
     harness.get_by_label("Refresh").click();
     steps(&mut harness);
     assert!(has(&harness, "no files with plexure nodes"));
@@ -2332,6 +2340,49 @@ fn only_the_files_with_nodes_can_be_listed() {
     harness.get_by_label("Files").click();
     steps(&mut harness);
     harness.get_by_label("sub/");
+}
+
+#[test]
+fn files_can_be_filtered_by_name() {
+    let (mock, mut harness) = browsing();
+    mock.update(|s| {
+        s.all_files = vec!["sub/inner.py".into(), "top.py".into()];
+        s.node_files = vec!["sub/inner.py".into()];
+    });
+    steps(&mut harness);
+    let filter = |harness: &mut Harness<'static, PlexureApp>, text: &str| {
+        harness.get_by_label("Filter files").focus();
+        harness.run_steps(1);
+        harness.get_by_label("Filter files").type_text(text);
+        steps(harness);
+    };
+    let clear = |harness: &mut Harness<'static, PlexureApp>| {
+        harness.get_by_label("Clear the filter").click();
+        steps(harness);
+    };
+
+    // Also files in directories which were not opened. The field keeps the focus.
+    filter(&mut harness, "s");
+    harness.get_by_label("Filter files").type_text("nr");
+    steps(&mut harness);
+    harness.get_by_label("open sub/inner.py");
+    assert!(!has(&harness, "open top.py"));
+    assert!(harness.query_by_label("sub/").is_none());
+    assert_eq!(mock.calls()[1..], ["search all"]);
+    // Enter chooses the best match.
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    assert_eq!(mock.calls().last().unwrap(), "open sub/inner.py");
+    clear(&mut harness);
+    harness.get_by_label("sub/");
+
+    // Among the modules only those are searched.
+    harness.get_by_label("Modules").click();
+    steps(&mut harness);
+    filter(&mut harness, "top");
+    assert!(has(&harness, "no matching files"));
+    clear(&mut harness);
+    harness.get_by_label("open sub/inner.py");
 }
 
 #[test]
