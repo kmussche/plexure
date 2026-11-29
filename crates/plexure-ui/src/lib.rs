@@ -1349,8 +1349,9 @@ fn relation_toggle(
     hint: &str,
 ) -> Rect {
     let mut button = egui::Button::new(egui::RichText::new(icon).color(color)).selected(*on);
+    // The fill alone is hard to see.
     if *on {
-        button = button.fill(tint(color));
+        button = button.fill(tint(color)).stroke(egui::Stroke::new(1.5, color));
     }
     let response = ui.add(button);
     let selected = *on;
