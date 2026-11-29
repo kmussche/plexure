@@ -8,6 +8,7 @@
 //! which delivers new snapshots and takes the user's actions.
 
 mod about;
+mod annotation_view;
 mod clear_dialog;
 mod dock;
 mod docs_view;
@@ -41,6 +42,7 @@ pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
+    Edit,
     DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
@@ -105,6 +107,8 @@ pub trait Backend {
     fn select_row(&mut self, _ctx: &Context, _row: RowQuery) {}
     /// Unsets what selecting in a data frame set.
     fn unselect(&mut self, _ctx: &Context, _table: TableRef) {}
+    /// Changes the annotations of a node.
+    fn annotate(&mut self, _ctx: &Context, _edit: Edit) {}
     /// Computes a node, and what depends on it, again.
     fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}
     /// Removes everything stored of a node and what depends on it.

@@ -4,6 +4,7 @@ use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
+    AnnotateRequest, Edit,
     DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
@@ -72,6 +73,13 @@ impl Backend for LocalBackend {
         self.session.unselect(Unselect {
             graph_version: self.graph_version,
             table,
+        });
+    }
+
+    fn annotate(&mut self, _: &Context, edit: Edit) {
+        self.session.annotate(AnnotateRequest {
+            graph_version: self.graph_version,
+            edit,
         });
     }
 

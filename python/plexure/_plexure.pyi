@@ -150,7 +150,13 @@ def cancel() -> Cancel:
     """
 
 def bind(
-    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter | Progress | Cancel,
+    **bindings: Node[..., Any]
+    | Parameter[Any]
+    | _Query
+    | _Annotations
+    | Setter
+    | Progress
+    | Cancel,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
     setters, :func:`progress` or :func:`cancel`.
@@ -183,6 +189,8 @@ def image(
     vmax: float | None = None,
     *,
     overlay: Node[..., Any] | list[Node[..., Any]] | None = None,
+    annotate: type | list[type] | None = None,
+    annotation_key: list[Parameter[Any] | str] | None = None,
 ) -> _ImageDecorator:
     """Show the arrays a node returns as images.
 
@@ -194,7 +202,21 @@ def image(
     ``overlay`` draws what a node returns (shapes such as
     :class:`plexure.Rectangle`, or a list of them) on the images: it does not wait
     for that node, nor get its result. ``dims`` is only needed for arrays.
+
+    With ``annotate`` (:class:`plexure.Rectangle`) the user can draw on the images,
+    see :func:`annotations`. What is drawn is kept in the database by the values of
+    all parameters upstream, or of those in ``annotation_key``.
     """
+
+class _Annotations: ...
+
+def annotations(
+    node: Node[..., Any], shape: type | None = None, *, all: bool = False
+) -> _Annotations:
+    """Bind an input to what the user drew on the images of ``node``, for the current
+    parameter values: ``list[Rectangle]`` (for a batch ``list[list[Rectangle]]``) or a
+    Polars data frame by the annotation of the input. With ``all=True``, data frames
+    only, what was drawn for all values."""
 
 def _is_color(text: str) -> bool: ...
 

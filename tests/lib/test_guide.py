@@ -38,6 +38,20 @@ def no_results(node):
     }
 
 
+def no_annotations(graph, node):
+    """The columns of the annotations of ``node`` while nothing is drawn, as far as
+    the examples need: they are kept by explicit parameters."""
+    types = {"float": "Float64", "int": "Int64", "bool": "Boolean", "str": "String"}
+    keys = [graph["parameters"][key["parameter"]] for key in node["annotate"]["key"]]
+    columns = [(p["name"], types[p["ty"]]) for p in keys]
+    columns += [(name, "Float64") for name in "xywh"]
+    columns += [("label", "String"), ("color", "String")]
+    return {
+        "columns": [{"name": name, "dtype": dtype} for name, dtype in columns],
+        "values": [[] for _ in columns],
+    }
+
+
 @pytest.mark.parametrize("source", EXAMPLES)
 def test_the_example_computes_every_node(source, tmp_path):
     for module in OPTIONAL.values():
@@ -87,6 +101,17 @@ def test_the_example_computes_every_node(source, tmp_path):
                 elif binding["kind"] == "query":
                     data = no_results(graph["nodes"][binding["node"]])
                     args.append({"kind": "query", "name": input["name"], "data": data})
+                elif binding["kind"] == "annotations":
+                    form = "frame" if input["ty"] == "polars.DataFrame" else "list"
+                    data = no_annotations(graph, graph["nodes"][binding["node"]])
+                    args.append(
+                        {
+                            "kind": "annotations",
+                            "name": input["name"],
+                            "form": form,
+                            "data": data,
+                        }
+                    )
                 elif binding["kind"] == "parameter":
                     parameter = parameters[binding["parameter"]]
                     source = parameter.get("source")

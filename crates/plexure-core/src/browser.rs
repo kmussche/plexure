@@ -965,6 +965,7 @@ mod tests {
                 revision: self.revision,
                 graph_version: self.graph_version,
                 graph: self.engine.graph().clone(),
+                annotations: Default::default(),
                 params: self.engine.params(),
                 nodes: self.engine.node_states().to_vec(),
                 pyodide: self.pyodide,

@@ -14,7 +14,7 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use plexure_core::{
-    InteractQuery,
+    AnnotateRequest, InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery,
     Folders, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
@@ -473,6 +473,15 @@ pub fn router(session: Session) -> Router {
             post(
                 |State(s): State<Session>, Json(body): Json<SelectRow>| async move {
                     s.select(body);
+                    state(&s)
+                },
+            ),
+        )
+        .route(
+            "/annotate",
+            post(
+                |State(s): State<Session>, Json(body): Json<AnnotateRequest>| async move {
+                    s.annotate(body);
                     state(&s)
                 },
             ),

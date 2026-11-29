@@ -1815,3 +1815,40 @@ def test_overlays_of_images_and_of_nodes(start):
     run(worker, 4, 5)
     assert "int is not a shape" in shapes(worker, 5)["Err"]
     assert "needs @image(dims=...)" in run(worker, 5, 6)["image_error"]
+
+
+ANNOTATED = """
+from plexure import Rectangle, annotations, bind, image, node
+
+@node()
+@image("BxHxW", annotate=Rectangle)
+def pictures() -> object:
+    return []
+
+@node()
+@bind(boxes=annotations(pictures))
+def per_image(boxes: list[list[Rectangle]]) -> str:
+    return repr([[(r.x, r.label) for r in image] for image in boxes])
+"""
+
+
+def test_annotations_are_given_as_shapes(start):
+    worker, loaded = start(ANNOTATED)
+    assert loaded["event"] == "loaded", loaded
+
+    def column(name, dtype, *values):
+        return {"name": name, "dtype": dtype}, list(values)
+
+    columns = [
+        column("index", "Int64", 2, 0),
+        column("x", "Float64", 1.0, 5.0),
+        column("y", "Float64", 0.0, 0.0),
+        column("w", "Float64", 1.0, 1.0),
+        column("h", "Float64", 1.0, 1.0),
+        column("label", "String", "a", None),
+        column("color", "String", None, None),
+    ]
+    data = {"columns": [c for c, _ in columns], "values": [v for _, v in columns]}
+    arg = {"kind": "annotations", "name": "boxes", "form": "nested", "data": data}
+    output = run(worker, 1, 1, [arg])
+    assert output["text"] == "[[(5.0, None)], [], [(1.0, 'a')]]"

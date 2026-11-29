@@ -6,6 +6,7 @@ use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
+    AnnotateRequest,
     Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
@@ -821,6 +822,16 @@ impl Session {
         }
     }
 
+    /// See [`Engine::annotate`].
+    pub fn annotate(&self, action: AnnotateRequest) {
+        let mut state = self.lock();
+        if action.graph_version == state.shown.graph_version {
+            state.release();
+            state.shown.engine.annotate(&action.edit);
+            self.inner.publish(&mut state);
+        }
+    }
+
     /// See [`Engine::reset_parameters`].
     pub fn reset_parameters(&self) {
         let mut state = self.lock();
@@ -1053,6 +1064,7 @@ impl Session {
             pyodide: state.pyodide,
             params: shown.engine.params(),
             selected: shown.engine.selected().to_vec(),
+            annotations: shown.engine.annotation_views(),
             nodes: shown.engine.node_states().to_vec(),
             flushes: shown.engine.flushes().clone(),
             storing: Storing {

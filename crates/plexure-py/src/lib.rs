@@ -10,11 +10,13 @@ use plexure_core::{
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
+use plexure_core::ParamKey;
+use plexure_core::graph::{Annotate as AnnotateSpec, Layer, ShapeKind};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
@@ -811,6 +813,11 @@ enum Source {
     Setter(Target),
     Node(Py<Node>),
     Query(Py<Node>),
+    Annotations {
+        node: Py<Node>,
+        layer: usize,
+        all: bool,
+    },
     Parameter(Py<Parameter>),
 }
 
@@ -822,6 +829,11 @@ impl Source {
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Query(n) => Self::Query(n.clone_ref(py)),
+            Self::Annotations { node, layer, all } => Self::Annotations {
+                node: node.clone_ref(py),
+                layer: *layer,
+                all: *all,
+            },
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
         }
     }
@@ -904,6 +916,17 @@ struct ImageUse {
     spec: Option<ImageSpec>,
     /// The nodes whose results are drawn on them.
     overlays: Vec<Py<Node>>,
+    /// What the user can draw on them.
+    layers: Vec<Layer>,
+    /// The parameters annotations are kept by, if said.
+    key: Option<Vec<KeyEntry>>,
+}
+
+/// A parameter given in `annotation_key`.
+enum KeyEntry {
+    Parameter(Py<Parameter>),
+    /// The name of an input, or of a parameter as shown (`node.input`).
+    Name(String),
 }
 
 impl ImageUse {
@@ -911,6 +934,15 @@ impl ImageUse {
         Self {
             spec: self.spec.clone(),
             overlays: self.overlays.iter().map(|n| n.clone_ref(py)).collect(),
+            layers: self.layers.clone(),
+            key: self.key.as_ref().map(|key| {
+                key.iter()
+                    .map(|entry| match entry {
+                        KeyEntry::Parameter(p) => KeyEntry::Parameter(p.clone_ref(py)),
+                        KeyEntry::Name(name) => KeyEntry::Name(name.clone()),
+                    })
+                    .collect()
+            }),
         }
     }
 }
@@ -1075,28 +1107,41 @@ impl ImageDecorator {
 /// Shows the arrays the decorated node returns as images, e.g.
 /// `@image(dims="BxHxWx3", vmin=0, vmax=255)`, and with `overlay`, a node or a
 /// list of nodes, draws what those return on its images. Apply it below
-/// `@node()`.
+/// `@node()`. With `annotate`, the user can draw such shapes on them, which are
+/// kept by the parameters of `annotation_key`.
 #[pyfunction]
-#[pyo3(signature = (dims=None, vmin=None, vmax=None, *, overlay=None))]
+#[pyo3(signature = (dims=None, vmin=None, vmax=None, *, overlay=None, annotate=None, annotation_key=None))]
 fn image(
     dims: Option<&str>,
     vmin: Option<f64>,
     vmax: Option<f64>,
     overlay: Option<&Bound<'_, PyAny>>,
+    annotate: Option<&Bound<'_, PyAny>>,
+    annotation_key: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ImageDecorator> {
+    let layers = annotate.map(annotation_layers).transpose()?.unwrap_or_default();
+    let key = annotation_key.map(key_entries).transpose()?;
+    if key.is_some() && layers.is_empty() {
+        return Err(PyTypeError::new_err("`annotation_key` needs `annotate`"));
+    }
     let overlays = overlay.map(overlay_nodes).transpose()?.unwrap_or_default();
     let spec = match dims {
         Some(dims) => Some(ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?),
         None if vmin.is_some() || vmax.is_some() => {
             return Err(PyTypeError::new_err("vmin and vmax need dims"));
         }
-        None if overlays.is_empty() => {
-            return Err(PyTypeError::new_err("`image` needs dims or overlay"));
+        None if overlays.is_empty() && layers.is_empty() => {
+            return Err(PyTypeError::new_err("`image` needs dims, overlay or annotate"));
         }
         None => None,
     };
     Ok(ImageDecorator {
-        image: ImageUse { spec, overlays },
+        image: ImageUse {
+            spec,
+            overlays,
+            layers,
+            key,
+        },
     })
 }
 
@@ -1127,6 +1172,164 @@ fn overlay_nodes(overlay: &Bound<'_, PyAny>) -> PyResult<Vec<Py<Node>>> {
         nodes.push(node);
     }
     Ok(nodes)
+}
+
+/// A list, or the one value.
+fn listed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        value.try_iter()?.collect()
+    } else {
+        Ok(vec![value.clone()])
+    }
+}
+
+/// The layer of annotations of the class `shape`.
+fn layer_of(shape: &Bound<'_, PyAny>) -> PyResult<Layer> {
+    let rectangle = shape.py().import("plexure._shapes")?.getattr("Rectangle")?;
+    if shape.is(&rectangle) {
+        return Ok(Layer {
+            name: "Rectangle".into(),
+            shape: ShapeKind::Rectangle,
+        });
+    }
+    Err(PyTypeError::new_err(format!(
+        "annotations can be plexure.Rectangle, not {}",
+        shape.repr()?
+    )))
+}
+
+/// The `annotate` argument of `image`.
+fn annotation_layers(annotate: &Bound<'_, PyAny>) -> PyResult<Vec<Layer>> {
+    let mut layers: Vec<Layer> = Vec::new();
+    for shape in listed(annotate)? {
+        let layer = layer_of(&shape)?;
+        if layers.iter().any(|l| l.name == layer.name) {
+            return Err(PyValueError::new_err(format!(
+                "`annotate` has {} more than once",
+                layer.name
+            )));
+        }
+        layers.push(layer);
+    }
+    if layers.is_empty() {
+        return Err(PyTypeError::new_err("`annotate` is empty"));
+    }
+    Ok(layers)
+}
+
+/// The `annotation_key` argument of `image`.
+fn key_entries(key: &Bound<'_, PyAny>) -> PyResult<Vec<KeyEntry>> {
+    listed(key)?
+        .into_iter()
+        .map(|entry| {
+            if let Ok(parameter) = entry.cast::<Parameter>() {
+                Ok(KeyEntry::Parameter(parameter.clone().unbind()))
+            } else if let Ok(name) = entry.extract::<String>() {
+                Ok(KeyEntry::Name(name))
+            } else {
+                Err(PyTypeError::new_err(format!(
+                    "`annotation_key` takes parameters and names of inputs, not {}",
+                    entry.repr()?
+                )))
+            }
+        })
+        .collect()
+}
+
+/// The annotations of a node, as `annotations` gives them to `bind`.
+#[pyclass(module = "plexure", frozen)]
+struct Annotations {
+    node: Py<Node>,
+    layer: usize,
+    all: bool,
+}
+
+#[pymethods]
+impl Annotations {
+    fn __repr__(&self) -> String {
+        let all = if self.all { ", all=True" } else { "" };
+        format!("annotations({}{all})", self.node.get().name)
+    }
+}
+
+/// Binds an input to the annotations the user made on the images of a node with
+/// `@image(annotate=...)`: a list of shapes, or a Polars data frame by the
+/// annotation of the input. They are those of the current parameter values, with
+/// `all=True` (data frames only) of all. `shape` says which, if there are
+/// several.
+#[pyfunction]
+#[pyo3(signature = (node, shape=None, *, all=false))]
+fn annotations(
+    node: &Bound<'_, PyAny>,
+    shape: Option<&Bound<'_, PyAny>>,
+    all: bool,
+) -> PyResult<Annotations> {
+    let Ok(node) = node.cast::<Node>() else {
+        return Err(PyTypeError::new_err(format!(
+            "`annotations` takes a node, not {}",
+            node.get_type().qualname()?
+        )));
+    };
+    let of = node.get();
+    let wanted = shape.map(layer_of).transpose()?;
+    let g = global();
+    let refused = |why: &str| {
+        Err(PyValueError::new_err(format!(
+            "`annotations({})`: {why}",
+            of.name
+        )))
+    };
+    if of.epoch != g.epoch {
+        return refused("the node is from before `clear_graph`");
+    }
+    let Some(annotate) = g.graph.node(of.id).and_then(|n| n.annotate.as_ref()) else {
+        return refused("the node has no `@image(annotate=...)`");
+    };
+    let layer = match &wanted {
+        Some(wanted) => annotate.layers.iter().position(|l| l.name == wanted.name),
+        None if annotate.layers.len() == 1 => Some(0),
+        None => return refused("say which shape: the node has several"),
+    };
+    let Some(layer) = layer else {
+        return refused("the node is not annotated with that shape");
+    };
+    Ok(Annotations {
+        node: node.clone().unbind(),
+        layer,
+        all,
+    })
+}
+
+/// That the annotation of the input `input` of `node` fits annotations of
+/// `shape`; `batch` if the annotated images are a batch.
+fn check_annotated_input(
+    node: &str,
+    input: &str,
+    annotation: &Bound<'_, PyAny>,
+    shape: &str,
+    batch: bool,
+    all: bool,
+) -> PyResult<()> {
+    if annotation_text(annotation)? == DATAFRAME {
+        return Ok(());
+    }
+    let expected = if batch {
+        format!("list[list[{shape}]]")
+    } else {
+        format!("list[{shape}]")
+    };
+    let why = if all {
+        "with all=True it must be annotated polars.DataFrame".to_owned()
+    } else {
+        let found = annotation_text(annotation)?.replace("plexure.", "");
+        if found == expected {
+            return Ok(());
+        }
+        format!("it must be annotated {expected} or polars.DataFrame, not {found}")
+    };
+    Err(PyTypeError::new_err(format!(
+        "node `{node}`, input `{input}`: {why}"
+    )))
 }
 
 /// Whether `text` is a color shapes can be drawn in (used by `_shapes.py`).
@@ -1195,6 +1398,13 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Parameter(param.clone().unbind())
         } else if let Ok(query) = value.cast::<Query>() {
             Source::Query(query.get().node.clone_ref(py))
+        } else if let Ok(of) = value.cast::<Annotations>() {
+            let of = of.get();
+            Source::Annotations {
+                node: of.node.clone_ref(py),
+                layer: of.layer,
+                all: of.all,
+            }
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
         } else if value.is_instance_of::<Progress>() {
@@ -1203,8 +1413,8 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Cancel
         } else {
             return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node, a Parameter, a query, a setter, \
-                 progress() or cancel(), not {}",
+                "input `{name}` can only be bound to a node, a Parameter, a query, annotations, \
+                 a setter, progress() or cancel(), not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -1333,6 +1543,81 @@ struct Decorations<'a> {
     plot: Option<PlotSettings>,
 }
 
+/// The parameters `entries` name among those upstream of the node about to be
+/// added, whose inputs are `inputs`.
+fn annotation_key(
+    g: &Global,
+    node: &str,
+    inputs: &[Input],
+    entries: &[KeyEntry],
+) -> PyResult<Vec<ParamKey>> {
+    let this = NodeId(g.graph.nodes.len());
+    let mut upstream = BTreeSet::new();
+    for (i, input) in inputs.iter().enumerate() {
+        match input.binding {
+            Binding::Implicit => {
+                upstream.insert(ParamKey::Implicit {
+                    node: this,
+                    input: i,
+                });
+            }
+            Binding::Parameter { parameter } => {
+                upstream.insert(ParamKey::Explicit { parameter });
+            }
+            Binding::Node { node } => upstream.extend(g.graph.parameter_set(node)),
+            Binding::Annotations {
+                node, all: false, ..
+            } => upstream.extend(g.graph.annotation_key(node)),
+            _ => {}
+        }
+    }
+    let label = |key: ParamKey| match key {
+        ParamKey::Implicit { node: of, input } if of == this => {
+            inputs.get(input).map(|i| i.name.clone()).unwrap_or_default()
+        }
+        _ => g.graph.parameter_label(key),
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let (found, said) = match entry {
+                KeyEntry::Parameter(p) => {
+                    let p = p.get();
+                    let id = *p.id.lock().unwrap_or_else(PoisonError::into_inner);
+                    let key = id
+                        .filter(|_| p.epoch == g.epoch)
+                        .map(|parameter| ParamKey::Explicit { parameter });
+                    let said = p.name.clone().unwrap_or_else(|| "a parameter".into());
+                    (key.filter(|key| upstream.contains(key)), said)
+                }
+                // Also an input which is bound to a parameter or node of that name.
+                KeyEntry::Name(name) => {
+                    let own = inputs.iter().position(|i| i.name == *name).and_then(|i| {
+                        match inputs[i].binding {
+                            Binding::Implicit => Some(ParamKey::Implicit {
+                                node: this,
+                                input: i,
+                            }),
+                            Binding::Parameter { parameter } => {
+                                Some(ParamKey::Explicit { parameter })
+                            }
+                            _ => None,
+                        }
+                    });
+                    let named = || upstream.iter().copied().find(|&k| label(k) == *name);
+                    (own.or_else(named), name.clone())
+                }
+            };
+            found.ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "node `{node}`: `annotation_key` has {said}, which is not a parameter \
+                     upstream of it"
+                ))
+            })
+        })
+        .collect()
+}
+
 /// Inspects `func` and adds it to the global graph.
 fn register(
     py: Python<'_>,
@@ -1382,6 +1667,21 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
+        if let Some((_, Source::Annotations { node, layer, all })) =
+            bindings.iter().find(|(n, _)| *n == pname)
+        {
+            let g = global();
+            let of = node.get();
+            let found = g.graph.node(of.id).filter(|_| of.epoch == g.epoch);
+            let Some(found) = found else {
+                return Err(stale(&pname));
+            };
+            let shape = found.annotate.as_ref().and_then(|a| a.layers.get(*layer));
+            let shape = shape.map_or("", |l| l.name.as_str()).to_owned();
+            let batch = found.image.as_ref().is_some_and(|i| i.batch.is_some());
+            drop(g);
+            check_annotated_input(&name, &pname, &annotation, &shape, batch, *all)?;
+        }
         let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);
         // What the type of the parameter it is bound to is, if it is bound to
         // one: that says what can be chosen.
@@ -1404,6 +1704,7 @@ fn register(
                 Some(
                     Source::Node(_)
                         | Source::Query(_)
+                        | Source::Annotations { .. }
                         | Source::Setter(_)
                         | Source::Progress
                         | Source::Cancel
@@ -1551,6 +1852,20 @@ fn register(
                     None => Binding::Node { node: n.id },
                 }
             }
+            Some((_, Source::Annotations { node, layer, all })) => {
+                let n = node.get();
+                if n.epoch != epoch {
+                    return Err(stale(&iname));
+                }
+                if browser {
+                    return Err(graph_error(GraphError::BrowserAnnotations(name)));
+                }
+                Binding::Annotations {
+                    node: n.id,
+                    layer: *layer,
+                    all: *all,
+                }
+            }
             Some((_, Source::Query(n))) => {
                 let n = n.get();
                 if n.epoch != epoch {
@@ -1618,6 +1933,28 @@ fn register(
         }
         overlays.push(overlay.id);
     }
+    let annotate = match decorations.image.filter(|image| !image.layers.is_empty()) {
+        None => None,
+        Some(image) => {
+            let refused = |why: &str| {
+                Err(PyValueError::new_err(format!("node `{name}`: {why}")))
+            };
+            if browser {
+                return Err(graph_error(GraphError::BrowserAnnotations(name)));
+            }
+            if view != Some(ViewKind::Image) {
+                return refused("`annotate` needs a node returning images");
+            }
+            let key = match &image.key {
+                None => None,
+                Some(entries) => Some(annotation_key(&g, &name, &graph_inputs, entries)?),
+            };
+            Some(AnnotateSpec {
+                layers: image.layers.clone(),
+                key,
+            })
+        }
+    };
     let bindings_of: Vec<Binding> = graph_inputs
         .iter()
         .map(|i| i.binding)
@@ -1671,6 +2008,9 @@ fn register(
     }
     if !overlays.is_empty() {
         g.graph.set_overlays(id, overlays).map_err(graph_error)?;
+    }
+    if let Some(annotate) = annotate {
+        g.graph.set_annotate(id, annotate);
     }
     if let Some(plot) = decorations.plot {
         g.graph.set_plot(id, plot);
@@ -1917,6 +2257,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(node, m)?)?;
     m.add_function(wrap_pyfunction!(query, m)?)?;
+    m.add_function(wrap_pyfunction!(annotations, m)?)?;
+    m.add_class::<Annotations>()?;
     m.add_class::<Query>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;

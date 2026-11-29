@@ -44,6 +44,15 @@ pub enum Binding {
     Progress,
     /// A function telling the node whether to stop. No data dependency.
     Cancel,
+    /// The annotations the user made on the images of a node. No data
+    /// dependency: neither on its result nor on its parameters other than those
+    /// the annotations are kept by.
+    Annotations {
+        node: NodeId,
+        layer: usize,
+        /// Those for all parameter values, not just the current ones.
+        all: bool,
+    },
     /// Not bound: an implicit parameter owned by this input alone.
     Implicit,
 }
@@ -159,6 +168,30 @@ impl Storage {
     }
 }
 
+/// What can be drawn on images as annotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    Rectangle,
+}
+
+/// One kind of annotation of a node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    /// The name of its Python class.
+    pub name: String,
+    pub shape: ShapeKind,
+}
+
+/// What can be annotated on the images of a node (`@image(annotate=...)`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Annotate {
+    pub layers: Vec<Layer>,
+    /// The parameters annotations are kept by; `None` for all upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Vec<ParamKey>>,
+}
+
 /// A column of the data frames of a node whose rows set a parameter when
 /// selected (`@select`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +216,9 @@ pub struct Node {
     /// dependency: it neither waits for them nor gets what they return.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlays: Vec<NodeId>,
+    /// Set if the user can annotate its images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotate: Option<Annotate>,
     /// How the plots it returns are drawn unless chosen otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<PlotSettings>,
@@ -293,6 +329,8 @@ pub enum GraphError {
         parameter: String,
     },
     Cycle,
+    /// A browser node has to do with annotations.
+    BrowserAnnotations(String),
     Json(String),
 }
 
@@ -324,6 +362,10 @@ impl fmt::Display for GraphError {
                  would compute anew what was selected in"
             ),
             Self::Cycle => write!(f, "the compute graph contains a cycle"),
+            Self::BrowserAnnotations(node) => write!(
+                f,
+                "node `{node}` is computed in the browser, where there are no annotations"
+            ),
             Self::Json(e) => write!(f, "invalid graph JSON: {e}"),
         }
     }
@@ -340,6 +382,8 @@ pub struct Edge {
     pub input: usize,
     /// It is a [`Binding::Query`].
     pub query: bool,
+    /// It is a [`Binding::Annotations`].
+    pub annotations: bool,
 }
 
 /// A parameterized compute graph.
@@ -398,6 +442,7 @@ impl Graph {
             returns: returns.into(),
             image: None,
             overlays: Vec::new(),
+            annotate: None,
             plot: None,
             displayable: false,
             browser: false,
@@ -428,6 +473,43 @@ impl Graph {
         let found = self.nodes.get_mut(node.0).ok_or(GraphError::UnknownNode(node))?;
         found.overlays = overlays;
         self.check_browser(&self.nodes[node.0])
+    }
+
+    /// Has the user able to annotate the images of `node`.
+    pub fn set_annotate(&mut self, node: NodeId, annotate: Annotate) {
+        if let Some(node) = self.nodes.get_mut(node.0) {
+            node.annotate = Some(annotate);
+        }
+    }
+
+    /// The parameters the annotations of `node` are kept by.
+    pub fn annotation_key(&self, node: NodeId) -> BTreeSet<ParamKey> {
+        let given = self.node(node).and_then(|n| n.annotate.as_ref()?.key.as_ref());
+        match given {
+            Some(key) => key.iter().copied().collect(),
+            None => self.parameter_set(node),
+        }
+    }
+
+    /// The annotations `node` is computed from, as `(node, layer, all)`: those
+    /// it is bound to, or a node upstream of it is.
+    pub fn annotation_set(&self, node: NodeId) -> BTreeSet<(NodeId, usize, bool)> {
+        let mut nodes = self.upstream_nodes(node);
+        nodes.insert(node);
+        let inputs = nodes.iter().filter_map(|&n| self.node(n));
+        inputs
+            .flat_map(|n| &n.inputs)
+            .filter_map(|input| match input.binding {
+                Binding::Annotations { node, layer, all } => Some((node, layer, all)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The nodes computed from `binding`, an [`Binding::Annotations`]: those
+    /// bound to it, and everything depending on them.
+    pub fn annotation_dependents(&self, binding: Binding) -> BTreeSet<NodeId> {
+        self.affected(|id, i| self.nodes[id.0].inputs[i].binding == binding)
     }
 
     /// Has every call of the function of `node` wait to be confirmed.
@@ -524,7 +606,11 @@ impl Graph {
         let mut todo: Vec<Binding> = bindings.to_vec();
         loop {
             match todo.pop() {
-                Some(Binding::Node { node } | Binding::Query { node }) => nodes.push(node),
+                Some(
+                    Binding::Node { node }
+                    | Binding::Query { node }
+                    | Binding::Annotations { node, .. },
+                ) => nodes.push(node),
                 Some(Binding::Parameter { parameter }) if found.insert(parameter) => {
                     // What says what it is like, and what sets it.
                     nodes.extend(self.parameter(parameter).and_then(|p| p.source));
@@ -583,6 +669,10 @@ impl Graph {
             if node.inputs.iter().any(queries) {
                 return Err(GraphError::BrowserQuery(node.name.clone()));
             }
+            let annotated = |i: &Input| matches!(i.binding, Binding::Annotations { .. });
+            if node.annotate.is_some() || node.inputs.iter().any(annotated) {
+                return Err(GraphError::BrowserAnnotations(node.name.clone()));
+            }
             let sets = |i: &Input| matches!(i.binding, Binding::Setter { .. });
             if node.inputs.iter().any(sets) {
                 return Err(GraphError::BrowserSelect(node.name.clone()));
@@ -622,6 +712,7 @@ impl Graph {
                 a.name == b.name
                     && a.select == b.select
                     && a.overlays == b.overlays
+                    && a.annotate == b.annotate
                     && a.browser == b.browser
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
@@ -717,7 +808,11 @@ impl Graph {
                 });
             }
             match input.binding {
-                Binding::Node { node } | Binding::Query { node } if node.0 >= node_limit => {
+                Binding::Node { node }
+                | Binding::Query { node }
+                | Binding::Annotations { node, .. }
+                    if node.0 >= node_limit =>
+                {
                     return Err(GraphError::UnknownNode(node));
                 }
                 Binding::Parameter { parameter } | Binding::Setter { parameter }
@@ -780,9 +875,10 @@ impl Graph {
                 .iter()
                 .enumerate()
                 .filter_map(move |(i, input)| {
-                    let (from, query) = match input.binding {
-                        Binding::Node { node } => (node, false),
-                        Binding::Query { node } => (node, true),
+                    let (from, query, annotations) = match input.binding {
+                        Binding::Node { node } => (node, false, false),
+                        Binding::Query { node } => (node, true, false),
+                        Binding::Annotations { node, .. } => (node, false, true),
                         _ => return None,
                     };
                     Some(Edge {
@@ -790,6 +886,7 @@ impl Graph {
                         to: n.id,
                         input: i,
                         query,
+                        annotations,
                     })
                 })
         })
@@ -830,6 +927,7 @@ impl Graph {
         match self.node(node)?.inputs.get(input)?.binding {
             Binding::Node { .. }
             | Binding::Query { .. }
+            | Binding::Annotations { .. }
             | Binding::Setter { .. }
             | Binding::Progress
             | Binding::Cancel => None,
@@ -884,6 +982,9 @@ impl Graph {
                 match input.binding {
                     Binding::Node { node } if seen.insert(node) => todo.push(node),
                     Binding::Node { .. } => {}
+                    Binding::Annotations { node, all: false, .. } => {
+                        params.extend(self.annotation_key(node));
+                    }
                     _ => params.extend(self.input_parameter(id, i)),
                 }
             }
@@ -893,7 +994,15 @@ impl Graph {
 
     /// The nodes affected by a parameter.
     pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
-        self.affected(|n, i| self.input_parameter(n, i) == Some(key))
+        self.affected(|n, i| {
+            let annotated = match self.nodes[n.0].inputs[i].binding {
+                Binding::Annotations { node, all: false, .. } => {
+                    self.annotation_key(node).contains(&key)
+                }
+                _ => false,
+            };
+            annotated || self.input_parameter(n, i) == Some(key)
+        })
     }
 
     /// The nodes with an input for which `direct` holds, and everything that
@@ -975,7 +1084,7 @@ impl Graph {
             for (i, input) in n.inputs.iter().enumerate() {
                 params.extend(self.input_parameter(id, i));
                 let from = match input.binding {
-                    Binding::Node { node } => Some(node),
+                    Binding::Node { node } | Binding::Annotations { node, .. } => Some(node),
                     binding => self.defining(binding),
                 };
                 if let Some(from) = from
@@ -1070,7 +1179,9 @@ impl Graph {
                 .inputs
                 .iter()
                 .map(|input| match input.binding {
-                    Binding::Node { node } | Binding::Query { node } => layers[node.0] + 1,
+                    Binding::Node { node }
+                    | Binding::Query { node }
+                    | Binding::Annotations { node, .. } => layers[node.0] + 1,
                     Binding::Parameter { parameter } => {
                         self.parameter_layer(parameter, &layers) + 1
                     }

@@ -80,6 +80,21 @@ pub fn parse_color(text: &str) -> Option<[u8; 4]> {
 }
 
 impl Shape {
+    /// Whether it is what the Python classes allow, as is to be checked of what
+    /// a UI sends.
+    pub fn validate(&self) -> Result<(), String> {
+        let Self::Rectangle { x, y, w, h, color, .. } = self;
+        if ![x, y, w, h].into_iter().all(|n| n.is_finite()) || *w < 0.0 || *h < 0.0 {
+            return Err("not a rectangle".into());
+        }
+        match color.as_deref() {
+            Some(color) if parse_color(color).is_none() => {
+                Err(format!("unknown color `{color}`"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn label(&self) -> Option<&str> {
         match self {
             Self::Rectangle { label, .. } => label.as_deref(),

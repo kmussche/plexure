@@ -107,6 +107,8 @@ struct MockState {
     timer_ms: Option<u32>,
     history: (bool, bool),
     image_queries: Vec<ImageQuery>,
+    annotations: std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
+    edits: Vec<plexure_core::Edit>,
     images: Vec<ImageData>,
     /// The size of the images, if not 4 × 2.
     image_size: Option<(u32, u32)>,
@@ -146,6 +148,7 @@ impl Mock {
             nodes: state.engine.node_states().to_vec(),
             flushes: state.engine.flushes().clone(),
             selected: state.engine.selected().to_vec(),
+            annotations: state.annotations.clone(),
             storing: plexure_core::Storing {
                 database: state.database.clone(),
                 data_storage: state.data_storage.clone(),
@@ -403,6 +406,9 @@ impl Backend for Mock {
             query,
             content: Ok(content),
         });
+    }
+    fn annotate(&mut self, _: &Context, edit: plexure_core::Edit) {
+        self.0.borrow_mut().edits.push(edit);
     }
     fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
         std::mem::take(&mut self.0.borrow_mut().images)
@@ -1578,7 +1584,7 @@ fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
     assert!((rect.size() - egui::vec2(2.0, 1.0) * scale).length() < 0.1);
     harness.hover_at(rect.center());
     steps(&mut harness);
-    assert!(shown_image(&harness).hover.unwrap().ends_with("▭ box"));
+    assert!(shown_image(&harness).hover.unwrap().ends_with("⬜ box"));
 
     // Also for the next image of the batch.
     harness.get_by_label("next image of img").click();
@@ -1591,6 +1597,168 @@ fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
     harness.get_by_label("overlays of img").click();
     steps(&mut harness);
     assert!(shown_image(&harness).shapes.is_empty());
+}
+
+#[test]
+fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+    use plexure_core::graph::{Annotate, Layer, ShapeKind};
+    use plexure_core::{Change, Edit};
+
+    let mut g = Graph::new();
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    let layers = vec![Layer {
+        name: "Rectangle".into(),
+        shape: ShapeKind::Rectangle,
+    }];
+    g.set_annotate(img, Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let image = Some(Box::new(ImageInfo {
+            batch: None,
+            dims: Some("HxWx3".into()),
+            width: 100,
+            height: 50,
+            ..batch_info()
+        }));
+        s.engine.done(
+            run,
+            Output {
+                image,
+                ..Output::default()
+            },
+        )
+    });
+    mock.0.borrow_mut().image_size = Some((100, 50));
+    let show = |mock: &Mock, items: Vec<Item>| {
+        let annotations = NodeAnnotations {
+            at: Some("here".into()),
+            layers: vec![items],
+            undo: true,
+            ..NodeAnnotations::default()
+        };
+        mock.update(|s| s.annotations = [(img, annotations)].into());
+    };
+    show(&mock, Vec::new());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+
+    let edits = |mock: &Mock| -> Vec<Change> {
+        let edits: Vec<Edit> = std::mem::take(&mut mock.0.borrow_mut().edits);
+        assert!(edits.iter().all(|e| e.at == "here" && e.node == img));
+        edits.into_iter().map(|e| e.change).collect()
+    };
+    // The middle of image pixel coordinates on the screen.
+    let at = |harness: &Harness<'static, PlexureApp>, x: f32, y: f32| {
+        let shown = shown_image(harness);
+        shown.image_rect.min + egui::vec2(x, y) * shown.image_rect.width() / 100.0
+    };
+    let drag = |harness: &mut Harness<'static, PlexureApp>, from, to| {
+        harness.drag_at(from);
+        harness.step();
+        harness.hover_at(to);
+        harness.step();
+        harness.drop_at(to);
+        steps(harness);
+    };
+    let rectangle = |x: f64, y: f64, w: f64, h: f64| Shape::Rectangle {
+        x,
+        y,
+        w,
+        h,
+        label: None,
+        color: None,
+    };
+
+    let (from, to) = (at(&harness, 10.0, 10.0), at(&harness, 40.0, 30.0));
+    drag(&mut harness, from, to);
+    let added = rectangle(10.0, 10.0, 30.0, 20.0);
+    let expected = Change::Add {
+        layer: 0,
+        index: Some(0),
+        shape: added.clone(),
+    };
+    assert_eq!(edits(&mock), [expected]);
+    // Shown before it is there.
+    assert_eq!(shown_image(&harness).annotations.len(), 1);
+
+    show(
+        &mock,
+        vec![Item {
+            id: 7,
+            index: None,
+            shape: added,
+        }],
+    );
+    steps(&mut harness);
+    // The new one is selected: the arrows move it.
+    harness.hover_at(at(&harness, 80.0, 40.0));
+    harness.key_press(egui::Key::ArrowRight);
+    steps(&mut harness);
+    let moved = Change::Update {
+        layer: 0,
+        id: 7,
+        shape: rectangle(11.0, 10.0, 30.0, 20.0),
+    };
+    assert_eq!(edits(&mock), [moved]);
+
+    // Dragging its inside moves it, its corner resizes it.
+    let original = |harness: &mut Harness<'static, PlexureApp>| {
+        // Another one first, as after the change was made and taken back.
+        for x in [11.0, 10.0] {
+            let shape = rectangle(x, 10.0, 30.0, 20.0);
+            show(
+                &mock,
+                vec![Item {
+                    id: 7,
+                    index: None,
+                    shape,
+                }],
+            );
+            steps(harness);
+        }
+    };
+    original(&mut harness);
+    let (from, to) = (at(&harness, 25.0, 20.0), at(&harness, 35.0, 25.0));
+    drag(&mut harness, from, to);
+    original(&mut harness);
+    let (from, to) = (at(&harness, 40.0, 30.0), at(&harness, 50.0, 45.0));
+    drag(&mut harness, from, to);
+    let update = |shape| Change::Update {
+        layer: 0,
+        id: 7,
+        shape,
+    };
+    assert_eq!(
+        edits(&mock),
+        [
+            update(rectangle(20.0, 15.0, 30.0, 20.0)),
+            update(rectangle(10.0, 10.0, 40.0, 35.0)),
+        ]
+    );
+
+    harness.hover_at(at(&harness, 80.0, 40.0));
+    harness.key_press(egui::Key::Delete);
+    steps(&mut harness);
+    assert_eq!(edits(&mock), [Change::Remove { layer: 0, id: 7 }]);
+    harness.get_by_label("removal of annotation 1 of img").click();
+    steps(&mut harness);
+    harness.get_by_label("undo of img").click();
+    steps(&mut harness);
+    assert_eq!(
+        edits(&mock),
+        [Change::Remove { layer: 0, id: 7 }, Change::Undo]
+    );
+
+    // Panning draws nothing.
+    harness.get_by_label("pan tool of img").click();
+    steps(&mut harness);
+    let (from, to) = (at(&harness, 60.0, 10.0), at(&harness, 70.0, 20.0));
+    drag(&mut harness, from, to);
+    assert_eq!(edits(&mock), []);
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
@@ -3053,6 +3221,7 @@ fn db_nodes_say_how_they_are_kept() {
     mock.update(|s| {
         s.database = Some("/data/results.sqlite3".into());
         s.engine.set_database(Some(plexure_core::Database {
+            annotations: Default::default(),
             results: Box::new(NoResults),
             tables: [(NodeId(1), Err(why.to_owned()))].into(),
             data: None,
@@ -3101,6 +3270,30 @@ fn db_nodes_with_files_say_where_they_are() {
 struct NoResults;
 
 impl plexure_core::Results for NoResults {
+    fn annotations(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+    ) -> Result<Vec<plexure_core::annotations::Row>, String> {
+        Ok(Vec::new())
+    }
+
+    fn put_annotation(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: Option<i64>,
+        _: &plexure_core::annotations::Row,
+    ) -> Result<i64, String> {
+        Ok(1)
+    }
+
+    fn remove_annotation(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: i64,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn load(
         &mut self,
         _: &plexure_core::database::Table,
@@ -3150,6 +3343,30 @@ struct TwoRows {
 }
 
 impl plexure_core::Results for TwoRows {
+    fn annotations(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+    ) -> Result<Vec<plexure_core::annotations::Row>, String> {
+        Ok(Vec::new())
+    }
+
+    fn put_annotation(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: Option<i64>,
+        _: &plexure_core::annotations::Row,
+    ) -> Result<i64, String> {
+        Ok(1)
+    }
+
+    fn remove_annotation(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: i64,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn load(
         &mut self,
         _: &plexure_core::database::Table,
@@ -3229,6 +3446,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let mock = Mock::new(graph);
     mock.update(|s| {
         s.engine.set_database(Some(plexure_core::Database {
+            annotations: Default::default(),
             results: Box::<TwoRows>::default(),
             tables: [(node, Ok(table))].into(),
             data: None,

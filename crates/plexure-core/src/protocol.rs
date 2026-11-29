@@ -39,6 +39,12 @@ pub enum Arg {
     Result { name: String, run: RunId },
     /// A data frame of what the database has of a node.
     Query { name: String, data: QueryData },
+    /// The annotations of a layer.
+    Annotations {
+        name: String,
+        form: AnnotationForm,
+        data: QueryData,
+    },
     /// A function which sets a parameter of type `ty`.
     Setter {
         name: String,
@@ -53,6 +59,18 @@ pub enum Arg {
     /// A function telling whether the run was asked to stop, see
     /// [`Request::Cancel`].
     Cancel { name: String },
+}
+
+/// What a node bound to annotations is given them as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationForm {
+    /// A data frame of the columns.
+    Frame,
+    /// A list of shapes.
+    List,
+    /// Of a batch: a list of shapes per image.
+    Nested,
 }
 
 /// The stored results of a node, by column, see [`crate::database::Table::data`].

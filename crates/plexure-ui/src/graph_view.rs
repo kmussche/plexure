@@ -137,7 +137,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     curve(ui, port, to, edge_stroke);
                 }
                 // Dashed: not the result of the node, but all that is stored.
-                Binding::Query { node } => {
+                Binding::Query { node } | Binding::Annotations { node, .. } => {
                     let from = layout.nodes[node.0];
                     let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
                     dashed_curve(ui, port, to, edge_stroke);
@@ -351,6 +351,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 ),
                 Binding::Query { .. } => (
                     format!("{}: {}  · query", input.name, input.ty),
+                    visuals.text_color(),
+                ),
+                Binding::Annotations { .. } => (
+                    format!("{}: {}  · annotations", input.name, input.ty),
                     visuals.text_color(),
                 ),
                 _ => (

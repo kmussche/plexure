@@ -2,6 +2,7 @@
 //! (Python, CLI, native or web UI) lives here.
 
 pub mod agent;
+pub mod annotations;
 pub mod browser;
 pub mod cache;
 pub mod commit;
@@ -26,6 +27,7 @@ pub mod table;
 pub mod tree;
 pub mod value;
 
+pub use annotations::{AnnotateRequest, Change, Edit, NodeAnnotations};
 pub use browser::{
     Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
 };

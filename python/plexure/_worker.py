@@ -84,6 +84,23 @@ def _query_frame(data: dict):
     return polars.DataFrame(series)
 
 
+def _annotations(data: dict, form: str):
+    """What a node bound to annotations is given: ``data`` has their columns."""
+    if form == "frame":
+        return _query_frame(data)
+    columns = {c["name"]: v for c, v in zip(data["columns"], data["values"])}
+    fields = ["x", "y", "w", "h", "label", "color"]
+    shapes = [plexure.Rectangle(*row) for row in zip(*(columns[f] for f in fields))]
+    if form == "list":
+        return shapes
+    # A list per image of the batch, up to the last one which has any.
+    indices = columns["index"]
+    nested = [[] for _ in range(max(indices, default=-1) + 1)]
+    for index, shape in zip(indices, shapes):
+        nested[index].append(shape)
+    return nested
+
+
 def _enum_text(value: enum.Enum) -> str:
     """E.g. ``Color.RED``, ``Mode.READ|WRITE`` or ``Mode(0)``, whatever the enum
     says of itself."""
@@ -1393,6 +1410,8 @@ class Worker:
                     values[arg["name"]] = self.results[arg["run"]]
                 elif arg["kind"] == "query":
                     values[arg["name"]] = _query_frame(arg["data"])
+                elif arg["kind"] == "annotations":
+                    values[arg["name"]] = _annotations(arg["data"], arg["form"])
                 elif arg["kind"] == "progress":
                     reporter = Reporter(self.send, run, self.threads)
                     values[arg["name"]] = reporter

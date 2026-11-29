@@ -1262,6 +1262,63 @@ hides them. While an overlay node is computed again, what it drew before stays; 
 failed, waits or returned something else, the tab says so above the image, which is
 shown all the same. Plots have no overlays.
 
+### Annotations
+Annotations are shapes the user draws on the images of a node, which are saved and can be
+used by other nodes. So far the shape is `Rectangle`.
+
+**Declaring.** `@image(..., annotate=Rectangle)` (or a list of shape classes, each once:
+the "layers") on a node whose return annotation makes it an image: an array with `dims`, a
+PIL image or `plexure.Image`. `annotation_key` lists the parameters annotations are kept
+by, each upstream of the node: `Parameter` objects, or names of the node's inputs or of
+parameters as shown (`load.x`). Without it, all parameters upstream; an empty list keeps
+one set. Browser nodes and nodes returning a `Parameter` cannot be annotated.
+
+**Using them.** `@bind(x=annotations(node, shape=None, all=False))`; `shape` is needed if
+the node has several layers. The input is annotated `polars.DataFrame`, or `list[Rectangle]`,
+for a batch `list[list[Rectangle]]` (a list per image, up to the last one with any).
+Anything else, and `all=True` with other than a data frame, fails the import, as do browser
+nodes. The data frame has a column per key parameter which can be given a value (the
+node's own inputs by their names, others as shown; choices by name), `index` for a batch,
+and `x`, `y`, `w`, `h` (`Float64`), `label` and `color` (`String`, can be null); a
+parameter with such a name gets a number. Rows are in the order they were made. Without
+`all`, it holds those of the current values of the key parameters.
+
+The binding is **no data dependency** on the annotated node: the consumer does not wait for
+it, does not get its result and is not affected by 🔄 of it. Without `all`, the key
+parameters are parameters of the consumer (it waits for them, and a change of one runs it
+again). It runs again when what it is given changes. `cache` and `persist` keep results of
+nodes using annotations by a digest of the data, as for queries.
+
+**Editing.** The image tab of an annotated node has the tools "Rectangle" (default) and
+"Pan", Undo and Redo, a label for new rectangles, and a list of the image's rectangles
+beside it.
+- Dragging on empty space draws; on a rectangle, its inside moves and its edges and
+  corners resize it. The selected rectangle (with handles) goes first, then the smallest.
+  Dragging with another button pans; the wheel zooms as always.
+- Drawn, moved and resized coordinates are whole pixels, within the image. One without an
+  area is not made.
+- Delete or Backspace removes the selected one, arrows move it by a pixel (Shift: 10),
+  Escape stops a drag or deselects, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes.
+- The list edits `label`, `color` (an unknown one is shown in the error color and not
+  saved), `x`, `y`, `w`, `h`, and removes. A field is saved when left.
+- Every change is saved at once. Undo and redo are per node and key values, up to 200
+  steps, until a reload.
+- Nothing can be changed while the image is computed again, or while a key parameter has
+  no value. Only the node's own result is annotated, not images inside structured values.
+- A change made for key values which are no longer current is dropped. Several UIs see
+  each other's changes.
+- The tab of a batch shows and edits the annotations of the image shown.
+
+**Storage.** In the SQLite database of the script (see "Database"), read and written by
+plexure, also for scripts without `persist` nodes. One table per node and layer, named
+`<script>@<node>@annotations@<Shape>`, with an `id` (never used again), a `p:<name>` column
+per key parameter, `index` (null without a batch), `x`, `y`, `w`, `h`, `label` and `color`.
+No `persist` or `version` is involved: annotations survive reloads, restarts, version
+changes and "Clear stored results". Renaming the script, node, shape or a key parameter
+leaves them unused. If the table has other columns than the node now needs (the key or
+batch changed), or the database cannot be used, the tab says so, nothing is changed, and
+nodes using them fail.
+
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is
 what `plt.Figure` is), or a plotnine plot, annotated `-> plotnine.ggplot`. Neither can be a

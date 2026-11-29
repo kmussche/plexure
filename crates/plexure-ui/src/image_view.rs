@@ -9,6 +9,7 @@
 //! Interactive ones are another matter, see [`crate::plot_view`].
 //! While a result is computed again, the one before stays, with a spinner on top.
 
+use crate::annotation_view::{self, Annotator};
 use crate::plot_view::{Live, ShownPlot};
 use crate::icons;
 use crate::spinner::spinner;
@@ -20,7 +21,7 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{
-    NodeId, ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
+    Edit, NodeId, ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
     PlotResolution, PlotSettings, RenderSize, Shape,
 };
 use resvg::{tiny_skia, usvg};
@@ -103,6 +104,9 @@ pub(crate) struct ImageView {
     overlays: BTreeMap<String, Overlay>,
     #[serde(skip)]
     hide_overlays: bool,
+    /// For a node which can be annotated.
+    #[serde(skip)]
+    annotator: Annotator,
 }
 
 /// What one overlay node draws on the image of a tab.
@@ -233,6 +237,8 @@ pub struct ShownImage {
     pub hover: Option<String>,
     /// The overlays drawn: where each is on the screen, and its label.
     pub shapes: Vec<(Rect, Option<String>)>,
+    /// The annotations drawn: the id of each and where it is on the screen.
+    pub annotations: Vec<(i64, Rect)>,
     /// For an interactive plot.
     pub plot: Option<ShownPlot>,
 }
@@ -404,6 +410,23 @@ fn contents(
             .as_ref()
             .and_then(|l| l.content.pixels())
             .is_some_and(|p| !p.shapes.is_empty());
+    let annotated = app
+        .snapshot
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.name == target.node && n.annotate.is_some())
+        .map(|n| n.id)
+        // Of the result of the node itself, not of images inside it.
+        .filter(|_| !info.figure && target.path.is_empty())
+        .map(|id| {
+            let found = app.snapshot.annotations.get(&id).cloned();
+            (id, found.unwrap_or_default())
+        });
+    if let Some((_, annotations)) = &annotated {
+        view.annotator.follow(annotations, view.index);
+        view.annotator.expire(ui.ctx());
+    }
     // The size a plot happens to be drawn at is of no interest.
     if !info.figure {
         let text = match &view.loaded {
@@ -444,8 +467,36 @@ fn contents(
     if switched {
         return;
     }
+    if let Some((_, annotations)) = &annotated {
+        if let Some(problem) = &annotations.problem {
+            problems.push(format!("annotations: {problem}"));
+        } else {
+            ui.horizontal_wrapped(|ui| view.annotator.toolbar(ui, node, annotations));
+        }
+    }
     for problem in problems.drain(..) {
         ui.colored_label(ui.visuals().error_fg_color, problem);
+    }
+    // Not while the image is computed again: what is annotated would be another.
+    let editing = annotated.as_ref().and_then(|(_, annotations)| {
+        annotations.at.as_ref()?;
+        let loaded = view.loaded.as_ref()?;
+        current.as_ref().filter(|(run, _)| *run == loaded.query.run)?;
+        let (width, height) = loaded.content.size()?;
+        let index = loaded.query.index;
+        // The first layer: the only one so far.
+        let items = annotations.layers.first().into_iter().flatten();
+        let items = items.filter(|i| i.index.is_none_or(|i| i == index));
+        Some(annotation_view::Layer {
+            items: items.cloned().collect(),
+            index,
+            size: egui::vec2(width as f32, height as f32),
+        })
+    });
+    if let Some(layer) = &editing {
+        egui::Panel::right(egui::Id::unique(("annotations", node)))
+            .default_size(290.0)
+            .show(ui, |ui| view.annotator.list(ui, node, layer));
     }
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current {
@@ -473,7 +524,7 @@ fn contents(
             ui.colored_label(ui.visuals().error_fg_color, error);
             ui.allocate_space(ui.available_size());
         }
-        Some(_) => canvas(ui, node, view, updating),
+        Some(_) => canvas(ui, node, view, editing.as_ref(), updating),
         None => {
             ui.weak("loading…");
             ui.allocate_space(ui.available_size());
@@ -481,6 +532,20 @@ fn contents(
     }
     if updating {
         updating_overlay(ui, shown_at, node);
+    }
+    let changes = view.annotator.take_changes();
+    if let Some((id, annotations)) = annotated
+        && let Some(at) = annotations.at
+        && let Some(backend) = &mut app.backend
+    {
+        for change in changes {
+            let edit = Edit {
+                node: id,
+                at: at.clone(),
+                change,
+            };
+            backend.annotate(ui.ctx(), edit);
+        }
     }
 }
 
@@ -738,6 +803,7 @@ fn interactive(
         image_rect: area,
         hover: None,
         shapes: Vec::new(),
+        annotations: Vec::new(),
         plot: Some(plot),
     });
 }
@@ -829,7 +895,13 @@ fn describe(info: &ImageInfo, pixels: &Pixels, index: u64, x: u32, y: u32) -> Op
 }
 
 /// The image itself: scrolling or pinching zooms around the pointer, dragging pans.
-fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
+fn canvas(
+    ui: &mut Ui,
+    node: &str,
+    view: &mut ImageView,
+    editing: Option<&annotation_view::Layer>,
+    updating: bool,
+) {
     let Some(loaded) = &mut view.loaded else {
         return;
     };
@@ -857,7 +929,8 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
     });
     let mut center = Pos2::from(zoom.center);
     let mut changed = false;
-    if response.dragged() {
+    let drawing = editing.is_some() && view.annotator.tool != annotation_view::Tool::Pan;
+    if response.dragged() && !(drawing && response.dragged_by(egui::PointerButton::Primary)) {
         center -= response.drag_delta() / zoom.scale;
         changed = true;
     }
@@ -884,12 +957,15 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         zoom.center = center.into();
         view.zoom = Some(zoom);
     }
-    if response.double_clicked() {
+    let origin = area.center() - center.to_vec2() * zoom.scale;
+    let on_annotation = editing.is_some_and(|layer| {
+        let annotator = &mut view.annotator;
+        annotator.interact(ui, &response, layer, origin, zoom.scale)
+    });
+    if response.double_clicked() && !on_annotation {
         view.zoom = None;
         ui.ctx().request_repaint();
     }
-
-    let origin = area.center() - center.to_vec2() * zoom.scale;
     let on_screen = |r: Rect| {
         Rect::from_min_max(
             origin + r.min.to_vec2() * zoom.scale,
@@ -921,6 +997,20 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         false => shapes_of(&view.overlays, loaded.content.pixels(), index),
     };
     let drawn = draw_shapes(&painter, &shapes, on_screen);
+    let annotations = editing.map_or_else(Vec::new, |layer| {
+        view.annotator.preview(ui, layer, origin, zoom.scale)
+    });
+    let shapes: Vec<Shape> = annotations.iter().map(|i| i.shape.clone()).collect();
+    let rects = draw_shapes(&painter, &shapes, on_screen);
+    let annotations: Vec<(i64, Rect)> = annotations
+        .iter()
+        .zip(&rects)
+        .map(|(item, (rect, _))| (item.id, *rect))
+        .collect();
+    let selected = view.annotator.selected();
+    if let Some((_, rect)) = annotations.iter().find(|(id, _)| Some(*id) == selected) {
+        annotation_view::draw_selection(&painter, *rect);
+    }
     let pixel = response
         .hover_pos()
         .filter(|_| !response.dragged() && !info.figure)
@@ -932,9 +1022,9 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         .zip(pixels)
         .and_then(|((x, y), pixels)| describe(info, pixels, index, x, y));
     if let (Some(text), Some(pointer)) = (&mut hover, response.hover_pos()) {
-        let under = drawn.iter().filter(|(rect, _)| rect.contains(pointer));
+        let under = drawn.iter().chain(&rects).filter(|(rect, _)| rect.contains(pointer));
         for label in under.filter_map(|(_, label)| label.as_deref()) {
-            *text += &format!("\n▭ {label}");
+            *text += &format!("\n{} {label}", icons::RECTANGLE);
         }
     }
     if let Some((x, y)) = pixel
@@ -971,6 +1061,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         image_rect,
         hover,
         shapes: drawn,
+        annotations,
         plot: None,
     });
 }

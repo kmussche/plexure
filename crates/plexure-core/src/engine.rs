@@ -8,7 +8,14 @@ use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::{Binding, Graph, NodeId, ParamId, ParamKey};
 use crate::progress::Tracker;
-use crate::protocol::{Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written};
+use crate::annotations;
+use crate::cache::DataSource;
+use crate::protocol::{
+    AnnotationForm, Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
+};
+use crate::table::DATAFRAME;
+
+mod annotating;
 use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
@@ -211,6 +218,10 @@ pub struct Engine {
     queries: BTreeMap<NodeId, Result<QueryData, String>>,
     /// Digests of those, see [`Key::data`].
     digests: BTreeMap<NodeId, String>,
+    /// All annotations of the database by node and layer, or why there are none.
+    annotations: BTreeMap<(NodeId, usize), Result<Vec<annotations::Row>, String>>,
+    /// What can be taken back, by node and parameter values.
+    history: BTreeMap<(NodeId, String), annotating::History>,
     /// The revision given to those last; apart between engines, like run ids.
     revision: u64,
 }
@@ -451,6 +462,7 @@ impl Engine {
                 })
                 || self.graph.edges().any(|edge| {
                     !edge.query
+                        && !edge.annotations
                         && edge.from == id
                         && needed[edge.to.0]
                         && !self.settled(edge.to)
@@ -651,6 +663,8 @@ impl Engine {
         self.tables.clear();
         self.queries.clear();
         self.digests.clear();
+        self.annotations.clear();
+        self.history.clear();
     }
 
     /// The stored results which can be seen as tables.
@@ -727,6 +741,7 @@ impl Engine {
     }
 
     fn refresh_all(&mut self) {
+        self.read_annotations();
         let mut nodes = self.graph.queried();
         nodes.extend(self.database.iter().flat_map(|d| d.tables.keys()));
         for node in nodes {
@@ -1348,7 +1363,20 @@ impl Engine {
         let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
         for queried in self.graph.query_set(node) {
             let digest = self.digests.get(&queried)?.clone();
-            key.data.push((queried, digest));
+            key.data.push((DataSource::Query(queried), digest));
+        }
+        for (of, layer, all) in self.graph.annotation_set(node) {
+            // A browser does not have them.
+            if self.place == Place::Browser {
+                return None;
+            }
+            let (data, _) = self.annotation_data(of, layer, all).ok()??;
+            let source = DataSource::Annotations {
+                node: of,
+                layer,
+                all,
+            };
+            key.data.push((source, database::digest(&data)));
         }
         Some(key)
     }
@@ -1833,6 +1861,48 @@ impl Engine {
                         };
                         let name = &self.graph.nodes[from.0].name;
                         unavailable = Some(format!("cannot query `{name}`: {why}"));
+                    }
+                }
+                continue;
+            }
+            if let Binding::Annotations {
+                node: from,
+                layer,
+                all,
+            } = input.binding
+            {
+                let key = match all {
+                    true => Default::default(),
+                    false => self.graph.annotation_key(from),
+                };
+                for key in key {
+                    if self.graph.parameter_kind(key).is_none()
+                        || (self.resolved(key).is_some() && !self.pending(key))
+                    {
+                        continue;
+                    }
+                    let source = self.graph.parameter_source(key);
+                    match source.map(|s| &self.nodes[s.0]) {
+                        Some(NodeState::Pending | NodeState::Running { .. }) => pending = true,
+                        _ => waiting = true,
+                    }
+                }
+                match self.annotation_data(from, layer, all) {
+                    Ok(Some((data, batch))) => args.push(Arg::Annotations {
+                        name: input.name.clone(),
+                        form: match (input.ty == DATAFRAME, batch) {
+                            (true, _) => AnnotationForm::Frame,
+                            (false, false) => AnnotationForm::List,
+                            (false, true) => AnnotationForm::Nested,
+                        },
+                        data,
+                    }),
+                    // A missing value, which is waited for above.
+                    Ok(None) => {}
+                    Err(why) => {
+                        let name = &self.graph.nodes[from.0].name;
+                        unavailable =
+                            Some(format!("cannot read the annotations of `{name}`: {why}"));
                     }
                 }
                 continue;
@@ -3001,6 +3071,8 @@ mod tests {
         discarded: Vec<Stored>,
         loads: usize,
         broken: bool,
+        annotations: Vec<crate::annotations::Row>,
+        last_id: i64,
     }
 
     impl Fake {
@@ -3014,6 +3086,38 @@ mod tests {
     }
 
     impl Results for Fake {
+        fn annotations(
+            &mut self,
+            _: &crate::annotations::Table,
+        ) -> Result<Vec<crate::annotations::Row>, String> {
+            Ok(self.0.lock().unwrap().annotations.clone())
+        }
+
+        fn put_annotation(
+            &mut self,
+            _: &crate::annotations::Table,
+            id: Option<i64>,
+            row: &crate::annotations::Row,
+        ) -> Result<i64, String> {
+            let mut contents = self.0.lock().unwrap();
+            let id = id.unwrap_or_else(|| {
+                contents.last_id += 1;
+                contents.last_id
+            });
+            contents.annotations.retain(|r| r.id != id);
+            contents.annotations.push(crate::annotations::Row { id, ..row.clone() });
+            Ok(id)
+        }
+
+        fn remove_annotation(
+            &mut self,
+            _: &crate::annotations::Table,
+            id: i64,
+        ) -> Result<(), String> {
+            self.0.lock().unwrap().annotations.retain(|r| r.id != id);
+            Ok(())
+        }
+
         fn load(&mut self, table: &Table, row: &[Cell]) -> Result<Option<Stored>, String> {
             self.0.lock().unwrap().loads += 1;
             let state = self.check()?;
@@ -3094,6 +3198,7 @@ mod tests {
         let table = crate::database::table(&g, NodeId(1), "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
+            annotations: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(1), Ok(table))].into(),
             data: None,
@@ -3149,6 +3254,7 @@ mod tests {
             .map(|n| (n, Ok(crate::database::table(&g, n, "a.py").unwrap())));
         let mut e = Engine::default();
         e.set_database(Some(Database {
+            annotations: Default::default(),
             results: Box::new(fake.clone()),
             tables: tables.into(),
             data: None,
@@ -3254,6 +3360,7 @@ mod tests {
         let mut e = queried(&fake);
         let graph = e.graph().clone();
         e.set_database(Some(Database {
+            annotations: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(0), Err("no".into()))].into(),
             data: None,
@@ -3406,6 +3513,7 @@ mod tests {
         let table = crate::database::table(&g, NodeId(1), "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
+            annotations: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(1), Ok(table))].into(),
             data: Some("/data".into()),
@@ -3862,6 +3970,7 @@ mod tests {
         let table = crate::database::table(&graph, node, "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
+            annotations: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(node, Ok(table))].into(),
             data: None,

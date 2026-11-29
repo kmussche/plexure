@@ -7,7 +7,8 @@
 //! of the data storage, a directory beside the database; the rows then name the
 //! files.
 
-use crate::cache::{Key, Value};
+use crate::annotations;
+use crate::cache::{DataSource, Key, Value};
 use crate::graph::{Binding, PersistMode, Graph, NodeId, ParamKey, ResultKind};
 use crate::protocol::QueryData;
 use crate::table;
@@ -42,7 +43,7 @@ impl ColumnType {
         }
     }
 
-    fn of(ty: ValueType) -> Self {
+    pub(crate) fn of(ty: ValueType) -> Self {
         match ty {
             ValueType::Float => Self::Real,
             ValueType::Int | ValueType::Bool => Self::Integer,
@@ -72,6 +73,54 @@ pub enum ResultType {
     Object,
 }
 
+/// The name of the Polars data type of `ty`.
+pub(crate) fn dtype(ty: ValueType) -> &'static str {
+    match ty {
+        ValueType::Float => "Float64",
+        ValueType::Int => "Int64",
+        ValueType::Bool => "Boolean",
+        ValueType::Str => "String",
+    }
+}
+
+/// What the database holds for `value` of the parameter `label`.
+pub(crate) fn cell_of(
+    value: &Value,
+    choices: Option<&Choices>,
+    label: &str,
+) -> Result<Cell, String> {
+    Ok(match value {
+        Value::Float(bits) => match f64::from_bits(*bits) {
+            number if number.is_nan() => return Err(format!("`{label}` is NaN")),
+            number => Cell::Real(number),
+        },
+        Value::Int(digits) => Cell::Int(
+            digits
+                .parse()
+                .map_err(|_| format!("`{label}` does not fit in 64 bits"))?,
+        ),
+        Value::Bool(value) => Cell::Int((*value).into()),
+        Value::Str(text) => Cell::Text(text.clone()),
+        Value::Choice(indices) => {
+            let choices = choices.ok_or_else(|| format!("`{label}` has no choices"))?;
+            Cell::Text(choices.text(indices))
+        }
+    })
+}
+
+/// A cell of type `ty` as the worker is given it.
+pub(crate) fn json_of(ty: ValueType, cell: &Cell) -> Result<Json, String> {
+    // Checks the type.
+    let text = typed_text(ty, cell)?;
+    Ok(match (ty, cell) {
+        (ValueType::Bool, Cell::Int(number)) => Json::Bool(*number == 1),
+        (_, Cell::Int(number)) => json!(number),
+        // JSON has no infinity.
+        (_, Cell::Real(number)) if number.is_finite() => json!(number),
+        (_, Cell::Real(_)) | (_, Cell::Text(_)) => Json::String(text),
+    })
+}
+
 /// A column which says what a result is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
@@ -96,8 +145,8 @@ enum Source {
     },
     /// The version of a node upstream, which is the same for all rows.
     Version(String),
-    /// The digest of the stored results of a queried node.
-    Query(NodeId),
+    /// The digest of the data of a queried node or of annotations.
+    Data(DataSource),
 }
 
 /// A column of the stored results as a data frame has them.
@@ -113,12 +162,7 @@ pub struct Field {
 impl Field {
     /// Name of the Polars data type.
     pub fn dtype(&self) -> &'static str {
-        match self.ty {
-            ValueType::Float => "Float64",
-            ValueType::Int => "Int64",
-            ValueType::Bool => "Boolean",
-            ValueType::Str => "String",
-        }
+        dtype(self.ty)
     }
 
     /// A cell of it as a table shows it; `Err` if it holds something else.
@@ -138,7 +182,7 @@ fn typed_text(ty: ValueType, cell: &Cell) -> Result<String, String> {
 }
 
 /// `names`, in order, with a number added to those which were there already.
-fn unique_names(taken: &mut HashSet<String>, name: String) -> String {
+pub(crate) fn unique_names(taken: &mut HashSet<String>, name: String) -> String {
     let mut unique = name.clone();
     let mut number = 1;
     while !taken.insert(unique.clone()) {
@@ -187,8 +231,8 @@ impl Table {
             .map(|source| {
                 let (param, label, choices) = match source {
                     Source::Version(version) => return Ok(Cell::Text(version.clone())),
-                    Source::Query(node) => {
-                        let digest = key.data.iter().find(|(n, _)| n == node);
+                    Source::Data(of) => {
+                        let digest = key.data.iter().find(|(n, _)| n == of);
                         let (_, digest) = digest.ok_or("a query has no data")?;
                         return Ok(Cell::Text(digest.clone()));
                     }
@@ -201,25 +245,7 @@ impl Table {
                 let value = values
                     .get(param)
                     .ok_or_else(|| format!("`{label}` has no value"))?;
-                Ok(match value {
-                    Value::Float(bits) => match f64::from_bits(*bits) {
-                        number if number.is_nan() => return Err(format!("`{label}` is NaN")),
-                        number => Cell::Real(number),
-                    },
-                    Value::Int(digits) => Cell::Int(
-                        digits
-                            .parse()
-                            .map_err(|_| format!("`{label}` does not fit in 64 bits"))?,
-                    ),
-                    Value::Bool(value) => Cell::Int((*value).into()),
-                    Value::Str(text) => Cell::Text(text.clone()),
-                    Value::Choice(indices) => {
-                        let choices = choices.as_ref();
-                        let choices =
-                            choices.ok_or_else(|| format!("`{label}` has no choices"))?;
-                        Cell::Text(choices.text(indices))
-                    }
-                })
+                cell_of(value, choices.as_ref(), label)
             })
             .collect()
     }
@@ -229,7 +255,7 @@ impl Table {
         let columns = self.columns.iter().zip(&self.sources);
         columns.filter_map(|(column, source)| match source {
             Source::Parameter { key, .. } => Some((column.name.as_str(), *key)),
-            Source::Version(_) | Source::Query(_) => None,
+            Source::Version(_) | Source::Data(_) => None,
         })
     }
 
@@ -241,7 +267,9 @@ impl Table {
             let now = match source {
                 Source::Parameter { .. } => None,
                 Source::Version(version) => Some(version),
-                Source::Query(node) => digests.get(node),
+                Source::Data(DataSource::Query(node)) => digests.get(node),
+                // Those of the current values cannot be told by.
+                Source::Data(DataSource::Annotations { .. }) => None,
             };
             now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })
@@ -256,15 +284,7 @@ impl Table {
         let values = self.fields.iter().enumerate().map(|(i, field)| {
             let values = rows.iter().map(|row| {
                 let cell = row.get(i).ok_or("a stored result cannot be read")?;
-                // Checks the type.
-                let text = field.text(cell)?;
-                Ok(match (field.ty, cell) {
-                    (ValueType::Bool, Cell::Int(number)) => Json::Bool(*number == 1),
-                    (_, Cell::Int(number)) => json!(number),
-                    // JSON has no infinity.
-                    (_, Cell::Real(number)) if number.is_finite() => json!(number),
-                    (_, Cell::Real(_)) | (_, Cell::Text(_)) => Json::String(text),
-                })
+                json_of(field.ty, cell)
             });
             values.collect::<Result<Vec<_>, String>>()
         });
@@ -316,6 +336,20 @@ pub trait Results: Debug + Send {
     fn clear(&mut self, table: &Table) -> Result<(), String>;
     /// How many rows there are.
     fn count(&mut self, table: &Table) -> Result<u64, String>;
+    /// All annotations of a table, in the order of their ids.
+    fn annotations(
+        &mut self,
+        table: &annotations::Table,
+    ) -> Result<Vec<annotations::Row>, String>;
+    /// Adds `row`, or replaces the one with `id`; returns the id it has. A new
+    /// one without gets one no row had before.
+    fn put_annotation(
+        &mut self,
+        table: &annotations::Table,
+        id: Option<i64>,
+        row: &annotations::Row,
+    ) -> Result<i64, String>;
+    fn remove_annotation(&mut self, table: &annotations::Table, id: i64) -> Result<(), String>;
     /// Rows of a table with [`Table::fields`], in the order of those. They are
     /// sorted by the field `sort` names (descending if so), then by what they
     /// are found by.
@@ -343,6 +377,8 @@ pub struct Database {
     pub results: Box<dyn Results>,
     /// The tables of the `persist` nodes, or why one keeps nothing.
     pub tables: BTreeMap<NodeId, Result<Table, String>>,
+    /// The tables of annotations by node and layer, or why there is none.
+    pub annotations: BTreeMap<(NodeId, usize), Result<annotations::Table, String>>,
     /// The data storage, for tables of [`ResultType::Object`].
     pub data: Option<PathBuf>,
 }
@@ -388,7 +424,7 @@ pub fn digest(data: &QueryData) -> String {
 
 /// A part of the name of a table or column: SQLite ignores the case of those, and
 /// `@` separates parts.
-fn encode(part: &str) -> String {
+pub(crate) fn encode(part: &str) -> String {
     part.chars()
         .map(|c| match c {
             'A'..='Z' | '%' | '@' => format!("%{:02x}", u32::from(c)),
@@ -474,6 +510,11 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Query { node } => {
                     json!({"query": graph.node(node).map(|n| n.name.as_str())})
                 }
+                Binding::Annotations { node, layer, all } => json!({
+                    "annotations": graph.node(node).map(|n| n.name.as_str()),
+                    "layer": layer,
+                    "all": all,
+                }),
                 Binding::Parameter { parameter } => json!({
                     "parameter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
@@ -560,7 +601,16 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             name: format!("q:{}", encode(&n.name)),
             ty: ColumnType::Text,
         });
-        sources.push(Source::Query(n.id));
+        sources.push(Source::Data(DataSource::Query(n.id)));
+    }
+    for (of, layer, all) in graph.annotation_set(id) {
+        let name = graph.node(of).map_or("", |n| n.name.as_str());
+        let scope = if all { ":all" } else { "" };
+        columns.push(Column {
+            name: format!("a:{}:{layer}{scope}", encode(name)),
+            ty: ColumnType::Text,
+        });
+        sources.push(Source::Data(DataSource::Annotations { node: of, layer, all }));
     }
     match result {
         ResultType::Value(ty) => fields.push(Field {
@@ -891,7 +941,7 @@ mod tests {
 
         let key = Key {
             params: Vec::new(),
-            data: vec![(TOTAL, digest(&data))],
+            data: vec![(crate::cache::DataSource::Query(TOTAL), digest(&data))],
         };
         assert_eq!(of_summary.row(&key), Ok(vec![Cell::Text(digest(&data))]));
     }

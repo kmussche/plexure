@@ -1087,7 +1087,7 @@ def test_overlays_are_nodes_which_are_no_data_dependency():
     assert found["returns"] == "plexure.Image"
     assert found["inputs"] == []
 
-    with pytest.raises(TypeError, match="needs dims or overlay"):
+    with pytest.raises(TypeError, match="needs dims, overlay or annotate"):
         plexure.image()
     with pytest.raises(TypeError, match="vmin and vmax need dims"):
         plexure.image(vmin=0, overlay=boxes)
@@ -1109,3 +1109,51 @@ def test_rectangles_are_checked():
     ]:
         with pytest.raises(error, match=message):
             plexure.Rectangle(*arguments)
+
+
+def test_annotations_are_declared_and_bound():
+    count = plexure.Parameter[int]("count")
+
+    @node()
+    @plexure.image("HxW", annotate=plexure.Rectangle, annotation_key=["frame"])
+    @plexure.bind(count=count)
+    def picture(frame: int, count: int) -> object:
+        raise NotImplementedError
+
+    @node()
+    @plexure.bind(boxes=plexure.annotations(picture))
+    def boxes(boxes: list[plexure.Rectangle]) -> int:
+        return len(boxes)
+
+    found = by_name(plexure.graph(), "picture")["annotate"]
+    assert found["layers"] == [{"name": "Rectangle", "shape": "rectangle"}]
+    assert found["key"] == [{"kind": "implicit", "node": 0, "input": 0}]
+    [bound] = by_name(plexure.graph(), "boxes")["inputs"]
+    assert bound["binding"]["kind"] == "annotations"
+
+    def bound_to(annotation, **arguments):
+        def use(value: annotation) -> int:
+            return 0
+
+        node()(plexure.bind(value=plexure.annotations(picture, **arguments))(use))
+
+    for annotation, arguments, why in [
+        (list, {}, r"annotated list\[Rectangle\]"),
+        (list[plexure.Rectangle], {"all": True}, "with all=True"),
+    ]:
+        with pytest.raises(TypeError, match=why):
+            bound_to(annotation, **arguments)
+    with pytest.raises(ValueError, match="no `@image\\(annotate"):
+        plexure.annotations(boxes)
+    with pytest.raises(TypeError, match="can be plexure.Rectangle"):
+        plexure.image("HxW", annotate=int)
+    with pytest.raises(ValueError, match="more than once"):
+        plexure.image("HxW", annotate=[plexure.Rectangle, plexure.Rectangle])
+    with pytest.raises(TypeError, match="needs `annotate`"):
+        plexure.image("HxW", annotation_key=[])
+    with pytest.raises(ValueError, match="not a parameter upstream"):
+
+        @node()
+        @plexure.image("HxW", annotate=plexure.Rectangle, annotation_key=[count])
+        def other(frame: int) -> object:
+            return []

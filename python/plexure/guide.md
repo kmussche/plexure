@@ -137,7 +137,7 @@ def above(values: list, least: float) -> int:
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
 - Not with `persist` or `browser=True`.
 
-### @image(dims=None, vmin=None, vmax=None, overlay=None)
+### @image(dims=None, vmin=None, vmax=None, overlay=None, annotate=None, annotation_key=None)
 
 Shows the arrays a node returns as images. It goes below `@node()`.
 
@@ -203,6 +203,55 @@ def frame() -> Image:
 - Downstream nodes get the `plexure.Image`: its `data` and `overlays`; `numpy.asarray`
   takes it too. `persist` cannot store it, and it cannot be sent to browser nodes.
 - `@image(overlay=...)` also works for nodes returning PIL images, without `dims`.
+
+### Annotations: what the user draws
+
+With `@image(annotate=Rectangle)` the user can draw rectangles on the images of a node.
+`annotations(node)` gives them to other nodes.
+
+```python
+import numpy as np
+import polars as pl
+from plexure import Parameter, Rectangle, annotations, bind, image, node
+
+framenr = Parameter[int]("framenr", default=0)
+
+@node()
+@image("HxW", annotate=Rectangle, annotation_key=[framenr])
+@bind(framenr=framenr)
+def frame(framenr: int, brightness: int = 40) -> np.ndarray:
+    return np.full((64, 64), brightness, np.uint8)
+
+@node()
+@bind(rectangles=annotations(frame))
+def count(rectangles: list[Rectangle]) -> int:
+    return len(rectangles)
+
+@node()
+@bind(rectangles=annotations(frame, all=True))
+def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
+    return rectangles.group_by("framenr").len()
+```
+
+- In the image's tab, drag to draw a rectangle (give new ones a label above the image),
+  or to move or resize one. Delete removes the selected one, arrows move it (Shift: by 10
+  pixels), Ctrl+Z and Ctrl+Shift+Z undo and redo. The list at the side edits labels,
+  colors and numbers. "✋ Pan" (or dragging with another button) pans.
+- They are saved at once, in the database (see "Keeping results"; no `persist` or
+  `version` is needed), by the values of all parameters upstream of the node, here only of
+  those in `annotation_key` (parameters, or names of inputs). Without it, changing
+  `brightness` would show other rectangles.
+- `annotations(node)` gives those of the current values, as `list[Rectangle]` or a data
+  frame with a column per key parameter, then `x`, `y`, `w`, `h`, `label` and `color`.
+  For a batch (`B` in `dims`) it is `list[list[Rectangle]]`, a list per image, and the
+  data frame has an `index` column. With `all=True` (data frames only) it gives those of
+  all values.
+- The node using them gets the key parameters, but neither waits for the annotated node
+  nor gets its result. It runs again when they change.
+- 🗑 "Clear stored results" and a new `version` leave annotations alone. They are kept by
+  the names of the script, node and parameters: renaming one of these leaves them in the
+  database, unused.
+- Not for browser nodes.
 
 ## Keeping results
 

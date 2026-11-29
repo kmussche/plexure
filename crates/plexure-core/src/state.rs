@@ -2,6 +2,7 @@
 
 use crate::history::RunParam;
 use crate::progress::Progress;
+use crate::annotations::NodeAnnotations;
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use crate::select::Selected;
@@ -216,6 +217,9 @@ pub struct Snapshot {
     /// The selected rows of data frames.
     #[serde(default)]
     pub selected: Vec<Selected>,
+    /// Of the nodes which can be annotated.
+    #[serde(default)]
+    pub annotations: BTreeMap<NodeId, NodeAnnotations>,
 }
 
 impl Snapshot {

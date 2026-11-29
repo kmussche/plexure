@@ -6,7 +6,7 @@ mod web {
     use plexure_core::{
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
         Connection, FolderQuery, Folders,
-        DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
+        AnnotateRequest, Edit, DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
         Listing, LogBatch, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
@@ -841,6 +841,15 @@ mod web {
             };
             let body = serde_json::to_string(&action).expect("serializable");
             self.request("/unselect", Some(body), ctx);
+        }
+
+        fn annotate(&mut self, ctx: &Context, edit: Edit) {
+            let action = AnnotateRequest {
+                graph_version: self.graph_version,
+                edit,
+            };
+            let body = serde_json::to_string(&action).expect("serializable");
+            self.request("/annotate", Some(body), ctx);
         }
 
         fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {

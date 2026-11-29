@@ -4,7 +4,9 @@ Decorate functions with :func:`node`, connect them with :func:`bind` (also to al
 stored results of one, with :func:`query`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
 computations report :func:`progress` and be told to :func:`cancel`, show arrays
-with :func:`image` and choose how plots are drawn with :func:`plot`, then run ``plexure ui FILE.py`` or ``plexure web FILE.py``.
+with :func:`image`, have the user draw on them and use what was drawn with
+:func:`annotations`, and choose how plots are drawn with :func:`plot`, then run
+``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
 prints it, and the UI has it under Help.
@@ -20,6 +22,7 @@ from ._plexure import (
     Node,
     Parameter,
     add,
+    annotations,
     bind,
     cancel,
     clear_graph,
@@ -43,6 +46,7 @@ __all__ = [
     "Rectangle",
     "__version__",
     "add",
+    "annotations",
     "bind",
     "cancel",
     "clear_graph",

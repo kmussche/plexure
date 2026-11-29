@@ -6,7 +6,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
-use plexure_core::{Database, Graph, Results};
+use plexure_core::annotations;
+use plexure_core::{Database, Graph, NodeId, Results, Shape};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::ffi::OsString;
@@ -481,7 +482,189 @@ fn complete(
         .collect()
 }
 
+impl SqliteResults {
+    /// Creates the table of annotations, or checks that the one there has the
+    /// same columns.
+    pub fn prepare_annotations(&mut self, table: &annotations::Table) -> Result<(), String> {
+        let sql = |e: rusqlite::Error| format!("cannot open the database: {e}");
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let mut expected: Vec<(String, String)> = table
+            .columns()
+            .into_iter()
+            .chain([(annotations::ID, "INTEGER")])
+            .map(|(name, ty)| (name.to_owned(), ty.to_owned()))
+            .collect();
+        let mut found: Vec<(String, String)> = transaction
+            .prepare("SELECT name, type FROM pragma_table_info(?1)")
+            .map_err(sql)?
+            .query_map([&table.name], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        if found.is_empty() {
+            // Ids are not used again, so that taking back a removal finds it free.
+            let id = format!(
+                "{} INTEGER PRIMARY KEY AUTOINCREMENT",
+                quote(annotations::ID)
+            );
+            let columns = table.columns();
+            let columns = columns
+                .iter()
+                .map(|(name, ty)| format!("{} {ty}", quote(name)));
+            let definitions: Vec<String> = [id].into_iter().chain(columns).collect();
+            let create = format!(
+                "CREATE TABLE {} ({})",
+                quote(&table.name),
+                definitions.join(", ")
+            );
+            transaction.execute(&create, []).map_err(sql)?;
+        } else {
+            expected.sort();
+            found.sort();
+            if found != expected {
+                return Err("its annotations in the database are kept by other parameters; \
+                            they are left as they are"
+                    .into());
+            }
+        }
+        transaction.commit().map_err(sql)
+    }
+
+    fn annotation_rows(
+        &self,
+        table: &annotations::Table,
+    ) -> rusqlite::Result<Vec<Option<annotations::Row>>> {
+        let columns: Vec<String> = [annotations::ID]
+            .into_iter()
+            .chain(table.columns().iter().map(|(name, _)| *name))
+            .map(quote)
+            .collect();
+        let query = format!(
+            "SELECT {} FROM {} ORDER BY {}",
+            columns.join(", "),
+            quote(&table.name),
+            quote(annotations::ID)
+        );
+        let mut statement = self.connection.prepare_cached(&query)?;
+        let params = table.params.len();
+        let rows = statement.query_map([], |row| {
+            let cell = |i: usize| -> rusqlite::Result<Option<Cell>> {
+                Ok(match row.get_ref(i)? {
+                    ValueRef::Integer(number) => Some(Cell::Int(number)),
+                    ValueRef::Real(number) => Some(Cell::Real(number)),
+                    ValueRef::Text(text) => std::str::from_utf8(text)
+                        .ok()
+                        .map(|t| Cell::Text(t.to_owned())),
+                    ValueRef::Null | ValueRef::Blob(_) => None,
+                })
+            };
+            let key = (0..params)
+                .map(|i| cell(i + 1))
+                .collect::<rusqlite::Result<Option<Vec<Cell>>>>()?;
+            // After the id and the parameters.
+            let after = params + 1;
+            let index: Option<i64> = row.get(after)?;
+            let shape = Shape::Rectangle {
+                x: row.get(after + 1)?,
+                y: row.get(after + 2)?,
+                w: row.get(after + 3)?,
+                h: row.get(after + 4)?,
+                label: row.get(after + 5)?,
+                color: row.get(after + 6)?,
+            };
+            let id = row.get(0)?;
+            Ok(key.map(|key| annotations::Row {
+                id,
+                key,
+                index: index.and_then(|i| u64::try_from(i).ok()),
+                shape,
+            }))
+        })?;
+        rows.collect()
+    }
+}
+
 impl Results for SqliteResults {
+    fn annotations(
+        &mut self,
+        table: &annotations::Table,
+    ) -> Result<Vec<annotations::Row>, String> {
+        let rows = self.annotation_rows(table).map_err(|e| e.to_string())?;
+        // Others than plexure may have written what is no annotation.
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .filter(|row| row.shape.validate().is_ok())
+            .collect())
+    }
+
+    fn put_annotation(
+        &mut self,
+        table: &annotations::Table,
+        id: Option<i64>,
+        row: &annotations::Row,
+    ) -> Result<i64, String> {
+        let Shape::Rectangle {
+            x,
+            y,
+            w,
+            h,
+            label,
+            color,
+        } = &row.shape;
+        let text = |text: &Option<String>| match text {
+            Some(text) => Value::Text(text.clone()),
+            None => Value::Null,
+        };
+        let index = row.index.and_then(|i| i64::try_from(i).ok());
+        let mut values: Vec<ToSqlOutput<'_>> = row.key.iter().map(sql_value).collect();
+        values.extend(
+            [
+                index.map_or(Value::Null, Value::Integer),
+                Value::Real(*x),
+                Value::Real(*y),
+                Value::Real(*w),
+                Value::Real(*h),
+                text(label),
+                text(color),
+                id.map_or(Value::Null, Value::Integer),
+            ]
+            .map(ToSqlOutput::Owned),
+        );
+        let columns: Vec<String> = table
+            .columns()
+            .iter()
+            .map(|(name, _)| *name)
+            .chain([annotations::ID])
+            .map(quote)
+            .collect();
+        let places = vec!["?"; columns.len()].join(", ");
+        let insert = format!(
+            "INSERT OR REPLACE INTO {} ({}) VALUES ({places})",
+            quote(&table.name),
+            columns.join(", ")
+        );
+        self.connection
+            .execute(&insert, params_from_iter(values))
+            .map_err(|e| e.to_string())?;
+        Ok(id.unwrap_or_else(|| self.connection.last_insert_rowid()))
+    }
+
+    fn remove_annotation(&mut self, table: &annotations::Table, id: i64) -> Result<(), String> {
+        let delete = format!(
+            "DELETE FROM {} WHERE {} = ?1",
+            quote(&table.name),
+            quote(annotations::ID)
+        );
+        self.connection
+            .execute(&delete, [id])
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
     fn count(&mut self, table: &Table) -> Result<u64, String> {
         let query = format!("SELECT count(*) FROM {}", quote(&table.name));
         self.connection
@@ -571,6 +754,23 @@ impl Results for SqliteResults {
 struct Unusable;
 
 impl Results for Unusable {
+    fn annotations(&mut self, _: &annotations::Table) -> Result<Vec<annotations::Row>, String> {
+        Ok(Vec::new())
+    }
+
+    fn put_annotation(
+        &mut self,
+        _: &annotations::Table,
+        _: Option<i64>,
+        _: &annotations::Row,
+    ) -> Result<i64, String> {
+        Err("there is no database".into())
+    }
+
+    fn remove_annotation(&mut self, _: &annotations::Table, _: i64) -> Result<(), String> {
+        Err("there is no database".into())
+    }
+
     fn count(&mut self, _: &Table) -> Result<u64, String> {
         Ok(0)
     }
@@ -621,8 +821,8 @@ pub struct Opened {
 }
 
 /// The database of the graph from the script at `script`, which is `explicit` if
-/// that is given, as is the data storage with `data`; `None` without `persist` nodes,
-/// for which nothing is created.
+/// that is given, as is the data storage with `data`; `None` without `persist` nodes
+/// and annotations, for which nothing is created.
 pub fn open(
     graph: &Graph,
     script: &Path,
@@ -630,7 +830,15 @@ pub fn open(
     data: Option<&Path>,
 ) -> Option<Opened> {
     let nodes: Vec<_> = graph.nodes.iter().filter(|n| n.storage.persist).collect();
-    if nodes.is_empty() {
+    let layers: Vec<(NodeId, usize)> = graph
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            let layers = n.annotate.as_ref().map_or(0, |a| a.layers.len());
+            (0..layers).map(|layer| (n.id, layer))
+        })
+        .collect();
+    if nodes.is_empty() && layers.is_empty() {
         return None;
     }
     let location = locate(script, explicit, data);
@@ -672,6 +880,19 @@ pub fn open(
             (node.id, table)
         })
         .collect();
+    let annotations = layers
+        .into_iter()
+        .map(|(node, layer)| {
+            let table = annotations::table(graph, node, layer, &name).and_then(|table| {
+                match &mut results {
+                    Ok(results) => results.prepare_annotations(&table)?,
+                    Err(error) => return Err(error.clone()),
+                }
+                Ok(table)
+            });
+            ((node, layer), table)
+        })
+        .collect();
     let results: Box<dyn Results> = match results {
         Ok(results) => Box::new(results),
         Err(_) => Box::new(Unusable),
@@ -681,6 +902,7 @@ pub fn open(
         database: Database {
             results,
             tables,
+            annotations,
             data: data.clone(),
         },
         path,
@@ -692,7 +914,7 @@ pub fn open(
 mod tests {
     use super::*;
     use plexure_core::cache::Key;
-    use plexure_core::{Binding, Input, NodeId, ResultKind, Storage};
+    use plexure_core::{Binding, Input, ResultKind, Storage};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -920,6 +1142,49 @@ mod tests {
         other.nodes[0].storage.version = Some("2".into());
         prepare(&mut results, &other).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn annotations_are_kept_changed_and_removed() {
+        let path = scratch("annotations").join("a.sqlite3");
+        let table = annotations::Table {
+            name: "a.py@img@annotations@%52ectangle".into(),
+            params: Vec::new(),
+            batch: false,
+        };
+        let mut results = SqliteResults::open(&path).unwrap();
+        results.prepare_annotations(&table).unwrap();
+        let mut row = annotations::Row {
+            id: 0,
+            key: Vec::new(),
+            index: Some(2),
+            shape: Shape::Rectangle {
+                x: 1.0,
+                y: 2.0,
+                w: 3.5,
+                h: 4.0,
+                label: Some("cat".into()),
+                color: None,
+            },
+        };
+        row.id = results.put_annotation(&table, None, &row).unwrap();
+        let second = results.put_annotation(&table, None, &row).unwrap();
+        assert_ne!(second, row.id);
+        results.remove_annotation(&table, second).unwrap();
+        // A removed id is not used for another one.
+        let third = results.put_annotation(&table, None, &row).unwrap();
+        assert!(third > second);
+        results.remove_annotation(&table, third).unwrap();
+        // They are there for the next one to open the database.
+        let mut results = SqliteResults::open(&path).unwrap();
+        results.prepare_annotations(&table).unwrap();
+        assert_eq!(results.annotations(&table).unwrap(), [row]);
+
+        // Of other columns: left as they are.
+        let add = format!("ALTER TABLE {} ADD COLUMN extra TEXT", quote(&table.name));
+        results.connection.execute(&add, []).unwrap();
+        assert!(results.prepare_annotations(&table).is_err());
+        assert_eq!(results.annotations(&table).unwrap().len(), 1);
     }
 
     #[test]
