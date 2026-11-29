@@ -5,7 +5,7 @@ use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
     AnnotateRequest, Edit,
-    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Demand, NodeAction, NodeId,
+    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Modules, ModulesQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
@@ -32,6 +32,8 @@ struct LocalBackend {
     values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
+    /// Searches for files with nodes arrive here, from threads of their own.
+    modules: (Sender<Modules>, Receiver<Modules>),
     /// Likewise for directories to choose a root from.
     folders: Vec<Folders>,
     /// Memory use not yet handed to the app.
@@ -197,6 +199,18 @@ impl Backend for LocalBackend {
         std::mem::take(&mut self.listings)
     }
 
+    fn list_modules(&mut self, ctx: &Context, query: ModulesQuery) {
+        let (session, found, ctx) = (self.session.clone(), self.modules.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = found.send(session.modules(query));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_modules(&mut self, _: &Context) -> Vec<Modules> {
+        self.modules.1.try_iter().collect()
+    }
+
     fn list_folders(&mut self, ctx: &Context, query: FolderQuery) {
         self.folders.push(self.session.folders(query));
         ctx.request_repaint();
@@ -319,6 +333,7 @@ pub fn run(source: Source) -> eframe::Result {
                 folders: Vec::new(),
                 stats: None,
                 values: channel(),
+                modules: channel(),
                 logged: LogCursor::default(),
                 ran: LogCursor::default(),
             });

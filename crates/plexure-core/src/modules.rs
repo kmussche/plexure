@@ -1,0 +1,218 @@
+//! Finds the Python files below the root which define plexure nodes, by reading
+//! them: importing would run whatever they do.
+
+use crate::files::listed;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::Path;
+
+/// How many files and directories are looked at before giving up.
+const MAX_ENTRIES: usize = 50_000;
+/// Larger files are not read.
+const MAX_SIZE: u64 = 1 << 20;
+
+/// Asks which files below the root define nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModulesQuery {
+    /// Tells answers apart: only that to the latest query counts.
+    pub request: u64,
+}
+
+/// The answer to a [`ModulesQuery`]: what was found, or why nothing could be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Modules {
+    pub query: ModulesQuery,
+    pub found: Result<Found, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// Relative to the root, with `/` between names, ordered by file name.
+    pub files: Vec<String>,
+    /// Whether there was too much below the root to look at all of it.
+    pub incomplete: bool,
+}
+
+/// The files below `root` which [`defines_nodes`]. Leaves out what the file browser
+/// does not show, installed packages and virtual environments, and does not follow
+/// links to directories (which may lead anywhere, also in circles).
+pub fn find(root: &Path) -> Result<Found, String> {
+    find_in(root, MAX_ENTRIES)
+}
+
+fn find_in(root: &Path, mut left: usize) -> Result<Found, String> {
+    std::fs::read_dir(root).map_err(|e| format!("cannot list {}: {e}", root.display()))?;
+    let mut found = Found::default();
+    // Breadth first, so that what is near the root is found when giving up.
+    let mut dirs = VecDeque::from([(root.to_owned(), String::new())]);
+    'search: while let Some((dir, prefix)) = dirs.pop_front() {
+        // What cannot be read has no nodes to show.
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            if left == 0 {
+                found.incomplete = true;
+                break 'search;
+            }
+            left -= 1;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                let installed = matches!(name.as_str(), "node_modules" | "site-packages")
+                    || path.join("pyvenv.cfg").exists();
+                if listed(&name, true) && !installed {
+                    dirs.push_back((path, format!("{prefix}{name}/")));
+                }
+            } else if listed(&name, false) && read_source(&path).is_some_and(|s| defines_nodes(&s))
+            {
+                found.files.push(format!("{prefix}{name}"));
+            }
+        }
+    }
+    found.files.sort_by_cached_key(|path| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        (name.to_lowercase(), path.clone())
+    });
+    Ok(found)
+}
+
+/// The text of a file, unless it is too large or not a regular file (reading a
+/// pipe would not end).
+fn read_source(path: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_SIZE {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(MAX_SIZE).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether the Python source decorates something with plexure's `node`, under
+/// whatever names it imports plexure or `node`. It looks at lines only, so that
+/// for instance an example in a docstring counts too.
+pub fn defines_nodes(source: &str) -> bool {
+    // What a decorator may call `node`.
+    let mut names: Vec<String> = Vec::new();
+    let mut lines = source.trim_start_matches('\u{feff}').lines();
+    while let Some(line) = lines.next() {
+        let line = code(line);
+        if let Some(modules) = line.strip_prefix("import ") {
+            for (module, alias) in modules.split(',').map(imported) {
+                if module == "plexure" || module.starts_with("plexure.") {
+                    names.push(format!("{}.node", alias.unwrap_or("plexure")));
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("from plexure import ") {
+            let mut list = rest.to_owned();
+            if list.starts_with('(') {
+                while !list.contains(')') {
+                    let Some(next) = lines.next() else { break };
+                    list.push(' ');
+                    list.push_str(code(next));
+                }
+            }
+            let list = list.trim_matches(['(', ')', ' ']);
+            for (name, alias) in list.split(',').map(imported) {
+                if name == "node" || name == "*" {
+                    names.push(alias.unwrap_or("node").to_owned());
+                }
+            }
+        } else if let Some(decorator) = line.strip_prefix('@') {
+            let name = decorator.split('(').next().unwrap_or_default().trim();
+            if names.iter().any(|n| n == name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A line without indentation and comment.
+fn code(line: &str) -> &str {
+    line.split('#').next().unwrap_or_default().trim()
+}
+
+/// `name` or `name as alias`.
+fn imported(item: &str) -> (&str, Option<&str>) {
+    let mut words = item.split_whitespace();
+    let name = words.next().unwrap_or_default();
+    let alias = (words.next() == Some("as"))
+        .then(|| words.next())
+        .flatten();
+    (name, alias)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_nodes() {
+        for source in [
+            "import plexure\n\n@plexure.node()\ndef a() -> int: ...",
+            "import plexure as px\n@px.node(cache=True)  # kept\ndef a(): ...",
+            "import os, plexure\n@plexure.node\ndef a(): ...",
+            "from plexure import Parameter, node\n@node()\ndef a(): ...",
+            "from plexure import node as step\n@step()\ndef a(): ...",
+            "from plexure import (\n    Parameter,  # one\n    node,\n)\n@node()\ndef a(): ...",
+            "from plexure import *\n@node()\ndef a(): ...",
+            "\u{feff}import plexure\r\nif True:\r\n    @plexure.node(\r\n    )\r\n    def a(): ...",
+        ] {
+            assert!(defines_nodes(source), "{source:?}");
+        }
+        for source in [
+            "",
+            "import plexure\nx = plexure.Parameter[int]()",
+            "import plexure\n# @plexure.node()",
+            "from other import node\n@node()\ndef a(): ...",
+            "from plexure import Image\n@node()\ndef a(): ...",
+            "import plexure_extra\n@plexure_extra.node()\ndef a(): ...",
+            "import plexure\n@plexure.nodes()\ndef a(): ...",
+        ] {
+            assert!(!defines_nodes(source), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn finds_files_with_nodes_below_the_root() {
+        let top = std::env::temp_dir().join(format!("plexure-modules-{}", std::process::id()));
+        let root = top.join("root");
+        let nodes = "import plexure\n@plexure.node()\ndef a() -> int: ...\n";
+        for (file, source) in [
+            ("root/z.py", nodes),
+            ("root/other.py", "import os\n"),
+            ("root/notes.txt", nodes),
+            ("root/deep/er/B.py", nodes),
+            ("root/.hidden/c.py", nodes),
+            ("root/env/pyvenv.cfg", ""),
+            ("root/env/d.py", nodes),
+            ("root/lib/site-packages/e.py", nodes),
+            ("outside/f.py", nodes),
+        ] {
+            let path = top.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        #[cfg(unix)]
+        for (target, link) in [(top.join("outside"), "out"), (root.clone(), "deep/loop")] {
+            std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+        }
+        let found = find(&root).unwrap();
+        assert_eq!(found.files, ["deep/er/B.py", "z.py"]);
+        assert!(!found.incomplete);
+        assert!(find_in(&root, 2).unwrap().incomplete);
+        assert!(find(&root.join("nowhere")).is_err());
+        std::fs::remove_dir_all(top).unwrap();
+    }
+}

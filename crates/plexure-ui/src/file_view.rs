@@ -1,16 +1,26 @@
-//! The file browser: a panel with the tree of directories and Python files below
-//! the root, to choose the file to show. A directory is listed when it is opened.
+//! The file browser: a panel to choose the file to show, either from the tree of
+//! directories and Python files below the root (a directory is listed when it is
+//! opened) or from the list of the files there which define nodes.
 
 use crate::spinner::spinner;
 use crate::{PlexureApp, folder_dialog};
 use egui::collapsing_header::CollapsingState;
-use egui::{CollapsingHeader, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2};
-use plexure_core::{DirQuery, Entry, Listing, format_bytes};
-use std::collections::{BTreeMap, HashMap};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    CollapsingHeader, Color32, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, WidgetText,
+};
+use plexure_core::{DirQuery, Entry, Found, Listing, Modules, ModulesQuery, format_bytes};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Default)]
 pub(crate) struct FileBrowser {
     pub open: bool,
+    /// Whether it shows the files with nodes rather than the tree.
+    pub modules: bool,
+    /// The files with nodes, if asked for; `None` inside while there is no answer.
+    found: Option<Option<Result<Found, String>>>,
+    /// The number of the latest query for them.
+    request: u64,
     /// Which directories were opened or closed.
     pub dirs_open: BTreeMap<String, bool>,
     /// The directories asked for, by path; `None` while there is no answer.
@@ -24,7 +34,22 @@ impl FileBrowser {
     pub(crate) fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
-            self.dirs.clear();
+            self.refresh();
+        }
+    }
+
+    /// Forgets what was listed and found, to ask anew.
+    fn refresh(&mut self) {
+        self.dirs.clear();
+        self.found = None;
+    }
+
+    pub(crate) fn receive_modules(&mut self, modules: Modules) {
+        // Not if it was asked for before refreshing.
+        if modules.query.request == self.request
+            && let Some(found) = &mut self.found
+        {
+            *found = Some(modules.found);
         }
     }
 
@@ -38,7 +63,7 @@ impl FileBrowser {
     /// Forgets what was listed, for another root with these directories opened or
     /// closed.
     pub(crate) fn reset(&mut self, dirs_open: BTreeMap<String, bool>) {
-        self.dirs.clear();
+        self.refresh();
         self.dirs_open = dirs_open;
     }
 
@@ -57,6 +82,8 @@ impl FileBrowser {
 struct Actions {
     /// Directories to list.
     list: Vec<String>,
+    /// To search for files with nodes.
+    search: Option<ModulesQuery>,
     /// The file to show.
     file: Option<String>,
     /// The file whose session to end.
@@ -143,7 +170,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "Refresh")
         });
         if refresh.clicked() {
-            browser.dirs.clear();
+            browser.refresh();
         }
         if can_change_root {
             let change = ui.button("📂").on_hover_text("Change the root folder");
@@ -154,9 +181,26 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         }
         ui.add(egui::Label::new(RichText::new(&root).weak()).truncate());
     });
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!browser.modules, "Files").clicked() {
+            browser.modules = false;
+        }
+        let modules = ui
+            .selectable_label(browser.modules, "Modules")
+            .on_hover_text("The Python files which define plexure nodes");
+        if modules.clicked() && !browser.modules {
+            browser.modules = true;
+            // Files may have changed since the last time.
+            browser.found = None;
+        }
+    });
     ui.separator();
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        directory(browser, ui, "", current.as_deref(), &sessions, &mut actions);
+        if browser.modules {
+            module_list(browser, ui, current.as_deref(), &sessions, &mut actions);
+        } else {
+            directory(browser, ui, "", current.as_deref(), &sessions, &mut actions);
+        }
         // Files outside the root cannot be chosen, but their sessions ended.
         let outside = sessions.iter().filter(|(file, _)| file.starts_with('/'));
         for (i, (file, memory)) in outside.enumerate() {
@@ -183,6 +227,12 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             app.files.dirs.insert(dir.clone(), None);
             backend.list_dir(ui.ctx(), DirQuery { dir });
         }
+    }
+    if let Some(query) = actions.search
+        && let Some(backend) = &mut app.backend
+    {
+        app.files.found = Some(None);
+        backend.list_modules(ui.ctx(), query);
     }
     if let Some(file) = actions.shutdown
         && let Some(backend) = &mut app.backend
@@ -254,28 +304,96 @@ fn directory(
                 .rows
                 .push((format!("{child}/"), header.header_response.rect));
         } else {
-            let selected = current == Some(child.as_str());
-            let response = ui
-                .horizontal(|ui| {
-                    let response = ui.selectable_label(selected, &entry.name);
-                    if let Some(memory) = sessions.get(&child) {
-                        let right = egui::Layout::right_to_left(egui::Align::Center);
-                        ui.with_layout(right, |ui| {
-                            if shutdown_button(ui, &child, memory).clicked() {
-                                actions.shutdown = Some(child.clone());
-                            }
-                        });
-                    }
-                    response
-                })
-                .inner;
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open {child}"))
-            });
-            browser.rows.push((child.clone(), response.rect));
-            if response.clicked() {
-                actions.file = Some(child);
-            }
+            let name = entry.name.into();
+            file_row(browser, ui, child, name, current, sessions, actions);
         }
+    }
+}
+
+/// The files with nodes, by name, with the directories they are in.
+fn module_list(
+    browser: &mut FileBrowser,
+    ui: &mut Ui,
+    current: Option<&str>,
+    sessions: &Sessions,
+    actions: &mut Actions,
+) {
+    let found = match &browser.found {
+        None => {
+            browser.request += 1;
+            actions.search = Some(ModulesQuery {
+                request: browser.request,
+            });
+            spinner(ui);
+            return;
+        }
+        Some(None) => {
+            spinner(ui);
+            return;
+        }
+        Some(Some(Err(error))) => {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            return;
+        }
+        Some(Some(Ok(found))) => found.clone(),
+    };
+    // Files with a session stay, so that it can be ended.
+    let known: BTreeSet<&String> = found.files.iter().collect();
+    let others = sessions
+        .keys()
+        .filter(|file| !file.starts_with('/') && !known.contains(file));
+    let files: Vec<&String> = found.files.iter().chain(others).collect();
+    if files.is_empty() {
+        ui.weak("no files with plexure nodes");
+    }
+    for file in files {
+        let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let mut text = LayoutJob::default();
+        let color = Color32::PLACEHOLDER;
+        text.append(name, 0.0, TextFormat::simple(font.clone(), color));
+        if !dir.is_empty() {
+            let weak = ui.visuals().weak_text_color();
+            text.append(&format!("{dir}/"), 8.0, TextFormat::simple(font, weak));
+        }
+        let text = text.into();
+        file_row(browser, ui, file.clone(), text, current, sessions, actions);
+    }
+    if found.incomplete {
+        ui.weak("Incomplete: there is too much in this folder to search all of it.");
+    }
+}
+
+/// A file to choose, with the button ending its session if it has one.
+fn file_row(
+    browser: &mut FileBrowser,
+    ui: &mut Ui,
+    path: String,
+    text: WidgetText,
+    current: Option<&str>,
+    sessions: &Sessions,
+    actions: &mut Actions,
+) {
+    let selected = current == Some(path.as_str());
+    let response = ui
+        .horizontal(|ui| {
+            let response = ui.selectable_label(selected, text);
+            if let Some(memory) = sessions.get(&path) {
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    if shutdown_button(ui, &path, memory).clicked() {
+                        actions.shutdown = Some(path.clone());
+                    }
+                });
+            }
+            response
+        })
+        .inner;
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open {path}"))
+    });
+    browser.rows.push((path.clone(), response.rect));
+    if response.clicked() {
+        actions.file = Some(path);
     }
 }

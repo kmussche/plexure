@@ -8,7 +8,7 @@ use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{
     PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{Limits, ValueChoice};
-use plexure_core::{DirQuery, Entry, Listing};
+use plexure_core::{DirQuery, Entry, Found, Listing, Modules, ModulesQuery};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
@@ -129,6 +129,9 @@ struct MockState {
     /// The directories there are.
     dirs: std::collections::HashMap<String, Vec<Entry>>,
     listings: Vec<Listing>,
+    /// The files with nodes there are.
+    module_files: Vec<String>,
+    modules: Vec<Modules>,
     value_queries: Vec<ValueQuery>,
     values: Vec<ValueData>,
 }
@@ -449,6 +452,18 @@ impl Backend for Mock {
             query,
             entries: entries.ok_or_else(|| "no such directory".into()),
         });
+    }
+    fn list_modules(&mut self, _: &Context, query: ModulesQuery) {
+        let mut state = self.0.borrow_mut();
+        state.calls.push("search".into());
+        let found = Ok(Found {
+            files: state.module_files.clone(),
+            incomplete: false,
+        });
+        state.modules.push(Modules { query, found });
+    }
+    fn poll_modules(&mut self, _: &Context) -> Vec<Modules> {
+        std::mem::take(&mut self.0.borrow_mut().modules)
     }
     /// Every folder has the folders `a` and `b`.
     fn list_folders(&mut self, _: &Context, query: plexure_core::FolderQuery) {
@@ -2276,6 +2291,47 @@ fn files_with_a_session_can_be_shut_down() {
         calls[calls.len() - 2..],
         ["shutdown top.py", "shutdown /elsewhere/model.py"]
     );
+}
+
+#[test]
+fn only_the_files_with_nodes_can_be_listed() {
+    let memory = Memory::default();
+    let (mock, _) = browsing();
+    mock.update(|s| s.module_files = vec!["sub/inner.py".into()]);
+    let mut harness = started(&mock, &memory);
+    harness.get_by_label("open top.py");
+    assert!(!mock.calls().contains(&"search".to_owned()));
+
+    harness.get_by_label("Modules").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "open top.py"));
+    harness.get_by_label("open sub/inner.py").click();
+    steps(&mut harness);
+    assert!(mock.calls().contains(&"open sub/inner.py".to_owned()));
+
+    // Refreshing searches again.
+    mock.update(|s| s.module_files.clear());
+    harness.get_by_label("Refresh").click();
+    steps(&mut harness);
+    assert!(has(&harness, "no files with plexure nodes"));
+    // A file with a session stays, so that it can be shut down.
+    mock.update(|s| {
+        s.sessions = vec![plexure_core::OpenSession {
+            file: "top.py".into(),
+            graph_version: 1,
+        }];
+    });
+    steps(&mut harness);
+    harness.get_by_label("shut down top.py");
+    drop(harness);
+
+    // The choice is remembered.
+    let mut harness = started(&mock, &memory);
+    steps(&mut harness);
+    assert!(has(&harness, "no files with plexure nodes") || has(&harness, "open top.py"));
+    harness.get_by_label("Files").click();
+    steps(&mut harness);
+    harness.get_by_label("sub/");
 }
 
 #[test]

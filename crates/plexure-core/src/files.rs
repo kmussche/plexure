@@ -98,7 +98,7 @@ pub fn folders(root: &Path, home: Option<&Path>, query: FolderQuery) -> Folders 
 }
 
 /// Whether the browser shows the file or directory called `name`.
-fn listed(name: &str, is_dir: bool) -> bool {
+pub(crate) fn listed(name: &str, is_dir: bool) -> bool {
     if name.starts_with('.') || name == "__pycache__" {
         return false;
     }

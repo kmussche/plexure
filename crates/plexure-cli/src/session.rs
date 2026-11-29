@@ -7,7 +7,7 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
-    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch,
+    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Modules, ModulesQuery, modules,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     RowQuery, SavedSelection, SelectRow, Unselect,
@@ -769,6 +769,14 @@ impl Session {
         let root = self.lock().source.root().to_owned();
         let entries = files::list(&root, &query.dir);
         Listing { query, entries }
+    }
+
+    /// The files below the root which define nodes. Reads all of them, so not for
+    /// a thread which has to answer quickly.
+    pub fn modules(&self, query: ModulesQuery) -> Modules {
+        let root = self.lock().source.root().to_owned();
+        let found = modules::find(&root);
+        Modules { query, found }
     }
 
     /// Reloads if the script changed since the last load.

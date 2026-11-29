@@ -77,6 +77,8 @@ struct Root {
     /// The chosen file, below the root.
     file: Option<String>,
     browser_open: bool,
+    /// Whether the file browser showed the files with nodes rather than the tree.
+    browser_modules: bool,
     /// Which directories of the file browser were opened or closed.
     dirs: BTreeMap<String, bool>,
     /// Whether the file browser was last on the right, and its share of the width.
@@ -197,6 +199,7 @@ impl PlexureApp {
         if let Some(root) = self.stored_root() {
             self.files.open = root.browser_open;
             self.files.dirs_open = root.dirs;
+            self.files.modules = root.browser_modules;
             if let Some((right, width)) = root.browser_place {
                 self.docking.files_right = right;
                 self.docking.files_width = width;
@@ -225,6 +228,7 @@ impl PlexureApp {
     /// Views the file browser of another root as it was last time. It stays open.
     pub(crate) fn load_root(&mut self) {
         let stored = self.stored_root().unwrap_or_default();
+        self.files.modules = stored.browser_modules;
         self.files.reset(stored.dirs);
     }
 
@@ -312,6 +316,7 @@ impl PlexureApp {
             let root = Root {
                 file: chosen.or_else(|| self.stored_root().and_then(|r| r.file)),
                 browser_open: self.files.open,
+                browser_modules: self.files.modules,
                 dirs: self.files.dirs_open.clone(),
                 browser_place: Some((self.docking.files_right, self.docking.files_width)),
             };

@@ -19,6 +19,23 @@ directories and `__pycache__` are left out. Directories are listed when opened; 
 lists them anew. Clicking a file loads it; the browser stays. The toolbar names the chosen
 file.
 
+"Files" and "Modules" at its top choose what it shows: the tree, or the **modules**, the
+Python files below the root which define nodes, for projects where those are few among
+many. Modules are a flat list ordered by file name, each followed by its directory. Files
+are chosen, marked and shut down as in the tree; files with a session below the root are
+listed even if they define no nodes.
+
+- A file defines nodes if it imports `plexure` or `node` from it, under any name, and
+  uses that as a decorator (`@plexure.node()`, `@px.node`, `@node()`). Files are read, not
+  imported, and line by line: such a line in a docstring counts too, while nodes made
+  otherwise (`wrap = plexure.node()`) or only imported from another file do not.
+- Left out are hidden files and directories, `__pycache__`, `node_modules`,
+  `site-packages`, virtual environments (directories with a `pyvenv.cfg`), links to
+  directories and files over 1 MiB. `.gitignore` is not read.
+- The search happens when switching to "Modules", showing the browser, changing the root
+  and on "🔃 Refresh"; the files are not watched. After 50 000 files and directories it
+  gives up, and the list says that it is incomplete.
+
 - Reloading and watching apply to the chosen file.
 - If it cannot be imported, the error is shown and the previous graph keeps working.
 - Choosing another file keeps the **Python session** of the one shown (see below).
@@ -581,8 +598,8 @@ Kept for plexure as a whole:
 Kept per root directory:
 - the chosen file. It is loaded again if no file is given on the command line, and still
   exists. A file outside the root is not remembered.
-- the file browser: whether it is open, on which side and how wide, and which
-  directories are open.
+- the file browser: whether it is open, on which side and how wide, whether it shows
+  files or modules, and which directories are open.
 
 Kept per file (by its full path), also while another file is shown:
 - the values of the parameters, including "unset" and invalid text, matched by name and
