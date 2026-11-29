@@ -33,6 +33,15 @@ plexure = "plexure._cli:main"
 # The module built into the source tree by `build-py`.
 pythonpath = [ "python" ]
 
+# For editors and the `ruff` check: the package is imported from the source tree.
+[tool.ruff]
+src = [ "python" ]
+
+[tool.basedpyright]
+extraPaths = [ "python" ]
+# Without this, having a configuration turns on basedpyright's strictest defaults.
+typeCheckingMode = "standard"
+
 [tool.maturin]
 manifest-path = "crates/plexure-py/Cargo.toml"
 python-source = "python"

@@ -20,6 +20,8 @@ from matplotlib.widgets import Button, Slider
 import plexure
 from plexure import node
 
+logger = logging.getLogger(__name__)
+
 
 @node()
 def walk(steps: int = 100_000, seed: int = 1) -> plt.Figure:
@@ -52,8 +54,12 @@ def widgets() -> plt.Figure:
     figure.subplots_adjust(bottom=0.25)
     (line,) = axes.plot(x, np.sin(x))
     axes.set_ylim(-2.2, 2.2)
-    frequency = Slider(figure.add_axes((0.2, 0.12, 0.6, 0.04)), "frequency", 0.1, 8, valinit=1)
-    amplitude = Slider(figure.add_axes((0.2, 0.06, 0.6, 0.04)), "amplitude", 0, 2, valinit=1)
+    frequency = Slider(
+        figure.add_axes((0.2, 0.12, 0.6, 0.04)), "frequency", 0.1, 8, valinit=1
+    )
+    amplitude = Slider(
+        figure.add_axes((0.2, 0.06, 0.6, 0.04)), "amplitude", 0, 2, valinit=1
+    )
     reset = Button(figure.add_axes((0.82, 0.9, 0.12, 0.06)), "reset")
 
     def draw(_):
@@ -85,7 +91,7 @@ def picking(points: int = 60) -> plt.Figure:
         marker.set_offsets([[x[index], y[index]]])
         axes.set_title(f"point {index} at ({x[index]:.2f}, {y[index]:.2f})")
         # What callbacks log is shown in the Logging view.
-        logging.warning("picked point %s", index)
+        logger.warning("picked point %s", index)
         figure.canvas.draw_idle()
 
     def click(event):
@@ -141,7 +147,9 @@ def in_the_browser(harmonics: int = 3) -> plt.Figure:
     axes.plot(x, 4 / np.pi * np.sum(terms, axis=0))
     figure.subplots_adjust(bottom=0.2)
     shift = Slider(figure.add_axes((0.2, 0.06, 0.6, 0.04)), "shift", -3, 3, valinit=0)
-    shift.on_changed(lambda value: axes.lines[0].set_xdata(x + value) or figure.canvas.draw_idle())
+    shift.on_changed(
+        lambda value: axes.lines[0].set_xdata(x + value) or figure.canvas.draw_idle()
+    )
     figure.shift = shift
     return figure
 

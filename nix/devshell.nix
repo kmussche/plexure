@@ -112,6 +112,7 @@ craneLib.devShell {
     maturin
     python
     uv
+    ruff
     wasm-bindgen-cli
     mcp-nixos
     nixfmt

@@ -64,7 +64,7 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 - `plexure-web`: wasm entry point + `index.html`; only compiles real code on `wasm32`.
 - `plexure-cli`: the `plexure` binary (`ui`, `web` subcommands, more to come). `plexure web` serves the wasm bundle embedded at compile time (`build.rs` picks `$PLEXURE_WEB_DIST`, else `target/web-dist`, else a placeholder page).
 - `tests/lib/`: pytest tests of the Python library. `tests/e2e/`: Playwright browser tests against `plexure web`.
-- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-pyodide` (+ `-wheel`), `plexure-py` (module for nix users), `plexure-licenses` (third-party license notices), `plexure-wheel` (manylinux wheel + sdist, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, examples (runs `examples/*.py` through `plexure web`), wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
+- `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-pyodide` (+ `-wheel`), `plexure-py` (module for nix users), `plexure-licenses` (third-party license notices), `plexure-wheel` (manylinux wheel + sdist, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-web, cargo-test, pytest, ruff (lints and format of `examples/`), examples (runs `examples/*.py` through `plexure web`), wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
 
 ## Publishing
 Packages go to the PyPI registry of Forgejo Packages, not to PyPI. CI publishes a dev snapshot `X.Y.Z.devN` of every state of `main` which passes the checks and keeps the last 5; a `vX.Y.Z` tag publishes a release (`.forgejo/workflows/`, `scripts/publish.py`). `Cargo.toml` has the version of the next release, so bump it (and the `plexure-pyodide` pin in `pyproject.toml`) after releasing.
@@ -81,6 +81,7 @@ Use `nix develop` (or direnv). Agents are encouraged to use the following comman
 - `e2e`: build everything and run the Playwright tests locally.
 - `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.
 - `nix fmt`: To ensure code style consistency.
+- `ruff check examples && ruff format examples`: examples have to pass ruff with its default rules (the `ruff` check), as editors run it on them. `pyproject.toml` configures ruff and basedpyright to find `plexure` in `python/`.
 
 Notes:
 - This repo uses jj only; never run `git` commands that modify state. Run any `jj` command (e.g. `jj st`) after creating files so nix flakes can see them (the repo is colocated with git, which nix reads).

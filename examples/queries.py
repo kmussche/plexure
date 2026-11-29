@@ -33,10 +33,9 @@ import sys
 import time
 from typing import Literal
 
-from matplotlib.figure import Figure
-
 # matplotlib imports numpy, which has to come before polars: the other way round
 # crashes with nixpkgs.
+import matplotlib.figure
 import polars as pl
 
 import plexure
@@ -87,9 +86,9 @@ def best(experiments: pl.DataFrame) -> str:
 
 @node()
 @bind(experiments=query(experiment))
-def chart(experiments: pl.DataFrame) -> Figure:
+def chart(experiments: pl.DataFrame) -> matplotlib.figure.Figure:
     "Loss by learning rate"
-    figure = Figure()
+    figure = matplotlib.figure.Figure()
     axes = figure.subplots()
     for (name,), group in experiments.group_by("dataset", maintain_order=True):
         axes.scatter(group["learning_rate"], group["result"], label=name)
