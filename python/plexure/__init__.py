@@ -36,13 +36,15 @@ from ._plexure import (
     setter,
     version,
 )
-from ._shapes import Rectangle
+from ._shapes import Point, Polygon, Rectangle
 
 __version__ = version()
 __all__ = [
     "Image",
     "Node",
     "Parameter",
+    "Point",
+    "Polygon",
     "Rectangle",
     "__version__",
     "add",

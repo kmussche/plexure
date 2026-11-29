@@ -1,11 +1,12 @@
 //! Annotating the images of a node with `@image(annotate=...)` in their tab:
-//! drawing, moving, resizing and removing rectangles with the mouse and keyboard,
-//! and a list of them to edit at the side. What the user does is sent as
+//! drawing, moving, reshaping and removing rectangles, points and polygons with
+//! the mouse and keyboard, and a list of them to edit at the side. What the user does is sent as
 //! [`Change`]s; the annotations themselves are in the snapshot.
 
 use crate::icons;
 use egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use plexure_core::annotations::Item;
+use plexure_core::graph::{Layer as Declared, ShapeKind};
 use plexure_core::{Change, NodeAnnotations, Shape};
 
 /// How near to an edge, in points, the pointer takes hold of it.
@@ -15,24 +16,28 @@ const REACH: f32 = 6.0;
 /// have: one which was refused is to disappear again.
 const EXPECTED: f64 = 3.0;
 
-/// What dragging does.
+/// What the mouse does.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum Tool {
-    /// Draws rectangles, and moves and resizes those there are.
+    /// Draws shapes of the layer, and moves and reshapes those there are.
     #[default]
-    Rectangle,
+    Draw,
     /// Pans the image, as without annotations.
     Pan,
 }
 
-/// Which part of a rectangle is dragged.
+/// Which part of a shape is dragged.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handle {
     Move,
-    /// The edges which follow the pointer: -1 the left or top one, 1 the right
-    /// or bottom one, 0 neither.
+    /// The edges of a rectangle which follow the pointer: -1 the left or top
+    /// one, 1 the right or bottom one, 0 neither.
     Edges(i8, i8),
-    /// A new one, from where the drag started.
+    /// A corner of a polygon.
+    Corner(usize),
+    /// A new corner of a polygon, after this one.
+    NewCorner(usize),
+    /// A new shape, from where the drag started.
     New,
 }
 
@@ -50,10 +55,14 @@ struct Drag {
 #[derive(Default)]
 pub(crate) struct Annotator {
     pub tool: Tool,
-    /// The label of rectangles to be drawn.
+    /// The layer which is drawn and edited.
+    pub layer: usize,
+    /// The label of shapes to be drawn.
     pub label: String,
     selected: Option<i64>,
     drag: Option<Drag>,
+    /// The corners of a polygon being drawn.
+    corners: Vec<[f64; 2]>,
     /// A change which was sent, shown until the annotations change: what it is
     /// of (`None` for a new one), and what they were.
     sent: Option<(Option<i64>, Shape, Vec<Item>)>,
@@ -63,12 +72,16 @@ pub(crate) struct Annotator {
     editing: Option<(i64, Shape)>,
     /// What the user did, to be sent.
     changes: Vec<Change>,
-    /// [`NodeAnnotations::at`] and the image of the batch this is about.
-    about: (String, u64),
+    /// [`NodeAnnotations::at`], the image of the batch and the layer this is
+    /// about.
+    about: (String, u64, usize),
 }
 
-/// The annotations shown on an image.
+/// The annotations of one layer shown on an image.
 pub(crate) struct Layer {
+    /// Its place among the layers of the node.
+    pub number: usize,
+    pub shape: ShapeKind,
     pub items: Vec<Item>,
     /// The image of the batch.
     pub index: u64,
@@ -76,65 +89,188 @@ pub(crate) struct Layer {
     pub size: Vec2,
 }
 
-fn geometry(shape: &Shape) -> [f64; 4] {
-    let &Shape::Rectangle { x, y, w, h, .. } = shape;
-    [x, y, w, h]
-}
-
-fn with_geometry(shape: &Shape, [x, y, w, h]: [f64; 4]) -> Shape {
-    let Shape::Rectangle { label, color, .. } = shape;
-    Shape::Rectangle {
-        x,
-        y,
-        w,
-        h,
-        label: label.clone(),
-        color: color.clone(),
+/// A shape without a size at (0, 0), to be dragged into one.
+fn new_shape(kind: ShapeKind, label: Option<String>) -> Shape {
+    let color = None;
+    match kind {
+        ShapeKind::Rectangle => Shape::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            label,
+            color,
+        },
+        ShapeKind::Point => Shape::Point {
+            x: 0.0,
+            y: 0.0,
+            label,
+            color,
+        },
+        ShapeKind::Polygon => Shape::Polygon {
+            points: Vec::new(),
+            label,
+            color,
+        },
     }
 }
 
-fn rect_of(shape: &Shape) -> Rect {
-    let [x, y, w, h] = geometry(shape).map(|v| v as f32);
-    Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+/// The smallest rectangle around a shape, in image pixels.
+pub(crate) fn bounds(shape: &Shape) -> Rect {
+    let p = |x: f64, y: f64| egui::pos2(x as f32, y as f32);
+    match shape {
+        &Shape::Rectangle { x, y, w, h, .. } => Rect::from_min_max(p(x, y), p(x + w, y + h)),
+        &Shape::Point { x, y, .. } => Rect::from_min_max(p(x, y), p(x, y)),
+        Shape::Polygon { points, .. } => {
+            let mut bounds = Rect::NOTHING;
+            for &[x, y] in points {
+                bounds.extend_with(p(x, y));
+            }
+            bounds
+        }
+    }
 }
 
-/// The geometry after dragging `handle` of `original` from `start` to `to`, all
-/// in image pixels, which have `size`. It stays within the image.
-fn dragged(original: [f64; 4], handle: Handle, start: Pos2, to: Pos2, size: Vec2) -> [f64; 4] {
-    let (width, height) = (f64::from(size.x), f64::from(size.y));
-    let [x, y, w, h] = original;
-    let (dx, dy) = (f64::from(to.x - start.x), f64::from(to.y - start.y));
+/// The nearest whole pixel within an image of `size`.
+fn pixel(at: Pos2, size: Vec2) -> [f64; 2] {
+    [
+        f64::from(at.x.round().clamp(0.0, size.x)),
+        f64::from(at.y.round().clamp(0.0, size.y)),
+    ]
+}
+
+/// `shape` moved by whole pixels, as far as it stays within the image.
+fn moved(shape: &Shape, by: Vec2, size: Vec2) -> Shape {
+    let bounds = bounds(shape);
+    // Not at all where it is larger than the image.
+    let within = |by: f32, low: f32, high: f32| {
+        let (least, most) = (-low, high);
+        f64::from(by.round().clamp(least.min(0.0), most.max(0.0)))
+    };
+    let dx = within(by.x, bounds.left(), size.x - bounds.right());
+    let dy = within(by.y, bounds.top(), size.y - bounds.bottom());
+    let mut shape = shape.clone();
+    match &mut shape {
+        Shape::Rectangle { x, y, .. } | Shape::Point { x, y, .. } => {
+            *x += dx;
+            *y += dy;
+        }
+        Shape::Polygon { points, .. } => {
+            for point in points {
+                point[0] += dx;
+                point[1] += dy;
+            }
+        }
+    }
+    shape
+}
+
+/// The shape after dragging `handle` of `original` from `start` to `to`, all in
+/// image pixels, which have `size`. It stays within the image.
+fn dragged(original: &Shape, handle: Handle, start: Pos2, to: Pos2, size: Vec2) -> Shape {
     // Whole pixels, which is what is meant when zoomed in on them.
-    let (dx, dy) = (dx.round(), dy.round());
-    let between = |a: f64, b: f64, most: f64| {
+    let by = (to - start).round();
+    let between = |a: f64, b: f64, most: f32| {
+        let most = f64::from(most);
         let (a, b) = (a.clamp(0.0, most), b.clamp(0.0, most));
         (a.min(b), (a - b).abs())
     };
-    match handle {
-        Handle::Move => [
-            (x + dx).clamp(0.0, (width - w).max(0.0)),
-            (y + dy).clamp(0.0, (height - h).max(0.0)),
-            w,
-            h,
-        ],
-        Handle::Edges(horizontal, vertical) => {
-            let moved = |edge: i8, wanted: i8, by: f64| if edge == wanted { by } else { 0.0 };
-            let (x, w) = between(
-                x + moved(horizontal, -1, dx),
-                x + w + moved(horizontal, 1, dx),
-                width,
-            );
-            let (y, h) = between(
-                y + moved(vertical, -1, dy),
-                y + h + moved(vertical, 1, dy),
-                height,
-            );
-            [x, y, w, h]
+    let mut shape = original.clone();
+    match (&mut shape, handle) {
+        (Shape::Polygon { points, .. }, Handle::Corner(i)) => {
+            if let Some(corner) = points.get_mut(i) {
+                *corner = pixel(to, size);
+            }
         }
-        Handle::New => {
-            let (x, w) = between(f64::from(start.x).round(), f64::from(to.x).round(), width);
-            let (y, h) = between(f64::from(start.y).round(), f64::from(to.y).round(), height);
-            [x, y, w, h]
+        (Shape::Polygon { points, .. }, Handle::NewCorner(i)) => {
+            points.insert((i + 1).min(points.len()), pixel(to, size));
+        }
+        (Shape::Rectangle { x, y, w, h, .. }, Handle::Edges(horizontal, vertical)) => {
+            let moved = |edge: i8, wanted: i8, by: f32| match edge == wanted {
+                true => f64::from(by),
+                false => 0.0,
+            };
+            (*x, *w) = between(
+                *x + moved(horizontal, -1, by.x),
+                *x + *w + moved(horizontal, 1, by.x),
+                size.x,
+            );
+            (*y, *h) = between(
+                *y + moved(vertical, -1, by.y),
+                *y + *h + moved(vertical, 1, by.y),
+                size.y,
+            );
+        }
+        (Shape::Rectangle { x, y, w, h, .. }, Handle::New) => {
+            let (start, to) = (pixel(start, size), pixel(to, size));
+            (*x, *w) = between(start[0], to[0], size.x);
+            (*y, *h) = between(start[1], to[1], size.y);
+        }
+        (Shape::Point { x, y, .. }, Handle::New) => [*x, *y] = pixel(to, size),
+        _ => return moved(original, by, size),
+    }
+    shape
+}
+
+/// Whether `at` is within the polygon.
+fn inside(points: &[[f64; 2]], at: Pos2) -> bool {
+    let (x, y) = (f64::from(at.x), f64::from(at.y));
+    let edges = points.iter().zip(points.iter().cycle().skip(1));
+    let crossed = edges.filter(|&(&[x0, y0], &[x1, y1])| {
+        (y0 > y) != (y1 > y) && x < x0 + (y - y0) / (y1 - y0) * (x1 - x0)
+    });
+    crossed.count() % 2 == 1
+}
+
+fn corner(point: [f64; 2]) -> Pos2 {
+    egui::pos2(point[0] as f32, point[1] as f32)
+}
+
+/// The middle of the edge after corner `i`.
+fn middle(points: &[[f64; 2]], i: usize) -> Pos2 {
+    let (a, b) = (points[i], points[(i + 1) % points.len()]);
+    corner(a).lerp(corner(b), 0.5)
+}
+
+/// What taking hold of `shape` at `at` would drag, with `reach` in image pixels.
+fn hold(shape: &Shape, at: Pos2, reach: f32, selected: bool) -> Option<Handle> {
+    match shape {
+        Shape::Rectangle { .. } => {
+            let rect = bounds(shape);
+            if !rect.expand(reach).contains(at) {
+                return None;
+            }
+            // The nearer edge, if both are in reach.
+            let edge = |at: f32, low: f32, high: f32| {
+                let (to_low, to_high) = ((at - low).abs(), (at - high).abs());
+                match to_low.min(to_high) {
+                    near if near > reach => 0,
+                    _ if to_low < to_high => -1,
+                    _ => 1,
+                }
+            };
+            let horizontal = edge(at.x, rect.left(), rect.right());
+            let vertical = edge(at.y, rect.top(), rect.bottom());
+            Some(match (horizontal, vertical) {
+                (0, 0) => Handle::Move,
+                edges => Handle::Edges(edges.0, edges.1),
+            })
+        }
+        Shape::Point { .. } => {
+            let near = bounds(shape).center().distance(at) <= reach * 1.5;
+            near.then_some(Handle::Move)
+        }
+        Shape::Polygon { points, .. } => {
+            let near = |p: Pos2| p.distance(at) <= reach;
+            if let Some(i) = points.iter().position(|&p| near(corner(p))) {
+                return Some(Handle::Corner(i));
+            }
+            // Only of the selected one are the middles shown.
+            let middle = (0..points.len()).find(|&i| near(middle(points, i)));
+            if let Some(i) = middle.filter(|_| selected) {
+                return Some(Handle::NewCorner(i));
+            }
+            inside(points, at).then_some(Handle::Move)
         }
     }
 }
@@ -142,14 +278,21 @@ fn dragged(original: [f64; 4], handle: Handle, start: Pos2, to: Pos2, size: Vec2
 impl Annotator {
     /// Forgets what was about other annotations.
     pub(crate) fn follow(&mut self, view: &NodeAnnotations, index: u64) {
-        let about = (view.at.clone().unwrap_or_default(), index);
+        self.layer = self.layer.min(view.layers.len().saturating_sub(1));
+        let about = (view.at.clone().unwrap_or_default(), index, self.layer);
         if self.about != about {
             self.about = about;
             self.selected = None;
             self.drag = None;
+            self.corners.clear();
             self.sent = None;
             self.editing = None;
         }
+    }
+
+    /// The corners of the polygon being drawn, in image pixels.
+    pub(crate) fn outline(&self) -> Vec<Pos2> {
+        self.corners.iter().map(|&p| corner(p)).collect()
     }
 
     /// Gives up on a change which did not arrive in time.
@@ -211,12 +354,12 @@ impl Annotator {
     fn send(&mut self, layer: &Layer, id: Option<i64>, shape: Shape) {
         self.changes.push(match id {
             Some(id) => Change::Update {
-                layer: 0,
+                layer: layer.number,
                 id,
                 shape: shape.clone(),
             },
             None => Change::Add {
-                layer: 0,
+                layer: layer.number,
                 index: Some(layer.index),
                 shape: shape.clone(),
             },
@@ -225,8 +368,11 @@ impl Annotator {
         self.until = None;
     }
 
-    fn remove(&mut self, id: i64) {
-        self.changes.push(Change::Remove { layer: 0, id });
+    fn remove(&mut self, layer: &Layer, id: i64) {
+        self.changes.push(Change::Remove {
+            layer: layer.number,
+            id,
+        });
         if self.selected == Some(id) {
             self.selected = None;
         }
@@ -236,40 +382,39 @@ impl Annotator {
     /// drag.
     fn grab(&self, items: &[Item], pointer: Pos2, scale: f32) -> Option<(i64, Handle)> {
         let reach = REACH / scale;
-        // The selected one first, then the smallest, which the others would hide.
-        let mut candidates: Vec<(&Item, Rect)> = items
-            .iter()
-            .map(|item| (item, rect_of(&item.shape)))
-            .filter(|(_, rect)| rect.expand(reach).contains(pointer))
-            .collect();
-        candidates.sort_by(|(a, a_rect), (b, b_rect)| {
-            let selected = |i: &Item| Some(i.id) != self.selected;
-            selected(a)
-                .cmp(&selected(b))
-                .then(a_rect.area().total_cmp(&b_rect.area()))
+        let held = items.iter().filter_map(|item| {
+            let selected = Some(item.id) == self.selected;
+            let handle = hold(&item.shape, pointer, reach, selected)?;
+            Some((item, handle, selected))
         });
-        let (item, rect) = *candidates.first()?;
-        // The nearer edge, if both are in reach.
-        let edge = |at: f32, low: f32, high: f32| {
-            let (to_low, to_high) = ((at - low).abs(), (at - high).abs());
-            match to_low.min(to_high) {
-                near if near > reach => 0,
-                _ if to_low < to_high => -1,
-                _ => 1,
-            }
-        };
-        let horizontal = edge(pointer.x, rect.left(), rect.right());
-        let vertical = edge(pointer.y, rect.top(), rect.bottom());
-        let handle = match (horizontal, vertical) {
-            (0, 0) => Handle::Move,
-            edges => Handle::Edges(edges.0, edges.1),
-        };
-        Some((item.id, handle))
+        // The selected one first, then the smallest, which the others would hide.
+        let first = held.min_by(|(a, _, a_selected), (b, _, b_selected)| {
+            b_selected
+                .cmp(a_selected)
+                .then(bounds(&a.shape).area().total_cmp(&bounds(&b.shape).area()))
+        })?;
+        Some((first.0.id, first.1))
+    }
+
+    /// Makes a polygon of the corners drawn, if there are enough.
+    fn close(&mut self, layer: &Layer) {
+        if self.corners.len() < 3 {
+            return;
+        }
+        let mut shape = new_shape(ShapeKind::Polygon, self.new_label());
+        if let Shape::Polygon { points, .. } = &mut shape {
+            *points = std::mem::take(&mut self.corners);
+        }
+        self.send(layer, None, shape);
+    }
+
+    fn new_label(&self) -> Option<String> {
+        Some(self.label.clone()).filter(|l| !l.is_empty())
     }
 
     /// Deals with the mouse and keyboard on the image, whose pixel (0, 0) is at
     /// `origin` on the screen, `scale` points each. Returns whether the pointer
-    /// is over an annotation or drags one.
+    /// is over an annotation or is making one.
     pub(crate) fn interact(
         &mut self,
         ui: &mut Ui,
@@ -282,9 +427,15 @@ impl Annotator {
             return false;
         }
         let image = |p: Pos2| ((p - origin) / scale).to_pos2();
+        let whole = Rect::from_min_size(Pos2::ZERO, layer.size);
         let shown = self.shown(layer);
         let pointer = response.hover_pos().map(image);
-        let grabbed = pointer.and_then(|p| self.grab(&shown, p, scale));
+        // With Ctrl a new one is made, also within another.
+        let modifiers = ui.input(|i| i.modifiers);
+        let fresh = modifiers.command || !self.corners.is_empty();
+        let grabbed = pointer
+            .filter(|_| !fresh)
+            .and_then(|p| self.grab(&shown, p, scale));
         let handle = self.drag.as_ref().map(|d| d.handle).or(grabbed.map(|g| g.1));
         if response.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(match handle {
@@ -293,16 +444,20 @@ impl Annotator {
                 Some(Handle::Edges(_, 0)) => CursorIcon::ResizeHorizontal,
                 Some(Handle::Edges(x, y)) if x == y => CursorIcon::ResizeNwSe,
                 Some(Handle::Edges(..)) => CursorIcon::ResizeNeSw,
+                Some(Handle::Corner(_) | Handle::NewCorner(_)) => CursorIcon::PointingHand,
                 Some(Handle::New) | None => CursorIcon::Crosshair,
             });
         }
         // Where the drag started, not where the pointer is once it counts as one.
         let pressed = ui.input(|i| i.pointer.press_origin()).map(image);
         if response.drag_started_by(PointerButton::Primary)
+            && self.corners.is_empty()
             && let Some(start) = pressed
         {
             response.request_focus();
-            let held = self.grab(&shown, start, scale);
+            let held = self
+                .grab(&shown, start, scale)
+                .filter(|_| !modifiers.command);
             let found = held.and_then(|(id, handle)| {
                 let item = shown.iter().find(|i| i.id == id)?;
                 Some(Drag {
@@ -313,50 +468,97 @@ impl Annotator {
                 })
             });
             self.selected = found.as_ref().and_then(|d| d.id);
-            let within = Rect::from_min_size(Pos2::ZERO, layer.size).contains(start);
+            // Polygons are drawn by clicking.
+            let draws = layer.shape != ShapeKind::Polygon && whole.contains(start);
             self.drag = found.or_else(|| {
-                within.then(|| Drag {
+                draws.then(|| Drag {
                     handle: Handle::New,
                     start,
                     id: None,
-                    original: Shape::Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 0.0,
-                        h: 0.0,
-                        label: Some(self.label.clone()).filter(|l| !l.is_empty()),
-                        color: None,
-                    },
+                    original: new_shape(layer.shape, self.new_label()),
                 })
             });
         }
-        if response.clicked_by(PointerButton::Primary) {
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(at) = response.interact_pointer_pos().map(image)
+        {
             response.request_focus();
-            self.selected = grabbed.map(|g| g.0);
+            self.click(layer, &shown, at, grabbed, modifiers, scale);
+        }
+        if response.double_clicked() {
+            self.close(layer);
         }
         if let Some(drag) = &self.drag
             && response.drag_stopped_by(PointerButton::Primary)
         {
             let to = ui.input(|i| i.pointer.interact_pos()).map(image);
-            let shape = dragged(
-                geometry(&drag.original),
-                drag.handle,
-                drag.start,
-                to.unwrap_or(drag.start),
-                layer.size,
-            );
-            let shape = with_geometry(&drag.original, shape);
+            let to = to.unwrap_or(drag.start);
+            let shape = dragged(&drag.original, drag.handle, drag.start, to, layer.size);
             let id = drag.id;
-            let empty = geometry(&shape)[2] < 1.0 || geometry(&shape)[3] < 1.0;
             self.drag = None;
             // A rectangle without an area is a slip of the hand.
-            if !(id.is_none() && empty) && !shown.iter().any(|i| Some(i.id) == id && i.shape == shape)
-            {
+            let slip = match &shape {
+                Shape::Rectangle { w, h, .. } => id.is_none() && (*w < 1.0 || *h < 1.0),
+                _ => false,
+            };
+            if !slip && !shown.iter().any(|i| Some(i.id) == id && i.shape == shape) {
                 self.send(layer, id, shape);
             }
         }
         self.keys(ui, response, layer);
-        self.drag.is_some() || grabbed.is_some()
+        self.drag.is_some() || grabbed.is_some() || !self.corners.is_empty()
+    }
+
+    /// A click at `at`, in image pixels.
+    fn click(
+        &mut self,
+        layer: &Layer,
+        shown: &[Item],
+        at: Pos2,
+        grabbed: Option<(i64, Handle)>,
+        modifiers: Modifiers,
+        scale: f32,
+    ) {
+        let within = Rect::from_min_size(Pos2::ZERO, layer.size).contains(at);
+        let near = |point: [f64; 2]| corner(point).distance(at) <= REACH / scale;
+        if let Some((id, handle)) = grabbed {
+            self.selected = Some(id);
+            // Shift removes a corner, while three are left.
+            if modifiers.shift
+                && let Handle::Corner(i) = handle
+                && let Some(item) = shown.iter().find(|item| item.id == id)
+            {
+                let mut shape = item.shape.clone();
+                if let Shape::Polygon { points, .. } = &mut shape
+                    && points.len() > 3
+                    && i < points.len()
+                {
+                    points.remove(i);
+                    self.send(layer, Some(id), shape);
+                }
+            }
+            return;
+        }
+        self.selected = None;
+        match layer.shape {
+            ShapeKind::Rectangle => {}
+            ShapeKind::Point if within => {
+                let shape = new_shape(ShapeKind::Point, self.new_label());
+                let shape = dragged(&shape, Handle::New, at, at, layer.size);
+                self.send(layer, None, shape);
+            }
+            ShapeKind::Polygon => {
+                if self.corners.len() >= 3 && near(self.corners[0]) {
+                    self.close(layer);
+                } else if (within || !self.corners.is_empty())
+                    // The second click of a double click.
+                    && !self.corners.last().is_some_and(|&last| near(last))
+                {
+                    self.corners.push(pixel(at, layer.size));
+                }
+            }
+            ShapeKind::Point => {}
+        }
     }
 
     /// The keyboard, while the pointer is over the image or it has the focus.
@@ -383,12 +585,23 @@ impl Annotator {
         } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.changes.push(Change::Undo);
         }
+        // Of the polygon being drawn.
+        if !self.corners.is_empty() {
+            if pressed(Modifiers::NONE, Key::Enter) {
+                self.close(layer);
+            } else if pressed(Modifiers::NONE, Key::Escape) {
+                self.corners.clear();
+            } else if pressed(Modifiers::NONE, Key::Backspace) {
+                self.corners.pop();
+            }
+            return;
+        }
         if pressed(Modifiers::NONE, Key::Escape) && self.drag.take().is_none() {
             self.selected = None;
         }
         let Some(id) = self.selected else { return };
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
-            self.remove(id);
+            self.remove(layer, id);
             return;
         }
         let mut by = Vec2::ZERO;
@@ -408,9 +621,8 @@ impl Annotator {
         if by != Vec2::ZERO
             && let Some(item) = self.shown(layer).into_iter().find(|i| i.id == id)
         {
-            let from = Pos2::ZERO;
-            let moved = dragged(geometry(&item.shape), Handle::Move, from, from + by, layer.size);
-            self.send(layer, Some(id), with_geometry(&item.shape, moved));
+            let shape = moved(&item.shape, by, layer.size);
+            self.send(layer, Some(id), shape);
         }
     }
 
@@ -422,14 +634,7 @@ impl Annotator {
             return items;
         };
         let to = ((to - origin) / scale).to_pos2();
-        let shape = dragged(
-            geometry(&drag.original),
-            drag.handle,
-            drag.start,
-            to,
-            layer.size,
-        );
-        let shape = with_geometry(&drag.original, shape);
+        let shape = dragged(&drag.original, drag.handle, drag.start, to, layer.size);
         match items.iter_mut().find(|i| Some(i.id) == drag.id) {
             Some(item) => item.shape = shape,
             None => items.push(Item {
@@ -441,31 +646,57 @@ impl Annotator {
         items
     }
 
-    /// The tools, in the bar of the tab.
-    pub(crate) fn toolbar(&mut self, ui: &mut Ui, node: &str, view: &NodeAnnotations) {
+    /// The tools, in the bar of the tab: one to draw each layer, and panning.
+    pub(crate) fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        node: &str,
+        layers: &[Declared],
+        view: &NodeAnnotations,
+    ) {
         let named = |response: &Response, name: &str, selected: bool| {
             let label = format!("{name} of {node}");
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label)
             });
         };
-        for (tool, name, text, hint) in [
-            (
-                Tool::Rectangle,
-                "rectangle tool",
-                format!("{} Rectangle", icons::RECTANGLE),
-                "Drag to draw a rectangle, or to move or resize one. Delete removes the \
-                 selected one, arrows move it. Drag with another button to pan",
-            ),
-            (Tool::Pan, "pan tool", format!("{} Pan", icons::PAN), "Drag to pan"),
-        ] {
-            let chosen = self.tool == tool;
-            let button = ui.selectable_label(chosen, text).on_hover_text(hint);
-            named(&button, name, chosen);
+        for (number, layer) in layers.iter().enumerate() {
+            let (icon, hint) = match layer.shape {
+                ShapeKind::Rectangle => (
+                    icons::RECTANGLE,
+                    "Drag to draw a rectangle, or to move or resize one",
+                ),
+                ShapeKind::Point => (icons::POINT, "Click to add a point, or drag one"),
+                ShapeKind::Polygon => (
+                    icons::POLYGON,
+                    "Click the corners; Enter, a double click or the first corner closes \
+                     it. Drag corners, or the middle of an edge for a new one; Shift+click \
+                     removes a corner",
+                ),
+            };
+            let chosen = self.tool == Tool::Draw && self.layer == number;
+            let button = ui
+                .selectable_label(chosen, format!("{icon} {}", layer.name))
+                .on_hover_text(format!(
+                    "{hint}. Delete removes the selected one, arrows move it, Ctrl makes \
+                     a new one within another. Drag with another button to pan"
+                ));
+            named(&button, &format!("{} tool", layer.name.to_lowercase()), chosen);
             if button.clicked() {
-                self.tool = tool;
+                self.tool = Tool::Draw;
+                self.layer = number;
                 self.drag = None;
             }
+        }
+        let panning = self.tool == Tool::Pan;
+        let pan = ui
+            .selectable_label(panning, format!("{} Pan", icons::PAN))
+            .on_hover_text("Drag to pan");
+        named(&pan, "pan tool", panning);
+        if pan.clicked() {
+            self.tool = Tool::Pan;
+            self.drag = None;
+            self.corners.clear();
         }
         for (enabled, change, name, text, hint) in [
             (view.undo, Change::Undo, "undo", icons::UNDO, "Undo (Ctrl+Z)"),
@@ -484,17 +715,42 @@ impl Annotator {
             .desired_width(100.0)
             .hint_text("none");
         ui.add(field)
-            .on_hover_text("The label of rectangles you draw")
+            .on_hover_text("The label of what you draw")
             .widget_info(|| {
                 let label = format!("new label of {node}");
                 egui::WidgetInfo::labeled(egui::Role::TextInput, true, label)
             });
     }
 
-    /// All annotations of the image, to select, edit and remove them.
-    pub(crate) fn list(&mut self, ui: &mut Ui, node: &str, layer: &Layer) {
+    /// All annotations of the image of the layer, to select, edit and remove
+    /// them, with a tab per layer.
+    pub(crate) fn list(
+        &mut self,
+        ui: &mut Ui,
+        node: &str,
+        layers: &[Declared],
+        counts: &[usize],
+        layer: &Layer,
+    ) {
         let items = self.shown(layer);
-        ui.strong(format!("Rectangles ({})", layer.items.len()));
+        if layers.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                for (number, (declared, count)) in layers.iter().zip(counts).enumerate() {
+                    let chosen = layer.number == number;
+                    let text = format!("{} ({count})", declared.name);
+                    let tab = ui.selectable_label(chosen, text);
+                    tab.widget_info(|| {
+                        let label = format!("{} list of {node}", declared.name.to_lowercase());
+                        egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &label)
+                    });
+                    if tab.clicked() {
+                        self.layer = number;
+                    }
+                }
+            });
+        } else if let Some(declared) = layers.first() {
+            ui.strong(format!("{}s ({})", declared.name, layer.items.len()));
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -513,14 +769,10 @@ impl Annotator {
             response.widget_info(|| egui::WidgetInfo::labeled(role, true, &label));
         };
         let mut shape = item.shape.clone();
-        let Shape::Rectangle {
-            x,
-            y,
-            w,
-            h,
-            label,
-            color,
-        } = &mut shape;
+        let (mut label, mut color) = {
+            let (label, color) = shape.texts_mut();
+            (label.clone(), color.clone())
+        };
         // Whether a field is done with.
         let mut commit = false;
         let mut changed = false;
@@ -542,7 +794,7 @@ impl Annotator {
             let response = ui.add(field);
             named(&response, egui::Role::TextInput, "label");
             watch(&response);
-            *label = Some(text).filter(|t| !t.is_empty());
+            label = Some(text).filter(|t| !t.is_empty());
             let mut text = color.clone().unwrap_or_default();
             let valid = text.is_empty() || plexure_core::parse_color(&text).is_some();
             let field = egui::TextEdit::singleline(&mut text)
@@ -552,19 +804,27 @@ impl Annotator {
             let response = ui.add(field).on_hover_text("#rrggbb or a name such as red");
             named(&response, egui::Role::TextInput, "color");
             watch(&response);
-            *color = Some(text).filter(|t| !t.is_empty());
+            color = Some(text).filter(|t| !t.is_empty());
             let button = ui.button(icons::CLEAR).on_hover_text("Remove");
             named(&button, egui::Role::Button, "removal");
             remove = button.clicked();
         });
         let size = layer.size;
         ui.horizontal(|ui| {
-            for (name, value, most) in [
-                ("x", x, size.x),
-                ("y", y, size.y),
-                ("w", w, size.x),
-                ("h", h, size.y),
-            ] {
+            let fields = match &mut shape {
+                Shape::Rectangle { x, y, w, h, .. } => vec![
+                    ("x", x, size.x),
+                    ("y", y, size.y),
+                    ("w", w, size.x),
+                    ("h", h, size.y),
+                ],
+                Shape::Point { x, y, .. } => vec![("x", x, size.x), ("y", y, size.y)],
+                Shape::Polygon { points, .. } => {
+                    ui.weak(format!("{} corners", points.len()));
+                    Vec::new()
+                }
+            };
+            for (name, value, most) in fields {
                 ui.label(name);
                 let drag = egui::DragValue::new(value)
                     .range(0.0..=f64::from(most))
@@ -575,9 +835,12 @@ impl Annotator {
                 watch(&response);
             }
         });
+        let texts = shape.texts_mut();
+        *texts.0 = label;
+        *texts.1 = color;
         if remove {
             self.editing = None;
-            self.remove(id);
+            self.remove(layer, id);
             return;
         }
         if select {
@@ -600,21 +863,48 @@ impl Annotator {
     }
 }
 
-/// Draws the handles of the selected rectangle, which is at `rect`.
-pub(crate) fn draw_selection(painter: &egui::Painter, rect: Rect) {
-    for x in [rect.left(), rect.center().x, rect.right()] {
-        for y in [rect.top(), rect.center().y, rect.bottom()] {
-            if (x, y) == (rect.center().x, rect.center().y) {
-                continue;
+/// Draws the handles of the selected shape, whose image pixels `on_screen` puts
+/// on the screen.
+pub(crate) fn draw_selection(
+    painter: &egui::Painter,
+    shape: &Shape,
+    on_screen: impl Fn(Pos2) -> Pos2,
+) {
+    let outline = egui::Stroke::new(1.0, Color32::BLACK);
+    let square = |at: Pos2| {
+        let handle = Rect::from_center_size(on_screen(at), Vec2::splat(7.0));
+        painter.rect(
+            handle,
+            1.0,
+            Color32::WHITE,
+            outline,
+            egui::StrokeKind::Middle,
+        );
+    };
+    match shape {
+        Shape::Rectangle { .. } => {
+            let rect = bounds(shape);
+            for x in [rect.left(), rect.center().x, rect.right()] {
+                for y in [rect.top(), rect.center().y, rect.bottom()] {
+                    if (x, y) != (rect.center().x, rect.center().y) {
+                        square(egui::pos2(x, y));
+                    }
+                }
             }
-            let handle = Rect::from_center_size(egui::pos2(x, y), Vec2::splat(7.0));
-            painter.rect(
-                handle,
-                1.0,
-                Color32::WHITE,
-                egui::Stroke::new(1.0, Color32::BLACK),
-                egui::StrokeKind::Middle,
-            );
+        }
+        Shape::Point { .. } => {
+            let at = on_screen(bounds(shape).center());
+            painter.circle_stroke(at, 9.0, egui::Stroke::new(3.0, Color32::BLACK));
+            painter.circle_stroke(at, 9.0, egui::Stroke::new(1.5, Color32::WHITE));
+        }
+        Shape::Polygon { points, .. } => {
+            for i in 0..points.len() {
+                let at = on_screen(middle(points, i));
+                painter.circle(at, 3.0, Color32::WHITE, outline);
+            }
+            for &point in points {
+                square(corner(point));
+            }
         }
     }
 }
@@ -623,28 +913,64 @@ pub(crate) fn draw_selection(painter: &egui::Painter, rect: Rect) {
 mod tests {
     use super::*;
 
+    fn rectangle([x, y, w, h]: [f64; 4]) -> Shape {
+        Shape::Rectangle {
+            x,
+            y,
+            w,
+            h,
+            label: None,
+            color: None,
+        }
+    }
+
     #[test]
-    fn dragging_keeps_rectangles_whole_and_within_the_image() {
+    fn dragging_keeps_shapes_whole_and_within_the_image() {
         let size = egui::vec2(100.0, 50.0);
         let p = egui::pos2;
-        let rect = [10.0, 10.0, 20.0, 10.0];
-        let drag = |handle, from, to| dragged(rect, handle, from, to, size);
+        let original = rectangle([10.0, 10.0, 20.0, 10.0]);
+        let drag = |handle, from, to| dragged(&original, handle, from, to, size);
         assert_eq!(
             drag(Handle::Move, p(15.0, 15.0), p(215.0, -15.0)),
-            [80.0, 0.0, 20.0, 10.0]
+            rectangle([80.0, 0.0, 20.0, 10.0])
         );
         // The right edge beyond the left one.
         assert_eq!(
             drag(Handle::Edges(1, 0), p(30.0, 15.0), p(5.0, 40.0)),
-            [5.0, 10.0, 5.0, 10.0]
+            rectangle([5.0, 10.0, 5.0, 10.0])
         );
         assert_eq!(
             drag(Handle::Edges(-1, -1), p(10.0, 10.0), p(-10.0, 12.0)),
-            [0.0, 12.0, 30.0, 8.0]
+            rectangle([0.0, 12.0, 30.0, 8.0])
         );
         assert_eq!(
             drag(Handle::New, p(40.4, 30.0), p(20.0, 80.0)),
-            [20.0, 30.0, 20.0, 20.0]
+            rectangle([20.0, 30.0, 20.0, 20.0])
+        );
+    }
+
+    #[test]
+    fn polygons_are_taken_by_corners_middles_and_inside() {
+        let points = vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]];
+        let shape = Shape::Polygon {
+            points,
+            label: None,
+            color: None,
+        };
+        let at = |x, y, selected| hold(&shape, egui::pos2(x, y), 2.0, selected);
+        assert_eq!(at(19.0, 1.0, false), Some(Handle::Corner(1)));
+        assert_eq!(at(10.0, 10.0, true), Some(Handle::NewCorner(1)));
+        assert_eq!(at(5.0, 5.0, false), Some(Handle::Move));
+        assert_eq!(at(15.0, 15.0, true), None);
+        let size = egui::vec2(30.0, 30.0);
+        let from = egui::pos2(10.0, 10.0);
+        let more = dragged(&shape, Handle::NewCorner(1), from, egui::pos2(40.0, 25.0), size);
+        let Shape::Polygon { points, .. } = more else {
+            panic!();
+        };
+        assert_eq!(
+            points,
+            [[0.0, 0.0], [20.0, 0.0], [30.0, 25.0], [0.0, 20.0]]
         );
     }
 }

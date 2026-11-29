@@ -51,13 +51,55 @@ class Rectangle:
         _check_text(self.label, self.color)
 
 
+@dataclasses.dataclass
+class Point:
+    """A point at ``x``, ``y``; ``label`` and ``color`` as of :class:`Rectangle`."""
+
+    x: float
+    y: float
+    label: str | None = None
+    color: str | None = None
+
+    def __post_init__(self) -> None:
+        self.x = _number("x", self.x)
+        self.y = _number("y", self.y)
+        _check_text(self.label, self.color)
+
+
+@dataclasses.dataclass
+class Polygon:
+    """A closed polygon without holes, with at least three corners, ``points``, as
+    ``(x, y)`` pairs (also an array of that shape); ``label`` and ``color`` as of
+    :class:`Rectangle`."""
+
+    points: list[tuple[float, float]]
+    label: str | None = None
+    color: str | None = None
+
+    def __post_init__(self) -> None:
+        points = []
+        for point in self.points:
+            if len(point) != 2:
+                raise ValueError("the points of a polygon are (x, y) pairs")
+            points.append((_number("x", point[0]), _number("y", point[1])))
+        if len(points) < 3:
+            raise ValueError("a polygon needs at least three points")
+        self.points = points
+        _check_text(self.label, self.color)
+
+
+_SHAPES = (Rectangle, Point, Polygon)
+
+
 def _shape(value: object) -> dict:
     """``value`` as it is sent to be drawn."""
-    if not isinstance(value, Rectangle):
-        raise TypeError(f"{type(value).__name__} is not a shape that can be drawn")
-    # Anew, so that what was changed since it was made is checked too.
-    checked = Rectangle(**dataclasses.asdict(value))
-    return {"type": "rectangle", **dataclasses.asdict(checked)}
+    for cls in _SHAPES:
+        if isinstance(value, cls):
+            # Anew, so that what was changed since it was made is checked too.
+            fields = {f.name: getattr(value, f.name) for f in dataclasses.fields(cls)}
+            checked = cls(**fields)
+            return {"type": cls.__name__.lower(), **dataclasses.asdict(checked)}
+    raise TypeError(f"{type(value).__name__} is not a shape that can be drawn")
 
 
 def shapes_of(value: object):

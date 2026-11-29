@@ -76,7 +76,11 @@ def _query_frame(data: dict):
 
     series = []
     for column, values in zip(data["columns"], data["values"]):
-        dtype = getattr(polars, column["dtype"])
+        if column["dtype"] == "Points":
+            # The corners of polygons.
+            dtype = polars.List(polars.List(polars.Float64))
+        else:
+            dtype = getattr(polars, column["dtype"])
         if dtype == polars.Float64:
             # Also those which are not finite, which are text.
             values = [float(value) for value in values]
@@ -89,8 +93,14 @@ def _annotations(data: dict, form: str):
     if form == "frame":
         return _query_frame(data)
     columns = {c["name"]: v for c, v in zip(data["columns"], data["values"])}
-    fields = ["x", "y", "w", "h", "label", "color"]
-    shapes = [plexure.Rectangle(*row) for row in zip(*(columns[f] for f in fields))]
+    if "points" in columns:
+        shape, fields = plexure.Polygon, ["points"]
+    elif "w" in columns:
+        shape, fields = plexure.Rectangle, ["x", "y", "w", "h"]
+    else:
+        shape, fields = plexure.Point, ["x", "y"]
+    fields += ["label", "color"]
+    shapes = [shape(*row) for row in zip(*(columns[f] for f in fields))]
     if form == "list":
         return shapes
     # A list per image of the batch, up to the last one which has any.

@@ -18,6 +18,22 @@ pub enum Shape {
         #[serde(default)]
         color: Option<String>,
     },
+    Point {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    /// Closed, without holes: at least three corners.
+    Polygon {
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
 }
 
 /// The coordinates are never NaN.
@@ -83,11 +99,21 @@ impl Shape {
     /// Whether it is what the Python classes allow, as is to be checked of what
     /// a UI sends.
     pub fn validate(&self) -> Result<(), String> {
-        let Self::Rectangle { x, y, w, h, color, .. } = self;
-        if ![x, y, w, h].into_iter().all(|n| n.is_finite()) || *w < 0.0 || *h < 0.0 {
-            return Err("not a rectangle".into());
+        let (valid, what) = match self {
+            Self::Rectangle { x, y, w, h, .. } => (
+                [x, y, w, h].into_iter().all(|n| n.is_finite()) && *w >= 0.0 && *h >= 0.0,
+                "rectangle",
+            ),
+            Self::Point { x, y, .. } => (x.is_finite() && y.is_finite(), "point"),
+            Self::Polygon { points, .. } => (
+                points.len() >= 3 && points.iter().flatten().all(|n| n.is_finite()),
+                "polygon",
+            ),
+        };
+        if !valid {
+            return Err(format!("not a {what}"));
         }
-        match color.as_deref() {
+        match self.color() {
             Some(color) if parse_color(color).is_none() => {
                 Err(format!("unknown color `{color}`"))
             }
@@ -97,16 +123,32 @@ impl Shape {
 
     pub fn label(&self) -> Option<&str> {
         match self {
-            Self::Rectangle { label, .. } => label.as_deref(),
+            Self::Rectangle { label, .. }
+            | Self::Point { label, .. }
+            | Self::Polygon { label, .. } => label.as_deref(),
+        }
+    }
+
+    pub fn color(&self) -> Option<&str> {
+        match self {
+            Self::Rectangle { color, .. }
+            | Self::Point { color, .. }
+            | Self::Polygon { color, .. } => color.as_deref(),
+        }
+    }
+
+    /// Its label and color, to change them.
+    pub fn texts_mut(&mut self) -> (&mut Option<String>, &mut Option<String>) {
+        match self {
+            Self::Rectangle { label, color, .. }
+            | Self::Point { label, color, .. }
+            | Self::Polygon { label, color, .. } => (label, color),
         }
     }
 
     /// The RGBA to draw it in: its own color, else one by its label.
     pub fn rgba(&self) -> [u8; 4] {
-        let color = match self {
-            Self::Rectangle { color, .. } => color.as_deref(),
-        };
-        color.and_then(parse_color).unwrap_or_else(|| {
+        self.color().and_then(parse_color).unwrap_or_else(|| {
             // FNV-1a: the same in every build.
             let label = self.label().unwrap_or_default();
             let hash = label.bytes().fold(0x811c_9dc5_u32, |hash, byte| {

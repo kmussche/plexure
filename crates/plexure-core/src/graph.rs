@@ -173,6 +173,8 @@ impl Storage {
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
     Rectangle,
+    Point,
+    Polygon,
 }
 
 /// One kind of annotation of a node.

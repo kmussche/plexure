@@ -483,8 +483,9 @@ mod tests {
         let layers = view(engine).layers;
         layers[0]
             .iter()
-            .map(|i| match i.shape {
-                Shape::Rectangle { x, .. } => x,
+            .filter_map(|i| match i.shape {
+                Shape::Rectangle { x, .. } => Some(x),
+                _ => None,
             })
             .collect()
     }

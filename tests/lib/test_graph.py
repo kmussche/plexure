@@ -1157,3 +1157,27 @@ def test_annotations_are_declared_and_bound():
         @plexure.image("HxW", annotate=plexure.Rectangle, annotation_key=[count])
         def other(frame: int) -> object:
             return []
+
+
+def test_points_and_polygons_are_checked():
+    assert plexure.Point(1, 2).x == 1.0
+    polygon = plexure.Polygon([[0, 0], (1, 0), [0, 1]], label="t")
+    assert polygon.points == [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+    for points, message in [
+        ([(0, 0), (1, 1)], "at least three"),
+        ([(0, 0), (1, 1), (1,)], "pairs"),
+        ([(0, 0), (1, 1), (float("inf"), 0)], "finite"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            plexure.Polygon(points)
+
+    @node()
+    @plexure.image("HxW", annotate=[plexure.Point, plexure.Polygon])
+    def picture() -> object:
+        return []
+
+    with pytest.raises(ValueError, match="say which shape"):
+        plexure.annotations(picture)
+    with pytest.raises(ValueError, match="not annotated with that shape"):
+        plexure.annotations(picture, plexure.Rectangle)
+    plexure.annotations(picture, plexure.Polygon)

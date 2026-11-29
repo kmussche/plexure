@@ -37,6 +37,8 @@ pub(crate) const ZOOM: &str = "🔍";
 
 // Annotating.
 pub(crate) const RECTANGLE: &str = "⬜";
+pub(crate) const POINT: &str = "⏺";
+pub(crate) const POLYGON: &str = "⬟";
 pub(crate) const UNDO: &str = "↩";
 pub(crate) const REDO: &str = "↪";
 
@@ -44,5 +46,5 @@ pub(crate) const REDO: &str = "↪";
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNS, LOGGING, UPSTREAM, DOWNSTREAM, DEFINITIONS, RESET_VIEW, TABLE, PLOT, IMAGE,
     VALUE, OPEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, UNDO, REDO,
+    RECTANGLE, POINT, POLYGON, UNDO, REDO,
 ];

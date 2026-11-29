@@ -233,6 +233,14 @@ def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
     return rectangles.group_by("framenr").len()
 ```
 
+- The shapes are `Rectangle`, `Point(x, y, label=None, color=None)` and
+  `Polygon(points, label=None, color=None)` (at least three `(x, y)` corners, closed).
+  They also work as overlays. With several, `annotate=[Rectangle, Point]`, say which one
+  you want: `annotations(frame, Point)`. The data frame has `x` and `y` for points, and a
+  `points` column (a list of pairs) for polygons.
+- Points: click to add one. Polygons: click the corners, and close with Enter, a double
+  click or a click on the first corner; drag a corner, or the middle of an edge to add
+  one; Shift+click removes a corner. Ctrl starts a new shape within another.
 - In the image's tab, drag to draw a rectangle (give new ones a label above the image),
   or to move or resize one. Delete removes the selected one, arrows move it (Shift: by 10
   pixels), Ctrl+Z and Ctrl+Shift+Z undo and redo. The list at the side edits labels,

@@ -1225,9 +1225,15 @@ A large one is prepared for drawing over several frames, so that the UI keeps re
 meanwhile the image shown before stays.
 
 ### Overlays
-Shapes can be drawn on images. The only shape is `plexure.Rectangle(x, y, w, h,
-label=None, color=None)`, a dataclass in image pixels: `(0, 0)` is the top left corner of
-the first pixel. The numbers must be finite (also numpy scalars; they become `float`),
+Shapes can be drawn on images. They are dataclasses in image pixels, `(0, 0)` being the
+top left corner of the first pixel:
+- `plexure.Rectangle(x, y, w, h, label=None, color=None)`;
+- `plexure.Point(x, y, label=None, color=None)`, drawn as a dot of the same size at any
+  zoom;
+- `plexure.Polygon(points, label=None, color=None)`: closed, without holes, at least
+  three `(x, y)` pairs (also an array of shape `n × 2`), which become a list of tuples.
+
+The numbers must be finite (also numpy scalars; they become `float`),
 `w` and `h` not negative, and `color` one of `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` or
 `black`, `white`, `red`, `lime`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `orange`,
 `purple`, `pink`, `brown`, `gray`/`grey`. Others raise. Without a color, shapes are
@@ -1264,7 +1270,8 @@ shown all the same. Plots have no overlays.
 
 ### Annotations
 Annotations are shapes the user draws on the images of a node, which are saved and can be
-used by other nodes. So far the shape is `Rectangle`.
+used by other nodes. The shapes are those of "Overlays": `Rectangle`, `Point` and
+`Polygon`.
 
 **Declaring.** `@image(..., annotate=Rectangle)` (or a list of shape classes, each once:
 the "layers") on a node whose return annotation makes it an image: an array with `dims`, a
@@ -1274,12 +1281,13 @@ parameters as shown (`load.x`). Without it, all parameters upstream; an empty li
 one set. Browser nodes and nodes returning a `Parameter` cannot be annotated.
 
 **Using them.** `@bind(x=annotations(node, shape=None, all=False))`; `shape` is needed if
-the node has several layers. The input is annotated `polars.DataFrame`, or `list[Rectangle]`,
-for a batch `list[list[Rectangle]]` (a list per image, up to the last one with any).
+the node has several layers. The input is annotated `polars.DataFrame`, or `list[S]` for the layer's shape `S`,
+for a batch `list[list[S]]` (a list per image, up to the last one with any).
 Anything else, and `all=True` with other than a data frame, fails the import, as do browser
 nodes. The data frame has a column per key parameter which can be given a value (the
 node's own inputs by their names, others as shown; choices by name), `index` for a batch,
-and `x`, `y`, `w`, `h` (`Float64`), `label` and `color` (`String`, can be null); a
+the geometry (`x`, `y`, `w`, `h` of a rectangle and `x`, `y` of a point, `Float64`; `points`
+of a polygon, `List(List(Float64))`), `label` and `color` (`String`, can be null); a
 parameter with such a name gets a number. Rows are in the order they were made. Without
 `all`, it holds those of the current values of the key parameters.
 
@@ -1289,18 +1297,27 @@ parameters are parameters of the consumer (it waits for them, and a change of on
 again). It runs again when what it is given changes. `cache` and `persist` keep results of
 nodes using annotations by a digest of the data, as for queries.
 
-**Editing.** The image tab of an annotated node has the tools "Rectangle" (default) and
-"Pan", Undo and Redo, a label for new rectangles, and a list of the image's rectangles
-beside it.
-- Dragging on empty space draws; on a rectangle, its inside moves and its edges and
-  corners resize it. The selected rectangle (with handles) goes first, then the smallest.
-  Dragging with another button pans; the wheel zooms as always.
+**Editing.** The image tab of an annotated node has a tool per layer (the first is the
+default) and "Pan", Undo and Redo, a label for new shapes, and a list of the image's
+shapes of the chosen layer beside it, with a tab per layer if there are several. Only the
+chosen layer can be changed; the others are drawn too.
+- Rectangles: dragging on empty space draws; on one, its inside moves and its edges and
+  corners resize it.
+- Points: a click (or releasing a drag) on empty space adds one; dragging one moves it.
+- Polygons: clicks on empty space set corners; Enter, a double click or a click on the
+  first corner closes it (with at least three). Meanwhile Backspace takes the last corner
+  back and Escape gives up. Dragging inside moves a polygon, a corner moves that corner,
+  the middle of an edge of the selected one adds a corner, and Shift+click removes a
+  corner while three are left.
+- The selected shape (with handles) is taken first, then the smallest. With Ctrl, a new
+  one is started, also within another. Dragging with another button pans; the wheel zooms
+  as always.
 - Drawn, moved and resized coordinates are whole pixels, within the image. One without an
   area is not made.
 - Delete or Backspace removes the selected one, arrows move it by a pixel (Shift: 10),
   Escape stops a drag or deselects, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes.
 - The list edits `label`, `color` (an unknown one is shown in the error color and not
-  saved), `x`, `y`, `w`, `h`, and removes. A field is saved when left.
+  saved) and the numbers of rectangles and points, and removes. A field is saved when left.
 - Every change is saved at once. Undo and redo are per node and key values, up to 200
   steps, until a reload.
 - Nothing can be changed while the image is computed again, or while a key parameter has
@@ -1312,7 +1329,8 @@ beside it.
 **Storage.** In the SQLite database of the script (see "Database"), read and written by
 plexure, also for scripts without `persist` nodes. One table per node and layer, named
 `<script>@<node>@annotations@<Shape>`, with an `id` (never used again), a `p:<name>` column
-per key parameter, `index` (null without a batch), `x`, `y`, `w`, `h`, `label` and `color`.
+per key parameter, `index` (null without a batch), the geometry (`points` as JSON text),
+`label` and `color`.
 No `persist` or `version` is involved: annotations survive reloads, restarts, version
 changes and "Clear stored results". Renaming the script, node, shape or a key parameter
 leaves them unused. If the table has other columns than the node now needs (the key or

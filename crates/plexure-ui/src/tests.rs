@@ -1761,6 +1761,117 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     assert_eq!(edits(&mock), []);
 }
 
+#[test]
+fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
+    use plexure_core::annotations::NodeAnnotations;
+    use plexure_core::graph::{Annotate, Layer, ShapeKind};
+    use plexure_core::Change;
+
+    let mut g = Graph::new();
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    let layer = |name: &str, shape| Layer {
+        name: name.into(),
+        shape,
+    };
+    let layers = vec![
+        layer("Point", ShapeKind::Point),
+        layer("Polygon", ShapeKind::Polygon),
+    ];
+    g.set_annotate(img, Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let image = Some(Box::new(ImageInfo {
+            batch: None,
+            dims: Some("HxWx3".into()),
+            width: 100,
+            height: 50,
+            ..batch_info()
+        }));
+        s.engine.done(
+            run,
+            Output {
+                image,
+                ..Output::default()
+            },
+        )
+    });
+    mock.0.borrow_mut().image_size = Some((100, 50));
+    mock.update(|s| {
+        let annotations = NodeAnnotations {
+            at: Some("here".into()),
+            layers: vec![Vec::new(), Vec::new()],
+            ..NodeAnnotations::default()
+        };
+        s.annotations = [(img, annotations)].into();
+    });
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+
+    let click = |harness: &mut Harness<'static, PlexureApp>, x: f32, y: f32| {
+        let shown = shown_image(harness);
+        let at = shown.image_rect.min + egui::vec2(x, y) * shown.image_rect.width() / 100.0;
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        // Long enough for the next click not to be a double one.
+        for _ in 0..30 {
+            harness.step();
+        }
+    };
+    let changes = |mock: &Mock| -> Vec<Change> {
+        let edits = std::mem::take(&mut mock.0.borrow_mut().edits);
+        edits.into_iter().map(|e| e.change).collect()
+    };
+
+    click(&mut harness, 20.0, 10.0);
+    let point = Shape::Point {
+        x: 20.0,
+        y: 10.0,
+        label: None,
+        color: None,
+    };
+    assert_eq!(
+        changes(&mock),
+        [Change::Add {
+            layer: 0,
+            index: Some(0),
+            shape: point
+        }]
+    );
+
+    harness.get_by_label("polygon tool of img").click();
+    steps(&mut harness);
+    click(&mut harness, 40.0, 10.0);
+    click(&mut harness, 80.0, 10.0);
+    click(&mut harness, 90.0, 20.0);
+    // The last one is taken back again.
+    harness.key_press(egui::Key::Backspace);
+    steps(&mut harness);
+    click(&mut harness, 60.0, 40.0);
+    assert_eq!(changes(&mock), []);
+    // The first corner closes it.
+    click(&mut harness, 40.0, 10.0);
+    let polygon = Shape::Polygon {
+        points: vec![[40.0, 10.0], [80.0, 10.0], [60.0, 40.0]],
+        label: None,
+        color: None,
+    };
+    assert_eq!(
+        changes(&mock),
+        [Change::Add {
+            layer: 1,
+            index: Some(0),
+            shape: polygon
+        }]
+    );
+    harness.get_by_label("point list of img");
+}
+
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
     harness.get_by_label(label).accesskit_node().is_disabled()
 }

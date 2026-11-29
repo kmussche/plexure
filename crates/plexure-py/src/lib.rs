@@ -1185,15 +1185,21 @@ fn listed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
 
 /// The layer of annotations of the class `shape`.
 fn layer_of(shape: &Bound<'_, PyAny>) -> PyResult<Layer> {
-    let rectangle = shape.py().import("plexure._shapes")?.getattr("Rectangle")?;
-    if shape.is(&rectangle) {
-        return Ok(Layer {
-            name: "Rectangle".into(),
-            shape: ShapeKind::Rectangle,
-        });
+    let shapes = shape.py().import("plexure._shapes")?;
+    for (name, kind) in [
+        ("Rectangle", ShapeKind::Rectangle),
+        ("Point", ShapeKind::Point),
+        ("Polygon", ShapeKind::Polygon),
+    ] {
+        if shape.is(&shapes.getattr(name)?) {
+            return Ok(Layer {
+                name: name.into(),
+                shape: kind,
+            });
+        }
     }
     Err(PyTypeError::new_err(format!(
-        "annotations can be plexure.Rectangle, not {}",
+        "annotations can be plexure.Rectangle, Point or Polygon, not {}",
         shape.repr()?
     )))
 }

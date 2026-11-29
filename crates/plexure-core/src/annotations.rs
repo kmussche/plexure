@@ -9,7 +9,7 @@
 
 use crate::cache::Value;
 use crate::database::{self, Cell, Column, ColumnType};
-use crate::graph::{Graph, NodeId, ParamKey};
+use crate::graph::{Graph, NodeId, ParamKey, ShapeKind};
 use crate::protocol::QueryData;
 use crate::shapes::Shape;
 use crate::table;
@@ -22,8 +22,33 @@ use std::collections::HashSet;
 /// and in the data frame.
 pub const ID: &str = "id";
 pub const INDEX: &str = "index";
-const GEOMETRY: [&str; 4] = ["x", "y", "w", "h"];
 const TEXTS: [&str; 2] = ["label", "color"];
+/// The corners of a polygon: JSON in the table, a list of pairs in the data
+/// frame.
+const POINTS: &str = "points";
+/// The Polars data type the worker makes of [`POINTS`].
+const POINTS_DTYPE: &str = "Points";
+
+/// The columns of the geometry of `shape`, with their SQL and Polars types.
+fn geometry_columns(shape: ShapeKind) -> &'static [(&'static str, &'static str, &'static str)] {
+    const fn number(name: &'static str) -> (&'static str, &'static str, &'static str) {
+        (name, "REAL", "Float64")
+    }
+    match shape {
+        ShapeKind::Rectangle => const { &[number("x"), number("y"), number("w"), number("h")] },
+        ShapeKind::Point => const { &[number("x"), number("y")] },
+        ShapeKind::Polygon => &[(POINTS, "TEXT", POINTS_DTYPE)],
+    }
+}
+
+/// What is in the columns of the geometry of `shape`.
+fn geometry(shape: &Shape) -> Vec<Json> {
+    match shape {
+        Shape::Rectangle { x, y, w, h, .. } => vec![json!(x), json!(y), json!(w), json!(h)],
+        Shape::Point { x, y, .. } => vec![json!(x), json!(y)],
+        Shape::Polygon { points, .. } => vec![json!(points)],
+    }
+}
 
 /// One annotation of a table.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +82,7 @@ pub struct Table {
     pub params: Vec<Parameter>,
     /// The images of the node are a batch.
     pub batch: bool,
+    pub shape: ShapeKind,
 }
 
 impl Table {
@@ -67,9 +93,65 @@ impl Table {
             .map(|p| (p.column.name.as_str(), p.column.ty.sql()))
             .collect();
         columns.push((INDEX, ColumnType::Integer.sql()));
-        columns.extend(GEOMETRY.map(|c| (c, ColumnType::Real.sql())));
+        let geometry = geometry_columns(self.shape).iter();
+        columns.extend(geometry.map(|&(name, sql, _)| (name, sql)));
         columns.extend(TEXTS.map(|c| (c, ColumnType::Text.sql())));
         columns
+    }
+
+    /// What the geometry, label and color columns hold for `shape`, in the order
+    /// of [`Self::columns`].
+    pub fn cells(&self, shape: &Shape) -> Vec<Option<Cell>> {
+        let geometry = geometry(shape).into_iter().map(|value| match value {
+            Json::Number(number) => number.as_f64().map(Cell::Real),
+            points => Some(Cell::Text(points.to_string())),
+        });
+        let texts = [shape.label(), shape.color()];
+        let texts = texts.map(|t| t.map(|t| Cell::Text(t.to_owned())));
+        geometry.chain(texts).collect()
+    }
+
+    /// The shape which [`Self::cells`] holds; `None` if they hold none.
+    pub fn shape_of(&self, cells: &[Option<Cell>]) -> Option<Shape> {
+        let number = |i: usize| match cells.get(i)? {
+            Some(Cell::Real(number)) => Some(*number),
+            Some(Cell::Int(number)) => Some(*number as f64),
+            _ => None,
+        };
+        let text = |i: usize| match cells.get(i)? {
+            Some(Cell::Text(text)) => Some(Some(text.clone())),
+            None => Some(None),
+            _ => None,
+        };
+        let after = geometry_columns(self.shape).len();
+        let (label, color) = (text(after)?, text(after + 1)?);
+        let shape = match self.shape {
+            ShapeKind::Rectangle => Shape::Rectangle {
+                x: number(0)?,
+                y: number(1)?,
+                w: number(2)?,
+                h: number(3)?,
+                label,
+                color,
+            },
+            ShapeKind::Point => Shape::Point {
+                x: number(0)?,
+                y: number(1)?,
+                label,
+                color,
+            },
+            ShapeKind::Polygon => {
+                let Some(Cell::Text(points)) = cells.first()? else {
+                    return None;
+                };
+                Shape::Polygon {
+                    points: serde_json::from_str(points).ok()?,
+                    label,
+                    color,
+                }
+            }
+        };
+        shape.validate().is_ok().then_some(shape)
     }
 
     /// The values the parameters are kept by, for what `text` says they have;
@@ -120,19 +202,15 @@ impl Table {
             let cells = rows.iter().map(|row| json!(row.index.unwrap_or(0)));
             column(INDEX, "Int64", cells.collect());
         }
-        let geometry = rows.iter().map(|row| {
-            let Shape::Rectangle { x, y, w, h, .. } = row.shape;
-            [x, y, w, h]
-        });
-        let geometry: Vec<[f64; 4]> = geometry.collect();
-        for (i, name) in GEOMETRY.into_iter().enumerate() {
-            column(name, "Float64", geometry.iter().map(|g| json!(g[i])).collect());
+        let geometries: Vec<Vec<Json>> = rows.iter().map(|row| geometry(&row.shape)).collect();
+        for (i, &(name, _, dtype)) in geometry_columns(self.shape).iter().enumerate() {
+            let cells = geometries.iter().map(|g| g.get(i).cloned().unwrap_or_default());
+            column(name, dtype, cells.collect());
         }
-        let texts = rows.iter().map(|row| {
-            let Shape::Rectangle { label, color, .. } = &row.shape;
-            [label, color]
-        });
-        let texts: Vec<[&Option<String>; 2]> = texts.collect();
+        let texts: Vec<[Option<&str>; 2]> = rows
+            .iter()
+            .map(|row| [row.shape.label(), row.shape.color()])
+            .collect();
         for (i, name) in TEXTS.into_iter().enumerate() {
             column(name, "String", texts.iter().map(|t| json!(t[i])).collect());
         }
@@ -154,7 +232,7 @@ pub fn table(graph: &Graph, id: NodeId, layer: usize, script: &str) -> Result<Ta
     }
     let mut taken: HashSet<String> = [INDEX]
         .into_iter()
-        .chain(GEOMETRY)
+        .chain(geometry_columns(layer.shape).iter().map(|&(name, ..)| name))
         .chain(TEXTS)
         .map(str::to_owned)
         .collect();
@@ -207,6 +285,7 @@ pub fn table(graph: &Graph, id: NodeId, layer: usize, script: &str) -> Result<Ta
         ),
         params,
         batch: node.image.as_ref().is_some_and(|image| image.batch.is_some()),
+        shape: layer.shape,
     })
 }
 
@@ -326,5 +405,36 @@ mod tests {
         assert_eq!(current.values[5], [Json::Null]);
         assert_eq!(table.data(&rows, None).unwrap().values[0].len(), 2);
         assert_eq!(table.key(&graph, |_| None), Ok(None));
+    }
+
+    #[test]
+    fn shapes_go_into_columns_and_back() {
+        let (graph, node) = graph();
+        let mut table = table(&graph, node, 0, "a.py").unwrap();
+        for (kind, shape) in [
+            (
+                ShapeKind::Point,
+                Shape::Point {
+                    x: 1.5,
+                    y: 2.0,
+                    label: Some("a".into()),
+                    color: None,
+                },
+            ),
+            (
+                ShapeKind::Polygon,
+                Shape::Polygon {
+                    points: vec![[0.0, 0.0], [4.0, 0.0], [2.0, 3.0]],
+                    label: None,
+                    color: Some("red".into()),
+                },
+            ),
+        ] {
+            table.shape = kind;
+            let cells = table.cells(&shape);
+            // Without the parameter and the index.
+            assert_eq!(cells.len(), table.columns().len() - 2);
+            assert_eq!(table.shape_of(&cells), Some(shape));
+        }
     }
 }

@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
 use plexure_core::annotations;
-use plexure_core::{Database, Graph, NodeId, Results, Shape};
+use plexure_core::{Database, Graph, NodeId, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::ffi::OsString;
@@ -550,6 +550,7 @@ impl SqliteResults {
         );
         let mut statement = self.connection.prepare_cached(&query)?;
         let params = table.params.len();
+        let width = columns_width(table);
         let rows = statement.query_map([], |row| {
             let cell = |i: usize| -> rusqlite::Result<Option<Cell>> {
                 Ok(match row.get_ref(i)? {
@@ -567,16 +568,13 @@ impl SqliteResults {
             // After the id and the parameters.
             let after = params + 1;
             let index: Option<i64> = row.get(after)?;
-            let shape = Shape::Rectangle {
-                x: row.get(after + 1)?,
-                y: row.get(after + 2)?,
-                w: row.get(after + 3)?,
-                h: row.get(after + 4)?,
-                label: row.get(after + 5)?,
-                color: row.get(after + 6)?,
-            };
+            // Geometry, label and color.
+            let rest = (after + 1..width)
+                .map(cell)
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let shape = table.shape_of(&rest);
             let id = row.get(0)?;
-            Ok(key.map(|key| annotations::Row {
+            Ok(key.zip(shape).map(|(key, shape)| annotations::Row {
                 id,
                 key,
                 index: index.and_then(|i| u64::try_from(i).ok()),
@@ -587,6 +585,11 @@ impl SqliteResults {
     }
 }
 
+/// The number of columns of a table of annotations, its id among them.
+fn columns_width(table: &annotations::Table) -> usize {
+    table.columns().len() + 1
+}
+
 impl Results for SqliteResults {
     fn annotations(
         &mut self,
@@ -594,11 +597,7 @@ impl Results for SqliteResults {
     ) -> Result<Vec<annotations::Row>, String> {
         let rows = self.annotation_rows(table).map_err(|e| e.to_string())?;
         // Others than plexure may have written what is no annotation.
-        Ok(rows
-            .into_iter()
-            .flatten()
-            .filter(|row| row.shape.validate().is_ok())
-            .collect())
+        Ok(rows.into_iter().flatten().collect())
     }
 
     fn put_annotation(
@@ -607,33 +606,18 @@ impl Results for SqliteResults {
         id: Option<i64>,
         row: &annotations::Row,
     ) -> Result<i64, String> {
-        let Shape::Rectangle {
-            x,
-            y,
-            w,
-            h,
-            label,
-            color,
-        } = &row.shape;
-        let text = |text: &Option<String>| match text {
-            Some(text) => Value::Text(text.clone()),
-            None => Value::Null,
-        };
         let index = row.index.and_then(|i| i64::try_from(i).ok());
+        let integer = |n: Option<i64>| ToSqlOutput::Owned(n.map_or(Value::Null, Value::Integer));
+        let shape = table.cells(&row.shape);
         let mut values: Vec<ToSqlOutput<'_>> = row.key.iter().map(sql_value).collect();
+        values.push(integer(index));
+        let null = ToSqlOutput::Owned(Value::Null);
         values.extend(
-            [
-                index.map_or(Value::Null, Value::Integer),
-                Value::Real(*x),
-                Value::Real(*y),
-                Value::Real(*w),
-                Value::Real(*h),
-                text(label),
-                text(color),
-                id.map_or(Value::Null, Value::Integer),
-            ]
-            .map(ToSqlOutput::Owned),
+            shape
+                .iter()
+                .map(|c| c.as_ref().map_or_else(|| null.clone(), sql_value)),
         );
+        values.push(integer(id));
         let columns: Vec<String> = table
             .columns()
             .iter()
@@ -914,7 +898,8 @@ pub fn open(
 mod tests {
     use super::*;
     use plexure_core::cache::Key;
-    use plexure_core::{Binding, Input, ResultKind, Storage};
+    use plexure_core::graph::ShapeKind;
+    use plexure_core::{Binding, Input, ResultKind, Shape, Storage};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -1151,6 +1136,7 @@ mod tests {
             name: "a.py@img@annotations@%52ectangle".into(),
             params: Vec::new(),
             batch: false,
+            shape: ShapeKind::Rectangle,
         };
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();

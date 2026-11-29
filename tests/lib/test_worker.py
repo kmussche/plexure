@@ -1852,3 +1852,42 @@ def test_annotations_are_given_as_shapes(start):
     arg = {"kind": "annotations", "name": "boxes", "form": "nested", "data": data}
     output = run(worker, 1, 1, [arg])
     assert output["text"] == "[[(5.0, None)], [], [(1.0, 'a')]]"
+
+
+def test_annotations_of_polygons_are_given_as_polygons(start):
+    require("polars")
+    source = """
+import polars as pl
+from plexure import Polygon, annotations, bind, image, node
+
+@node()
+@image("HxW", annotate=Polygon)
+def picture() -> object:
+    return []
+
+@node()
+@bind(shapes=annotations(picture))
+def listed(shapes: list[Polygon]) -> str:
+    return repr(shapes[0].points)
+
+@node()
+@bind(shapes=annotations(picture))
+def framed(shapes: pl.DataFrame) -> str:
+    return f"{shapes['points'].dtype} {shapes['points'][0].to_list()[1]}"
+"""
+    worker, loaded = start(source)
+    assert loaded["event"] == "loaded", loaded
+    data = {
+        "columns": [
+            {"name": "points", "dtype": "Points"},
+            {"name": "label", "dtype": "String"},
+            {"name": "color", "dtype": "String"},
+        ],
+        "values": [[[[0.0, 0.0], [2.0, 0.0], [0.0, 3.0]]], [None], [None]],
+    }
+    for node, form, expected in [
+        (1, "list", "[(0.0, 0.0), (2.0, 0.0), (0.0, 3.0)]"),
+        (2, "frame", "List(List(Float64)) [2.0, 0.0]"),
+    ]:
+        arg = {"kind": "annotations", "name": "shapes", "form": form, "data": data}
+        assert run(worker, node, node, [arg])["text"] == expected
