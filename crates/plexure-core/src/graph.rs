@@ -179,6 +179,10 @@ pub struct Node {
     /// Set if the arrays it returns are to be seen as images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageSpec>,
+    /// The nodes whose results are drawn on the images it returns. No data
+    /// dependency: it neither waits for them nor gets what they return.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<NodeId>,
     /// How the plots it returns are drawn unless chosen otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<PlotSettings>,
@@ -393,6 +397,7 @@ impl Graph {
             inputs,
             returns: returns.into(),
             image: None,
+            overlays: Vec::new(),
             plot: None,
             displayable: false,
             browser: false,
@@ -413,6 +418,16 @@ impl Graph {
         if let Some(node) = self.nodes.get_mut(node.0) {
             node.image = Some(image);
         }
+    }
+
+    /// Has the results of `overlays` drawn on the images `node` returns.
+    pub fn set_overlays(&mut self, node: NodeId, overlays: Vec<NodeId>) -> Result<(), GraphError> {
+        if let Some(&later) = overlays.iter().find(|o| o.0 >= node.0) {
+            return Err(GraphError::UnknownNode(later));
+        }
+        let found = self.nodes.get_mut(node.0).ok_or(GraphError::UnknownNode(node))?;
+        found.overlays = overlays;
+        self.check_browser(&self.nodes[node.0])
     }
 
     /// Has every call of the function of `node` wait to be confirmed.
@@ -470,7 +485,8 @@ impl Graph {
             return Err(GraphError::BrowserSelect(found.name.clone()));
         }
         let name = found.name.clone();
-        let bindings: Vec<Binding> = found.inputs.iter().map(|i| i.binding).collect();
+        let overlays = found.overlays.iter().map(|&node| Binding::Node { node });
+        let bindings: Vec<Binding> = found.inputs.iter().map(|i| i.binding).chain(overlays).collect();
         let parameters: Vec<ParamId> = select.iter().map(|s| s.parameter).collect();
         self.check_targets(&name, &bindings, &parameters)?;
         self.nodes[node.0].select = select;
@@ -523,6 +539,8 @@ impl Graph {
                         && let Some(node) = self.node(node)
                     {
                         todo.extend(node.inputs.iter().map(|i| i.binding));
+                        let overlays = node.overlays.iter();
+                        todo.extend(overlays.map(|&node| Binding::Node { node }));
                     }
                 }
             }
@@ -571,7 +589,8 @@ impl Graph {
             }
             return Ok(());
         }
-        match self.browser_input(node.inputs.iter().map(|i| i.binding)) {
+        let overlays = node.overlays.iter().map(|&node| Binding::Node { node });
+        match self.browser_input(node.inputs.iter().map(|i| i.binding).chain(overlays)) {
             Some(from) => Err(GraphError::BrowserInput {
                 node: node.name.clone(),
                 from: from.name.clone(),
@@ -602,6 +621,7 @@ impl Graph {
             && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
                 a.name == b.name
                     && a.select == b.select
+                    && a.overlays == b.overlays
                     && a.browser == b.browser
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
@@ -686,6 +706,9 @@ impl Graph {
     /// Checks one node; references must point below `node_limit`.
     fn check_node(&self, node: &Node, node_limit: usize) -> Result<(), GraphError> {
         let mut seen = HashSet::new();
+        if let Some(&later) = node.overlays.iter().find(|o| o.0 >= node_limit) {
+            return Err(GraphError::UnknownNode(later));
+        }
         for input in &node.inputs {
             if !seen.insert(input.name.as_str()) {
                 return Err(GraphError::DuplicateInput {
@@ -770,6 +793,13 @@ impl Graph {
                     })
                 })
         })
+    }
+
+    /// From each overlay node to the node whose images it is drawn on.
+    pub fn overlay_edges(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.nodes
+            .iter()
+            .flat_map(|n| n.overlays.iter().map(move |&from| (from, n.id)))
     }
 
     /// The `(node, input index)` pairs that are implicit parameters.
@@ -954,6 +984,7 @@ impl Graph {
                     todo.push(from);
                 }
             }
+            todo.extend(n.overlays.iter().filter(|&&from| nodes.insert(from)));
         }
         (nodes, params)
     }
@@ -966,7 +997,11 @@ impl Graph {
     ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
         let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
         let mut todo: Vec<NodeId> = start.into_iter().collect();
+        // Those which show one of them, which nothing else depends on for that.
+        let mut showing = BTreeSet::new();
         while let Some(id) = todo.pop() {
+            let shown_by = self.overlay_edges().filter(|&(from, _)| from == id);
+            showing.extend(shown_by.map(|(_, to)| to));
             let mut next = self.downstream_nodes(id);
             if let Some(key) = self.defined_parameter(id) {
                 params.insert(key);
@@ -974,6 +1009,7 @@ impl Graph {
             }
             todo.extend(next.into_iter().filter(|&n| nodes.insert(n)));
         }
+        nodes.extend(showing);
         (nodes, params)
     }
 
@@ -995,7 +1031,8 @@ impl Graph {
                 .map(move |from| (from, n.id))
         });
         let edges = self.edges().map(|e| (e.from, e.to));
-        for (from, to) in edges.chain(defined).chain(set) {
+        let overlaid = self.overlay_edges();
+        for (from, to) in edges.chain(overlaid).chain(defined).chain(set) {
             if from.0 >= self.nodes.len() {
                 return Err(GraphError::UnknownNode(from));
             }
@@ -1042,6 +1079,7 @@ impl Graph {
                     | Binding::Cancel
                     | Binding::Implicit => 0,
                 })
+                .chain(node.overlays.iter().map(|from| layers[from.0] + 1))
                 .max()
                 .unwrap_or(0);
         }

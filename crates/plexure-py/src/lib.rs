@@ -6,7 +6,7 @@
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
-    Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
+    Limits, NodeId, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -204,6 +204,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
                 ("Image", Some("PIL")) => return Ok(PIL_IMAGE.into()),
+                ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
                 ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
                 _ => {}
@@ -216,7 +217,8 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
         text = text.split_off("typing.".len());
     }
     // As in `list[Model]`: the name the worker imports the script as is noise.
-    Ok(text.replace("__plexure__.", ""))
+    let text = text.replace("__plexure__.", "");
+    Ok(text.replace("plexure._shapes.", "plexure.").replace("plexure._image.", "plexure."))
 }
 
 /// Whether results annotated like this are structured, so that they can be seen
@@ -262,6 +264,8 @@ fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
     match annotation_text(annotation)?.as_str() {
         DATAFRAME => return Ok(Some(ResultKind::Frame)),
         PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
+        // Not stored: that would lose its overlays.
+        PLEXURE_IMAGE => return Ok(None),
         _ => {}
     }
     // Numpy is optional: without it having been imported there are no arrays.
@@ -894,6 +898,23 @@ impl Target {
     }
 }
 
+/// What `@image` says about the images of a node.
+struct ImageUse {
+    /// How its arrays are images, if `dims` were given.
+    spec: Option<ImageSpec>,
+    /// The nodes whose results are drawn on them.
+    overlays: Vec<Py<Node>>,
+}
+
+impl ImageUse {
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        Self {
+            spec: self.spec.clone(),
+            overlays: self.overlays.iter().map(|n| n.clone_ref(py)).collect(),
+        }
+    }
+}
+
 /// A function with `bind`, `select`, `image` or `plot` decorations applied, waiting
 /// for `node`.
 #[pyclass(module = "plexure", frozen)]
@@ -901,7 +922,7 @@ struct BoundFunction {
     func: Py<PyAny>,
     bindings: Vec<(String, Source)>,
     select: Vec<(String, Target)>,
-    image: Option<ImageSpec>,
+    image: Option<ImageUse>,
     plot: Option<PlotSettings>,
 }
 
@@ -930,7 +951,7 @@ impl BoundFunction {
                     .iter()
                     .map(|(n, t)| (n.clone(), t.clone_ref(py)))
                     .collect(),
-                image: bound.image.clone(),
+                image: bound.image.as_ref().map(|i| i.clone_ref(py)),
                 plot: bound.plot,
             });
         }
@@ -1036,14 +1057,15 @@ fn select(columns: Option<&Bound<'_, PyDict>>) -> PyResult<SelectDecorator> {
 /// The decorator returned by `image(...)`.
 #[pyclass(module = "plexure", frozen)]
 struct ImageDecorator {
-    spec: ImageSpec,
+    image: ImageUse,
 }
 
 #[pymethods]
 impl ImageDecorator {
     fn __call__(&self, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
         let mut function = BoundFunction::from_target(target, "image")?;
-        if function.image.replace(self.spec.clone()).is_some() {
+        let image = self.image.clone_ref(target.py());
+        if function.image.replace(image).is_some() {
             return Err(PyValueError::new_err("`image` is applied more than once"));
         }
         Ok(function)
@@ -1051,12 +1073,66 @@ impl ImageDecorator {
 }
 
 /// Shows the arrays the decorated node returns as images, e.g.
-/// `@image(dims="BxHxWx3", vmin=0, vmax=255)`. Apply it below `@node()`.
+/// `@image(dims="BxHxWx3", vmin=0, vmax=255)`, and with `overlay`, a node or a
+/// list of nodes, draws what those return on its images. Apply it below
+/// `@node()`.
 #[pyfunction]
-#[pyo3(signature = (dims, vmin=None, vmax=None))]
-fn image(dims: &str, vmin: Option<f64>, vmax: Option<f64>) -> PyResult<ImageDecorator> {
-    let spec = ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?;
-    Ok(ImageDecorator { spec })
+#[pyo3(signature = (dims=None, vmin=None, vmax=None, *, overlay=None))]
+fn image(
+    dims: Option<&str>,
+    vmin: Option<f64>,
+    vmax: Option<f64>,
+    overlay: Option<&Bound<'_, PyAny>>,
+) -> PyResult<ImageDecorator> {
+    let overlays = overlay.map(overlay_nodes).transpose()?.unwrap_or_default();
+    let spec = match dims {
+        Some(dims) => Some(ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?),
+        None if vmin.is_some() || vmax.is_some() => {
+            return Err(PyTypeError::new_err("vmin and vmax need dims"));
+        }
+        None if overlays.is_empty() => {
+            return Err(PyTypeError::new_err("`image` needs dims or overlay"));
+        }
+        None => None,
+    };
+    Ok(ImageDecorator {
+        image: ImageUse { spec, overlays },
+    })
+}
+
+/// The `overlay` argument of `image`: a node, or a list of them.
+fn overlay_nodes(overlay: &Bound<'_, PyAny>) -> PyResult<Vec<Py<Node>>> {
+    let values = if overlay.is_instance_of::<PyList>() || overlay.is_instance_of::<PyTuple>() {
+        overlay.try_iter()?.collect::<PyResult<Vec<_>>>()?
+    } else {
+        vec![overlay.clone()]
+    };
+    let mut nodes: Vec<Py<Node>> = Vec::new();
+    for value in values {
+        let node = match value.cast::<Node>() {
+            Ok(node) if node.get().parameter.is_none() => node.clone().unbind(),
+            _ => {
+                return Err(PyTypeError::new_err(format!(
+                    "overlay must be a node or a list of nodes, not {}",
+                    value.repr()?
+                )));
+            }
+        };
+        if nodes.iter().any(|n| n.is(&node)) {
+            return Err(PyValueError::new_err(format!(
+                "node `{}` is given as an overlay more than once",
+                node.get().name
+            )));
+        }
+        nodes.push(node);
+    }
+    Ok(nodes)
+}
+
+/// Whether `text` is a color shapes can be drawn in (used by `_shapes.py`).
+#[pyfunction]
+fn _is_color(text: &str) -> bool {
+    plexure_core::parse_color(text).is_some()
 }
 
 /// The decorator returned by `plot(...)`.
@@ -1172,7 +1248,7 @@ impl NodeDecorator {
                         .iter()
                         .map(|(n, t)| (n.as_str(), t))
                         .collect::<Vec<_>>(),
-                    bound.image.clone(),
+                    bound.image.as_ref(),
                     bound.plot,
                 )
             }
@@ -1231,7 +1307,7 @@ fn view_kind(
         Some(ResultKind::Structured) => return Ok(Some(ViewKind::Value)),
         Some(ResultKind::Array) | None => {}
     }
-    if image {
+    if image || annotation_text(annotation)? == PLEXURE_IMAGE {
         return Ok(Some(ViewKind::Image));
     }
     // Without having been imported there are no figures.
@@ -1253,7 +1329,7 @@ fn view_kind(
 /// How the results of a node are to be shown, and what selecting in them sets.
 struct Decorations<'a> {
     select: Vec<(&'a str, &'a Target)>,
-    image: Option<ImageSpec>,
+    image: Option<&'a ImageUse>,
     plot: Option<PlotSettings>,
 }
 
@@ -1396,7 +1472,8 @@ fn register(
     let displayable = defines.is_some() || choice || is_structured(&returns)?;
     // Choices can be tuples, but are single values.
     let stored_as = if choice { None } else { stored_as(&returns)? };
-    let view = view_kind(&returns, stored_as, decorations.image.is_some())?;
+    let spec = decorations.image.and_then(|image| image.spec.as_ref());
+    let view = view_kind(&returns, stored_as, spec.is_some())?;
     let returns = match &defines {
         Some((ty, _)) => format!("Parameter[{ty}]"),
         None => annotation_text(&returns)?,
@@ -1442,7 +1519,7 @@ fn register(
         }
     }
     if storage.persist {
-        let image = decorations.image.is_some();
+        let image = spec.is_some();
         check_mode(&returns, stored_as, image, storage.persist_mode)
             .map_err(|e| PyValueError::new_err(format!("node `{name}`: {e}")))?;
     }
@@ -1525,7 +1602,27 @@ fn register(
         }
         existing.extend(id);
     }
-    let bindings_of: Vec<Binding> = graph_inputs.iter().map(|i| i.binding).collect();
+    let overlay_of = decorations.image.map_or(&[][..], |image| &image.overlays);
+    let mut overlays = Vec::new();
+    for overlay in overlay_of {
+        let overlay = overlay.get();
+        if overlay.epoch != epoch {
+            return Err(stale("overlay"));
+        }
+        let shown = g.graph.node(overlay.id);
+        if !browser && shown.is_some_and(|n| n.browser) {
+            return Err(graph_error(GraphError::BrowserInput {
+                node: name,
+                from: overlay.name.clone(),
+            }));
+        }
+        overlays.push(overlay.id);
+    }
+    let bindings_of: Vec<Binding> = graph_inputs
+        .iter()
+        .map(|i| i.binding)
+        .chain(overlays.iter().map(|&node| Binding::Node { node }))
+        .collect();
     g.graph
         .check_targets(&name, &bindings_of, &existing)
         .map_err(graph_error)?;
@@ -1569,8 +1666,11 @@ fn register(
     if let Some(kind) = stored_as {
         g.graph.set_stored_as(id, kind);
     }
-    if let Some(image) = decorations.image {
-        g.graph.set_image(id, image);
+    if let Some(spec) = spec {
+        g.graph.set_image(id, spec.clone());
+    }
+    if !overlays.is_empty() {
+        g.graph.set_overlays(id, overlays).map_err(graph_error)?;
     }
     if let Some(plot) = decorations.plot {
         g.graph.set_plot(id, plot);
@@ -1827,6 +1927,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cancel, m)?)?;
     m.add_class::<Cancel>()?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
+    m.add_function(wrap_pyfunction!(_is_color, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;

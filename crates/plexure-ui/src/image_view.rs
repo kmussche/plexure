@@ -12,7 +12,7 @@
 use crate::plot_view::{Live, ShownPlot};
 use crate::icons;
 use crate::spinner::spinner;
-use crate::value_view::{NotThere, Target, target_item};
+use crate::value_view::{NotThere, Target, done, not_done, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::{
     Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
@@ -20,11 +20,12 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{
-    ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
-    PlotResolution, PlotSettings, RenderSize,
+    NodeId, ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
+    PlotResolution, PlotSettings, RenderSize, Shape,
 };
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Images larger than this (or than the GPU takes) are split into several textures.
 const MAX_TILE: usize = 1024;
@@ -97,6 +98,20 @@ pub(crate) struct ImageView {
     /// While it is an interactive plot.
     #[serde(skip)]
     pub live: Option<Box<Live>>,
+    /// What the overlay nodes have to draw, by their names.
+    #[serde(skip)]
+    overlays: BTreeMap<String, Overlay>,
+    #[serde(skip)]
+    hide_overlays: bool,
+}
+
+/// What one overlay node draws on the image of a tab.
+#[derive(Default)]
+struct Overlay {
+    /// The latest answer.
+    got: Option<(ImageQuery, Result<Vec<Shape>, String>)>,
+    /// The query that was not answered yet.
+    pending: Option<ImageQuery>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -152,6 +167,7 @@ impl Content {
                     .map_err(|e| format!("cannot read the SVG: {e}"))?;
                 Ok(Self::Svg(Box::new(Svg { tree, drawn: None })))
             }
+            ImageContent::Shapes { .. } => Err("these are shapes, not an image".into()),
         });
         parsed.unwrap_or_else(Self::Error)
     }
@@ -215,6 +231,8 @@ pub struct ShownImage {
     pub image_rect: Rect,
     /// The tooltip of the pixel under the pointer.
     pub hover: Option<String>,
+    /// The overlays drawn: where each is on the screen, and its label.
+    pub shapes: Vec<(Rect, Option<String>)>,
     /// For an interactive plot.
     pub plot: Option<ShownPlot>,
 }
@@ -223,11 +241,22 @@ impl ImageView {
     /// Whether `query` is what it waits for.
     pub(crate) fn awaits(&self, query: &ImageQuery) -> bool {
         self.pending.as_ref().is_some_and(|(q, _)| q == query)
+            || self.overlays.values().any(|o| o.pending.as_ref() == Some(query))
     }
 
     /// Takes the answer, which can be large, if it is [awaited](Self::awaits).
     pub(crate) fn receive(&mut self, data: ImageData) {
-        if self.awaits(&data.query)
+        if data.query.overlay {
+            let shapes = data.content.and_then(|content| match content {
+                ImageContent::Shapes { overlay } => Ok(overlay),
+                _ => Err("these are not shapes".into()),
+            });
+            let waiting = self.overlays.values_mut();
+            for overlay in waiting.filter(|o| o.pending.as_ref() == Some(&data.query)) {
+                overlay.pending = None;
+                overlay.got = Some((data.query.clone(), shapes.clone()));
+            }
+        } else if self.awaits(&data.query)
             && let Some((query, info)) = self.pending.take()
         {
             self.next = Some(Loaded {
@@ -266,6 +295,7 @@ impl ImageView {
         self.next = None;
         self.pending = None;
         self.live = None;
+        self.overlays.clear();
     }
 
     /// The query to send for the wanted image of `run`, unless it is there or one is
@@ -276,6 +306,7 @@ impl ImageView {
             path: path.clone(),
             index: self.index,
             plot,
+            overlay: false,
         };
         let latest = self.next.as_ref().or(self.loaded.as_ref());
         let there = latest.is_some_and(|l| l.query == query);
@@ -363,6 +394,16 @@ fn contents(
         return;
     }
     view.live = None;
+    let (has_overlays, mut problems) = match info.figure {
+        true => (false, Vec::new()),
+        false => fetch_overlays(app, ui.ctx(), target, view),
+    };
+    let has_shapes = has_overlays
+        || view
+            .loaded
+            .as_ref()
+            .and_then(|l| l.content.pixels())
+            .is_some_and(|p| !p.shapes.is_empty());
     // The size a plot happens to be drawn at is of no interest.
     if !info.figure {
         let text = match &view.loaded {
@@ -382,6 +423,15 @@ fn contents(
         if fit.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
             view.zoom = None;
         }
+        if has_shapes {
+            let mut show = !view.hide_overlays;
+            let checkbox = ui.checkbox(&mut show, "Overlays");
+            checkbox.widget_info(|| {
+                let label = format!("overlays of {node}");
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
+            });
+            view.hide_overlays = !show;
+        }
         if !info.figure {
             let hint = egui::RichText::new("scroll to zoom, drag to pan").weak();
             ui.add(egui::Label::new(hint).truncate());
@@ -393,6 +443,9 @@ fn contents(
     // Interactive from the next frame on.
     if switched {
         return;
+    }
+    for problem in problems.drain(..) {
+        ui.colored_label(ui.visuals().error_fg_color, problem);
     }
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current {
@@ -429,6 +482,107 @@ fn contents(
     if updating {
         updating_overlay(ui, shown_at, node);
     }
+}
+
+/// Asks for what the overlay nodes of the image have to draw on it. Returns
+/// whether it has any, and why some cannot be drawn.
+fn fetch_overlays(
+    app: &mut PlexureApp,
+    ctx: &Context,
+    target: &Target,
+    view: &mut ImageView,
+) -> (bool, Vec<String>) {
+    let graph = &app.snapshot.graph;
+    let node = graph.nodes.iter().find(|n| n.name == target.node);
+    let overlays: Vec<(NodeId, String)> = node
+        .into_iter()
+        .flat_map(|n| &n.overlays)
+        .filter_map(|&id| Some((id, graph.node(id)?.name.clone())))
+        .collect();
+    view.overlays
+        .retain(|name, _| overlays.iter().any(|(_, n)| n == name));
+    let mut problems = Vec::new();
+    for (id, name) in &overlays {
+        let overlay = view.overlays.entry(name.clone()).or_default();
+        let Some((run, _)) = done(app, name) else {
+            overlay.pending = None;
+            // What there was stays while it is computed again.
+            if let NotThere::Gone(why) = not_done(app, *id) {
+                overlay.got = None;
+                problems.push(format!("overlay `{name}`: {why}"));
+            }
+            continue;
+        };
+        let query = ImageQuery {
+            run,
+            path: Path::default(),
+            index: view.index,
+            plot: None,
+            overlay: true,
+        };
+        let there = overlay.got.as_ref().is_some_and(|(q, _)| *q == query);
+        // One at a time while stepping through a batch.
+        let busy = overlay.pending.as_ref().is_some_and(|p| p.run == run);
+        if !there && !busy && let Some(backend) = &mut app.backend {
+            overlay.pending = Some(query.clone());
+            backend.request_image(ctx, query);
+        }
+        if let Some((_, Err(error))) = &overlay.got {
+            problems.push(format!("overlay `{name}`: {error}"));
+        }
+    }
+    (!overlays.is_empty(), problems)
+}
+
+/// Draws `shapes` where `on_screen` puts them, and returns where that is.
+fn draw_shapes(
+    painter: &egui::Painter,
+    shapes: &[Shape],
+    on_screen: impl Fn(Rect) -> Rect,
+) -> Vec<(Rect, Option<String>)> {
+    shapes
+        .iter()
+        .map(|shape| {
+            let [r, g, b, a] = shape.rgba();
+            let color = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let Shape::Rectangle { x, y, w, h, .. } = shape;
+            let min = egui::pos2(*x as f32, *y as f32);
+            let rect = on_screen(Rect::from_min_size(min, egui::vec2(*w as f32, *h as f32)));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(2.0, color),
+                egui::StrokeKind::Middle,
+            );
+            if let Some(label) = shape.label() {
+                let font = egui::FontId::proportional(12.0);
+                let galley = painter.layout_no_wrap(label.to_owned(), font, Color32::BLACK);
+                let size = galley.size() + egui::vec2(6.0, 2.0);
+                // Above the rectangle, its left edges lined up; inside it where
+                // that would be out of view.
+                let mut corner = rect.left_top() - egui::vec2(1.0, size.y);
+                if corner.y < painter.clip_rect().top() {
+                    corner.y = rect.top();
+                }
+                let background = Rect::from_min_size(corner, size);
+                painter.rect_filled(background, 2.0, color);
+                painter.galley(corner + egui::vec2(3.0, 1.0), galley, Color32::BLACK);
+            }
+            (rect, shape.label().map(str::to_owned))
+        })
+        .collect()
+}
+
+/// The shapes to draw on image `index`: those it carries, then those of its
+/// overlay nodes.
+fn shapes_of(view_overlays: &BTreeMap<String, Overlay>, pixels: Option<&Pixels>, index: u64) -> Vec<Shape> {
+    let own = pixels.into_iter().flat_map(|p| &p.shapes);
+    let overlaid = view_overlays
+        .values()
+        .filter_map(|o| o.got.as_ref())
+        .filter(|(query, _)| query.index == index)
+        .flat_map(|(_, shapes)| shapes.iter().flatten());
+    own.chain(overlaid).cloned().collect()
 }
 
 /// How a plot is shown, in the bar of its tab: whether it is interactive, and if
@@ -583,6 +737,7 @@ fn interactive(
         view: area,
         image_rect: area,
         hover: None,
+        shapes: Vec::new(),
         plot: Some(plot),
     });
 }
@@ -761,6 +916,11 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
     }
 
     let index = loaded.query.index;
+    let shapes = match view.hide_overlays || info.figure {
+        true => Vec::new(),
+        false => shapes_of(&view.overlays, loaded.content.pixels(), index),
+    };
+    let drawn = draw_shapes(&painter, &shapes, on_screen);
     let pixel = response
         .hover_pos()
         .filter(|_| !response.dragged() && !info.figure)
@@ -768,9 +928,15 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < full.x && p.y < full.y)
         .map(|p| (p.x as u32, p.y as u32));
     let pixels = loaded.content.pixels();
-    let hover = pixel
+    let mut hover = pixel
         .zip(pixels)
         .and_then(|((x, y), pixels)| describe(info, pixels, index, x, y));
+    if let (Some(text), Some(pointer)) = (&mut hover, response.hover_pos()) {
+        let under = drawn.iter().filter(|(rect, _)| rect.contains(pointer));
+        for label in under.filter_map(|(_, label)| label.as_deref()) {
+            *text += &format!("\n▭ {label}");
+        }
+    }
     if let Some((x, y)) = pixel
         && zoom.scale >= 4.0
     {
@@ -804,6 +970,7 @@ fn canvas(ui: &mut Ui, node: &str, view: &mut ImageView, updating: bool) {
         view: area,
         image_rect,
         hover,
+        shapes: drawn,
         plot: None,
     });
 }

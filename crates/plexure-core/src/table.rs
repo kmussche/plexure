@@ -3,7 +3,7 @@
 //! [`PageQuery`], so the number of rows does not matter to it.
 
 use crate::graph::NodeId;
-use crate::image::{FIGURE, PIL_IMAGE, PLOTNINE};
+use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
 use crate::select::Mark;
 use crate::tree::Path;
@@ -18,6 +18,7 @@ pub const DATAFRAME: &str = "polars.DataFrame";
 pub fn is_supported_output(annotation: &str) -> bool {
     annotation == DATAFRAME
         || annotation == PIL_IMAGE
+        || annotation == PLEXURE_IMAGE
         || annotation == FIGURE
         || annotation == PLOTNINE
         || ValueType::from_annotation(annotation).is_some()

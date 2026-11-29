@@ -1090,8 +1090,8 @@ entries for:
 ## Supported data types
 Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
 supported, plus these node outputs:
-Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), arrays of
-nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
+Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), `plexure.Image`,
+arrays of nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
 below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
@@ -1223,6 +1223,44 @@ image. Several can be open at once.
 Only the image in view is transferred to the UI; the data stays in the Python worker.
 A large one is prepared for drawing over several frames, so that the UI keeps responding;
 meanwhile the image shown before stays.
+
+### Overlays
+Shapes can be drawn on images. The only shape is `plexure.Rectangle(x, y, w, h,
+label=None, color=None)`, a dataclass in image pixels: `(0, 0)` is the top left corner of
+the first pixel. The numbers must be finite (also numpy scalars; they become `float`),
+`w` and `h` not negative, and `color` one of `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` or
+`black`, `white`, `red`, `lime`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `orange`,
+`purple`, `pink`, `brown`, `gray`/`grey`. Others raise. Without a color, shapes are
+colored by their label.
+
+They come from two places:
+- **The image itself:** a node returns a `plexure.Image`, made with
+  `Image.from_numpy(array)` or `Image.from_PIL(picture)`, whose `overlays` is a list of
+  shapes. Arrays need `@image(dims)`. It is shown like what it is made of, without being
+  copied before; downstream nodes get the `plexure.Image` (`data`, `overlays`, and
+  `numpy.asarray` works). Its return annotation is `plexure.Image`. It also works inside
+  structured values. It cannot be stored by `persist` or sent to browser nodes.
+- **Other nodes:** `@image(..., overlay=node)`, or a list of nodes, draws what they return
+  on every image the node returns. `dims` is only needed for arrays; `vmin` and `vmax`
+  need it. A node returning a `Parameter` cannot be an overlay, and a browser node only
+  of browser nodes.
+
+An overlay node's result is `None`, a shape or a list of shapes, drawn on every image of a
+batch; or a list per image (each a list of shapes, or `None`), images beyond it having
+none. The same holds for `Image.overlays`.
+
+**An overlay is no data dependency**, though the graph has an edge for it and "what
+depends on what" highlighting follows it. The image does not wait for the overlay node,
+gets nothing from it, and is not computed again when it changes; 🔄 and 🗑 do not pass the
+edge, nor do cache and database keys. A lazy overlay node is computed while a tab of an
+image it is drawn on is open. Being able to name only nodes which exist, overlays cannot
+make a cycle.
+
+The image tab draws the shapes with their labels, outlines of two screen pixels at any
+zoom. Hovering over a shape adds its label to the pixel's tooltip. An "Overlays" checkbox
+hides them. While an overlay node is computed again, what it drew before stays; if it
+failed, waits or returned something else, the tab says so above the image, which is
+shown all the same. Plots have no overlays.
 
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is

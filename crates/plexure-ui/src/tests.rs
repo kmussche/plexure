@@ -10,7 +10,7 @@ use plexure_core::{
 use plexure_core::{Limits, ValueChoice};
 use plexure_core::{DirQuery, Entry, Listing};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
-use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
+use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
 use plexure_core::{Page, PageQuery, Sort};
@@ -366,12 +366,29 @@ impl Backend for Mock {
             Some(size) => (size.width, size.height),
             None => state.image_size.unwrap_or((4, 2)),
         };
+        // One rectangle for each overlay node, at the left of the image.
+        if query.overlay {
+            let overlay = vec![Shape::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                w: 2.0,
+                h: 1.0,
+                label: Some("box".into()),
+                color: None,
+            }];
+            state.images.push(ImageData {
+                query,
+                content: Ok(ImageContent::Shapes { overlay }),
+            });
+            return;
+        }
         let content = match query.plot {
             Some(PlotRender {
                 backend: PlotBackend::Svg,
                 ..
             }) => ImageContent::Svg { svg: SVG.into() },
             plot => ImageContent::Raster(Pixels {
+                shapes: Vec::new(),
                 dtype: Dtype::Uint8,
                 width,
                 height,
@@ -1515,6 +1532,65 @@ fn large_images_are_converted_over_several_frames() {
     assert!(frames_until(&mut harness, 1) >= 3);
     let queries = mock.0.borrow().image_queries.len();
     assert_eq!(queries, 2);
+}
+
+#[test]
+fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
+    let mut g = Graph::new();
+    let boxes = g.add_node("boxes", None, vec![], "list").unwrap();
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.set_image(img, ImageSpec::new("BxHxWx3", None, None).unwrap());
+    g.set_overlays(img, vec![boxes]).unwrap();
+    let (mock, mut harness) = connected(g);
+    let requests = mock.0.borrow_mut().engine.take_requests();
+    let run_of = |node| {
+        let found = requests.iter().find_map(|r| match r {
+            Request::Run { run, node: n, .. } if *n == node => Some(*run),
+            _ => None,
+        });
+        found.expect("a run was requested")
+    };
+    let (boxes, img) = (run_of(0), run_of(1));
+    mock.update(|s| {
+        s.engine.done(
+            img,
+            Output {
+                image: Some(Box::new(batch_info())),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    // The image does not wait for its overlays.
+    assert!(shown_image(&harness).shapes.is_empty());
+
+    mock.update(|s| s.engine.done(boxes, Output::default()));
+    steps(&mut harness);
+    let shown = shown_image(&harness);
+    let [(rect, label)] = &shown.shapes[..] else {
+        panic!("{:?}", shown.shapes);
+    };
+    assert_eq!(label.as_deref(), Some("box"));
+    let scale = shown.image_rect.width() / 4.0;
+    assert!((rect.min - shown.image_rect.min).length() < 0.1);
+    assert!((rect.size() - egui::vec2(2.0, 1.0) * scale).length() < 0.1);
+    harness.hover_at(rect.center());
+    steps(&mut harness);
+    assert!(shown_image(&harness).hover.unwrap().ends_with("▭ box"));
+
+    // Also for the next image of the batch.
+    harness.get_by_label("next image of img").click();
+    steps(&mut harness);
+    assert_eq!(shown_image(&harness).shapes.len(), 1);
+    let queries = mock.0.borrow().image_queries.clone();
+    let overlays: Vec<u64> = queries.iter().filter(|q| q.overlay).map(|q| q.index).collect();
+    assert_eq!(overlays, [0, 1]);
+
+    harness.get_by_label("overlays of img").click();
+    steps(&mut harness);
+    assert!(shown_image(&harness).shapes.is_empty());
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {

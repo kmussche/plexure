@@ -19,6 +19,7 @@ pub mod progress;
 pub mod protocol;
 pub mod saved;
 pub mod select;
+pub mod shapes;
 pub mod state;
 pub mod stats;
 pub mod table;
@@ -48,7 +49,7 @@ pub use interact::{
     ToolMode, Transform,
 };
 pub use image::{
-    Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOT_SIZES,
+    PLEXURE_IMAGE, Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOT_SIZES,
     PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,
 };
 pub use protocol::{BrowserSources, Event, Request};
@@ -60,6 +61,7 @@ pub use logs::{
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
 pub use state::{ChangeRoot, Demand, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use shapes::{Shape, parse_color};
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

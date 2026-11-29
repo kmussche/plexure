@@ -137,7 +137,7 @@ def above(values: list, least: float) -> int:
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
 - Not with `persist` or `browser=True`.
 
-### @image(dims, vmin=None, vmax=None)
+### @image(dims=None, vmin=None, vmax=None, overlay=None)
 
 Shows the arrays a node returns as images. It goes below `@node()`.
 
@@ -165,6 +165,44 @@ def waves(count: int = 4) -> np.ndarray:
     x = np.linspace(0, 2 * np.pi, 64)
     return np.stack([np.outer(np.sin(i * x), np.cos(x)) for i in range(1, count + 1)])
 ```
+
+### Overlays: shapes drawn on images
+
+`plexure.Rectangle(x, y, w, h, label=None, color=None)` is a rectangle in image pixels:
+`(0, 0)` is the top left corner of the first pixel, `x` goes right and `y` down.
+
+An image can carry its own: return a `plexure.Image`, made with `Image.from_numpy(array)`
+(the node needs `@image(dims)`) or `Image.from_PIL(picture)`, and add to its `overlays`.
+Or have other nodes say what to draw, with `@image(overlay=node)` or a list of nodes:
+
+```python
+import numpy as np
+from plexure import Image, Rectangle, image, node
+
+@node()
+def found() -> list[Rectangle]:
+    return [Rectangle(4, 4, 10, 8, label="cat")]
+
+@node()
+@image("HxW", overlay=found)
+def frame() -> Image:
+    result = Image.from_numpy(np.zeros((32, 32), np.uint8))
+    result.overlays.append(Rectangle(0, 0, 6, 3, color="#40a0ff"))
+    return result
+```
+
+- The graph has an edge from `found` to `frame`, but `frame` neither waits for `found`
+  nor gets its result: a new overlay does not compute the image again.
+- An overlay node returns a shape, a list of shapes or `None`. For a batch (`B` in
+  `dims`) they are drawn on every image; to differ, give a list per image
+  (`[[a], [], [b]]`), also as `Image.overlays`.
+- `color` is `"#rrggbb"`, `"#rrggbbaa"` or a name such as `"red"`. Without one, shapes
+  are colored by their labels.
+- The "Overlays" checkbox of the image's tab hides them. Hovering says the labels of the
+  shapes under the pointer.
+- Downstream nodes get the `plexure.Image`: its `data` and `overlays`; `numpy.asarray`
+  takes it too. `persist` cannot store it, and it cannot be sent to browser nodes.
+- `@image(overlay=...)` also works for nodes returning PIL images, without `dims`.
 
 ## Keeping results
 
@@ -472,7 +510,8 @@ Outputs can be any type, and any value is passed to downstream nodes. Besides th
 above, these are shown:
 
 - `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns;
-- `PIL.Image.Image`, and arrays with `@image`: "Show image" (🖼), with zoom and pixel values;
+- `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
+  zoom and pixel values;
 - `matplotlib.figure.Figure` (`plt.Figure`) and `plotnine.ggplot`: "Show plot" (📈);
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.

@@ -240,7 +240,7 @@ pub(crate) enum NotThere {
 }
 
 /// Why `node` has no result.
-fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
+pub(crate) fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
     let text = crate::live_view::output_text(app, id);
     match app.snapshot.nodes.get(id.0) {
         // The previous result stays until the call is confirmed and over.

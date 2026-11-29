@@ -27,7 +27,7 @@ import typing
 from pathlib import Path
 
 import plexure
-from plexure import _codec, _logging, _store, _setter
+from plexure import _codec, _logging, _setter, _shapes, _store
 from plexure._plexure import node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -456,6 +456,8 @@ class ArrayImages:
     (on the CPU, without gradient) and jax.
     """
 
+    overlays = None
+
     def __init__(self, value: object, spec: dict) -> None:
         import numpy
 
@@ -508,12 +510,15 @@ class ArrayImages:
             raise IndexError(f"there is no image {index}")
         _, height, width, channels = self.values.shape
         data = self.values[index].tobytes()
-        return _pixels(self.dtype, width, height, channels, data)
+        pixels = _pixels(self.dtype, width, height, channels, data)
+        return _with_shapes(pixels, self.overlays(index) if self.overlays else [])
 
 
 class PilImage:
     """A PIL image a node returned, or the drawing of a figure. Needs nothing but
     PIL itself."""
+
+    overlays = None
 
     # By mode: data type, channels and the values shown as black and white (None
     # for the limits of the data type).
@@ -565,7 +570,34 @@ class PilImage:
     def pixels(self, index: int) -> dict:
         if index != 0:
             raise IndexError(f"there is no image {index}")
-        return _pixels(self.dtype, *self.size, self.channels, self.data)
+        pixels = _pixels(self.dtype, *self.size, self.channels, self.data)
+        return _with_shapes(pixels, self.overlays(index) if self.overlays else [])
+
+
+def _is_plexure_image(value: object) -> bool:
+    return isinstance(value, plexure.Image)
+
+
+def _images(value: object, spec: dict | None) -> "ArrayImages | PilImage":
+    """What shows an array, PIL image or ``plexure.Image``, with the overlays of
+    the last."""
+    overlays = None
+    if _is_plexure_image(value):
+        # Now, so that later changes do not show up and mistakes are told.
+        overlays = _shapes.shapes_of(value.overlays)
+        value = value.data
+    if _is_pil_image(value):
+        images = PilImage(value)
+    elif spec is not None:
+        images = ArrayImages(value, spec)
+    else:
+        raise TypeError("an array needs @image(dims=...) to be shown as an image")
+    images.overlays = overlays
+    return images
+
+
+def _with_shapes(pixels: dict, shapes: list) -> dict:
+    return {**pixels, "shapes": shapes} if shapes else pixels
 
 
 class FigureImage(PilImage):
@@ -675,6 +707,8 @@ def _mismatch(value: object, annotation: str) -> bool:
         return not _is_dataframe(value)
     if annotation == "PIL.Image.Image":
         return not _is_pil_image(value)
+    if annotation == "plexure.Image":
+        return not _is_plexure_image(value)
     if annotation == "matplotlib.figure.Figure":
         return not _is_figure(value)
     if annotation == "plotnine.ggplot":
@@ -815,10 +849,8 @@ class Picture:
         try:
             if _is_plot(value):
                 self.images = FigureImage(value)
-            elif spec is not None and not _is_pil_image(value):
-                self.images = ArrayImages(value, spec)
             else:
-                self.images = PilImage(value)
+                self.images = _images(value, spec)
         except Exception as error:
             self.error = _failure(error)["message"]
             self.text = _short(_text(value))
@@ -858,6 +890,7 @@ def _snapshot(result: object, spec: dict | None):
                 shown = Table(value)
             elif (
                 _is_pil_image(value)
+                or _is_plexure_image(value)
                 or _is_plot(value)
                 or (spec is not None and _is_array(value))
             ):
@@ -1464,15 +1497,18 @@ class Worker:
             return self.describe_parameter(node, result), None, None, None
         spec = self.specs[node]
         table = images = image_error = tree = None
-        if spec is not None or _is_pil_image(result) or _is_plot(result):
+        if (
+            spec is not None
+            or _is_pil_image(result)
+            or _is_plexure_image(result)
+            or _is_plot(result)
+        ):
             # Failing to show it is not a failure of the computation.
             try:
                 if _is_plot(result):
                     images = FigureImage(result)
-                elif spec is not None:
-                    images = ArrayImages(result, spec)
                 else:
-                    images = PilImage(result)
+                    images = _images(result, spec)
             except Exception as error:
                 image_error = _failure(error)["message"]
         elif _is_dataframe(result):
@@ -1644,6 +1680,16 @@ class Worker:
     def send_image(self, request: dict) -> None:
         query = request["query"]
         try:
+            if query.get("overlay"):
+                # The result itself, which need not be an image.
+                if query["run"] not in self.results:
+                    raise LookupError("this result is no longer available")
+                shapes = _shapes.shapes_of(self.results[query["run"]])
+                content = {"overlay": shapes(query["index"])}
+                self.send(
+                    {"event": "image", "id": request["id"], "content": {"Ok": content}}
+                )
+                return
             images = self.find(query, self.images, Picture)
             plot = query.get("plot")
             if plot is not None and isinstance(images, FigureImage):

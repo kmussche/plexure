@@ -955,6 +955,7 @@ async fn images_are_answered_in_binary() {
         path: Vec::new(),
         index: 0,
         plot: None,
+        overlay: false,
     };
     let (status, ctype, body) = send(&router, post_json("/image", &query)).await;
     assert_eq!(status, StatusCode::OK);

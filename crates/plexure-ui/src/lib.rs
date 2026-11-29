@@ -780,6 +780,13 @@ impl PlexureApp {
             }
         }
         for image in images {
+            // Several tabs can show what one overlay node draws.
+            if image.query.overlay {
+                for view in self.images.values_mut().filter(|v| v.awaits(&image.query)) {
+                    view.receive(image.clone());
+                }
+                continue;
+            }
             // Moved rather than copied: it can be large.
             let mut views = self.images.values_mut();
             if let Some(view) = views.find(|v| v.awaits(&image.query)) {
@@ -1116,7 +1123,7 @@ impl PlexureApp {
     fn summary(&self) -> String {
         let graph = &self.snapshot.graph;
         let nodes = graph.nodes.len();
-        let edges = graph.edges().count();
+        let edges = graph.edges().count() + graph.overlay_edges().count();
         let explicit = graph.parameters.len();
         let implicit = graph.implicit_parameters().count();
         format!(

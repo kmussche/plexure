@@ -1736,3 +1736,82 @@ def test_a_worker_left_alone_tells_runs_to_stop(start):
     send(worker, op="run", run=1, node=2, args=long_args("cancel"))
     worker.stdin.close()
     assert worker.wait(timeout=5) == 0
+
+
+OVERLAYS = """
+import numpy as np
+from plexure import Image, Rectangle, bind, image, node
+
+@node()
+def boxes() -> list:
+    return [Rectangle(1, 2, 3, 4, "box")]
+
+@node()
+@image("HxW", overlay=boxes)
+def own() -> Image:
+    result = Image.from_numpy(np.zeros((4, 6), np.uint8))
+    result.overlays.append(Rectangle(0, 0, 1, 1, color="#00ff00"))
+    return result
+
+@node()
+def per_image() -> list:
+    return [[Rectangle(0, 0, 1, 1)], None]
+
+@node()
+@image("BxHxW")
+def batch() -> Image:
+    overlays = [[Rectangle(0, 0, 1, 1)], [Rectangle(2, 2, 1, 1)]]
+    return Image(np.zeros((2, 4, 4), np.uint8), overlays)
+
+@node()
+def not_shapes() -> list:
+    return [1]
+
+@node()
+def no_dims() -> Image:
+    return Image.from_numpy(np.zeros((4, 6), np.uint8))
+"""
+
+
+def shapes(worker, run, index=0):
+    query = {"run": run, "index": index, "overlay": True}
+    send(worker, op="image", id=7, query=query)
+    event = receive(worker)
+    assert (event["event"], event["id"]) == ("image", 7)
+    return event["content"]
+
+
+def test_overlays_of_images_and_of_nodes(start):
+    require("numpy")
+    worker, loaded = start(OVERLAYS)
+    graph = loaded["graph"]
+    assert graph["nodes"][1]["overlays"] == [0]
+    assert graph["nodes"][1]["view"] == "image"
+
+    run(worker, 0, 1)
+    output = run(worker, 1, 2)
+    assert output["image"]["width"] == 6
+    assert not output["mismatch"]
+    # The image carries its own overlays, those of nodes are asked for by run.
+    [own] = fetch(worker, 2)["Ok"]["shapes"]
+    assert (own["type"], own["w"], own["color"]) == ("rectangle", 1.0, "#00ff00")
+    [box] = shapes(worker, 1)["Ok"]["overlay"]
+    assert box == {
+        "type": "rectangle",
+        "x": 1.0,
+        "y": 2.0,
+        "w": 3.0,
+        "h": 4.0,
+        "label": "box",
+        "color": None,
+    }
+
+    run(worker, 2, 3)
+    assert len(shapes(worker, 3, 0)["Ok"]["overlay"]) == 1
+    assert shapes(worker, 3, 1)["Ok"]["overlay"] == []
+    run(worker, 3, 4)
+    assert fetch(worker, 4, 1)["Ok"]["shapes"][0]["x"] == 2.0
+
+    run(worker, 4, 5)
+    assert "int is not a shape" in shapes(worker, 5)["Err"]
+    assert "needs @image(dims=...)" in run(worker, 5, 6)["image_error"]

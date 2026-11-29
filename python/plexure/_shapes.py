@@ -1,0 +1,81 @@
+"""The shapes drawn on images, in image pixels: ``(0, 0)`` is the top left corner
+of the first pixel, ``x`` goes right and ``y`` down."""
+
+import dataclasses
+import math
+
+from ._plexure import _is_color
+
+
+def _number(name: str, value: object) -> float:
+    # Also the scalars of numpy and torch; not text.
+    if isinstance(value, (str, bytes, bytearray, bool)):
+        raise TypeError(f"{name} must be a number, not {type(value).__name__}")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise TypeError(f"{name} must be a number, not {type(value).__name__}") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite")
+    return number
+
+
+def _check_text(label: object, color: object) -> None:
+    for name, value in [("label", label), ("color", color)]:
+        if value is not None and not isinstance(value, str):
+            raise TypeError(f"{name} must be a str or None, not {type(value).__name__}")
+    if color is not None and not _is_color(color):
+        raise ValueError(
+            f"unknown color {color!r}: use '#rrggbb', '#rrggbbaa' or a name such as 'red'"
+        )
+
+
+@dataclasses.dataclass
+class Rectangle:
+    """A rectangle with its top left corner at ``x``, ``y``, ``w`` wide and ``h``
+    high. ``color`` is written as in CSS (``"#ff0000"`` or ``"red"``); without
+    one, rectangles are colored by their labels."""
+
+    x: float
+    y: float
+    w: float
+    h: float
+    label: str | None = None
+    color: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ["x", "y", "w", "h"]:
+            setattr(self, name, _number(name, getattr(self, name)))
+        if self.w < 0 or self.h < 0:
+            raise ValueError("w and h must not be negative")
+        _check_text(self.label, self.color)
+
+
+def _shape(value: object) -> dict:
+    """``value`` as it is sent to be drawn."""
+    if not isinstance(value, Rectangle):
+        raise TypeError(f"{type(value).__name__} is not a shape that can be drawn")
+    # Anew, so that what was changed since it was made is checked too.
+    checked = Rectangle(**dataclasses.asdict(value))
+    return {"type": "rectangle", **dataclasses.asdict(checked)}
+
+
+def shapes_of(value: object):
+    """What to draw for ``value``: a function from the index of an image in its
+    batch to shapes, as they are sent. ``value`` is ``None``, a shape, a list of
+    them for all images, or a list per image of such lists."""
+    if value is None:
+        return lambda index: []
+    if not isinstance(value, (list, tuple)):
+        shapes = [_shape(value)]
+        return lambda index: shapes
+    items = list(value)
+    if not any(item is None or isinstance(item, (list, tuple)) for item in items):
+        shapes = [_shape(item) for item in items]
+        return lambda index: shapes
+    per_image = []
+    for item in items:
+        if item is not None and not isinstance(item, (list, tuple)):
+            raise TypeError("give either shapes, or a list of shapes per image")
+        per_image.append([_shape(shape) for shape in item or []])
+    return lambda index: per_image[index] if index < len(per_image) else []

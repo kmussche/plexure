@@ -445,6 +445,10 @@ impl Engine {
             needed[id.0] = !node.lazy
                 || self.demanded.contains(&node.name)
                 || self.wanted.contains(&id)
+                // Drawn on something in view.
+                || self.graph.overlay_edges().any(|(from, to)| {
+                    from == id && self.demanded.contains(&self.graph.nodes[to.0].name)
+                })
                 || self.graph.edges().any(|edge| {
                     !edge.query
                         && edge.from == id
@@ -4130,6 +4134,20 @@ mod tests {
         e.set_parameter(SLOW_X, Some("2".into()));
         assert_eq!(e.node_states(), [NodeState::Idle, NodeState::Idle]);
         assert!(started_nodes(&mut e).is_empty());
+    }
+
+    #[test]
+    fn overlays_are_needed_by_what_is_in_view_and_not_waited_for() {
+        let mut graph = Graph::new();
+        let boxes = graph.add_node("boxes", None, vec![], "list").unwrap();
+        graph.set_lazy(boxes);
+        let img = graph.add_node("img", None, vec![], "ndarray").unwrap();
+        graph.set_overlays(img, vec![boxes]).unwrap();
+        assert_eq!(graph.upstream_nodes(img), Default::default());
+        let mut e = engine(graph);
+        assert_eq!(started_nodes(&mut e), [1]);
+        demand(&mut e, &["img"]);
+        assert_eq!(started_nodes(&mut e), [0]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ import os as _os
 import subprocess as _subprocess
 import sys as _sys
 
+from ._image import Image
 from ._plexure import (
     Node,
     Parameter,
@@ -32,11 +33,14 @@ from ._plexure import (
     setter,
     version,
 )
+from ._shapes import Rectangle
 
 __version__ = version()
 __all__ = [
+    "Image",
     "Node",
     "Parameter",
+    "Rectangle",
     "__version__",
     "add",
     "bind",

@@ -155,6 +155,15 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
+    // From each overlay node into the header of the node it is drawn on.
+    for (from, to) in graph.overlay_edges() {
+        let from = layout.nodes[from.0];
+        let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
+        let to = layout.nodes[to.0];
+        let target = Pos2::new(to.left(), to.top() + HEADER_HEIGHT / 2.0);
+        curve(ui, port, target, edge_stroke);
+    }
+
     // From the node which says what a parameter is like.
     for parameter in &graph.parameters {
         if let Some(source) = parameter.source {

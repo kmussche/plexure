@@ -1066,3 +1066,46 @@ def test_parameters_are_made_with_their_type_in_brackets():
             plexure.Parameter(*arguments)
     with pytest.raises(TypeError, match="one type"):
         plexure.Parameter[int, str]()
+
+
+def test_overlays_are_nodes_which_are_no_data_dependency():
+    @node()
+    def boxes() -> list:
+        return []
+
+    @node()
+    def more() -> list:
+        return []
+
+    @node()
+    @plexure.image(overlay=[boxes, more])
+    def picture() -> plexure.Image:
+        raise NotImplementedError
+
+    found = by_name(plexure.graph(), "picture")
+    assert found["overlays"] == [0, 1]
+    assert found["returns"] == "plexure.Image"
+    assert found["inputs"] == []
+
+    with pytest.raises(TypeError, match="needs dims or overlay"):
+        plexure.image()
+    with pytest.raises(TypeError, match="vmin and vmax need dims"):
+        plexure.image(vmin=0, overlay=boxes)
+    with pytest.raises(TypeError, match="a node or a list of nodes"):
+        plexure.image(overlay="boxes")
+    with pytest.raises(ValueError, match="more than once"):
+        plexure.image(overlay=[boxes, boxes])
+
+
+def test_rectangles_are_checked():
+    rectangle = plexure.Rectangle(1, 2, 3, 4, color="red")
+    assert (rectangle.x, rectangle.label) == (1.0, None)
+    for arguments, error, message in [
+        ((0, 0, -1, 0), ValueError, "negative"),
+        ((float("nan"), 0, 1, 1), ValueError, "finite"),
+        (("0", 0, 1, 1), TypeError, "number"),
+        ((0, 0, 1, 1, 5), TypeError, "label"),
+        ((0, 0, 1, 1, None, "reddish"), ValueError, "unknown color"),
+    ]:
+        with pytest.raises(error, match=message):
+            plexure.Rectangle(*arguments)

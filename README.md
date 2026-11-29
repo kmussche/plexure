@@ -161,7 +161,7 @@ jax, ...) when asked for with `@image`, given the order of their axes:
 def img() -> np.ndarray: ...
 ```
 Images can be zoomed and panned, hovering shows pixel values, and batches can be stepped
-through. See `examples/images.py`; numpy, Pillow and tifffile come with `plexure[image]`.
+through. See `examples/images.py` (and `examples/overlays.py` for shapes drawn on them); numpy, Pillow and tifffile come with `plexure[image]`.
 
 A node annotated `-> plt.Figure` (matplotlib) or `-> plotnine.ggplot` shows its plot with
 "Show plot". It is interactive: it can be panned, zoomed and rotated, and the figure's

@@ -4,11 +4,15 @@
 //! of the image it shows (one of a batch) with an [`ImageQuery`].
 
 use crate::protocol::RunId;
+use crate::shapes::Shape;
 use crate::tree::Path;
 use serde::{Deserialize, Serialize};
 
 /// How a return annotation of a PIL image appears in the graph.
 pub const PIL_IMAGE: &str = "PIL.Image.Image";
+
+/// How a return annotation of a `plexure.Image` appears in the graph.
+pub const PLEXURE_IMAGE: &str = "plexure.Image";
 
 /// How a return annotation of a matplotlib figure appears in the graph. Its
 /// results are shown as images of the plot.
@@ -369,6 +373,9 @@ pub struct Pixels {
     /// Row by row, the channels of a pixel together, little endian.
     #[serde(with = "as_base64")]
     pub data: Vec<u8>,
+    /// The overlays the image itself carries (see `plexure.Image`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<Shape>,
 }
 
 impl Pixels {
@@ -494,6 +501,8 @@ pub enum ImageContent {
     Raster(Pixels),
     /// A plot drawn by the SVG backend.
     Svg { svg: String },
+    /// The answer to an [`ImageQuery::overlay`].
+    Shapes { overlay: Vec<Shape> },
 }
 
 mod as_base64 {
@@ -524,6 +533,10 @@ pub struct ImageQuery {
     /// (the agg backend at twice the figure's dpi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<PlotRender>,
+    /// Not for pixels: the run is that of an overlay node, whose result is the
+    /// shapes to draw on image `index` of another node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlay: bool,
 }
 
 /// The answer to an [`ImageQuery`]: the image, or why there is none.
@@ -592,6 +605,7 @@ mod tests {
             path: Vec::new(),
             index: 1,
             plot: None,
+            overlay: false,
         };
         let data = vec![0, 1, 2, 250, 251, 255];
         for content in [
@@ -619,6 +633,7 @@ mod tests {
     fn pixels(dtype: Dtype, channels: u32, data: Vec<u8>) -> Pixels {
         let width = (data.len() / (dtype.size() * channels as usize)) as u32;
         Pixels {
+            shapes: Vec::new(),
             dtype,
             width,
             height: 1,

@@ -178,7 +178,11 @@ class _ImageDecorator:
     def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
 
 def image(
-    dims: str, vmin: float | None = None, vmax: float | None = None
+    dims: str | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    *,
+    overlay: Node[..., Any] | list[Node[..., Any]] | None = None,
 ) -> _ImageDecorator:
     """Show the arrays a node returns as images.
 
@@ -186,7 +190,13 @@ def image(
     (batch) and the number of channels (1, 3 or 4), e.g. ``"BxHxWx3"``. ``vmin``
     and ``vmax`` default to the limits of integer data types and to 0 and 1
     otherwise. Apply below ``@node()``.
+
+    ``overlay`` draws what a node returns (shapes such as
+    :class:`plexure.Rectangle`, or a list of them) on the images: it does not wait
+    for that node, nor get its result. ``dims`` is only needed for arrays.
     """
+
+def _is_color(text: str) -> bool: ...
 
 class _PlotDecorator:
     def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
