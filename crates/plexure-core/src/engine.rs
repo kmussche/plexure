@@ -907,6 +907,26 @@ impl Engine {
         self.schedule();
     }
 
+    /// Gives every parameter the value it had before any was entered: its
+    /// default, which it follows again, or none. Nothing stays selected.
+    pub fn reset_parameters(&mut self) {
+        let keys = self.graph.parameter_keys();
+        let before: Vec<_> = keys.iter().map(|&k| self.resolved(k)).collect();
+        for &key in &keys {
+            let state = prefill(&self.graph, key, self.limits.get(&key));
+            self.params.insert(key, state);
+        }
+        self.selected.clear();
+        let mut nodes = BTreeSet::new();
+        for (&key, before) in keys.iter().zip(before) {
+            if before != self.resolved(key) {
+                nodes.extend(self.graph.downstream_set(key));
+            }
+        }
+        self.invalidate(nodes);
+        self.schedule();
+    }
+
     /// The selected rows of data frames.
     pub fn selected(&self) -> &[Selected] {
         &self.selected
@@ -3585,6 +3605,49 @@ mod tests {
             }),
             ..Output::default()
         }
+    }
+
+    #[test]
+    fn reset_gives_the_defaults_again_which_are_followed() {
+        let mut e = engine(with_default("int", &[Some("3")]));
+        let p = e.graph().parameter_keys()[0];
+        let first = runs(&mut e)[0].0;
+        e.set_parameter(p, Some("4".into()));
+        runs(&mut e);
+        e.reset_parameters();
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("3"));
+        assert!(!e.params()[0].state.entered);
+        let again = runs(&mut e);
+        assert_eq!(again.len(), 1);
+        assert!(again[0].0 > first);
+        // Nothing to compute for what had the default already.
+        e.reset_parameters();
+        assert!(runs(&mut e).is_empty());
+        // Which counts when the default changes.
+        let saved = e.saved_values();
+        let mut e = Engine::default();
+        e.set_graph_with(with_default("int", &[Some("5")]), &saved);
+        assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn reset_clears_selections() {
+        let mut e = selecting();
+        let table = TableRef {
+            node: NodeId(0),
+            path: Vec::new(),
+            stored: false,
+        };
+        let frame = runs(&mut e)[0].0;
+        e.done(frame, table_of("id", "Int64"));
+        let picked = PickedRow {
+            row: 1,
+            values: vec![5u64.into()],
+        };
+        e.select_row(table, frame, picked);
+        e.reset_parameters();
+        assert!(e.selected().is_empty());
+        assert_eq!(e.params()[0].state.text, None);
     }
 
     #[test]

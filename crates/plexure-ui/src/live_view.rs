@@ -66,12 +66,81 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
         // Of what is in view, whatever the width of the inputs.
         let width = ui.available_width();
-        ui.strong("Inputs");
+        heading(ui, width, "Inputs", |ui| reset_button(app, ui));
         inputs(app, ui, &highlight);
         ui.separator();
-        ui.strong("Outputs");
+        heading(ui, width, "Outputs", |ui| parameter_nodes_toggle(app, ui));
         outputs(app, ui, &highlight, width);
     });
+}
+
+/// The title of a table, with `add` at the right end of the view.
+fn heading(ui: &mut Ui, width: f32, title: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_width(width);
+        ui.strong(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+/// Gives all parameters their defaults again.
+fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
+    if app.snapshot.params.is_empty() {
+        return;
+    }
+    let changed = app.snapshot.params.iter().any(|p| p.state.entered)
+        || !app.snapshot.selected.is_empty();
+    let enabled = changed && app.backend.is_some();
+    let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
+    let button = ui.add_enabled(enabled, button);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters")
+    });
+    let button = button.on_disabled_hover_text("Nothing to reset");
+    if button
+        .on_hover_text("Reset: give all parameters their defaults, or unset them")
+        .clicked()
+        && let Some(backend) = &mut app.backend
+    {
+        app.drafts.clear();
+        backend.reset_parameters(ui.ctx());
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Where nodes define parameters, whether they have rows.
+fn parameter_nodes_toggle(app: &mut PlexureApp, ui: &mut Ui) {
+    if app.snapshot.graph.parameters.iter().all(|p| p.source.is_none()) {
+        return;
+    }
+    let shown = !app.hide_parameter_nodes;
+    let button = egui::Button::new("Parameter nodes").small().selected(shown);
+    let button = ui.add(button);
+    button.widget_info(|| {
+        let label = "Show parameter nodes";
+        egui::WidgetInfo::selected(egui::Role::Button, true, shown, label)
+    });
+    if button
+        .on_hover_text("Show the nodes which define parameters")
+        .clicked()
+    {
+        app.hide_parameter_nodes = shown;
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether a node has a row in the output table. A hidden node defining a
+/// parameter has one while there is something about it to see to.
+fn listed(app: &PlexureApp, id: NodeId) -> bool {
+    let parameters = &app.snapshot.graph.parameters;
+    if !app.hide_parameter_nodes || parameters.iter().all(|p| p.source != Some(id)) {
+        return true;
+    }
+    match app.snapshot.nodes.get(id.0) {
+        Some(NodeState::Failed { .. }) => true,
+        Some(NodeState::Blocked { node, .. } | NodeState::Cancelled { node }) => *node == id,
+        _ => false,
+    }
 }
 
 /// A clickable name which toggles the selection of what it names.
@@ -82,7 +151,7 @@ fn name(
     relation: Option<Relation>,
     weak: bool,
     what: Selection,
-) {
+) -> Response {
     let mut text = RichText::new(text);
     if weak {
         text = text.weak();
@@ -91,11 +160,13 @@ fn name(
     if let Some(color) = relation.and_then(Relation::color) {
         button = button.fill(tint(color));
     }
-    if ui.add(button).clicked() {
+    let response = ui.add(button);
+    if response.clicked() {
         app.toggle_selection(what);
         // The graph and the rows above were drawn with the old selection.
         ui.ctx().request_repaint();
     }
+    response
 }
 
 fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
@@ -104,7 +175,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         return;
     }
     egui::Grid::new("inputs")
-        .num_columns(3)
+        .num_columns(2)
         .striped(true)
         .show(ui, |ui| {
             for param in app.snapshot.params.clone() {
@@ -120,7 +191,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     }
                 });
                 let relation = highlight.params.get(&key).copied();
-                name(
+                let named = name(
                     app,
                     ui,
                     &label,
@@ -128,7 +199,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
-                type_name(ui, &ty, limits.describe());
+                let hint = [Some(ty.clone()), limits.describe()];
+                named.on_hover_text(hint.into_iter().flatten().collect::<Vec<_>>().join("\n"));
                 // The node saying what can be entered has not said.
                 let waiting = app
                     .snapshot
@@ -190,24 +262,6 @@ impl From<Kind<'_>> for Supported {
             Kind::Value(ty) => Self::Value(ty),
             Kind::Choice(choices) => Self::Choices(choices.clone()),
         }
-    }
-}
-
-/// A type annotation, shortened if long (as `Literal`s can be). Hovering it also
-/// says what `limits` the values have.
-fn type_name(ui: &mut Ui, ty: &str, limits: Option<String>) {
-    const MAX: usize = 18;
-    let long = ty.chars().count() > MAX;
-    let response = if long {
-        let short: String = ty.chars().take(MAX).collect();
-        ui.weak(format!("{short}…"))
-    } else {
-        ui.weak(ty)
-    };
-    let mut hint: Vec<String> = long.then(|| ty.to_owned()).into_iter().collect();
-    hint.extend(limits);
-    if !hint.is_empty() {
-        response.on_hover_text(hint.join("\n"));
     }
 }
 
@@ -478,7 +532,10 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let font = TextStyle::Button.resolve(ui.style());
     let padding = 2.0 * ui.spacing().button_padding.x;
     let gap = ui.spacing().item_spacing.x;
-    let longest = app.snapshot.graph.nodes.iter().fold(0.0_f32, |longest, node| {
+    let nodes = app.snapshot.graph.nodes.iter();
+    let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
+    let listed = app.snapshot.graph.nodes.iter().filter(|n| rows.contains(&n.id));
+    let longest = listed.fold(0.0_f32, |longest, node| {
         let name = ui
             .painter()
             .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
@@ -487,8 +544,8 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let buttons = 2.0 * (BUTTON_WIDTH + gap);
     let name_width = longest.min((width - buttons - gap - MIN_VALUE_WIDTH).max(MIN_VALUE_WIDTH));
     let width = width.max(name_width + gap + MIN_VALUE_WIDTH + buttons);
-    for i in 0..app.snapshot.graph.nodes.len() {
-        let node = &app.snapshot.graph.nodes[i];
+    for (i, id) in rows.into_iter().enumerate() {
+        let node = &app.snapshot.graph.nodes[id.0];
         let (id, label) = (node.id, node.name.clone());
         let supported = node.has_supported_output();
         let relation = highlight.nodes.get(&id).copied();

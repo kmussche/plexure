@@ -56,6 +56,10 @@ impl Backend for LocalBackend {
         self.session.set_parameter(key, text);
     }
 
+    fn reset_parameters(&mut self, _: &Context) {
+        self.session.reset_parameters();
+    }
+
     fn select_row(&mut self, _: &Context, row: RowQuery) {
         self.session.select(SelectRow {
             graph_version: self.graph_version,

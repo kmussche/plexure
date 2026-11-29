@@ -92,6 +92,8 @@ pub trait Backend {
     fn restore(&mut self, ctx: &Context, restore: Restore);
     /// Gives a parameter a value, `None` to unset it.
     fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>);
+    /// Gives all parameters their defaults again, or unsets them.
+    fn reset_parameters(&mut self, _ctx: &Context) {}
     /// The latest snapshot, if it is new. Called every frame; an implementation has
     /// to get a repaint requested when there is something new.
     fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
@@ -228,6 +230,8 @@ pub struct PlexureApp {
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
     drafts: HashMap<ParamKey, live_view::Draft>,
+    /// Whether the output table leaves out the nodes defining parameters.
+    hide_parameter_nodes: bool,
     selection: Option<Selection>,
     /// What is highlighted, and for which selection and toggles it was found.
     highlighted: Option<(HighlightKey, Rc<Highlight>)>,
@@ -311,6 +315,7 @@ impl Default for PlexureApp {
             layout: Layout::default(),
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
+            hide_parameter_nodes: false,
             drafts: HashMap::new(),
             selection: None,
             highlighted: None,

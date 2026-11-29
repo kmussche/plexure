@@ -770,6 +770,14 @@ impl Session {
         }
     }
 
+    /// See [`Engine::reset_parameters`].
+    pub fn reset_parameters(&self) {
+        let mut state = self.lock();
+        state.release();
+        state.shown.engine.reset_parameters();
+        self.inner.publish(&mut state);
+    }
+
     /// Chooses the dark or light theme, which figures are drawn for.
     pub fn set_theme(&self, dark: bool) {
         let mut state = self.lock();

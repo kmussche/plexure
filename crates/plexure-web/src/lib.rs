@@ -796,6 +796,10 @@ mod web {
             self.node_action("/clear", node, ctx);
         }
 
+        fn reset_parameters(&mut self, ctx: &Context) {
+            self.request("/reset", None, ctx);
+        }
+
         fn select_row(&mut self, ctx: &Context, row: RowQuery) {
             let action = SelectRow {
                 graph_version: self.graph_version,

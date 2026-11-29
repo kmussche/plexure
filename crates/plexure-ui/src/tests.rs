@@ -232,6 +232,12 @@ impl Backend for Mock {
             s.engine.select_row(row.table, row.run, picked);
         });
     }
+    fn reset_parameters(&mut self, _: &Context) {
+        self.update(|s| {
+            s.calls.push("reset".into());
+            s.engine.reset_parameters();
+        });
+    }
     fn unselect(&mut self, _: &Context, table: TableRef) {
         self.update(|s| {
             s.calls.push("unselect".into());
@@ -735,6 +741,57 @@ fn invalid_input_is_marked() {
     type_into(&mut harness, "scale", "abc");
     harness.get_by_label("invalid");
     assert!(harness.state().snapshot().params[0].state.error.is_some());
+}
+
+#[test]
+fn reset_gives_all_parameters_their_defaults_again() {
+    let (mock, mut harness) = connected(limited());
+    let disabled = |harness: &Harness<'static, PlexureApp>| {
+        let button = harness.get_by_label("Reset parameters");
+        button.accesskit_node().is_disabled()
+    };
+    assert!(disabled(&harness));
+    harness.get_by_label("increase k").click();
+    steps(&mut harness);
+    assert!(!disabled(&harness));
+    harness.get_by_label("Reset parameters").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "k").as_deref(), Some("3"));
+    assert_eq!(mock.calls().last().map(String::as_str), Some("reset"));
+    assert!(disabled(&harness));
+}
+
+#[test]
+fn nodes_defining_parameters_can_be_left_out_of_the_outputs() {
+    let (mock, mut harness) = connected(limited());
+    // The row of a node has the button of its menu.
+    let rows = |harness: &Harness<'static, PlexureApp>| {
+        ["n", "bounds", "select"].map(|n| has(harness, &format!("details of {n}")))
+    };
+    assert_eq!(rows(&harness), [true, true, true]);
+    harness.get_by_label("Show parameter nodes").click();
+    steps(&mut harness);
+    assert_eq!(rows(&harness), [true, false, true]);
+
+    // But not what there is to see to.
+    mock.update(|s| s.engine.set_parameter(s.engine.graph().parameter_keys()[1], Some("Fast".into())));
+    steps(&mut harness);
+    let n = mock.run_of(0);
+    mock.update(|s| s.engine.done(n, Output::default()));
+    let bounds = mock.run_of(1);
+    mock.update(|s| {
+        let failure = Failure {
+            message: "no bounds".into(),
+            details: String::new(),
+        };
+        s.engine.failed(bounds, failure);
+    });
+    steps(&mut harness);
+    assert_eq!(rows(&harness), [true, true, true]);
+
+    harness.get_by_label("Show parameter nodes").click();
+    steps(&mut harness);
+    assert!(!harness.state().hide_parameter_nodes);
 }
 
 #[test]
@@ -2095,18 +2152,16 @@ fn any_number_of_flags_can_be_ticked() {
 }
 
 #[test]
-fn long_type_names_are_shortened() {
+fn types_of_inputs_are_in_the_tooltip_of_their_name() {
     let ty = "Literal['alpha', 'beta', 'gamma', 'delta']";
     let mut g = Graph::new();
-    g.add_node("n", None, vec![input("x", ty, Binding::Implicit)], ty)
+    g.add_node("n", None, vec![input("x", ty, Binding::Implicit)], "int")
         .unwrap();
     let (_, mut harness) = connected(g);
-    assert!(has(&harness, "Literal['alpha', '…"));
-    // The menu of a node has all of it.
-    let full = format!("Type: {ty}");
-    assert!(harness.query_by_label(&full).is_none());
-    open_details(&mut harness, "n");
-    harness.get_by_label(&full);
+    assert!(harness.query_by_label(ty).is_none());
+    harness.get_by_role_and_label(Role::Button, "n.x").hover();
+    harness.run_steps(60);
+    harness.get_by_label(ty);
 }
 
 fn plot_graph() -> Graph {

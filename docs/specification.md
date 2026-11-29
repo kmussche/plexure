@@ -325,8 +325,8 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   editor): an edge goes from a node to the parameter it defines, whose box is between the
   node and those bound to it. Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
-- The **live output view** ("Inputs & Outputs") shows two tables: an input table with per
-  row a parameter input, and below it an output table (see "Output table").
+- The **live output view** ("Inputs & Outputs") shows two tables: an input table (see
+  "Input table"), and below it an output table (see "Output table").
 - The **Running** view lists the nodes waiting to be confirmed and all running
   computations with the node name and elapsed time, and for some a progress bar and a
   "Cancel" button (see "Long-running computations").
@@ -358,6 +358,16 @@ again after panning or zooming.
   defined parameter has its node and what that depends on upstream, and what depends on a
   node includes the parameter it defines and what is bound to that.
 
+### Input table
+Per parameter a row with its name and its input. Hovering the name shows the type in full,
+and any limits.
+
+"↺ Reset", at the right of the title, gives every parameter what it had before a value was
+entered: its default (of the `Parameter`, else of Python), or unset without one. A reset
+value counts as never entered, so it follows the default when that changes, also after a
+reload or restart. It clears the selected rows of data frames too. It is disabled while no
+value was entered and nothing is selected, and it asks for no confirmation.
+
 ### Output table
 Per node a row, in four aligned columns:
 - its name;
@@ -375,6 +385,11 @@ view narrower still, it scrolls sideways.
 The tab of "Show text" is titled "🗗 <node>" and shows the whole text, wrapped and
 scrolling. Texts are cut off after 10000 characters. It behaves like the tab of a
 structured value. Why there is no value, such as an exception, has no such button.
+
+Where nodes define parameters (see "Parameters defined by nodes"), the "Parameter nodes"
+toggle at the right of the title shows their rows. It is on by default and kept across
+restarts. While it is off, such a node still has a row if it failed, was cancelled or
+needs confirmation. The graph view always shows them.
 
 The menu of a node has:
 - its warnings, each with a warning symbol. The "…" of a node with warnings is outlined and
