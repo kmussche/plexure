@@ -8,7 +8,10 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
       - name: check that the tag is the version
-        run: nix shell --inputs-from . nixpkgs#python3 -c python3 scripts/publish.py version "${{ github.ref_name }}"
+        # Not interpolated into the command: a tag name may contain shell syntax.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#python3 -c python3 scripts/publish.py version "$TAG"
       - run: nix flake check -L
       - run: nix build -L .#plexure-wheel -o dist
       - run: nix build -L .#plexure-pyodide-wheel -o dist-pyodide
