@@ -44,11 +44,11 @@ import polars as pl
 import plexure
 from plexure import Parameter, bind, node, select, setter
 
-city = Parameter(str, name="city")
-country = Parameter(str, name="country")
+city = Parameter[str]("city")
+country = Parameter[str]("country")
 # The database needs explicit parameters to have a name.
-rate = Parameter(float, name="learning_rate", default=0.1)
-target = Parameter(float, name="target")
+rate = Parameter[float]("learning_rate", default=0.1)
+target = Parameter[float]("target")
 
 
 # `@select(column=parameter)`: clicking a row sets each parameter to the row's

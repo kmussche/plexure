@@ -32,7 +32,7 @@ from plexure import Parameter, bind, image, node
 SECONDS = 1
 
 # The database needs explicit parameters to have a name.
-count = Parameter(int, name="count")
+count = Parameter[int]("count")
 
 
 def work() -> None:

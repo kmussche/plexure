@@ -56,7 +56,7 @@ def test_parameters():
     def foo(x: float) -> float:
         return 2 * x
 
-    param = Parameter(float)
+    param = Parameter[float]()
 
     @node()
     @bind(x=param)
@@ -86,7 +86,7 @@ def test_stacked_binds_combine():
     def a() -> int:
         return 1
 
-    p = Parameter(int, name="p")
+    p = Parameter[int]("p")
 
     @node()
     @bind(x=a)
@@ -176,7 +176,7 @@ def test_bind_errors():
 
         @node()
         @bind(x=a)
-        @bind(x=Parameter(int))
+        @bind(x=Parameter[int]())
         def c(x: int) -> int:
             return x
 
@@ -453,7 +453,7 @@ def test_enums_flags_and_literals_have_choices():
 
 
 def test_explicit_parameters_have_the_choices_of_their_type():
-    param = Parameter(Literal["a", "b"])
+    param = Parameter[Literal["a", "b"]]()
 
     @node()
     @bind(x=param)
@@ -706,11 +706,11 @@ def test_arrays_frames_and_images_are_recognised():
 
 
 def test_limits_and_choices_of_explicit_parameters():
-    scale = Parameter(float, name="scale", min=0, max=2.5, step=0.1, default=1)
-    text = Parameter(str, min_length=1, max_length=3)
-    mode = Parameter(int, choices={"Fast": 1, "Exact": 100}, default=100)
-    letters = Parameter(str, choices=["", "a"])
-    colour = Parameter(Literal["a", "b"], default="b")
+    scale = Parameter[float]("scale", min=0, max=2.5, step=0.1, default=1)
+    text = Parameter[str](min_length=1, max_length=3)
+    mode = Parameter[int](choices={"Fast": 1, "Exact": 100}, default=100)
+    letters = Parameter[str](choices=["", "a"])
+    colour = Parameter[Literal["a", "b"]](default="b")
 
     @node()
     @bind(a=scale, b=text, c=mode, d=letters, e=colour)
@@ -734,7 +734,7 @@ def test_limits_and_choices_of_explicit_parameters():
 
 
 def test_parameters_are_in_the_graph_once_bound():
-    p = Parameter(int, name="p")
+    p = Parameter[int]("p")
     assert plexure.graph()["parameters"] == []
 
     @node()
@@ -776,7 +776,7 @@ def test_parameters_are_in_the_graph_once_bound():
 )
 def test_wrong_limits_are_rejected(ty, arguments, error, message):
     with pytest.raises(error, match=message):
-        Parameter(ty, **arguments)
+        Parameter[ty](**arguments)
 
 
 def test_nodes_returning_parameters():
@@ -787,11 +787,11 @@ def test_nodes_returning_parameters():
     @node(cache=True)
     @bind(n=size)
     def threshold(n: int) -> Parameter[float]:
-        return Parameter(float, max=n)
+        return Parameter[float](max=n)
 
     @node()
     def choice() -> "Parameter[Literal['a', 'b']]":
-        return Parameter(Literal["a", "b"])
+        return Parameter[Literal["a", "b"]]()
 
     @node()
     @bind(t=threshold, c=choice)
@@ -814,7 +814,7 @@ def test_nodes_returning_parameters():
     assert t["binding"] == {"kind": "parameter", "parameter": 0}
     assert c["choices"]["options"] == ["a", "b"]
     # Calling it gives the parameter, and adds nothing to the graph.
-    assert repr(threshold(3)) == "Parameter(float, max=3.0)"
+    assert repr(threshold(3)) == "Parameter[float](max=3.0)"
     assert len(plexure.graph()["parameters"]) == 2
 
 
@@ -839,11 +839,11 @@ def test_what_nodes_returning_parameters_cannot_be(returns, options, message):
 
 def test_select_maps_columns_to_parameters():
     pl = pytest.importorskip("polars")
-    sample = plexure.Parameter(int, name="sample")
+    sample = plexure.Parameter[int]("sample")
 
     @plexure.node()
     def limit() -> plexure.Parameter[float]:
-        return plexure.Parameter(float)
+        return plexure.Parameter[float]()
 
     @plexure.node()
     @plexure.select(id=sample)
@@ -863,8 +863,8 @@ def test_select_maps_columns_to_parameters():
 
 def test_select_refuses_what_cannot_be_selected():
     pl = pytest.importorskip("polars")
-    sample = plexure.Parameter(int, name="sample")
-    other = plexure.Parameter(int, name="other")
+    sample = plexure.Parameter[int]("sample")
+    other = plexure.Parameter[int]("other")
 
     @plexure.node()
     @plexure.bind(x=sample)
@@ -911,8 +911,8 @@ def test_select_refuses_what_cannot_be_selected():
 
 
 def test_select_applies_to_stored_results_of_db_nodes():
-    rate = plexure.Parameter(float, name="rate")
-    baseline = plexure.Parameter(float, name="baseline")
+    rate = plexure.Parameter[float]("rate")
+    baseline = plexure.Parameter[float]("baseline")
 
     @plexure.node(persist=True, version="1")
     @plexure.bind(r=rate)
@@ -937,7 +937,7 @@ def test_select_applies_to_stored_results_of_db_nodes():
 
 
 def test_setters_are_no_data_dependency():
-    sample = plexure.Parameter(int, name="sample")
+    sample = plexure.Parameter[int]("sample")
 
     @plexure.node()
     @plexure.bind(choose=plexure.setter(sample))
@@ -952,8 +952,8 @@ def test_setters_are_no_data_dependency():
 
 
 def test_setters_refuse_what_cannot_be_set():
-    sample = plexure.Parameter(int, name="sample")
-    other = plexure.Parameter(int, name="other")
+    sample = plexure.Parameter[int]("sample")
+    other = plexure.Parameter[int]("other")
 
     @plexure.node()
     @plexure.bind(x=sample)
@@ -1028,7 +1028,7 @@ def test_lazy_nodes_say_what_shows_them():
     assert [n.get("view") for n in nodes] == [None, "value", "image"]
 
     def choose() -> plexure.Parameter[int]:
-        return plexure.Parameter(int)
+        return plexure.Parameter[int]()
 
     with pytest.raises(ValueError, match="cannot have lazy"):
         plexure.node(lazy=True)(choose)
@@ -1055,3 +1055,14 @@ print([n["view"] for n in plexure.graph()["nodes"]])
     command = [sys.executable, "-c", source]
     out = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "['plot', 'table']"
+
+
+def test_parameters_are_made_with_their_type_in_brackets():
+    count = plexure.Parameter[int]("count", min=1)
+    assert (count.name, count.type) == ("count", "int")
+    assert repr(count) == 'Parameter[int]("count", min=1)'
+    for arguments in [(), (int,), (int, "count")]:
+        with pytest.raises(TypeError, match=r"Parameter\[T\]"):
+            plexure.Parameter(*arguments)
+    with pytest.raises(TypeError, match="one type"):
+        plexure.Parameter[int, str]()

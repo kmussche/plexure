@@ -716,7 +716,7 @@ from plexure import Parameter, bind, node
 
 from helpers import Colour, Row, shout
 
-count = Parameter(int, name="count")
+count = Parameter[int]("count")
 
 @node()
 @bind(n=count)

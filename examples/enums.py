@@ -24,7 +24,7 @@ class Style(enum.Flag):
     UNDERLINE = enum.auto()
 
 
-colour = Parameter(Colour, name="colour")
+colour = Parameter[Colour]("colour")
 
 
 @node()

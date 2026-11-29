@@ -129,7 +129,7 @@ def foo(x: float) -> float:
     "Non-bound inputs result in implicit parameter definitions"
     return 2*x
 
-param = Parameter(float)
+param = Parameter[float]()
 
 @node()
 @bind(x=param)
@@ -148,13 +148,16 @@ per execution. In the example above `bar` uses `param` as its input `x`, and `ba
 it as `y` while also depending on `bar`. So `z = 2*param` and `baz` returns
 `3*param + 2*param`.
 
-An explicit parameter can be given a name: `Parameter(float, name="scale")`. Unnamed ones
+A parameter is made with its type in brackets, as in `Parameter[float]()`; this is the only
+way, and `Parameter(float)` raises an error saying so.
+
+An explicit parameter can be given a name: `Parameter[float]("scale")`. Unnamed ones
 are shown as `parameter N`, implicit ones as `node.input`. An explicit parameter is part of
 the graph once an input is bound to it, or selecting sets it (see "Selecting from
 results").
 
 ### Limits, choices and defaults
-`Parameter()` takes keyword arguments which say more about its values than the type. Only
+`Parameter[T]()` takes keyword arguments which say more about its values than the type. Only
 explicit parameters have them.
 
 | Argument | Types | Meaning |
@@ -192,7 +195,7 @@ A node can return a `Parameter`, so that what it is like depends on data:
 @node()
 @bind(frame=load)
 def threshold(frame: pl.DataFrame) -> Parameter[float]:
-    return Parameter(float, min=frame["x"].min(), max=frame["x"].max())
+    return Parameter[float](min=frame["x"].min(), max=frame["x"].max())
 
 @node()
 @bind(t=threshold)
@@ -1382,7 +1385,7 @@ import matplotlib.pyplot as plt
 import polars as pl
 from plexure import Parameter, bind, node, select, setter
 
-sample = Parameter(int, name="sample")
+sample = Parameter[int]("sample")
 
 @node()
 @select(id=sample)                       # column=parameter
@@ -1456,8 +1459,8 @@ view draws no edges for it, and it does not count in the rule under "Targets".
 
 `select` on the node *adds* parameters set by the same click:
 ```python
-rate = Parameter(float, name="rate")
-baseline = Parameter(float, name="baseline")
+rate = Parameter[float]("rate")
+baseline = Parameter[float]("baseline")
 
 @node(persist=True, version="1")
 @bind(r=rate)

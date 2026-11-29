@@ -23,7 +23,7 @@ from plexure import Parameter, bind, node
 SECONDS = 3
 
 # The database needs explicit parameters to have a name.
-n = Parameter(int, name="n")
+n = Parameter[int]("n")
 
 
 def slow_square(n: int) -> str:

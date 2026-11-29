@@ -14,6 +14,8 @@ def add(a: int, b: int) -> int:
 class Parameter(Generic[T]):
     """An explicit parameter; one value is shared by every input bound to it.
 
+    It is made with its type: ``Parameter[int]("count")``.
+
     ``min`` and ``max`` (inclusive) limit ``float`` and ``int`` values, and
     ``step`` gives them arrows adding and subtracting it. ``min_length`` and
     ``max_length`` limit the characters of a ``str``. ``choices`` (of ``float``,
@@ -29,10 +31,8 @@ class Parameter(Generic[T]):
     name: str | None
     @property
     def type(self) -> str: ...
-    @overload
     def __init__(
         self,
-        ty: type[T],
         name: str | None = None,
         *,
         min: float | None = None,
@@ -42,14 +42,6 @@ class Parameter(Generic[T]):
         max_length: int | None = None,
         choices: list[T] | tuple[T, ...] | dict[str, T] | None = None,
         default: T | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self: Parameter[Any],
-        ty: Any,
-        name: str | None = None,
-        *,
-        default: Any = None,
     ) -> None: ...
 
 class Node(Generic[P, R]):

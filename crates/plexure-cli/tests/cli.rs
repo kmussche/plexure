@@ -1500,7 +1500,7 @@ fn arrays_frames_and_images_survive_the_session() {
 const PARAMETERS: &str = "
 from plexure import Parameter, bind, node
 
-mode = Parameter(float, name='mode', choices={'Half': 0.5, 'Double': 2.0}, default=2.0)
+mode = Parameter[float]('mode', choices={'Half': 0.5, 'Double': 2.0}, default=2.0)
 
 @node()
 def size(n: int = 10) -> int:
@@ -1509,7 +1509,7 @@ def size(n: int = 10) -> int:
 @node(cache=True)
 @bind(n=size)
 def threshold(n: int) -> Parameter[int]:
-    return Parameter(int, min=0, max=n, step=1, default=n // 2)
+    return Parameter[int](min=0, max=n, step=1, default=n // 2)
 
 @node()
 @bind(t=threshold, factor=mode)
@@ -1518,7 +1518,7 @@ def select(t: int, factor: float) -> str:
 
 @node()
 def wrong() -> Parameter[int]:
-    return Parameter(float)
+    return Parameter[float]()
 ";
 
 #[test]

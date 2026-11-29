@@ -61,7 +61,7 @@ so there are no cycles. Types are not checked between nodes.
 ```python
 from plexure import Parameter, bind, node
 
-scale = Parameter(float, name="scale")
+scale = Parameter[float]("scale")
 
 @node()
 def values(count: int = 5) -> list:
@@ -78,19 +78,20 @@ def total(items: list, factor: float, offset: float = 0.0) -> float:
     return sum(items) / factor + offset
 ```
 
-`Parameter(type, name=None)` has one value, shared by all inputs bound to it. Above,
+`Parameter[type](name=None)` has one value, shared by all inputs bound to it. The type
+goes in the brackets. Above,
 `scale` has no value until you enter one, and `offset` is a parameter of `total` alone.
 
-### Parameter(type, name=None, ...): limits and choices
+### Parameter[type](name=None, ...): limits and choices
 
 ```python
 from plexure import Parameter, bind, node
 
-count = Parameter(int, name="count", min=1, max=100, step=5, default=10)
-label = Parameter(str, name="label", min_length=1, max_length=20, default="run")
+count = Parameter[int]("count", min=1, max=100, step=5, default=10)
+label = Parameter[str]("label", min_length=1, max_length=20, default="run")
 # Choices as a list show the values; as a dict they show the keys.
-method = Parameter(str, name="method", choices=["linear", "cubic"], default="linear")
-speed = Parameter(float, name="speed", choices={"Fast": 0.1, "Exact": 0.001}, default=0.1)
+method = Parameter[str]("method", choices=["linear", "cubic"], default="linear")
+speed = Parameter[float]("speed", choices={"Fast": 0.1, "Exact": 0.001}, default=0.1)
 
 @node()
 @bind(n=count, title=label, kind=method, tolerance=speed)
@@ -120,7 +121,7 @@ def measurements(count: int = 20) -> list:
 @node()
 @bind(values=measurements)
 def threshold(values: list) -> Parameter[float]:
-    return Parameter(float, min=0.0, max=max(values), step=0.5, default=max(values) / 2)
+    return Parameter[float](min=0.0, max=max(values), step=0.5, default=max(values) / 2)
 
 @node()
 @bind(values=measurements, least=threshold)
@@ -304,7 +305,7 @@ column. It goes below `@node()`.
 import polars as pl
 from plexure import Parameter, bind, node, select
 
-sample = Parameter(int, name="sample")
+sample = Parameter[int]("sample")
 
 @node()
 @select(id=sample)
@@ -339,8 +340,8 @@ click sets, by column of that table (`result` among them):
 ```python
 from plexure import Parameter, bind, node, select
 
-rate = Parameter(float, name="rate")
-baseline = Parameter(float, name="baseline")
+rate = Parameter[float]("rate")
+baseline = Parameter[float]("baseline")
 
 @node(persist=True, version="1")
 @bind(r=rate)
@@ -367,7 +368,7 @@ from collections.abc import Callable
 import matplotlib.pyplot as plt
 from plexure import Parameter, bind, node, setter
 
-sample = Parameter(int, name="sample")
+sample = Parameter[int]("sample")
 
 @node()
 @bind(choose=setter(sample))

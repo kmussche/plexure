@@ -655,7 +655,7 @@ class Size(enum.IntEnum):
 class Name(str, enum.Enum):
     BOB = "bob"
 
-shared = Parameter(Colour)
+shared = Parameter[Colour]()
 
 @node()
 @bind(c=shared)
@@ -1519,7 +1519,7 @@ SELECTING = """
 import polars as pl
 import plexure
 
-sample = plexure.Parameter(int, name="sample")
+sample = plexure.Parameter[int]("sample")
 
 @plexure.node()
 @plexure.select(n=sample)
@@ -1581,8 +1581,8 @@ class Colour(enum.Enum):
     RED = 1
     GREEN = 2
 
-sample = Parameter(int, name="sample")
-colour = Parameter(Colour, name="colour")
+sample = Parameter[int]("sample")
+colour = Parameter[Colour]("colour")
 
 @node()
 @bind(choose=setter(sample), paint=setter(colour))

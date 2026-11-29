@@ -45,7 +45,7 @@ from plexure import Parameter, bind, node, query
 Dataset = Literal["small", "large"]
 
 # The database needs explicit parameters to have a name.
-dataset = Parameter(Dataset, name="dataset")
+dataset = Parameter[Dataset]("dataset")
 
 
 # Only `persist` nodes returning float, int, bool or str can be queried. Change the

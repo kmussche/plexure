@@ -446,7 +446,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             && graph.parameter(parameter).is_some_and(|p| p.name.is_none())
         {
             return Err(format!(
-                "`{}` upstream has no name: give it one with Parameter(type, name=...)",
+                "`{}` upstream has no name: give it one with Parameter[type](name)",
                 graph.parameter_label(key)
             ));
         }

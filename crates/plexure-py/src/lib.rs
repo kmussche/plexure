@@ -529,13 +529,24 @@ fn limits_of(ty: &str, choice: Option<&Choice>, given: &Given<'_, '_>) -> PyResu
 
 #[pymethods]
 impl Parameter {
+    /// Parameters are made with their type, as `Parameter[int](...)`.
     #[new]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        Err(PyTypeError::new_err(
+            "a parameter is made with its type in brackets: Parameter[T](name, ...), \
+             such as Parameter[int](\"count\")",
+        ))
+    }
+
+    /// What `Parameter[T](...)` calls, with `T` as `ty`.
+    #[staticmethod]
     #[pyo3(signature = (
         ty, name=None, *, min=None, max=None, step=None, min_length=None, max_length=None,
         choices=None, default=None
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    fn _of(
         ty: &Bound<'_, PyAny>,
         name: Option<String>,
         min: Option<&Bound<'_, PyAny>>,
@@ -568,13 +579,13 @@ impl Parameter {
         })
     }
 
-    /// `Parameter[int]`, to annotate nodes returning one.
+    /// `Parameter[int]`, to make one and to annotate nodes returning one.
     #[classmethod]
     fn __class_getitem__<'py>(
         cls: &Bound<'py, PyType>,
         item: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let alias = cls.py().import("types")?.getattr("GenericAlias")?;
+        let alias = cls.py().import("plexure._alias")?.getattr("ParameterAlias")?;
         alias.call1((cls, item))
     }
 
@@ -603,8 +614,8 @@ impl Parameter {
     }
 
     fn __repr__(&self) -> String {
-        let mut parts = vec![self.ty.clone()];
-        parts.extend(self.name.as_ref().map(|name| format!("name={name:?}")));
+        let mut parts: Vec<String> = Vec::new();
+        parts.extend(self.name.as_ref().map(|name| format!("{name:?}")));
         let limits = &self.limits;
         let said = |name: &str, value: &Option<String>| {
             value.as_ref().map(|v| format!("{name}={v}"))
@@ -619,7 +630,7 @@ impl Parameter {
             parts.push(format!("choices={labels:?}"));
         }
         parts.extend(said("default", &limits.default));
-        format!("Parameter({})", parts.join(", "))
+        format!("Parameter[{}]({})", self.ty, parts.join(", "))
     }
 }
 

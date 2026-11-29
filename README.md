@@ -103,7 +103,7 @@ def compute() -> int:
 def answer(value: int) -> str:
     return f"The answer is {value}"
 
-scale = Parameter(float, name="scale")  # explicit parameter, shareable between nodes
+scale = Parameter[float]("scale")  # explicit parameter, shareable between nodes
 
 @node()
 @bind(x=scale)

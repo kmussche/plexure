@@ -13,14 +13,12 @@ import sys
 import plexure
 from plexure import Parameter, bind, node
 
-count = Parameter(int, name="count", min=1, max=200, step=10, default=50)
-title = Parameter(str, name="title", min_length=1, max_length=20, default="powers")
+count = Parameter[int]("count", min=1, max=200, step=10, default=50)
+title = Parameter[str]("title", min_length=1, max_length=20, default="powers")
 # Choices as a list: the values are what is shown.
-power = Parameter(int, name="power", choices=[1, 2, 3], default=2)
+power = Parameter[int]("power", choices=[1, 2, 3], default=2)
 # Choices as a dict: the keys are shown, the function gets the value.
-scale = Parameter(
-    float, name="scale", choices={"Small": 0.1, "Normal": 1.0}, default=1.0
-)
+scale = Parameter[float]("scale", choices={"Small": 0.1, "Normal": 1.0}, default=1.0)
 
 
 @node()
@@ -34,15 +32,15 @@ def values(n: int, exponent: int, factor: float) -> list:
 def threshold(data: list) -> Parameter[float]:
     "What can be entered depends on the data"
     top = max(data)
-    return Parameter(float, min=0.0, max=top, step=top / 20, default=top / 2)
+    return Parameter[float](min=0.0, max=top, step=top / 20, default=top / 2)
 
 
 @node()
 @bind(data=values)
 def pick(data: list) -> Parameter[float]:
     "So can the choices, here a dict"
-    return Parameter(
-        float, choices={"first": data[0], "last": data[-1]}, default=data[-1]
+    return Parameter[float](
+        choices={"first": data[0], "last": data[-1]}, default=data[-1]
     )
 
 
@@ -50,7 +48,7 @@ def pick(data: list) -> Parameter[float]:
 @bind(data=values)
 def sample(data: list) -> Parameter[float]:
     "Or a list of choices, taken from the data"
-    return Parameter(float, choices=data[:: max(1, len(data) // 5)], default=data[0])
+    return Parameter[float](choices=data[:: max(1, len(data) // 5)], default=data[0])
 
 
 @node()

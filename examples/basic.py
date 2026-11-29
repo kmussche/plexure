@@ -31,7 +31,7 @@ def foo(x: float) -> float:
     return 2 * x
 
 
-param = Parameter(float, name="x")
+param = Parameter[float]("x")
 
 
 @node()
