@@ -5,6 +5,8 @@ Run `python examples/annotations.py` to open it in the native UI, or
 `python examples/annotations.py --web` to serve it in the web UI.
 """
 
+import dataclasses
+import enum
 import sys
 
 import numpy as np
@@ -26,9 +28,24 @@ framenr = Parameter[int]("framenr", min=0, max=9, step=1, default=0)
 brightness = Parameter[int]("brightness", min=0, max=120, step=20, default=40)
 
 
+class Quality(enum.Enum):
+    GOOD = 1
+    BLURRY = 2
+    WRONG = 3
+
+
+# A model of your own: one shape, and fields which get widgets.
+@dataclasses.dataclass
+class Review:
+    where: Rectangle
+    quality: Quality = Quality.GOOD
+    certain: bool = True
+    comment: str = ""
+
+
 # Kept by frame only: changing the brightness shows the same rectangles.
 @node()
-@image("HxW", annotate=[Rectangle, Point, Polygon], annotation_key=[framenr])
+@image("HxW", annotate=[Rectangle, Point, Polygon, Review], annotation_key=[framenr])
 @bind(framenr=framenr, brightness=brightness)
 def frame(framenr: int, brightness: int) -> np.ndarray:
     "A square which moves with the frame: draw around it, or click on it"
@@ -70,6 +87,13 @@ def inside(points: list[Point], polygons: list[Polygon]) -> list:
         )
 
     return [[contains(polygon, point) for polygon in polygons] for point in points]
+
+
+@node()
+@bind(reviews=annotations(frame, Review))
+def to_check(reviews: list[Review]) -> list[str]:
+    "The comments of what is not good"
+    return [r.comment for r in reviews if r.quality is not Quality.GOOD]
 
 
 @node()

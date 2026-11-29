@@ -1891,3 +1891,86 @@ def framed(shapes: pl.DataFrame) -> str:
     ]:
         arg = {"kind": "annotations", "name": "shapes", "form": form, "data": data}
         assert run(worker, node, node, [arg])["text"] == expected
+
+
+ANNOTATION_MODELS = """
+import dataclasses
+import enum
+from typing import Literal
+
+import pydantic
+from plexure import Point, Rectangle, annotations, bind, image, node
+
+class Access(enum.Flag):
+    READ = enum.auto()
+    WRITE = enum.auto()
+
+class Mark(pydantic.BaseModel):
+    where: Point
+    access: Access = Access.READ
+    weight: float = 1.0
+    kind: Literal["a", "b"] = "a"
+
+@dataclasses.dataclass
+class Box:
+    rect: Rectangle
+    label: str = "own"
+
+@node()
+@image("HxW", annotate=[Mark, Box])
+def picture() -> object:
+    return []
+
+@node()
+@bind(marks=annotations(picture, Mark))
+def marks(marks: list[Mark]) -> str:
+    return repr([(m.where.x, m.access.value, m.weight, m.kind) for m in marks])
+
+@node()
+@bind(boxes=annotations(picture, Box))
+def boxes(boxes: list[Box]) -> str:
+    return repr([(b.rect.label, b.label) for b in boxes])
+
+@node()
+def drawn() -> list:
+    return [Box(Rectangle(0, 0, 1, 1)), Mark(where=Point(2, 2))]
+"""
+
+
+def test_annotation_models_are_built_and_drawn(start):
+    require("pydantic")
+    worker, loaded = start(ANNOTATION_MODELS)
+    assert loaded["event"] == "loaded", loaded
+
+    def argument(name, columns):
+        data = {
+            "columns": [{"name": n, "dtype": "String"} for n, _ in columns],
+            "values": [[v] for _, v in columns],
+        }
+        return {"kind": "annotations", "name": name, "form": "list", "data": data}
+
+    columns = [
+        ("x", 3.0),
+        ("y", 4.0),
+        ("label", None),
+        ("color", None),
+        ("access", "READ|WRITE"),
+        ("weight", "inf"),
+        ("kind", "b"),
+    ]
+    output = run(worker, 1, 1, [argument("marks", columns)])
+    assert output["text"] == "[(3.0, 3, inf, 'b')]"
+    # A field named like a column of the shape.
+    columns = [(name, 1.0) for name in "xywh"]
+    columns += [("label", "shape's"), ("color", None), ("label_2", "model's")]
+    output = run(worker, 2, 2, [argument("boxes", columns)])
+    assert output["text"] == "[(\"shape's\", \"model's\")]"
+
+    columns[-1] = ("access", "EXECUTE")
+    send(worker, op="run", run=3, node=1, args=[argument("marks", columns)])
+    assert receive(worker)["event"] == "failed"
+
+    # Models are overlays by their shape.
+    run(worker, 3, 4)
+    found = shapes(worker, 4)["Ok"]["overlay"]
+    assert [s["type"] for s in found] == ["rectangle", "point"]

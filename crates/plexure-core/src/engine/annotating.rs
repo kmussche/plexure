@@ -122,6 +122,7 @@ impl Engine {
                     id: row.id,
                     index: row.index,
                     shape: row.shape.clone(),
+                    values: row.values.clone(),
                 });
                 Ok(items.collect())
             });
@@ -227,9 +228,11 @@ impl Engine {
                 layer,
                 index,
                 shape,
+                values,
             } => {
                 shape.validate().ok()?;
                 let (table, _) = self.layer(node, *layer).ok()?;
+                table.cells(shape, values).ok()?;
                 Step {
                     layer: *layer,
                     before: None,
@@ -239,17 +242,26 @@ impl Engine {
                         key: key.to_vec(),
                         index: table.batch.then(|| index.unwrap_or(0)),
                         shape: shape.clone(),
+                        values: values.clone(),
                     }),
                 }
             }
-            Change::Update { layer, id, shape } => {
+            Change::Update {
+                layer,
+                id,
+                shape,
+                values,
+            } => {
                 shape.validate().ok()?;
+                let (table, _) = self.layer(node, *layer).ok()?;
+                table.cells(shape, values).ok()?;
                 let before = row(*layer, *id)?;
-                if before.shape == *shape {
+                if before.shape == *shape && before.values == *values {
                     return None;
                 }
                 let after = Row {
                     shape: shape.clone(),
+                    values: values.clone(),
                     ..before.clone()
                 };
                 Step {
@@ -409,6 +421,7 @@ mod tests {
         let layers = vec![Layer {
             name: "Rectangle".into(),
             shape: ShapeKind::Rectangle,
+            fields: Vec::new(),
         }];
         let key = Some(vec![FRAME]);
         graph.set_annotate(img, Annotate { layers, key });
@@ -475,6 +488,7 @@ mod tests {
             layer: 0,
             index: None,
             shape: rectangle(x),
+            values: Vec::new(),
         };
         edit(engine, change);
     }
@@ -516,7 +530,16 @@ mod tests {
         add(&mut e, 1.0);
         let id = view(&e).layers[0][0].id;
         let shape = rectangle(2.0);
-        edit(&mut e, Change::Update { layer: 0, id, shape });
+        let values = Vec::new();
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id,
+                shape,
+                values,
+            },
+        );
         edit(&mut e, Change::Remove { layer: 0, id });
         assert!(xs(&e).is_empty());
         for expected in [vec![2.0], vec![1.0], vec![]] {
@@ -544,6 +567,7 @@ mod tests {
             layer: 0,
             index: None,
             shape: rectangle(1.0),
+            values: Vec::new(),
         };
         e.annotate(&Edit {
             node: IMG,

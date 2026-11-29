@@ -491,13 +491,13 @@ impl SqliteResults {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let mut expected: Vec<(String, String)> = table
+        let expected: Vec<(String, String)> = table
             .columns()
             .into_iter()
-            .chain([(annotations::ID, "INTEGER")])
-            .map(|(name, ty)| (name.to_owned(), ty.to_owned()))
+            .chain([(annotations::ID.to_owned(), "INTEGER")])
+            .map(|(name, ty)| (name, ty.to_owned()))
             .collect();
-        let mut found: Vec<(String, String)> = transaction
+        let found: Vec<(String, String)> = transaction
             .prepare("SELECT name, type FROM pragma_table_info(?1)")
             .map_err(sql)?
             .query_map([&table.name], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -522,12 +522,34 @@ impl SqliteResults {
             );
             transaction.execute(&create, []).map_err(sql)?;
         } else {
-            expected.sort();
-            found.sort();
-            if found != expected {
-                return Err("its annotations in the database are kept by other parameters; \
-                            they are left as they are"
+            // Fields of a model can come and go: a new one is added, and one
+            // no longer there is left as it is.
+            let field = |name: &str| name.starts_with("f:");
+            let other_type = |(name, ty): &(String, String)| {
+                found.iter().any(|(n, t)| n == name && t != ty)
+            };
+            let missing: Vec<&(String, String)> = expected
+                .iter()
+                .filter(|(name, _)| !found.iter().any(|(n, _)| n == name))
+                .collect();
+            let extra = found
+                .iter()
+                .filter(|(name, _)| !expected.iter().any(|(n, _)| n == name));
+            if expected.iter().any(other_type)
+                || missing.iter().any(|(name, _)| !field(name))
+                || extra.into_iter().any(|(name, _)| !field(name))
+            {
+                return Err("its annotations in the database are kept by other parameters \
+                            or have other types; they are left as they are"
                     .into());
+            }
+            for (name, ty) in missing {
+                let add = format!(
+                    "ALTER TABLE {} ADD COLUMN {} {ty}",
+                    quote(&table.name),
+                    quote(name)
+                );
+                transaction.execute(&add, []).map_err(sql)?;
             }
         }
         transaction.commit().map_err(sql)
@@ -537,10 +559,10 @@ impl SqliteResults {
         &self,
         table: &annotations::Table,
     ) -> rusqlite::Result<Vec<Option<annotations::Row>>> {
-        let columns: Vec<String> = [annotations::ID]
+        let columns: Vec<String> = [annotations::ID.to_owned()]
             .into_iter()
-            .chain(table.columns().iter().map(|(name, _)| *name))
-            .map(quote)
+            .chain(table.columns().into_iter().map(|(name, _)| name))
+            .map(|name| quote(&name))
             .collect();
         let query = format!(
             "SELECT {} FROM {} ORDER BY {}",
@@ -568,18 +590,21 @@ impl SqliteResults {
             // After the id and the parameters.
             let after = params + 1;
             let index: Option<i64> = row.get(after)?;
-            // Geometry, label and color.
+            // Geometry, label, color and fields.
             let rest = (after + 1..width)
                 .map(cell)
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let shape = table.shape_of(&rest);
+            let annotation = table.annotation_of(&rest);
             let id = row.get(0)?;
-            Ok(key.zip(shape).map(|(key, shape)| annotations::Row {
-                id,
-                key,
-                index: index.and_then(|i| u64::try_from(i).ok()),
-                shape,
-            }))
+            Ok(key
+                .zip(annotation)
+                .map(|(key, (shape, values))| annotations::Row {
+                    id,
+                    key,
+                    index: index.and_then(|i| u64::try_from(i).ok()),
+                    shape,
+                    values,
+                }))
         })?;
         rows.collect()
     }
@@ -608,7 +633,7 @@ impl Results for SqliteResults {
     ) -> Result<i64, String> {
         let index = row.index.and_then(|i| i64::try_from(i).ok());
         let integer = |n: Option<i64>| ToSqlOutput::Owned(n.map_or(Value::Null, Value::Integer));
-        let shape = table.cells(&row.shape);
+        let shape = table.cells(&row.shape, &row.values)?;
         let mut values: Vec<ToSqlOutput<'_>> = row.key.iter().map(sql_value).collect();
         values.push(integer(index));
         let null = ToSqlOutput::Owned(Value::Null);
@@ -618,18 +643,24 @@ impl Results for SqliteResults {
                 .map(|c| c.as_ref().map_or_else(|| null.clone(), sql_value)),
         );
         values.push(integer(id));
-        let columns: Vec<String> = table
+        let mut columns: Vec<String> = table
             .columns()
             .iter()
-            .map(|(name, _)| *name)
-            .chain([annotations::ID])
-            .map(quote)
+            .map(|(name, _)| quote(name))
             .collect();
+        let updates: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{c} = excluded.{c}"))
+            .collect();
+        columns.push(quote(annotations::ID));
         let places = vec!["?"; columns.len()].join(", ");
+        // Updated, not replaced: columns of fields which are gone stay.
         let insert = format!(
-            "INSERT OR REPLACE INTO {} ({}) VALUES ({places})",
+            "INSERT INTO {} ({}) VALUES ({places}) ON CONFLICT ({}) DO UPDATE SET {}",
             quote(&table.name),
-            columns.join(", ")
+            columns.join(", "),
+            quote(annotations::ID),
+            updates.join(", ")
         );
         self.connection
             .execute(&insert, params_from_iter(values))
@@ -898,7 +929,7 @@ pub fn open(
 mod tests {
     use super::*;
     use plexure_core::cache::Key;
-    use plexure_core::graph::ShapeKind;
+    use plexure_core::graph::{LayerField, ShapeKind};
     use plexure_core::{Binding, Input, ResultKind, Shape, Storage};
 
     fn scratch(name: &str) -> PathBuf {
@@ -1129,6 +1160,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// `row` without the values of its fields.
+    fn results_row(row: &annotations::Row) -> annotations::Row {
+        annotations::Row {
+            values: Vec::new(),
+            ..row.clone()
+        }
+    }
+
     #[test]
     fn annotations_are_kept_changed_and_removed() {
         let path = scratch("annotations").join("a.sqlite3");
@@ -1137,6 +1176,7 @@ mod tests {
             params: Vec::new(),
             batch: false,
             shape: ShapeKind::Rectangle,
+            fields: Vec::new(),
         };
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
@@ -1144,6 +1184,7 @@ mod tests {
             id: 0,
             key: Vec::new(),
             index: Some(2),
+            values: Vec::new(),
             shape: Shape::Rectangle {
                 x: 1.0,
                 y: 2.0,
@@ -1165,6 +1206,24 @@ mod tests {
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
         assert_eq!(results.annotations(&table).unwrap(), [row]);
+
+        // A field of a model which is new is added; its annotations have the
+        // default. One which is gone is left.
+        let mut with_field = table.clone();
+        with_field.fields = vec![LayerField {
+            name: "note".into(),
+            ty: "str".into(),
+            choices: None,
+            default: "none yet".into(),
+        }];
+        results.prepare_annotations(&with_field).unwrap();
+        let read = results.annotations(&with_field).unwrap();
+        assert_eq!(read[0].values, ["none yet"]);
+        results.prepare_annotations(&table).unwrap();
+        results
+            .put_annotation(&table, Some(read[0].id), &results_row(&read[0]))
+            .unwrap();
+        assert_eq!(results.annotations(&with_field).unwrap().len(), 1);
 
         // Of other columns: left as they are.
         let add = format!("ALTER TABLE {} ADD COLUMN extra TEXT", quote(&table.name));

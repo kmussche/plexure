@@ -38,14 +38,18 @@ def no_results(node):
     }
 
 
-def no_annotations(graph, node):
+def no_annotations(graph, node, layer):
     """The columns of the annotations of ``node`` while nothing is drawn, as far as
-    the examples need: they are kept by explicit parameters."""
+    the examples need: rectangles, and explicit parameters where those are said."""
     types = {"float": "Float64", "int": "Int64", "bool": "Boolean", "str": "String"}
-    keys = [graph["parameters"][key["parameter"]] for key in node["annotate"]["key"]]
+    annotate = node["annotate"]
+    key = annotate.get("key", [])
+    keys = [graph["parameters"][k["parameter"]] for k in key]
     columns = [(p["name"], types[p["ty"]]) for p in keys]
     columns += [(name, "Float64") for name in "xywh"]
     columns += [("label", "String"), ("color", "String")]
+    fields = annotate["layers"][layer].get("fields", [])
+    columns += [(f["name"], types.get(f["ty"], "String")) for f in fields]
     return {
         "columns": [{"name": name, "dtype": dtype} for name, dtype in columns],
         "values": [[] for _ in columns],
@@ -103,7 +107,8 @@ def test_the_example_computes_every_node(source, tmp_path):
                     args.append({"kind": "query", "name": input["name"], "data": data})
                 elif binding["kind"] == "annotations":
                     form = "frame" if input["ty"] == "polars.DataFrame" else "list"
-                    data = no_annotations(graph, graph["nodes"][binding["node"]])
+                    annotated = graph["nodes"][binding["node"]]
+                    data = no_annotations(graph, annotated, binding["layer"])
                     args.append(
                         {
                             "kind": "annotations",

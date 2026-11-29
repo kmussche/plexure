@@ -261,6 +261,50 @@ def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
   database, unused.
 - Not for browser nodes.
 
+#### Your own annotation models
+
+A `dataclass` or `pydantic.BaseModel` with exactly one field which is a `Rectangle`,
+`Point` or `Polygon` can be annotated too. Its other fields get widgets: `float`, `int`,
+`bool`, `str`, enums, flags and `Literal`s.
+
+```python
+import dataclasses
+import enum
+import numpy as np
+from plexure import Rectangle, annotations, bind, image, node
+
+class Quality(enum.Enum):
+    GOOD = 1
+    BAD = 2
+
+@dataclasses.dataclass
+class Review:
+    where: Rectangle
+    quality: Quality = Quality.GOOD
+    comment: str = ""
+
+@node()
+@image("HxW", annotate=Review)
+def scan(size: int = 64) -> np.ndarray:
+    return np.zeros((size, size), np.uint8)
+
+@node()
+@bind(reviews=annotations(scan))
+def bad(reviews: list[Review]) -> list:
+    return [r.comment for r in reviews if r.quality is Quality.BAD]
+```
+
+- Set the fields of new annotations above the image, and change those of each in the list.
+  New ones have the defaults; without one `0`, `False`, `""`, the first choice or no flags.
+  `Optional` is not supported, and the UI does not know pydantic's constraints: a value
+  they refuse fails the node using it.
+- Without a label, a shape is shown with the value of the first field with choices.
+- The data frame has a column per field after the others, choices by name.
+- Adding or removing a field keeps what was drawn (older ones have the default). Changing
+  the type of a field does not: the tab says so. Renaming the class leaves its annotations
+  unused. A choice which no longer exists fails the node using it.
+- Instances also work as overlays.
+
 ## Keeping results
 
 A node's result is kept until a parameter it depends on changes (or the file is

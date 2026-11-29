@@ -1611,6 +1611,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let layers = vec![Layer {
         name: "Rectangle".into(),
         shape: ShapeKind::Rectangle,
+        fields: Vec::new(),
     }];
     g.set_annotate(img, Annotate { layers, key: None });
     let (mock, mut harness) = connected(g);
@@ -1679,6 +1680,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let expected = Change::Add {
         layer: 0,
         index: Some(0),
+        values: Vec::new(),
         shape: added.clone(),
     };
     assert_eq!(edits(&mock), [expected]);
@@ -1690,6 +1692,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
         vec![Item {
             id: 7,
             index: None,
+            values: Vec::new(),
             shape: added,
         }],
     );
@@ -1702,6 +1705,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
         layer: 0,
         id: 7,
         shape: rectangle(11.0, 10.0, 30.0, 20.0),
+        values: Vec::new(),
     };
     assert_eq!(edits(&mock), [moved]);
 
@@ -1715,6 +1719,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
                 vec![Item {
                     id: 7,
                     index: None,
+                    values: Vec::new(),
                     shape,
                 }],
             );
@@ -1731,6 +1736,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
         layer: 0,
         id: 7,
         shape,
+        values: Vec::new(),
     };
     assert_eq!(
         edits(&mock),
@@ -1773,6 +1779,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
     let layer = |name: &str, shape| Layer {
         name: name.into(),
         shape,
+        fields: Vec::new(),
     };
     let layers = vec![
         layer("Point", ShapeKind::Point),
@@ -1840,6 +1847,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
         [Change::Add {
             layer: 0,
             index: Some(0),
+            values: Vec::new(),
             shape: point
         }]
     );
@@ -1866,10 +1874,97 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
         [Change::Add {
             layer: 1,
             index: Some(0),
+            values: Vec::new(),
             shape: polygon
         }]
     );
     harness.get_by_label("point list of img");
+}
+
+#[test]
+fn annotations_of_models_have_widgets_for_their_fields() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+    use plexure_core::graph::{Annotate, Layer, LayerField, ShapeKind};
+    use plexure_core::{Change, Choices};
+
+    let mut g = Graph::new();
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    let field = |name: &str, ty: &str, choices: Option<&[&str]>, default: &str| LayerField {
+        name: name.into(),
+        ty: ty.into(),
+        choices: choices.map(|c| Choices {
+            options: c.iter().map(|&o| o.to_owned()).collect(),
+            multiple: false,
+        }),
+        default: default.into(),
+    };
+    let layers = vec![Layer {
+        name: "Defect".into(),
+        shape: ShapeKind::Point,
+        fields: vec![
+            field("verdict", "Verdict", Some(&["GOOD", "BAD"]), "GOOD"),
+            field("seen", "bool", None, "false"),
+        ],
+    }];
+    g.set_annotate(img, Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let image = Some(Box::new(ImageInfo {
+            batch: None,
+            dims: Some("HxWx3".into()),
+            ..batch_info()
+        }));
+        s.engine.done(
+            run,
+            Output {
+                image,
+                ..Output::default()
+            },
+        )
+    });
+    let shape = Shape::Point {
+        x: 1.0,
+        y: 1.0,
+        label: None,
+        color: None,
+    };
+    mock.update(|s| {
+        let item = Item {
+            id: 3,
+            index: None,
+            shape: shape.clone(),
+            values: vec!["BAD".into(), "false".into()],
+        };
+        let annotations = NodeAnnotations {
+            at: Some("here".into()),
+            layers: vec![vec![item]],
+            ..NodeAnnotations::default()
+        };
+        s.annotations = [(img, annotations)].into();
+    });
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+
+    // Without a label, the first choice is shown.
+    harness.get_by_label("new verdict of img");
+    harness.get_by_label("seen of annotation 1 of img").click();
+    steps(&mut harness);
+    let changes: Vec<Change> = std::mem::take(&mut mock.0.borrow_mut().edits)
+        .into_iter()
+        .map(|e| e.change)
+        .collect();
+    assert_eq!(
+        changes,
+        [Change::Update {
+            layer: 0,
+            id: 3,
+            shape,
+            values: vec!["BAD".into(), "true".into()],
+        }]
+    );
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {

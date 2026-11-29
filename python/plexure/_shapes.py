@@ -92,7 +92,13 @@ _SHAPES = (Rectangle, Point, Polygon)
 
 
 def _shape(value: object) -> dict:
-    """``value`` as it is sent to be drawn."""
+    """``value`` as it is sent to be drawn: a shape, or an annotation model with
+    one."""
+    if not isinstance(value, _SHAPES):
+        from ._models import shape_field
+
+        found = shape_field(value)
+        value = value if found is None else found
     for cls in _SHAPES:
         if isinstance(value, cls):
             # Anew, so that what was changed since it was made is checked too.

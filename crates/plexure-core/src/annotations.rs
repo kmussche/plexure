@@ -9,7 +9,7 @@
 
 use crate::cache::Value;
 use crate::database::{self, Cell, Column, ColumnType};
-use crate::graph::{Graph, NodeId, ParamKey, ShapeKind};
+use crate::graph::{Graph, LayerField, NodeId, ParamKey, ShapeKind};
 use crate::protocol::QueryData;
 use crate::shapes::Shape;
 use crate::table;
@@ -59,6 +59,8 @@ pub struct Row {
     /// Which image of a batch it is on; `None` if there is no batch.
     pub index: Option<u64>,
     pub shape: Shape,
+    /// Of [`Table::fields`], as entered.
+    pub values: Vec<String>,
 }
 
 /// A parameter annotations are kept by.
@@ -83,36 +85,76 @@ pub struct Table {
     /// The images of the node are a batch.
     pub batch: bool,
     pub shape: ShapeKind,
+    /// Those of a custom model.
+    pub fields: Vec<LayerField>,
+}
+
+/// The column of a field of a custom model.
+fn field_column(field: &LayerField) -> String {
+    format!("f:{}", database::encode(&field.name))
+}
+
+/// The SQL and Polars types of a field.
+fn field_types(field: &LayerField) -> (ValueType, &'static str) {
+    let ty = match field.kind() {
+        Some(Kind::Value(ty)) => ty,
+        _ => ValueType::Str,
+    };
+    (ty, database::dtype(ty))
+}
+
+/// What the database holds for the value `text` of `field`.
+fn field_cell(field: &LayerField, text: &str) -> Result<Cell, String> {
+    let kind = field.kind().ok_or("it cannot be entered")?;
+    let value = Value::of(kind, text)
+        .ok_or_else(|| format!("`{text}` is not a value of `{}`", field.name))?;
+    let choices = match kind {
+        Kind::Choice(choices) => Some(choices),
+        Kind::Value(_) => None,
+    };
+    database::cell_of(&value, choices, &field.name)
 }
 
 impl Table {
     /// The columns of the table and their SQL types, without [`ID`].
-    pub fn columns(&self) -> Vec<(&str, &'static str)> {
+    pub fn columns(&self) -> Vec<(String, &'static str)> {
         let params = self.params.iter();
-        let mut columns: Vec<(&str, &'static str)> = params
-            .map(|p| (p.column.name.as_str(), p.column.ty.sql()))
+        let mut columns: Vec<(String, &'static str)> = params
+            .map(|p| (p.column.name.clone(), p.column.ty.sql()))
             .collect();
-        columns.push((INDEX, ColumnType::Integer.sql()));
+        columns.push((INDEX.to_owned(), ColumnType::Integer.sql()));
         let geometry = geometry_columns(self.shape).iter();
-        columns.extend(geometry.map(|&(name, sql, _)| (name, sql)));
-        columns.extend(TEXTS.map(|c| (c, ColumnType::Text.sql())));
+        columns.extend(geometry.map(|&(name, sql, _)| (name.to_owned(), sql)));
+        columns.extend(TEXTS.map(|c| (c.to_owned(), ColumnType::Text.sql())));
+        let fields = self.fields.iter();
+        columns.extend(fields.map(|f| (field_column(f), ColumnType::of(field_types(f).0).sql())));
         columns
     }
 
-    /// What the geometry, label and color columns hold for `shape`, in the order
-    /// of [`Self::columns`].
-    pub fn cells(&self, shape: &Shape) -> Vec<Option<Cell>> {
+    /// What the geometry, label, color and field columns hold for an
+    /// annotation, in the order of [`Self::columns`]; `Err` if `values` are not
+    /// those of the fields.
+    pub fn cells(&self, shape: &Shape, values: &[String]) -> Result<Vec<Option<Cell>>, String> {
+        if values.len() != self.fields.len() {
+            return Err("not the fields of the model".into());
+        }
         let geometry = geometry(shape).into_iter().map(|value| match value {
             Json::Number(number) => number.as_f64().map(Cell::Real),
             points => Some(Cell::Text(points.to_string())),
         });
         let texts = [shape.label(), shape.color()];
         let texts = texts.map(|t| t.map(|t| Cell::Text(t.to_owned())));
-        geometry.chain(texts).collect()
+        let mut cells: Vec<Option<Cell>> = geometry.chain(texts).collect();
+        for (field, value) in self.fields.iter().zip(values) {
+            cells.push(Some(field_cell(field, value)?));
+        }
+        Ok(cells)
     }
 
-    /// The shape which [`Self::cells`] holds; `None` if they hold none.
-    pub fn shape_of(&self, cells: &[Option<Cell>]) -> Option<Shape> {
+    /// The shape and field values which [`Self::cells`] holds; `None` if they
+    /// hold none. A field without a value, as of annotations made before it was
+    /// there, has its default.
+    pub fn annotation_of(&self, cells: &[Option<Cell>]) -> Option<(Shape, Vec<String>)> {
         let number = |i: usize| match cells.get(i)? {
             Some(Cell::Real(number)) => Some(*number),
             Some(Cell::Int(number)) => Some(*number as f64),
@@ -151,7 +193,21 @@ impl Table {
                 }
             }
         };
-        shape.validate().is_ok().then_some(shape)
+        shape.validate().ok()?;
+        let values = self.fields.iter().enumerate().map(|(i, field)| {
+            let cell = cells.get(after + TEXTS.len() + i);
+            let value = match cell.and_then(Option::as_ref) {
+                None => field.default.clone(),
+                Some(Cell::Int(n)) if field_types(field).0 == ValueType::Bool => {
+                    (*n != 0).to_string()
+                }
+                Some(Cell::Int(n)) => n.to_string(),
+                Some(Cell::Real(n)) => format!("{n:?}"),
+                Some(Cell::Text(text)) => text.clone(),
+            };
+            Some(value)
+        });
+        Some((shape, values.collect::<Option<_>>()?))
     }
 
     /// The values the parameters are kept by, for what `text` says they have;
@@ -214,8 +270,41 @@ impl Table {
         for (i, name) in TEXTS.into_iter().enumerate() {
             column(name, "String", texts.iter().map(|t| json!(t[i])).collect());
         }
+        // Last, so that the worker finds them there.
+        let mut taken: HashSet<String> = columns_taken(self);
+        for (i, field) in self.fields.iter().enumerate() {
+            let (ty, dtype) = field_types(field);
+            let cells = rows.iter().map(|row| {
+                let text = row.values.get(i).ok_or("an annotation cannot be read")?;
+                match field.choices {
+                    // As it is, also if there is no such choice (any more).
+                    Some(_) => Ok(json!(text)),
+                    None => database::json_of(ty, &field_cell(field, text)?),
+                }
+            });
+            let name = database::unique_names(&mut taken, field.name.clone());
+            let cells = cells.collect::<Result<_, String>>()?;
+            columns.push(table::Column {
+                name,
+                dtype: dtype.to_owned(),
+            });
+            values.push(cells);
+        }
         Ok(QueryData { columns, values })
     }
+}
+
+/// The names of the columns of a data frame which are not those of fields.
+fn columns_taken(table: &Table) -> HashSet<String> {
+    let params = table.params.iter().map(|p| p.field.as_str());
+    let geometry = geometry_columns(table.shape).iter().map(|&(name, ..)| name);
+    let index = table.batch.then_some(INDEX);
+    params
+        .chain(geometry)
+        .chain(TEXTS)
+        .chain(index)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The table of layer `layer` of `node` of the script at `script`; `Err` says
@@ -286,6 +375,7 @@ pub fn table(graph: &Graph, id: NodeId, layer: usize, script: &str) -> Result<Ta
         params,
         batch: node.image.as_ref().is_some_and(|image| image.batch.is_some()),
         shape: layer.shape,
+        fields: layer.fields.clone(),
     })
 }
 
@@ -297,11 +387,16 @@ pub enum Change {
         layer: usize,
         index: Option<u64>,
         shape: Shape,
+        /// Of the fields of the layer, as entered.
+        #[serde(default)]
+        values: Vec<String>,
     },
     Update {
         layer: usize,
         id: i64,
         shape: Shape,
+        #[serde(default)]
+        values: Vec<String>,
     },
     Remove {
         layer: usize,
@@ -339,6 +434,9 @@ pub struct Item {
     #[serde(default)]
     pub index: Option<u64>,
     pub shape: Shape,
+    /// Of the fields of the layer, as entered.
+    #[serde(default)]
+    pub values: Vec<String>,
 }
 
 /// The annotations of the images of a node for the current parameter values.
@@ -373,6 +471,7 @@ mod tests {
         let layers = vec![Layer {
             name: "Rectangle".into(),
             shape: ShapeKind::Rectangle,
+            fields: Vec::new(),
         }];
         graph.set_annotate(node, Declared { layers, key: None });
         (graph, node)
@@ -389,6 +488,7 @@ mod tests {
             id: x,
             key: vec![Cell::Int(x)],
             index: None,
+            values: Vec::new(),
             shape: Shape::Rectangle {
                 x: 1.0,
                 y: 2.0,
@@ -431,10 +531,49 @@ mod tests {
             ),
         ] {
             table.shape = kind;
-            let cells = table.cells(&shape);
+            let cells = table.cells(&shape, &[]).unwrap();
             // Without the parameter and the index.
             assert_eq!(cells.len(), table.columns().len() - 2);
-            assert_eq!(table.shape_of(&cells), Some(shape));
+            assert_eq!(table.annotation_of(&cells), Some((shape, Vec::new())));
         }
+    }
+
+    #[test]
+    fn fields_of_models_are_typed_and_default_where_missing() {
+        let (graph, node) = graph();
+        let mut table = table(&graph, node, 0, "a.py").unwrap();
+        let field = |name: &str, ty: &str, default: &str| LayerField {
+            name: name.into(),
+            ty: ty.into(),
+            choices: None,
+            default: default.into(),
+        };
+        table.fields = vec![field("sure", "bool", "false"), field("x", "float", "1.5")];
+        let shape = Shape::Point {
+            x: 0.0,
+            y: 0.0,
+            label: None,
+            color: None,
+        };
+        table.shape = ShapeKind::Point;
+        let values = ["true".to_owned(), "2".to_owned()];
+        let mut cells = table.cells(&shape, &values).unwrap();
+        assert_eq!(cells[4..], [Some(Cell::Int(1)), Some(Cell::Real(2.0))]);
+        cells[5] = None;
+        let (_, read) = table.annotation_of(&cells).unwrap();
+        assert_eq!(read, ["true", "1.5"]);
+        assert!(table.cells(&shape, &["yes".to_owned(), "2".to_owned()]).is_err());
+        assert!(table.cells(&shape, &[]).is_err());
+        // A field named like a column of the geometry gets a number.
+        let row = Row {
+            id: 1,
+            key: vec![Cell::Int(1)],
+            index: None,
+            shape,
+            values: values.to_vec(),
+        };
+        let data = table.data(&[row], None).unwrap();
+        let names: Vec<&str> = data.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["x_2", "x", "y", "label", "color", "sure", "x_3"]);
     }
 }

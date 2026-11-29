@@ -1280,6 +1280,18 @@ by, each upstream of the node: `Parameter` objects, or names of the node's input
 parameters as shown (`load.x`). Without it, all parameters upstream; an empty list keeps
 one set. Browser nodes and nodes returning a `Parameter` cannot be annotated.
 
+**Custom models.** A layer can also be a `dataclass` or `pydantic.BaseModel` with exactly
+one field annotated `Rectangle`, `Point` or `Polygon`. Every other field (of a dataclass
+those of `__init__`) is `float`, `int`, `bool`, `str`, an enum, a flag or a `Literal`;
+anything else, `Optional` among them, fails the import, as does a default which is not of
+the type. A field without a default starts as `0.0`, `0`, `False`, `""`, the first choice,
+or no flags. The layer has the class's name (each once). Consumers get instances, built by
+calling the class (so pydantic validates; constraints the UI does not know about can fail
+them), or data frame columns named after the fields after `color` (choices by name, flags
+joined by `|`, a taken name getting a number). A stored choice which is not one (any more)
+fails consumers of the list. Overlay nodes and `Image.overlays` can hold instances of any
+such class, drawn as their shape.
+
 **Using them.** `@bind(x=annotations(node, shape=None, all=False))`; `shape` is needed if
 the node has several layers. The input is annotated `polars.DataFrame`, or `list[S]` for the layer's shape `S`,
 for a batch `list[list[S]]` (a list per image, up to the last one with any).
@@ -1317,7 +1329,11 @@ chosen layer can be changed; the others are drawn too.
 - Delete or Backspace removes the selected one, arrows move it by a pixel (Shift: 10),
   Escape stops a drag or deselects, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes.
 - The list edits `label`, `color` (an unknown one is shown in the error color and not
-  saved) and the numbers of rectangles and points, and removes. A field is saved when left.
+  saved) and the numbers of rectangles and points, and removes.
+- Fields of a custom model are set for new annotations above the image (and kept for the
+  next one) and edited per annotation in the list: a checkbox, a dropdown (any number for
+  flags) or a text field, invalid text being marked and not saved. A shape without a label
+  is drawn with the value of the first field with choices, and colored by it. A field is saved when left.
 - Every change is saved at once. Undo and redo are per node and key values, up to 200
   steps, until a reload.
 - Nothing can be changed while the image is computed again, or while a key parameter has
@@ -1330,7 +1346,10 @@ chosen layer can be changed; the others are drawn too.
 plexure, also for scripts without `persist` nodes. One table per node and layer, named
 `<script>@<node>@annotations@<Shape>`, with an `id` (never used again), a `p:<name>` column
 per key parameter, `index` (null without a batch), the geometry (`points` as JSON text),
-`label` and `color`.
+`label`, `color` and an `f:<name>` column per field of a custom model. A field which is
+new is added to the table (earlier annotations have its default); the column of one which
+is gone is left as it is. Another type of a field makes the table unusable, like another
+key.
 No `persist` or `version` is involved: annotations survive reloads, restarts, version
 changes and "Clear stored results". Renaming the script, node, shape or a key parameter
 leaves them unused. If the table has other columns than the node now needs (the key or

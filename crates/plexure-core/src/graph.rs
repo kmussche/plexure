@@ -177,12 +177,39 @@ pub enum ShapeKind {
     Polygon,
 }
 
+/// A field of a custom annotation model, besides its shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerField {
+    pub name: String,
+    /// The type annotation, as text.
+    pub ty: String,
+    /// Set if it has a fixed set of values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Choices>,
+    /// What a new annotation has, as entered.
+    pub default: String,
+}
+
+impl LayerField {
+    /// How it is given a value; `None` if it cannot be, which the binding does
+    /// not allow.
+    pub fn kind(&self) -> Option<Kind<'_>> {
+        match &self.choices {
+            Some(choices) => Some(Kind::Choice(choices)),
+            None => ValueType::from_annotation(&self.ty).map(Kind::Value),
+        }
+    }
+}
+
 /// One kind of annotation of a node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     /// The name of its Python class.
     pub name: String,
     pub shape: ShapeKind,
+    /// Of a custom model; none for a shape of plexure's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<LayerField>,
 }
 
 /// What can be annotated on the images of a node (`@image(annotate=...)`).

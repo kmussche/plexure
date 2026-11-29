@@ -28,7 +28,7 @@ from pathlib import Path
 
 import plexure
 from plexure import _codec, _logging, _setter, _shapes, _store
-from plexure._plexure import node_choices, node_functions
+from plexure._plexure import node_annotations, node_choices, node_functions
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
@@ -88,27 +88,58 @@ def _query_frame(data: dict):
     return polars.DataFrame(series)
 
 
-def _annotations(data: dict, form: str):
-    """What a node bound to annotations is given: ``data`` has their columns."""
+def _annotations(data: dict, form: str, layer: tuple | None):
+    """What a node bound to annotations is given: ``data`` has their columns,
+    ``layer`` says what they are (see ``node_annotations``)."""
     if form == "frame":
         return _query_frame(data)
+    if layer is None:
+        raise TypeError("there are no such annotations")
+    cls, shape, fields = layer
+    shape_class = cls if shape is None else shape[1]
     columns = {c["name"]: v for c, v in zip(data["columns"], data["values"])}
-    if "points" in columns:
-        shape, fields = plexure.Polygon, ["points"]
-    elif "w" in columns:
-        shape, fields = plexure.Rectangle, ["x", "y", "w", "h"]
-    else:
-        shape, fields = plexure.Point, ["x", "y"]
-    fields += ["label", "color"]
-    shapes = [shape(*row) for row in zip(*(columns[f] for f in fields))]
+    geometry = {
+        plexure.Rectangle: ["x", "y", "w", "h"],
+        plexure.Point: ["x", "y"],
+        plexure.Polygon: ["points"],
+    }[shape_class]
+    # The values of the fields of a model are in the last columns; before them
+    # there may be others of the same names.
+    plain = data["values"][: len(data["values"]) - len(fields)]
+    names = [c["name"] for c in data["columns"]][: len(plain)]
+    of = dict(zip(names, plain))
+    rows = zip(*(of[name] for name in [*geometry, "label", "color"]))
+    annotations = [shape_class(*row) for row in rows]
+    if shape is not None:
+        values = data["values"][len(plain) :]
+        for i, found in enumerate(annotations):
+            arguments = {shape[0]: found}
+            for (passed, choices, multiple), column in zip(fields, values):
+                arguments[passed] = _field(column[i], choices, multiple)
+            annotations[i] = cls(**arguments)
     if form == "list":
-        return shapes
+        return annotations
     # A list per image of the batch, up to the last one which has any.
     indices = columns["index"]
     nested = [[] for _ in range(max(indices, default=-1) + 1)]
-    for index, shape in zip(indices, shapes):
-        nested[index].append(shape)
+    for index, annotation in zip(indices, annotations):
+        nested[index].append(annotation)
     return nested
+
+
+def _field(value: object, choices: tuple | None, multiple: bool) -> object:
+    """The value of a field of an annotation model."""
+    if choices is None:
+        # Floats which are not finite are text.
+        return float(value) if value in ("inf", "-inf", "Infinity") else value
+    options, values = choices
+    names = value.split("|") if multiple and value else [] if multiple else [value]
+    for name in names:
+        if name not in options:
+            raise ValueError(
+                f"an annotation has {name!r}, which is not a choice (any more)"
+            )
+    return _combine(values, [options.index(name) for name in names], multiple)
 
 
 def _enum_text(value: enum.Enum) -> str:
@@ -1219,6 +1250,8 @@ class Worker:
         self.checks: list = []
         # The values of each node's inputs with choices.
         self.choices: list[dict[str, list]] = []
+        # What the annotations are which each node's inputs are bound to.
+        self.annotated: list[dict[str, tuple]] = []
         # Whether each node's return annotation mentions figures.
         self.plots: list[bool] = []
         self.names: list[str] = []
@@ -1392,6 +1425,7 @@ class Worker:
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
+            self.annotated = node_annotations()
             self.plots = [_makes_figures(a) for a in annotations]
             loaded = {"event": "loaded", "graph": graph}
             if any(node.get("browser") for node in graph["nodes"]):
@@ -1421,7 +1455,8 @@ class Worker:
                 elif arg["kind"] == "query":
                     values[arg["name"]] = _query_frame(arg["data"])
                 elif arg["kind"] == "annotations":
-                    values[arg["name"]] = _annotations(arg["data"], arg["form"])
+                    layer = self.annotated[node].get(arg["name"])
+                    values[arg["name"]] = _annotations(arg["data"], arg["form"], layer)
                 elif arg["kind"] == "progress":
                     reporter = Reporter(self.send, run, self.threads)
                     values[arg["name"]] = reporter

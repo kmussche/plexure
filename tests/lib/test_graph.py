@@ -1,3 +1,4 @@
+import dataclasses
 import enum
 import importlib.util
 import json
@@ -1181,3 +1182,67 @@ def test_points_and_polygons_are_checked():
     with pytest.raises(ValueError, match="not annotated with that shape"):
         plexure.annotations(picture, plexure.Rectangle)
     plexure.annotations(picture, plexure.Polygon)
+
+
+class Verdict(enum.Enum):
+    GOOD = 1
+    BAD = 2
+
+
+@dataclasses.dataclass
+class Defect:
+    rect: plexure.Rectangle
+    verdict: Verdict
+    score: float = 0.5
+    seen: bool = True
+    note: "str" = ""
+
+
+def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
+    @node()
+    @plexure.image("HxW", annotate=[plexure.Rectangle, Defect])
+    def picture() -> object:
+        return []
+
+    layers = by_name(plexure.graph(), "picture")["annotate"]["layers"]
+    assert layers[1]["name"] == "Defect"
+    assert layers[1]["shape"] == "rectangle"
+    assert [(f["name"], f["default"]) for f in layers[1]["fields"]] == [
+        ("verdict", "GOOD"),
+        ("score", "0.5"),
+        ("seen", "true"),
+        ("note", ""),
+    ]
+
+    def use(value: list[Defect]) -> int:
+        return 0
+
+    node()(plexure.bind(value=plexure.annotations(picture, Defect))(use))
+
+    @dataclasses.dataclass
+    class NoShape:
+        a: int
+
+    @dataclasses.dataclass
+    class TwoShapes:
+        a: plexure.Point
+        b: plexure.Rectangle
+
+    @dataclasses.dataclass
+    class Listed:
+        a: plexure.Point
+        b: list
+
+    @dataclasses.dataclass
+    class WrongDefault:
+        a: plexure.Point
+        b: int = None
+
+    for model, why in [
+        (NoShape, "exactly one field"),
+        (TwoShapes, "exactly one field"),
+        (Listed, "cannot be entered"),
+        (WrongDefault, "is not a int"),
+    ]:
+        with pytest.raises(TypeError, match=why):
+            plexure.image("HxW", annotate=model)

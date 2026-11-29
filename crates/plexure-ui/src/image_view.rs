@@ -492,9 +492,11 @@ fn contents(
             let items = annotations.layers.get(layer).into_iter().flatten();
             items.filter(move |i| i.index.is_none_or(|i| i == index))
         };
+        let fields_of = |layer: usize| layers.get(layer).map_or(&[][..], |l| &l.fields);
         let number = view.annotator.layer;
         for layer in (0..layers.len()).filter(|&l| l != number) {
-            others.extend(of_image(layer).map(|i| i.shape.clone()));
+            let fields = fields_of(layer);
+            others.extend(of_image(layer).map(|i| annotation_view::drawn(i, fields)));
         }
         let counts: Vec<usize> = (0..layers.len()).map(|l| of_image(l).count()).collect();
         let layer = annotation_view::Layer {
@@ -503,6 +505,7 @@ fn contents(
             items: of_image(number).cloned().collect(),
             index,
             size: egui::vec2(width as f32, height as f32),
+            fields: fields_of(number).to_vec(),
         };
         Some((layer, counts, layers.clone()))
     });
@@ -1029,7 +1032,11 @@ fn canvas(
     let annotations = editing.map_or_else(Vec::new, |layer| {
         view.annotator.preview(ui, layer, origin, zoom.scale)
     });
-    let shapes: Vec<Shape> = annotations.iter().map(|i| i.shape.clone()).collect();
+    let fields = editing.map_or(&[][..], |layer| &layer.fields);
+    let shapes: Vec<Shape> = annotations
+        .iter()
+        .map(|i| annotation_view::drawn(i, fields))
+        .collect();
     // Those of the other layers, which are not edited.
     let others = draw_shapes(&painter, others, point_on_screen);
     let rects = draw_shapes(&painter, &shapes, point_on_screen);

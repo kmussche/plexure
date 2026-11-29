@@ -4,9 +4,11 @@
 //! [`Change`]s; the annotations themselves are in the snapshot.
 
 use crate::icons;
+use std::collections::BTreeMap;
 use egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use plexure_core::annotations::Item;
-use plexure_core::graph::{Layer as Declared, ShapeKind};
+use plexure_core::graph::{Layer as Declared, LayerField, ShapeKind};
+use plexure_core::value::{Kind, ValueType};
 use plexure_core::{Change, NodeAnnotations, Shape};
 
 /// How near to an edge, in points, the pointer takes hold of it.
@@ -59,17 +61,19 @@ pub(crate) struct Annotator {
     pub layer: usize,
     /// The label of shapes to be drawn.
     pub label: String,
+    /// What the fields of new ones of each layer have, as entered.
+    drafts: BTreeMap<usize, Vec<String>>,
     selected: Option<i64>,
     drag: Option<Drag>,
     /// The corners of a polygon being drawn.
     corners: Vec<[f64; 2]>,
     /// A change which was sent, shown until the annotations change: what it is
     /// of (`None` for a new one), and what they were.
-    sent: Option<(Option<i64>, Shape, Vec<Item>)>,
+    sent: Option<(Option<i64>, Item, Vec<Item>)>,
     /// When it is given up on; set when it is first shown.
     until: Option<f64>,
     /// An item being edited in the list.
-    editing: Option<(i64, Shape)>,
+    editing: Option<Item>,
     /// What the user did, to be sent.
     changes: Vec<Change>,
     /// [`NodeAnnotations::at`], the image of the batch and the layer this is
@@ -87,6 +91,80 @@ pub(crate) struct Layer {
     pub index: u64,
     /// Width and height of the image.
     pub size: Vec2,
+    /// Those of a custom model.
+    pub fields: Vec<LayerField>,
+}
+
+/// What an annotation is drawn as: with the first chosen value of its model as
+/// label, if the shape has none, which also gives it a color.
+pub(crate) fn drawn(item: &Item, fields: &[LayerField]) -> Shape {
+    let mut shape = item.shape.clone();
+    if shape.label().is_none() {
+        let chosen = fields.iter().position(|f| f.choices.is_some());
+        let value = chosen.and_then(|i| item.values.get(i));
+        *shape.texts_mut().0 = value.filter(|v| !v.is_empty()).cloned();
+    }
+    shape
+}
+
+/// A widget for the value of a field; returns whether it was changed and
+/// whether that is done with.
+fn field_widget(ui: &mut Ui, field: &LayerField, text: &mut String, label: &str) -> (bool, bool) {
+    let named = |response: &Response, role| {
+        response.widget_info(|| egui::WidgetInfo::labeled(role, true, label));
+    };
+    match field.kind() {
+        Some(Kind::Choice(choices)) => {
+            let mut changed = false;
+            let combo = egui::ComboBox::from_id_salt(label)
+                .selected_text(if text.is_empty() { "none".to_owned() } else { text.clone() })
+                .close_behavior(match choices.multiple {
+                    true => egui::PopupCloseBehavior::CloseOnClickOutside,
+                    false => egui::PopupCloseBehavior::CloseOnClick,
+                })
+                .show_ui(ui, |ui| {
+                    let mut chosen = choices.indices(text).unwrap_or_default();
+                    for (i, option) in (0_u32..).zip(&choices.options) {
+                        let mut on = chosen.contains(&i);
+                        if choices.multiple {
+                            if ui.checkbox(&mut on, option).changed() {
+                                chosen.retain(|&c| c != i);
+                                if on {
+                                    chosen.push(i);
+                                    chosen.sort_unstable();
+                                }
+                                *text = choices.text(&chosen);
+                                changed = true;
+                            }
+                        } else if ui.selectable_label(on, option).clicked() && !on {
+                            *text = option.clone();
+                            changed = true;
+                        }
+                    }
+                });
+            named(&combo.response, egui::Role::ComboBox);
+            (changed, changed)
+        }
+        Some(Kind::Value(ValueType::Bool)) => {
+            let mut on = text == "true";
+            let response = ui.checkbox(&mut on, "");
+            named(&response, egui::Role::CheckBox);
+            if response.changed() {
+                *text = on.to_string();
+            }
+            (response.changed(), response.changed())
+        }
+        kind => {
+            let valid = kind.is_some_and(|k| k.parse(text).is_ok());
+            let number = !matches!(kind, Some(Kind::Value(ValueType::Str)));
+            let field = egui::TextEdit::singleline(text)
+                .desired_width(if number { 56.0 } else { 150.0 })
+                .text_color_opt((!valid).then_some(ui.visuals().error_fg_color));
+            let response = ui.add(field);
+            named(&response, egui::Role::TextInput);
+            (response.changed(), response.lost_focus())
+        }
+    }
 }
 
 /// A shape without a size at (0, 0), to be dragged into one.
@@ -331,17 +409,13 @@ impl Annotator {
             self.selected = None;
         }
         let mut items = layer.items.clone();
-        let sent = self.sent.iter().map(|(id, shape, _)| (*id, shape));
-        let editing = self.editing.iter().map(|(id, shape)| (Some(*id), shape));
-        for (id, shape) in sent.chain(editing) {
+        let sent = self.sent.iter().map(|(id, item, _)| (*id, item));
+        let editing = self.editing.iter().map(|item| (Some(item.id), item));
+        for (id, changed) in sent.chain(editing) {
             match items.iter_mut().find(|i| Some(i.id) == id) {
-                Some(item) => item.shape = shape.clone(),
-                None => items.push(Item {
-                    // Not one of the database.
-                    id: 0,
-                    index: None,
-                    shape: shape.clone(),
-                }),
+                Some(item) => item.clone_from(changed),
+                // Not one of the database.
+                None => items.push(changed.clone()),
             }
         }
         items
@@ -351,20 +425,47 @@ impl Annotator {
         self.selected
     }
 
-    fn send(&mut self, layer: &Layer, id: Option<i64>, shape: Shape) {
+    /// What the fields of a new annotation of `layer` are to have.
+    fn draft(&mut self, number: usize, fields: &[LayerField]) -> &mut Vec<String> {
+        let draft = self.drafts.entry(number).or_default();
+        // Another model after a reload.
+        if draft.len() != fields.len() {
+            *draft = fields.iter().map(|f| f.default.clone()).collect();
+        }
+        draft
+    }
+
+    /// Sends a new annotation, or what `id` has become: `shape` with `values`,
+    /// or those it has.
+    fn send(&mut self, layer: &Layer, id: Option<i64>, shape: Shape, values: Option<Vec<String>>) {
+        let values = values.unwrap_or_else(|| {
+            let found = id.and_then(|id| layer.items.iter().find(|i| i.id == id));
+            match found {
+                Some(item) => item.values.clone(),
+                None => self.draft(layer.number, &layer.fields).clone(),
+            }
+        });
         self.changes.push(match id {
             Some(id) => Change::Update {
                 layer: layer.number,
                 id,
                 shape: shape.clone(),
+                values: values.clone(),
             },
             None => Change::Add {
                 layer: layer.number,
                 index: Some(layer.index),
                 shape: shape.clone(),
+                values: values.clone(),
             },
         });
-        self.sent = Some((id, shape, layer.items.clone()));
+        let item = Item {
+            id: id.unwrap_or(0),
+            index: None,
+            shape,
+            values,
+        };
+        self.sent = Some((id, item, layer.items.clone()));
         self.until = None;
     }
 
@@ -405,7 +506,7 @@ impl Annotator {
         if let Shape::Polygon { points, .. } = &mut shape {
             *points = std::mem::take(&mut self.corners);
         }
-        self.send(layer, None, shape);
+        self.send(layer, None, shape, None);
     }
 
     fn new_label(&self) -> Option<String> {
@@ -502,7 +603,7 @@ impl Annotator {
                 _ => false,
             };
             if !slip && !shown.iter().any(|i| Some(i.id) == id && i.shape == shape) {
-                self.send(layer, id, shape);
+                self.send(layer, id, shape, None);
             }
         }
         self.keys(ui, response, layer);
@@ -534,7 +635,7 @@ impl Annotator {
                     && i < points.len()
                 {
                     points.remove(i);
-                    self.send(layer, Some(id), shape);
+                    self.send(layer, Some(id), shape, None);
                 }
             }
             return;
@@ -545,7 +646,7 @@ impl Annotator {
             ShapeKind::Point if within => {
                 let shape = new_shape(ShapeKind::Point, self.new_label());
                 let shape = dragged(&shape, Handle::New, at, at, layer.size);
-                self.send(layer, None, shape);
+                self.send(layer, None, shape, None);
             }
             ShapeKind::Polygon => {
                 if self.corners.len() >= 3 && near(self.corners[0]) {
@@ -622,7 +723,7 @@ impl Annotator {
             && let Some(item) = self.shown(layer).into_iter().find(|i| i.id == id)
         {
             let shape = moved(&item.shape, by, layer.size);
-            self.send(layer, Some(id), shape);
+            self.send(layer, Some(id), shape, None);
         }
     }
 
@@ -641,6 +742,11 @@ impl Annotator {
                 id: 0,
                 index: None,
                 shape,
+                values: self
+                    .drafts
+                    .get(&layer.number)
+                    .cloned()
+                    .unwrap_or_default(),
             }),
         }
         items
@@ -710,6 +816,17 @@ impl Annotator {
                 self.changes.push(change);
             }
         }
+        if let Some(declared) = layers.get(self.layer) {
+            for (i, field) in declared.fields.iter().enumerate() {
+                ui.label(format!("{}:", field.name));
+                let label = format!("new {} of {node}", field.name);
+                let number = self.layer;
+                let draft = self.draft(number, &declared.fields);
+                if let Some(text) = draft.get_mut(i) {
+                    field_widget(ui, field, text, &label);
+                }
+            }
+        }
         ui.label("Label:");
         let field = egui::TextEdit::singleline(&mut self.label)
             .desired_width(100.0)
@@ -769,6 +886,7 @@ impl Annotator {
             response.widget_info(|| egui::WidgetInfo::labeled(role, true, &label));
         };
         let mut shape = item.shape.clone();
+        let mut values = item.values.clone();
         let (mut label, mut color) = {
             let (label, color) = shape.texts_mut();
             (label.clone(), color.clone())
@@ -838,6 +956,15 @@ impl Annotator {
         let texts = shape.texts_mut();
         *texts.0 = label;
         *texts.1 = color;
+        for (field, text) in layer.fields.iter().zip(&mut values) {
+            ui.horizontal(|ui| {
+                ui.label(&field.name);
+                let label = format!("{} of annotation {number} of {node}", field.name);
+                let (edited, done) = field_widget(ui, field, text, &label);
+                changed |= edited;
+                commit |= done;
+            });
+        }
         if remove {
             self.editing = None;
             self.remove(layer, id);
@@ -847,17 +974,27 @@ impl Annotator {
             self.selected = Some(id);
         }
         if changed {
-            self.editing = Some((id, shape));
+            self.editing = Some(Item {
+                shape,
+                values,
+                ..item.clone()
+            });
             self.selected = Some(id);
         }
         if commit
-            && let Some((editing, shape)) = self.editing.clone()
-            && editing == id
+            && let Some(edited) = self.editing.clone()
+            && edited.id == id
         {
             self.editing = None;
             let before = layer.items.iter().find(|i| i.id == id);
-            if before.is_some_and(|i| i.shape != shape) && shape.validate().is_ok() {
-                self.send(layer, Some(id), shape);
+            let valid = edited.shape.validate().is_ok()
+                && layer
+                    .fields
+                    .iter()
+                    .zip(&edited.values)
+                    .all(|(f, text)| f.kind().is_some_and(|k| k.parse(text).is_ok()));
+            if before.is_some_and(|i| *i != edited) && valid {
+                self.send(layer, Some(id), edited.shape, Some(edited.values));
             }
         }
     }
