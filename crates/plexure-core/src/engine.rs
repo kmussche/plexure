@@ -103,7 +103,7 @@ pub enum Origin {
 }
 
 /// How often the stored results of each node were to be dropped, which tells those
-/// computing pyodide nodes to do so too.
+/// computing browser nodes to do so too.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flushes {
     /// To compute them again.
@@ -120,9 +120,9 @@ pub enum Place {
     /// All of them.
     #[default]
     All,
-    /// All but the pyodide nodes, which browsers compute.
+    /// All but the browser nodes, which browsers compute.
     Server,
-    /// The pyodide nodes; what the others do it is told by [`Engine::follow`].
+    /// The browser nodes; what the others do it is told by [`Engine::follow`].
     Browser,
 }
 
@@ -189,7 +189,7 @@ pub struct Engine {
     held: bool,
     /// Figures are drawn in dark colors.
     dark: bool,
-    /// A [`Place::Server`] engine computes the pyodide nodes too, as browsers are
+    /// A [`Place::Server`] engine computes the browser nodes too, as browsers are
     /// not to.
     without_browsers: bool,
     /// The results kept of nodes with `cache`.
@@ -495,11 +495,11 @@ impl Engine {
 
     /// Whether this engine computes `node`.
     pub fn owns(&self, node: NodeId) -> bool {
-        let pyodide = self.graph.node(node).is_some_and(|n| n.pyodide);
+        let browser = self.graph.node(node).is_some_and(|n| n.browser);
         match self.place {
             Place::All => true,
-            Place::Server => self.without_browsers || !pyodide,
-            Place::Browser => pyodide,
+            Place::Server => self.without_browsers || !browser,
+            Place::Browser => browser,
         }
     }
 
@@ -602,7 +602,7 @@ impl Engine {
         self.database = database;
     }
 
-    /// Why `db` nodes keep nothing in the database.
+    /// Why `persist` nodes keep nothing in the database.
     pub fn disabled(&self) -> BTreeMap<NodeId, String> {
         let tables = self.database.iter().flat_map(|d| &d.tables);
         tables
@@ -1241,29 +1241,29 @@ impl Engine {
         self.schedule();
     }
 
-    /// Has a [`Place::Server`] engine compute the pyodide nodes itself from now
+    /// Has a [`Place::Server`] engine compute the browser nodes itself from now
     /// on, or leave them to browsers (as at first).
     pub fn set_without_browsers(&mut self, without: bool) {
         if self.place != Place::Server || self.without_browsers == without {
             return;
         }
-        let pyodide: BTreeSet<NodeId> = self
+        let browser: BTreeSet<NodeId> = self
             .graph
             .nodes
             .iter()
-            .filter(|n| n.pyodide)
+            .filter(|n| n.browser)
             .map(|n| n.id)
             .collect();
         if without {
             self.without_browsers = true;
-            for node in &pyodide {
+            for node in &browser {
                 self.nodes[node.0] = NodeState::Waiting;
             }
         } else {
             // They are computed anew in the other place, also later again.
-            let dropped = self.drop_memory(pyodide.clone());
+            let dropped = self.drop_memory(browser.clone());
             // While they are still owned: results are forgotten, runs are stale.
-            self.invalidate(pyodide);
+            self.invalidate(browser);
             self.forget_unused(dropped);
             self.without_browsers = false;
         }
@@ -1871,7 +1871,7 @@ impl Engine {
                     NodeState::UpstreamFailed { node } => failed = Some(*node),
                     NodeState::Cancelled { node } => cancelled = Some(*node),
                     NodeState::Blocked { node, run } => blocked = Some((*node, *run)),
-                    // A server node cannot be bound to a pyodide node.
+                    // A server node cannot be bound to a browser node.
                     NodeState::Browser => waiting = true,
                 }
                 continue;
@@ -2561,17 +2561,17 @@ mod tests {
                 "float",
             )
             .unwrap();
-        g.set_pyodide(show).unwrap();
+        g.set_browser(show).unwrap();
         let more = input("v", "float", Binding::Node { node: show });
         let more = g.add_node("more", None, vec![more], "float");
-        g.set_pyodide(more.unwrap()).unwrap();
+        g.set_browser(more.unwrap()).unwrap();
         let free = g.add_node("free", None, vec![], "float").unwrap();
-        g.set_pyodide(free).unwrap();
+        g.set_browser(free).unwrap();
         g
     }
 
     #[test]
-    fn the_server_leaves_pyodide_nodes_to_browsers() {
+    fn the_server_leaves_browser_nodes_to_browsers() {
         let mut e = Engine::new(Place::Server);
         e.set_graph(browser_sample());
         assert_eq!(runs(&mut e), [(0, 0)]);
@@ -2589,7 +2589,7 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_computes_pyodide_nodes_from_what_the_server_says() {
+    fn a_browser_computes_browser_nodes_from_what_the_server_says() {
         let mut server = Engine::new(Place::Server);
         server.set_graph(browser_sample());
         let mut e = Engine::follower(browser_sample(), 100);
@@ -2650,7 +2650,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_computes_pyodide_nodes_only_without_browsers() {
+    fn a_server_computes_browser_nodes_only_without_browsers() {
         let mut graph = Graph::new();
         let data = graph.add_node("data", None, vec![], "int").unwrap();
         let input = crate::graph::Input {
@@ -2661,7 +2661,7 @@ mod tests {
             choices: None,
         };
         let show = graph.add_node("show", None, vec![input], "int").unwrap();
-        graph.set_pyodide(show).unwrap();
+        graph.set_browser(show).unwrap();
         let mut engine = Engine::new(Place::Server);
         engine.set_graph(graph);
         engine.done(0, Output::default());
@@ -3082,7 +3082,7 @@ mod tests {
         let mut g = chain(None, false);
         let storage = Storage {
             cache,
-            db: true,
+            persist: true,
             version: Some("1".into()),
             ..Storage::default()
         };
@@ -3132,10 +3132,10 @@ mod tests {
         let summary = g.add_node("summary", None, vec![all], "float").unwrap();
         let s = input("s", "float", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![s], "float").unwrap();
-        let storage = |cache, db: bool| Storage {
+        let storage = |cache, persist: bool| Storage {
             cache,
-            db,
-            version: db.then(|| "1".into()),
+            persist,
+            version: persist.then(|| "1".into()),
             ..Storage::default()
         };
         g.set_storage(experiment, storage(false, true));
@@ -3394,7 +3394,7 @@ mod tests {
         g.nodes[1].returns = "numpy.ndarray".into();
         g.set_stored_as(NodeId(1), ResultKind::Array);
         let storage = Storage {
-            db: true,
+            persist: true,
             version: Some("1".into()),
             ..Storage::default()
         };
@@ -3845,7 +3845,7 @@ mod tests {
         graph.set_storage(
             node,
             Storage {
-                db: true,
+                persist: true,
                 version: Some("1".into()),
                 ..Storage::default()
             },

@@ -1,4 +1,4 @@
-# Pyodide for pyodide nodes: plexure built for it (the wheel which browsers
+# Pyodide for browser nodes: plexure built for it (the wheel which browsers
 # install to compute them) and the rest of the distribution (`base`). The version
 # of Pyodide is in `pyodide.json`.
 { inputs, pkgs }:

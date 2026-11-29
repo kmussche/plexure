@@ -1,4 +1,4 @@
-//! Results kept in a database for nodes with `db`: which table a node has, what
+//! Results kept in a database for nodes with `persist`: which table a node has, what
 //! its rows hold, why there may be none, and which file it is. Reading and writing
 //! it is for the frontend (see [`Results`]).
 //!
@@ -8,7 +8,7 @@
 //! files.
 
 use crate::cache::{Key, Value};
-use crate::graph::{Binding, DbMode, Graph, NodeId, ParamKey, ResultKind};
+use crate::graph::{Binding, PersistMode, Graph, NodeId, ParamKey, ResultKind};
 use crate::protocol::QueryData;
 use crate::table;
 use crate::value::{Choices, ValueType};
@@ -341,22 +341,22 @@ pub trait Results: Debug + Send {
 #[derive(Debug)]
 pub struct Database {
     pub results: Box<dyn Results>,
-    /// The tables of the `db` nodes, or why one keeps nothing.
+    /// The tables of the `persist` nodes, or why one keeps nothing.
     pub tables: BTreeMap<NodeId, Result<Table, String>>,
     /// The data storage, for tables of [`ResultType::Object`].
     pub data: Option<PathBuf>,
 }
 
-/// Why `db` cannot be given `mode` for a node returning `returns`, stored as
+/// Why `persist` cannot be given `mode` for a node returning `returns`, stored as
 /// `stored_as`; `image` if it has `@image`.
 pub fn check_mode(
     returns: &str,
     stored_as: Option<ResultKind>,
     image: bool,
-    mode: DbMode,
+    mode: PersistMode,
 ) -> Result<(), String> {
-    use DbMode::{Auto, Compress, File, Inline};
-    let (what, allowed): (&str, &[DbMode]) = if ValueType::from_annotation(returns).is_some() {
+    use PersistMode::{Auto, Compress, File, Inline};
+    let (what, allowed): (&str, &[PersistMode]) = if ValueType::from_annotation(returns).is_some() {
         ("a float, int, bool or str", &[Auto, Inline])
     } else {
         match stored_as {
@@ -377,7 +377,7 @@ pub fn check_mode(
         Inline => "\"inline\"",
         Compress => "\"compress\"",
     };
-    Err(format!("db={name} cannot be used for {what}"))
+    Err(format!("persist={name} cannot be used for {what}"))
 }
 
 /// Tells data apart: the same for the same columns and values.
@@ -403,7 +403,7 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     names.into_iter().find(|name| !seen.insert(*name))
 }
 
-/// The table of `node`, a `db` node of the script at `script` (in its repository,
+/// The table of `node`, a `persist` node of the script at `script` (in its repository,
 /// or its full path); `Err` says why it has none.
 pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     let node = graph.node(id).ok_or("there is no such node")?;
@@ -762,7 +762,7 @@ mod tests {
 
     fn versioned(version: &str) -> Storage {
         Storage {
-            db: true,
+            persist: true,
             version: Some(version.into()),
             ..Storage::default()
         }
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn db_values_are_checked_against_the_type() {
-        use DbMode::{Auto, Compress, File, Inline};
+        use PersistMode::{Auto, Compress, File, Inline};
         let allowed = |returns: &str, kind, image| {
             [Auto, File, Inline, Compress]
                 .map(|mode| check_mode(returns, kind, image, mode).is_ok())
@@ -977,7 +977,7 @@ mod tests {
         assert_eq!(allowed("object", None, false), [true; 4]);
         assert_eq!(
             check_mode("str", None, false, Compress),
-            Err("db=\"compress\" cannot be used for a float, int, bool or str".into())
+            Err("persist=\"compress\" cannot be used for a float, int, bool or str".into())
         );
     }
 

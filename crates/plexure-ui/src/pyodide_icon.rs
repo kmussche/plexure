@@ -1,4 +1,4 @@
-//! The mark of pyodide nodes: part of the Pyodide logo (see the licence in the
+//! The mark of browser nodes: part of the Pyodide logo (see the licence in the
 //! file), in the colors of the theme.
 
 use egui::{Color32, ColorImage, Context, Id, TextureFilter, TextureHandle, TextureOptions};

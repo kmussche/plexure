@@ -1,4 +1,4 @@
-//! The SQLite database in which the results of `db` nodes are kept: which file it
+//! The SQLite database in which the results of `persist` nodes are kept: which file it
 //! is, and reading and writing it. What goes into it is up to
 //! [`plexure_core::database`]. The files of results which are not in it are
 //! written by the Python worker; they are removed here, with their rows.
@@ -621,7 +621,7 @@ pub struct Opened {
 }
 
 /// The database of the graph from the script at `script`, which is `explicit` if
-/// that is given, as is the data storage with `data`; `None` without `db` nodes,
+/// that is given, as is the data storage with `data`; `None` without `persist` nodes,
 /// for which nothing is created.
 pub fn open(
     graph: &Graph,
@@ -629,7 +629,7 @@ pub fn open(
     explicit: Option<&Path>,
     data: Option<&Path>,
 ) -> Option<Opened> {
-    let nodes: Vec<_> = graph.nodes.iter().filter(|n| n.storage.db).collect();
+    let nodes: Vec<_> = graph.nodes.iter().filter(|n| n.storage.persist).collect();
     if nodes.is_empty() {
         return None;
     }
@@ -724,7 +724,7 @@ mod tests {
         g.set_storage(
             f,
             Storage {
-                db: true,
+                persist: true,
                 version: Some("1".into()),
                 ..Storage::default()
             },

@@ -23,7 +23,7 @@ The nodes show the ways of using `query`:
   value, the query still has the rows of every dataset. It does not wait, so
   after choosing another dataset it runs once with the old rows and again when the
   new result is stored.
-- `typical` keeps its results with `db`: they are found again by the data they
+- `typical` keeps its results with `persist`: they are found again by the data they
   were computed from, as is what is downstream of it (`verdict`).
 
 It needs matplotlib and Polars.
@@ -48,10 +48,10 @@ Dataset = Literal["small", "large"]
 dataset = Parameter(Dataset, name="dataset")
 
 
-# Only `db` nodes returning float, int, bool or str can be queried. Change the
+# Only `persist` nodes returning float, int, bool or str can be queried. Change the
 # version whenever it would return something else for the same parameters: the
 # rows of other versions are not part of a query.
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(dataset=dataset)
 def experiment(
     dataset: Dataset = "small", learning_rate: float = 0.1, steps: int = 50
@@ -126,7 +126,7 @@ def best_of_dataset(dataset: Dataset, experiments: pl.DataFrame) -> str:
 
 # Kept by `quantile` and by the data: after 🗑 of `experiment`, or with a new row,
 # it computes again, and data it has seen before finds the result of back then.
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(experiments=query(experiment))
 def typical(experiments: pl.DataFrame, quantile: float = 0.5) -> float:
     "A slow summary, kept in the database"

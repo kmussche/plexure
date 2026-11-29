@@ -177,7 +177,7 @@ pub trait Backend {
     }
     /// Forgets the runs which ended so far.
     fn clear_runs(&mut self, _ctx: &Context) {}
-    /// Whether it computes pyodide nodes in workers of its own, so that there is
+    /// Whether it computes browser nodes in workers of its own, so that there is
     /// something to choose about that.
     fn computes_in_browser(&self) -> bool {
         false
@@ -253,7 +253,7 @@ pub struct PlexureApp {
     definitions: bool,
     backend: Option<Box<dyn Backend>>,
     watch: bool,
-    /// What was chosen for pyodide nodes in the browser.
+    /// What was chosen for browser nodes in the browser.
     pyodide_mode: PyodideMode,
     /// What the session was told about that, until it says otherwise.
     told_pyodide: Option<PyodideMode>,
@@ -444,7 +444,7 @@ impl PlexureApp {
                 self.theme = Some(dark);
             }
         }
-        // Likewise what was chosen for pyodide nodes.
+        // Likewise what was chosen for browser nodes.
         if snapshot.pyodide != self.snapshot.pyodide {
             self.told_pyodide = None;
             if let Some(mode) = snapshot.pyodide {
@@ -594,7 +594,7 @@ impl PlexureApp {
         self.graph_to_screen
     }
 
-    /// What is chosen for pyodide nodes in the browser.
+    /// What is chosen for browser nodes in the browser.
     pub fn pyodide_mode(&self) -> PyodideMode {
         self.pyodide_mode
     }

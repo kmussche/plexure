@@ -1,4 +1,4 @@
-"""How results are sent from the worker to a browser, as inputs of pyodide nodes.
+"""How results are sent from the worker to a browser, as inputs of browser nodes.
 
 Only the types below can be sent; they are rebuilt from the classes the browser has
 itself, after importing the same files. The encoding is JSON: ``None``, booleans,

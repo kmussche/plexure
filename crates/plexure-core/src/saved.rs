@@ -43,7 +43,7 @@ pub struct Restore {
     /// Whether the UI is dark.
     #[serde(default)]
     pub dark: Option<bool>,
-    /// What was chosen for pyodide nodes, by a web UI.
+    /// What was chosen for browser nodes, by a web UI.
     #[serde(default)]
     pub pyodide: Option<crate::state::PyodideMode>,
 }

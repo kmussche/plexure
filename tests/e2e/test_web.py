@@ -707,7 +707,7 @@ def test_changes_made_elsewhere_are_shown_and_a_lost_server_found_again(
         expect(canvas).not_to_have_attribute("data-error", re.compile("."))
 
 
-PYODIDE = """
+BROWSER = """
 import sys
 
 import matplotlib.pyplot as plt
@@ -727,27 +727,27 @@ def data(n: int) -> pl.DataFrame:
 def mixed() -> dict:
     return {"colour": Colour.RED, "rows": [Row(1, (2.5, b"x"))]}
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=data)
 def kept(frame: pl.DataFrame, least: int = 1) -> pl.DataFrame:
     return frame.filter(pl.col("n") >= least)
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=kept)
 def where(frame: pl.DataFrame) -> str:
     return f"{sys.platform}: {frame['n'].sum()} {shout(frame['name'][-1])}"
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(value=mixed)
 def received(value: dict) -> str:
     return f"{value['colour']} {value['rows'][0]}"
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=kept)
 def info(frame: pl.DataFrame) -> dict:
     return {"names": frame["name"].to_list()}
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=kept)
 def plot(frame: pl.DataFrame) -> plt.Figure:
     figure, axes = plt.subplots()
@@ -771,9 +771,9 @@ def shout(text):
 """
 
 
-def test_pyodide_nodes_are_computed_in_the_browser(page: Page, serve_script, tmp_path):
+def test_browser_nodes_are_computed_in_the_browser(page: Page, serve_script, tmp_path):
     (tmp_path / "helpers.py").write_text(HELPERS)
-    _, url = serve_script(PYODIDE)
+    _, url = serve_script(BROWSER)
     canvas = canvas_of(page, url)
     # The server does not compute them.
     state = page.request.get(f"{url}/state.json").json()
@@ -801,14 +801,14 @@ def test_pyodide_nodes_are_computed_in_the_browser(page: Page, serve_script, tmp
     click_at(page, canvas, "data-image-buttons", "plot")
     expect(canvas).to_have_attribute("data-images", re.compile(r'"size":\[\d+,\d+\]'))
 
-    # A parameter of a pyodide node, and one upstream of it on the server.
+    # A parameter of a browser node, and one upstream of it on the server.
     enter(page, canvas, "kept.least", "2")
     expect_output(canvas, "where", "emscripten: 5 ROW 3")
     enter(page, canvas, "count", "6")
     expect_output(canvas, "where", "emscripten: 14 ROW 5")
 
 
-def test_errors_of_pyodide_nodes_are_shown(page: Page, serve_script):
+def test_errors_of_browser_nodes_are_shown(page: Page, serve_script):
     source = """
 import sys
 from plexure import bind, node
@@ -817,12 +817,12 @@ from plexure import bind, node
 def thing() -> object:
     return object()
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(value=thing)
 def cannot(value: object) -> str:
     return "unreachable"
 
-@node(pyodide=True)
+@node(browser=True)
 def boom() -> str:
     raise ValueError(f"boom in {sys.platform}")
 """
@@ -842,28 +842,28 @@ def test_pyodide_is_not_served_outside_its_directory(page: Page, base_url: str):
         assert page.request.get(f"{base_url}/{path}").status == 404
 
 
-def pyodide_nodebook(text):
+def browser_nodebook(text):
     return f"""
 from plexure import node
 
-@node(pyodide=True)
+@node(browser=True)
 def greet() -> str:
     return "{text}"
 """
 
 
-def test_pyodide_nodes_are_computed_again_after_reload(page: Page, serve_script):
-    script, url = serve_script(pyodide_nodebook("one"))
+def test_browser_nodes_are_computed_again_after_reload(page: Page, serve_script):
+    script, url = serve_script(browser_nodebook("one"))
     canvas = canvas_of(page, url)
     expect_output(canvas, "greet", "one", timeout=120_000)
-    script.write_text(pyodide_nodebook("two"))
+    script.write_text(browser_nodebook("two"))
     click(page, canvas, "reload")
     expect_output(canvas, "greet", "two", timeout=120_000)
 
 
 def test_says_when_pyodide_is_not_installed(page: Page, serve_script, monkeypatch):
     monkeypatch.setenv("PLEXURE_PYODIDE", "")
-    _, url = serve_script(pyodide_nodebook("one"))
+    _, url = serve_script(browser_nodebook("one"))
     canvas = canvas_of(page, url)
     expect_output(
         canvas,
@@ -873,11 +873,11 @@ def test_says_when_pyodide_is_not_installed(page: Page, serve_script, monkeypatc
     )
 
 
-def test_the_pyodide_example_runs(page: Page):
+def test_the_browser_example_runs(page: Page):
     # Next to the tests in the nix check, else at the root of the repository.
     parents = Path(__file__).parents
     examples = next(p for p in (parents[1], parents[2]) if (p / "examples").is_dir())
-    with serve(examples / "examples" / "pyodide.py") as url:
+    with serve(examples / "examples" / "browser.py") as url:
         canvas = canvas_of(page, url)
         shown = re.compile(r'"selected":"\d+ rows × 2 columns"')
         expect(canvas).to_have_attribute("data-outputs", shown, timeout=120_000)
@@ -903,7 +903,7 @@ def memory_lines(canvas, pattern: str):
 
 
 def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
-    script, url = serve_script(pyodide_nodebook("one"))
+    script, url = serve_script(browser_nodebook("one"))
     canvas = canvas_of(page, url)
     expect_output(canvas, "greet", "one", timeout=120_000)
     # There is no spare unless asked for.
@@ -919,7 +919,7 @@ def test_a_spare_pyodide_worker_takes_over_on_reload(page: Page, serve_script):
     memory_lines(canvas, r"^(of which s|S)pare Pyodide worker .*: \d+ MB$")
 
     for text in ["two", "three"]:
-        script.write_text(pyodide_nodebook(text))
+        script.write_text(browser_nodebook(text))
         with page.expect_worker() as new:
             click(page, canvas, "reload")
         expect_output(canvas, "greet", text, timeout=120_000)
@@ -948,7 +948,7 @@ INTERACTIVE = """
 import matplotlib.pyplot as plt
 from plexure import node
 
-@node(PYODIDE)
+@node(OPTION)
 def curve() -> plt.Figure:
     figure, axes = plt.subplots()
     axes.plot([0, 10], [0, 10])
@@ -989,9 +989,9 @@ def check_interactive_plot(page: Page, canvas, timeout: int):
     expect(canvas).to_have_attribute("data-images", re.compile("ZeroDivisionError"))
 
 
-@pytest.mark.parametrize("pyodide", ["", "pyodide=True"], ids=["server", "browser"])
-def test_interactive_plots_follow_the_mouse(page: Page, serve_script, pyodide):
-    _, url = serve_script(INTERACTIVE.replace("PYODIDE", pyodide))
+@pytest.mark.parametrize("option", ["", "browser=True"], ids=["server", "browser"])
+def test_interactive_plots_follow_the_mouse(page: Page, serve_script, option):
+    _, url = serve_script(INTERACTIVE.replace("OPTION", option))
     errors = open_app(page, url)
     canvas = page.locator("canvas#plexure_canvas")
     check_interactive_plot(page, canvas, 120_000)

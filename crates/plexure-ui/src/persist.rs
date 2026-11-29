@@ -53,7 +53,7 @@ impl Window {
 #[serde(default)]
 struct Global {
     watch: bool,
-    /// What was chosen for pyodide nodes in the browser.
+    /// What was chosen for browser nodes in the browser.
     pyodide: PyodideMode,
     upstream: bool,
     downstream: bool,
@@ -177,7 +177,7 @@ impl PlexureApp {
         };
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
             self.watch = global.watch;
-            // As does what it says about pyodide nodes.
+            // As does what it says about browser nodes.
             if self.snapshot.pyodide.is_none() {
                 self.pyodide_mode = global.pyodide;
             }

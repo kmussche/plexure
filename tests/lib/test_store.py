@@ -1,4 +1,4 @@
-"""Writing and reading the results of ``db`` nodes (``plexure._store``)."""
+"""Writing and reading the results of ``persist`` nodes (``plexure._store``)."""
 
 import importlib.util
 import os
@@ -29,8 +29,8 @@ DATA = Path(sys.argv[1])
 TARGET = {"data": str(DATA), "folder": "node@1-0"}
 
 
-def about(stored_as, db_mode="auto", image=None):
-    return {"stored_as": stored_as, "db_mode": db_mode, "image": image}
+def about(stored_as, persist_mode="auto", image=None):
+    return {"stored_as": stored_as, "persist_mode": persist_mode, "image": image}
 
 
 def files():

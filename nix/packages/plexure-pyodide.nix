@@ -1,4 +1,4 @@
-# The Pyodide distribution `plexure web` serves for pyodide nodes (see
+# The Pyodide distribution `plexure web` serves for browser nodes (see
 # PLEXURE_PYODIDE): the runtime, the packages scripts may use there, and plexure.
 { inputs, pkgs, ... }:
 let

@@ -15,7 +15,7 @@ fonts=$(cargo metadata --format-version 1 --offline --locked |
   cat "$(dirname "$fonts")/fonts/Hack-Regular.txt"
 } >>"$out"
 
-# The icon of pyodide nodes (see the file for what it is made of).
+# The icon of browser nodes (see the file for what it is made of).
 {
   printf '\n%s\n' "--------------------------------------------------------------------------------"
   printf 'The Pyodide logo\n\n'

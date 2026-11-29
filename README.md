@@ -117,7 +117,7 @@ if __name__ == "__main__":
 A complete example is in `examples/basic.py`, and `examples/caching.py` shows how much
 faster cached and persisted results are. `examples/persistence.py` keeps data frames,
 arrays, images and structured data across restarts. A node can also be given everything
-stored of a `db` node, as a data frame: `@bind(runs=query(experiment))`, see
+stored of a `persist` node, as a data frame: `@bind(runs=query(experiment))`, see
 `examples/queries.py`. The full behaviour is described in
 `docs/specification.md`.
 
@@ -125,12 +125,12 @@ Parameter and return annotations are required, `@bind` goes below `@node()`, and
 must stay acyclic.
 
 A node's result is kept until what it depends on changes. `@node(cache=True)` keeps every
-result in memory, by the values of the parameters upstream, and `@node(db=True,
+result in memory, by the values of the parameters upstream, and `@node(persist=True,
 version="1")` keeps them across restarts: `float`, `int`, `bool` and `str` in an SQLite
 database; Polars data frames (Parquet), numpy arrays (NPY, or TIFF with `@image`), PIL
 images (TIFF) and dicts, lists, tuples and pydantic models (JSON) in files beside it.
-`db="compress"` compresses the files of arrays, images and structured data, and
-`db="inline"` keeps arrays and structured data in the database itself. Change `version`
+`persist="compress"` compresses the files of arrays, images and structured data, and
+`persist="inline"` keeps arrays and structured data in the database itself. Change `version`
 whenever the node would return something else for the same parameters: plexure does not
 notice. `--database` and `--data-storage` say where all this goes (by default below
 `~/.local/share/plexure/`). Storing arrays and images needs `plexure[image]`.
@@ -199,7 +199,7 @@ The 🌙 button in the toolbar switches the theme, of plots too (which runs the 
 drawing them again).
 
 Plexure remembers how you left things: the chosen file, parameter values, toggles, the
-graph layout, the docking layout and the open tabs. After a restart only the results are computed again (but for those of `db` nodes). The
+graph layout, the docking layout and the open tabs. After a restart only the results are computed again (but for those of `persist` nodes). The
 native UI stores this in `$XDG_STATE_HOME/plexure/` (by default `~/.local/state/plexure/`),
 the web UI in the browser (per address, so keep the same port). Delete that to start over.
 

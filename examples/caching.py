@@ -48,7 +48,7 @@ def cached(n: int = 3) -> str:
 
 
 # Change the version whenever the node would return something else for the same n.
-@node(cache=True, db=True, version="1")
+@node(cache=True, persist=True, version="1")
 @bind(n=n)
 def persisted(n: int = 3) -> str:
     "Kept in memory and in a database, also across restarts"

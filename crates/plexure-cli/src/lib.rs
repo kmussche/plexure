@@ -38,11 +38,11 @@ pub enum Command {
         /// Directory the file browser shows.
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         root: PathBuf,
-        /// The SQLite file for the results of `db` nodes (default:
+        /// The SQLite file for the results of `persist` nodes (default:
         /// `$PLEXURE_DATABASE`, else one of the script's own).
         #[arg(long, value_name = "FILE")]
         database: Option<PathBuf>,
-        /// The directory for the files of `db` results (default:
+        /// The directory for the files of `persist` results (default:
         /// `$PLEXURE_DATA_STORAGE`, else one below `$XDG_DATA_HOME` for the
         /// database).
         #[arg(long, value_name = "DIRECTORY")]
@@ -69,11 +69,11 @@ pub enum Command {
         /// when listening there.
         #[arg(long)]
         allow_root_change: bool,
-        /// The SQLite file for the results of `db` nodes (default:
+        /// The SQLite file for the results of `persist` nodes (default:
         /// `$PLEXURE_DATABASE`, else one of the script's own).
         #[arg(long, value_name = "FILE")]
         database: Option<PathBuf>,
-        /// The directory for the files of `db` results (default:
+        /// The directory for the files of `persist` results (default:
         /// `$PLEXURE_DATA_STORAGE`, else one below `$XDG_DATA_HOME` for the
         /// database).
         #[arg(long, value_name = "DIRECTORY")]

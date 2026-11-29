@@ -63,7 +63,7 @@ pub struct QueryData {
     pub values: Vec<Vec<Json>>,
 }
 
-/// A result of a `db` node, as the worker and the database have it.
+/// A result of a `persist` node, as the worker and the database have it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Written {
@@ -170,7 +170,7 @@ pub struct Output {
     /// Figures were drawn for it, in the colors of the run.
     #[serde(default)]
     pub figures: bool,
-    /// Of a `db` node, the result as its database takes it, if it is of the
+    /// Of a `persist` node, the result as its database takes it, if it is of the
     /// annotated type; only the engine is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Written>,
@@ -185,7 +185,7 @@ pub struct Failure {
     pub details: String,
 }
 
-/// The Python sources a browser imports to compute pyodide nodes.
+/// The Python sources a browser imports to compute browser nodes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserSources {
     /// The name of the chosen file, in `files`.
@@ -206,7 +206,7 @@ pub enum Event {
     /// The file was imported; sent first.
     Loaded {
         graph: Graph,
-        /// What browsers need to compute the pyodide nodes, if there are any.
+        /// What browsers need to compute the browser nodes, if there are any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<Box<BrowserSources>>,
     },

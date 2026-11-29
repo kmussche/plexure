@@ -33,7 +33,7 @@ Showing another file does not end the Python session of the one before: its work
 process stays, with the imported modules, the parameter values and the results, and what
 is running carries on. Choosing it again shows it as it was left, at once, without
 importing or computing anything (but for figures, if the theme changed meanwhile, and
-pyodide nodes, if their setting did). If it changed on disk meanwhile, it is only loaded
+browser nodes, if their setting did). If it changed on disk meanwhile, it is only loaded
 again by "⟳ Reload" or watching. Choosing the file already shown does nothing, unless
 loading it failed or its worker exited, which it then tries again.
 
@@ -47,7 +47,7 @@ when their worker exits by itself. There is no limit to their number.
 
 In the web UI the sessions are the server's, shared by all browser tabs. Each tab keeps
 its Pyodide worker of every such file too (once it has imported the file), so that
-switching back does not start Python anew. Pyodide nodes of a file which is not shown
+switching back does not start Python anew. Browser nodes of a file which is not shown
 only finish what they were computing, and carry on once it is shown again. However many
 files there are, a tab keeps at most one spare worker.
 
@@ -204,12 +204,12 @@ def select(t: float) -> int: ...   # receives the value entered
 - The parameter has the name of the node. Inputs bound to the node are bound to the
   parameter: they get the value entered, not the `Parameter`. A parameter returned this
   way is not added to the graph; there is one per node.
-- Such a node cannot have `db`, `pyodide=True`, `image` or `plot`. It can have `cache`, be
-  bound to anything (other parameters, also defined ones) and be bound to by pyodide nodes.
+- Such a node cannot have `persist`, `browser=True`, `image` or `plot`. It can have `cache`, be
+  bound to anything (other parameters, also defined ones) and be bound to by browser nodes.
 - While the node has no current result (waiting, running or failed), the input field is
   disabled and the nodes bound to the parameter wait (or show which node failed). Results
   they already have stay while the value stays the same, and a stored result (`cache`,
-  `db`) for the entered value is used right away, without checking it against limits
+  `persist`) for the entered value is used right away, without checking it against limits
   which are not known yet. Choices are taken to be as they were last.
 - When the node returns, the value is checked against the new limits. Nodes bound to the
   parameter are only computed again if what they get changed: another value (such as the
@@ -231,7 +231,7 @@ Nodes can also let the user set parameters by selecting in their results; see "S
 results".
 
 ## Nodes in the browser (Pyodide)
-`@node(pyodide=True)` (keyword only, default `False`) makes the web UI compute a node in
+`@node(browser=True)` (keyword only, default `False`) makes the web UI compute a node in
 the browser, with [Pyodide](https://pyodide.org). It is meant for quick interactive post
 processing, such as filtering data and drawing plots, of what the server computed. The
 native UI ignores it and computes all nodes itself.
@@ -242,22 +242,22 @@ from plexure import bind, node
 @node()
 def measurements() -> pl.DataFrame: ...
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=measurements)
 def selected(frame: pl.DataFrame, low: float = 0.0) -> pl.DataFrame:
     return frame.filter(pl.col("x") >= low)
 ```
 
-Only pyodide nodes can be bound to pyodide nodes; binding another node to one is an error
-when the file is imported. Pyodide nodes can be bound to any node and parameter.
+Only browser nodes can be bound to browser nodes; binding another node to one is an error
+when the file is imported. Browser nodes can be bound to any node and parameter.
 
 **Installing.** Pyodide is not part of the plexure wheel but of `plexure-pyodide`, of the
 same version, installed by `plexure[pyodide]` for the Python that runs the files
 (`$PLEXURE_PYTHON`). The nix package includes it. `PLEXURE_PYODIDE=DIRECTORY` uses another
 copy of its distribution. Everything is served by `plexure web`, so no internet access is
-needed. Without it, pyodide nodes fail saying what to install; the others work.
+needed. Without it, browser nodes fail saying what to install; the others work.
 
-**Whether the browser computes.** The reload settings of the web UI choose, for pyodide
+**Whether the browser computes.** The reload settings of the web UI choose, for browser
 nodes:
 - **Off**: the server computes them like any other node, in the Python worker. Their
   restrictions on bindings still apply;
@@ -265,10 +265,10 @@ nodes:
 - **Two workers**: like one, and each tab also keeps a spare (see "Reloading" below).
 
 It is chosen for the session, like the theme: all browser tabs follow, and it is kept
-(see "Keeping state"). Switching computes the pyodide nodes anew in the other place.
+(see "Keeping state"). Switching computes the browser nodes anew in the other place.
 
 **What the browser runs.** Each browser tab that computes them starts its own Python (in a web worker, only
-for graphs with pyodide nodes), which imports the **whole file** and the modules it
+for graphs with browser nodes), which imports the **whole file** and the modules it
 imported from its directory (and below), as they were when the server loaded it. So:
 - everything imported at the top level has to be there in the browser too. Import what
   only the server has inside the functions that need it;
@@ -283,8 +283,8 @@ available. The nodes have to be the same as on the server, which they might not 
 file defines them depending on the platform. `print` goes to the browser console, and `logging` to the Logging view too.
 
 **Results are per tab.** Parameter values are shared by all tabs as usual, but each tab
-computes the pyodide nodes itself, and their results, tables, images, plots and values
-never leave it. Pyodide has no threads, so a tab computes one pyodide node at a time, and
+computes the browser nodes itself, and their results, tables, images, plots and values
+never leave it. Pyodide has no threads, so a tab computes one browser node at a time, and
 while it does, its browser tables and images do not load more. A stale run is not stopped
 and delays the next one; runs that became stale before starting are skipped. A tab in the
 background may only carry on once it is shown again.
@@ -293,15 +293,15 @@ background may only carry on once it is shown again.
 quick, with **two workers** tabs keep a **spare** one ready: once its Python has imported the file (right away, if it already has), a tab starts
 another which also imports, ahead of time, the libraries the sources name (also inside functions), but not
 the file or its modules. That one imports the file on the next reload (or when another
-file with pyodide nodes is chosen), and a new spare is started. The first load, and a
+file with browser nodes is chosen), and a new spare is started. The first load, and a
 reload before the spare is ready, take as long as starting Python does. The spare costs
 memory: a few hundred MB with NumPy, Polars and matplotlib. Since libraries are already
 imported in it, setting environment variables for them in the file has no effect after a
 reload. It is dropped when fewer workers are chosen, or when no file with a Pyodide worker is
 left. The server itself
-(`/state.json`) gives pyodide nodes the state `browser`.
+(`/state.json`) gives browser nodes the state `browser`.
 
-**Sending inputs.** Results of other nodes that pyodide nodes need are sent to each tab
+**Sending inputs.** Results of other nodes that browser nodes need are sent to each tab
 that computes them, once per result, as large as they are (at most 256 MiB each). Only
 these can be sent, also nested in each other:
 - `None`, `bool`, `int`, `float`, `str`, `bytes`;
@@ -313,7 +313,7 @@ these can be sent, also nested in each other:
 - Polars data frames;
 - PIL images.
 
-Anything else (such as torch tensors, figures or other objects) makes the pyodide node
+Anything else (such as torch tensors, figures or other objects) makes the browser node
 fail, saying what could not be sent. A value used in several places arrives as copies.
 
 In the browser, Polars 1.33 fails to export filtered, sorted or sliced string columns to
@@ -323,7 +323,7 @@ the oldest Arrow layout (`compat_level=pl.CompatLevel.oldest()`).
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
 - The **graph view** shows the graph structure in a typical graph layout (like a node
   editor): an edge goes from a node to the parameter it defines, whose box is between the
-  node and those bound to it. Node positions are editable. Pyodide nodes (see "Nodes in the browser") are
+  node and those bound to it. Node positions are editable. Browser nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table (see
   "Input table"), and below it an output table (see "Output table").
@@ -395,7 +395,7 @@ The menu of a node has:
   drawn in the warning color;
 - its return type, in full;
 - for results shown by a button, a short preview (such as the size of a data frame);
-- for nodes with `cache` or `db`, information about the results (see "Origin, recomputing
+- for nodes with `cache` or `persist`, information about the results (see "Origin, recomputing
   and clearing");
 - the entries "Recompute", "Clear stored results" and "Show stored results", the latter two
   only where they apply. Choosing one closes the menu, as does clicking outside it.
@@ -449,7 +449,7 @@ Only calls of functions are runs: a result found in memory or in the database ad
 Results are not kept for the rows. "🗑 Clear" forgets the runs which ended, for all browser
 tabs. They are kept across reloads, but not across restarts; at most the latest 300. Each
 file has its own, and the view shows those of the chosen file. In the web UI the runs of
-pyodide nodes in the browser are listed too, only in the tab that computes them.
+browser nodes in the browser are listed too, only in the tab that computes them.
 
 ### Logging
 The Logging view shows the records of Python's `logging`, one line each with the time of
@@ -480,7 +480,7 @@ what is printed.
 The filters are kept (see "Keeping state"). The log is kept across reloads, but not
 across restarts. At most 5000 records are kept, and messages are cut after 10000
 characters. Each file has its own log, and the view shows that of the chosen file. In the
-web UI, what pyodide nodes log in the browser is shown too, only in the tab that computes
+web UI, what browser nodes log in the browser is shown too, only in the tab that computes
 them.
 
 ### Help, documentation and licenses
@@ -522,7 +522,7 @@ The right end of the toolbar shows the memory used and the framerate.
     `localhost` or HTTPS) give the memory of the page, which can take a while to appear
     or update; elsewhere only its WebAssembly memory is shown, and labelled
     as such. The server marks its responses as cross-origin isolated for this;
-  - in the web UI, for graphs with pyodide nodes, the Pyodide workers of the page
+  - in the web UI, for graphs with browser nodes, the Pyodide workers of the page
     (together) and, separately, the spare: the size of their WebAssembly memory (not counting their
     compiled code and JavaScript), as of the last time they finished something. They are
     "of which" parts of a measured browser page, and otherwise add to the total.
@@ -538,14 +538,14 @@ The toolbar has a "⟳ Reload" button, which loads the file again, and next to i
 button, "Reload settings", which opens (or closes) a small window with:
 - "Watch for changes", off at first, which reloads the file whenever it changes (there is
   no command line option for this). The "⟳ Reload" button is disabled while watching.
-- In the web UI, "Pyodide nodes": off, one worker (at first) or two workers (see "Nodes
+- In the web UI, "Browser nodes": off, one worker (at first) or two workers (see "Nodes
   in the browser").
 
 Reloading keeps input values and node positions where name and type still match, and
 recomputes everything (but for results in the database). A file that fails to import leaves the previous graph working.
 
 In the web UI all browser tabs share one session: they see the same inputs and results
-(but compute pyodide nodes each for themselves). The server tells each tab of changes as
+(but compute browser nodes each for themselves). The server tells each tab of changes as
 they happen (server-sent events, `GET /events`), so a tab where nothing happens asks
 nothing but the memory used. A tab which cannot reach the server says so and keeps
 trying. Each tab keeps a connection open for this, and over plain HTTP browsers open only
@@ -570,7 +570,7 @@ Kept for plexure as a whole:
 - the filters of the Logging view;
 - "Highlight upstream", "Highlight downstream", "Highlight through parameter
   definitions", "Watch for changes", the choice for
-  pyodide nodes and the theme, if one was chosen;
+  browser nodes and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
   position (where the system lets programs place windows) and maximizing of its window.
@@ -594,7 +594,7 @@ Kept per file (by its full path), also while another file is shown:
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
-Not kept (but for results of `db` nodes, see "Caching and persistence"): results (also not
+Not kept (but for results of `persist` nodes, see "Caching and persistence"): results (also not
 the figures), text typed but not entered, other scroll
 positions, the stacking order of floating windows and open menus or dropdowns.
 
@@ -636,7 +636,7 @@ keep showing the previous one, with a spinner on top, until the new one is there
 drawn. Nothing more is fetched of the previous result meanwhile (rows or parts of a tree
 not fetched yet show as "…"). The previous result goes away if the computation fails or
 cannot run, such as when an input is unset.
-Independent nodes run in parallel threads (pyodide nodes in the web UI one at a time). If
+Independent nodes run in parallel threads (browser nodes in the web UI one at a time). If
 an input changes during a run, that run stays listed as *stale* until it finishes, its
 result is discarded (but for being stored, see "Caching and persistence") and nothing
 downstream of it is started. Only nodes which can be cancelled are told to stop then.
@@ -666,7 +666,7 @@ def train(set_progress: Callable, stop: Callable, epochs: int) -> float:
     return loss
 ```
 Such inputs are no parameters and no data dependencies, whatever their names and
-annotations. Adding them does not change which stored results a `db` node finds. The graph
+annotations. Adding them does not change which stored results a `persist` node finds. The graph
 view labels them "progress" and "cancel".
 
 ### Progress
@@ -675,7 +675,7 @@ view labels them "progress" and "cancel".
 numbers (`int`, `float`, or what converts to them); anything else raises in the node.
 
 - It may be called from any thread of the node, and as often as is convenient: at most
-  about ten reports a second reach the UI, the latest one among them (but for pyodide
+  about ten reports a second reach the UI, the latest one among them (but for browser
   nodes, where what is left out is not made up for). Calls after the run are ignored.
 - With a total, a progress bar shows `45% (450/1000) · 1 min 05 s left`; without one the
   text is `450 done`.
@@ -710,7 +710,7 @@ told and given time to, before the process is killed:
 - for **shutting down** a session, and for ending plexure (closing the window or Ctrl-C), 10
   seconds. The session is gone from the UI right away. A second Ctrl-C ends plexure at once.
 
-Without such runs there is no waiting. Pyodide nodes computed in the browser cannot be
+Without such runs there is no waiting. Browser nodes computed in the browser cannot be
 told: the function always returns `False` there, and they have no "Cancel" button.
 Progress works there.
 
@@ -733,7 +733,7 @@ doing the same.
 - A result found in memory or in the database is no call, and is used without asking.
 - Open tabs of a blocked node, and of those downstream, keep the previous result, marked
   "outdated: waiting for confirmation". As while computing, nothing more is fetched of it.
-- A pyodide node computed in the browser is confirmed in each tab.
+- A browser node computed in the browser is confirmed in each tab.
 
 ### Lazy nodes
 `@node(lazy=True)` has a node computed only once something needs its result:
@@ -744,7 +744,7 @@ doing the same.
   table does not count, nor does a table of stored results;
 - **a node which is computed is bound to it**: that is, one which is not lazy or is itself
   needed, which has no result yet and has values for all parameters of its own inputs. So
-  a lazy node upstream of one which is not lazy is computed like any other. Pyodide nodes
+  a lazy node upstream of one which is not lazy is computed like any other. Browser nodes
   which are not lazy count too. A `query` needs nothing;
 - **"▶" ("Compute")** in its row was pressed, shown for a node whose results have no tab
   (such as `float` and `str`). That is for once: after a change of inputs it waits again.
@@ -767,7 +767,7 @@ A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy 
 A node's result is kept until something it depends on changes: a parameter, the theme for
 figures, or a reload. Then it is computed again. This cannot be turned off. On top of it,
 nodes can opt in to keeping **more results**: in memory (`cache`), or in a database that
-survives reloads and restarts (`db`).
+survives reloads and restarts (`persist`).
 ```python
 @node(cache=True)
 def a(x: int) -> pl.DataFrame: ...             # every result, in memory
@@ -775,13 +775,13 @@ def a(x: int) -> pl.DataFrame: ...             # every result, in memory
 @node(cache=True, cache_size=10)
 def b(x: int) -> pl.DataFrame: ...             # the 10 last used, in memory
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def c(x: int) -> float: ...                    # every result, in the database
 
-@node(cache=True, db=True, version="1")
+@node(cache=True, persist=True, version="1")
 def d(x: int) -> float: ...                    # both
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def e(x: int) -> pl.DataFrame: ...             # in a file, see "Files"
 ```
 All are keyword arguments of `node`:
@@ -790,15 +790,15 @@ All are keyword arguments of `node`:
 |---|---|---|---|
 | `cache` | `bool` | `False` | keep results in memory |
 | `cache_size` | `int` or `None` | `None` | at most this many results; `None` is no limit |
-| `db` | `bool`, `"file"`, `"inline"` or `"compress"` | `False` | keep results in the database, see "Files" |
+| `persist` | `bool`, `"file"`, `"inline"` or `"compress"` | `False` | keep results in the database, see "Files" |
 | `version` | `str` or `None` | `None` | the version of the node, chosen by hand |
 
-Below, `db` nodes are those with `db` other than `False`. These fail the import of the
-file: an argument of another type or another string for `db`, an empty `version`,
-`cache_size` below 1 or without `cache=True`, a `db` node without `version` or with
-`pyodide=True`, a value of `db` which does not fit the type (see "Files"), and a wrong
+Below, `persist` nodes are those with `persist` other than `False`. These fail the import of the
+file: an argument of another type or another string for `persist`, an empty `version`,
+`cache_size` below 1 or without `cache=True`, a `persist` node without `version` or with
+`browser=True`, a value of `persist` which does not fit the type (see "Files"), and a wrong
 `query` (see "Queries").
-`version` can be given without `db`.
+`version` can be given without `persist`.
 
 ### Results that are kept
 A result is stored by the values of all parameters upstream of the node (its own among
@@ -814,7 +814,7 @@ is stored for them, it is used instead of calling the function:
 Storing results does **not** make computation lazy (see "Lazy nodes" for that): every
 node which is not lazy is still computed, whether
 or not what is downstream of it has a stored result. To save an expensive node from
-running, give that node `cache` or `db` itself.
+running, give that node `cache` or `persist` itself.
 
 - A stored result may not belong to what is shown upstream, if a function upstream does not
   return the same for the same parameters (such as one reading a file or using random
@@ -830,7 +830,7 @@ Any result can be cached, of any type, also one that does not match the annotati
 - The cache is emptied by a successful reload, by shutting down the session and when the
   worker exits. A file that fails to import keeps the previous graph and its cache.
   Sessions of files which are not shown keep theirs.
-- Pyodide nodes computed in the browser have a cache in each tab, emptied together with the
+- Browser nodes computed in the browser have a cache in each tab, emptied together with the
   tab's Python.
 - The objects themselves are kept, not copies. A node that changes an input in place
   changes the cached result, and an object that can only be used once (such as a generator)
@@ -839,7 +839,7 @@ Any result can be cached, of any type, also one that does not match the annotati
   used (see "Framerate and memory").
 
 ### Database
-`db` keeps results in an SQLite database. It is read and written by plexure itself, not
+`persist` keeps results in an SQLite database. It is read and written by plexure itself, not
 by the Python worker. Results which are not primitive are mostly kept in files beside it
 (see "Files").
 
@@ -855,7 +855,7 @@ by the Python worker. Results which are not primitive are mostly kept in files b
 
 So clones of a repository **share** a database, whatever branch they are on. Without an
 explicit file, each script has its own; an explicit one is shared by all scripts shown.
-Missing directories and files are created, only for files with `db` nodes. Their path
+Missing directories and files are created, only for files with `persist` nodes. Their path
 is shown in Inputs & Outputs.
 
 **Versions.** `version` is for the user to change whenever the node would return something
@@ -865,7 +865,7 @@ going back to a version finds its results again. The versions of the versioned n
 upstream are part of what a result is stored by.
 
 Nodes upstream need no version. Changes to the code of an **unversioned** one are not
-noticed, and stored results downstream of it are then outdated. The information of a `db`
+noticed, and stored results downstream of it are then outdated. The information of a `persist`
 node (in its menu in the output table) lists the unversioned nodes upstream
 of it, and the path of the database file.
 
@@ -895,7 +895,7 @@ upstream of it: the names of the nodes and of their inputs, what each input is b
 and the Python defaults of the inputs whose parameter cannot be given a value. It does not
 include code, docstrings, annotations or versions.
 
-**When persistence is disabled.** For a `db` node in these cases, with a warning in its row
+**When persistence is disabled.** For a `persist` node in these cases, with a warning in its row
 of the output table (see "Output table") that stays and says why. The node is computed (and cached, with
 `cache=True`) as usual:
 - the return annotation is none of those under "Files" and not `float`, `int`, `bool` or
@@ -929,7 +929,7 @@ Running several plexure processes on one database at once, such as `ui` and `web
 supported: it is not prevented, and what fails because of it is warned about.
 
 ### Files
-Beyond `float`, `int`, `bool` and `str`, a `db` node can be annotated to return what is
+Beyond `float`, `int`, `bool` and `str`, a `persist` node can be annotated to return what is
 below. Results come back with the same type and value, or are not stored. Nothing is
 pickled.
 
@@ -940,7 +940,7 @@ pickled.
 | `PIL.Image.Image` | TIFF | modes other than `1`, `L`, `LA`, `P`, `PA`, `RGB`, `RGBA`, `CMYK`, `LAB`, `I`, `F` and `I;16`; several frames |
 | dicts, lists, tuples (and subclasses), pydantic models | JSON | see below |
 
-The values of `db`:
+The values of `persist`:
 
 | Value | Meaning | Allowed for |
 |---|---|---|
@@ -1002,11 +1002,11 @@ Files of older versions stay, as their tables do, as do files left by a crash or
 worker. There is no limit to their size.
 
 ### Stored results as a table
-For every `db` node returning `float`, `int`, `bool` or `str`, its menu in the output table
+For every `persist` node returning `float`, `int`, `bool` or `str`, its menu in the output table
 has an entry (💾 "Show stored results") which opens a tab with the results the database has of it, whether or not
 anything is computed. Arrays and structured values are not offered, also with `"inline"`.
 The tab is called `<node> (stored)` and works like one of a data frame (see "Data
-frames"). It does not need Polars, and the file needs nothing but `db`.
+frames"). It does not need Polars, and the file needs nothing but `persist`.
 
 - **Rows** are those of the table of the node's *current* version, with whatever versions
   upstream they were computed with. Other versions of the node are not included. Clones
@@ -1028,7 +1028,7 @@ An input can be bound to everything the database has of a node:
 ```python
 from plexure import node, bind, query
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def experiment(a: int, b: int) -> float: ...
 
 @node()
@@ -1041,7 +1041,7 @@ types, while nothing is stored. Results which are never stored (see "Results tha
 stored") are not in it. Polars is needed; the annotation of the input is not checked.
 
 These fail the import of the file: `query` of something else than a node, of a node
-without `db` or one not returning `float`, `int`, `bool` or `str`, and a `pyodide` node
+without `persist` or one not returning `float`, `int`, `bool` or `str`, and a browser node
 using `query`.
 
 **A query is no data dependency.**
@@ -1058,9 +1058,9 @@ one equal to what was stored, changes nothing. What other programs write is seen
 🔄 of a node using the query, or a reload.
 
 **Keeping results.** Nodes with a query and those downstream of them can have `cache` and
-`db`. Results are kept by the parameters upstream and a digest of the queried data, so a
+`persist`. Results are kept by the parameters upstream and a digest of the queried data, so a
 kept one is only used when the data is as it was. The version of the queried node does not
-count, only what it stored. `db` keeps a row (and file) per state of the data until 🗑;
+count, only what it stored. `persist` keeps a row (and file) per state of the data until 🗑;
 there is no limit but `cache_size` in memory. If such a node is itself queried, its frame
 does not have the digest, so rows can agree in all but the result, with nothing to tell
 them apart.
@@ -1072,13 +1072,13 @@ meant for thousands of rows rather than millions.
 The graph view draws the edge of a query dashed, and says `query` at the input.
 
 ### Origin, recomputing and clearing
-In the output table, the menu of a node with `cache` or `db` says whether the shown
+In the output table, the menu of a node with `cache` or `persist` says whether the shown
 result was **computed**, or came from the **cache** or the **database**. The menus have
 entries for:
 
 - **Recompute** (🔄, every node): computes the node and everything downstream of it again for
   the current values, without looking at stored results, and replaces those.
-- **Clear** (🗑, nodes with `cache` or `db`, or with such nodes downstream): after a
+- **Clear** (🗑, nodes with `cache` or `persist`, or with such nodes downstream): after a
   confirmation, removes all stored results of the node and everything downstream of it:
   all of the memory cache, and all rows of the tables of their current versions with
   their files. What is shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones
@@ -1323,7 +1323,7 @@ object itself instead.
 ### Interactive plots
 Unless the `plot` decorator or the checkbox of its tab says otherwise, a plot is
 interactive: the mouse and keyboard go to matplotlib, and the plot is drawn again as it
-changes. It works in the native and the web UI, for pyodide nodes (in the
+changes. It works in the native and the web UI, for browser nodes (in the
 browser, without the server) as for others (in the server's Python).
 
 - It is drawn by Agg at the pixels of the tab, laid out again when the tab is resized. On
@@ -1365,7 +1365,7 @@ figure the node returned, since copies lose callbacks and widgets. So:
   was done elsewhere once it draws again;
 - computing the node again gives a new figure, as it came;
 - while a node returning figures runs, interaction waits; in the browser it waits while
-  any pyodide node runs.
+  any browser node runs.
 
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
@@ -1442,7 +1442,7 @@ each column and each parameter at most once per node.
   the parameter, cannot be selected in, and the node gets a warning saying why. Such data
   frames inside structured values are just not selectable.
 
-On a `db` node returning `float`, `int`, `bool` or `str`, which has no data frame to select
+On a `persist` node returning `float`, `int`, `bool` or `str`, which has no data frame to select
 in, `select` applies to its table of stored results instead (see below).
 
 ### Tables of stored results
@@ -1459,7 +1459,7 @@ view draws no edges for it, and it does not count in the rule under "Targets".
 rate = Parameter(float, name="rate")
 baseline = Parameter(float, name="baseline")
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(r=rate)
 @select(rate=baseline)       # column of the stored table = parameter
 def experiment(r: float, steps: int = 100) -> float: ...
@@ -1504,9 +1504,9 @@ These fail the import of the file:
 - a target which is neither an explicit parameter nor a node defining one, or which is
   upstream of the node (see "Targets");
 - `select` on a node whose return annotation is neither a data frame nor a structured
-  value, unless it is a `db` node returning `float`, `int`, `bool` or `str`;
-- `select` or `setter` on a `pyodide` node;
-- `setter` on a `db` node (callbacks cannot be stored; `cache` is fine, and `db` is fine
+  value, unless it is a `persist` node returning `float`, `int`, `bool` or `str`;
+- `select` or `setter` on a browser node;
+- `setter` on a `persist` node (callbacks cannot be stored; `cache` is fine, and `persist` is fine
   with `select`);
 - `setter` together with a `plot` decorator which makes the plots pictures. With
   "Interactive" switched off in a plot's tab, nothing can be selected in it.

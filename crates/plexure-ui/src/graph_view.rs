@@ -66,11 +66,11 @@ fn box_area(ui: &mut Ui, rect: Rect, id: Id) -> (bool, Option<Vec2>) {
     (response.clicked(), delta)
 }
 
-/// Side of the mark of pyodide nodes.
+/// Side of the mark of browser nodes.
 const MARK_SIZE: f32 = 18.0;
 
 /// Marks the header of a node the web UI computes in the browser.
-fn pyodide_mark(ui: &mut Ui, header: Rect, node: &Node) {
+fn browser_mark(ui: &mut Ui, header: Rect, node: &Node) {
     let center = Pos2::new(header.left() + 8.0 + MARK_SIZE / 2.0, header.center().y);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(MARK_SIZE));
     let letters = ui.visuals().strong_text_color();
@@ -81,9 +81,9 @@ fn pyodide_mark(ui: &mut Ui, header: Rect, node: &Node) {
     // Only hovering, so that the box is still clicked and dragged here.
     let id = Id::unique(("pyodide-mark", node.id.0));
     let response = ui.interact(rect, id, Sense::hover());
-    let label = format!("{} is a pyodide node", node.name);
+    let label = format!("{} is a browser node", node.name);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-    response.on_hover_text("Pyodide node: the web UI computes it in the browser");
+    response.on_hover_text("Browser node: the web UI computes it in the browser");
 }
 
 pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) -> Interaction {
@@ -258,9 +258,9 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         painter.circle_filled(out_port(rect, header.center().y), 3.5, edge_stroke.color);
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
-        // The mark of a pyodide node, at the left of the header.
-        let mark = if node.pyodide {
-            pyodide_mark(ui, header, node);
+        // The mark of a browser node, at the left of the header.
+        let mark = if node.browser {
+            browser_mark(ui, header, node);
             MARK_SIZE + 4.0
         } else {
             0.0

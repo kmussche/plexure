@@ -15,7 +15,7 @@ common.craneLib.cargoTest (
     env = common.commonArgs.env // {
       PLEXURE_WEB_DIST = import ../packages/plexure-web.nix { inherit inputs pkgs; };
       # The session tests run real Python workers, some of them with the libraries
-      # whose values `db` nodes keep.
+      # whose values `persist` nodes keep.
       PLEXURE_PYTHON = "${
         common.python.withPackages (ps: [
           ps.numpy

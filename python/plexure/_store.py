@@ -1,4 +1,4 @@
-"""Writing and reading the results of ``db`` nodes which are not primitive, for the
+"""Writing and reading the results of ``persist`` nodes which are not primitive, for the
 worker. Where they go is decided in Rust (``plexure-core/src/database.rs``), which
 also keeps track of the files and removes them.
 
@@ -407,7 +407,7 @@ def _json(encoded: object) -> bytes:
 
 
 def _write_structured(value: object, node: dict, target: dict) -> dict:
-    mode, spec = node["db_mode"], node["image"]
+    mode, spec = node["persist_mode"], node["image"]
     compress = mode == "compress"
     folder = Path(target["data"]) / target["folder"]
     identifier = secrets.token_hex(16)
@@ -434,7 +434,7 @@ def _write_structured(value: object, node: dict, target: dict) -> dict:
 
 
 def _write(value: object, node: dict, target: dict) -> dict:
-    kind, mode = node["stored_as"], node["db_mode"]
+    kind, mode = node["stored_as"], node["persist_mode"]
     if kind == "structured":
         return _write_structured(value, node, target)
     expected, check = {
@@ -463,7 +463,7 @@ def _write(value: object, node: dict, target: dict) -> dict:
 
 def write(value: object, node: dict, target: dict) -> dict:
     """Writes the result of a node, of which ``node`` says what it is stored as
-    (``stored_as``), how (``db_mode``) and its ``@image``, if it has one; with
+    (``stored_as``), how (``persist_mode``) and its ``@image``, if it has one; with
     ``target``, the data storage and the folder in it. Returns what the database
     is to keep, or why there is nothing (see ``Written`` in
     ``plexure-core/src/protocol.rs``)."""

@@ -40,8 +40,8 @@ pkgs.runCommand "examples"
     storing = state["storing"]
     assert not storing["disabled"] and not storing["warnings"], storing
     for node, result in zip(state["graph"]["nodes"], state["nodes"]):
-        # Pyodide nodes are left to browsers (see the browser tests).
-        expected = ("browser",) if node.get("pyodide") else ("done", "waiting", "blocked", "idle")
+        # Browser nodes are left to browsers (see the browser tests).
+        expected = ("browser",) if node.get("browser") else ("done", "waiting", "blocked", "idle")
         assert result["state"] in expected, (node["name"], result)
         output = result.get("output", {})
         assert not output.get("mismatch"), (node["name"], output)

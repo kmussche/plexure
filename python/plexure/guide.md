@@ -40,7 +40,7 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifff
 Makes a function a node. Write the parentheses. Every parameter and the return value need
 a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
 docstring is shown in the graph. The result can still be called like the function. The
-options are `pyodide=True` (see "Nodes in the browser") and `cache`, `cache_size`, `db`
+options are `browser=True` (see "Nodes in the browser") and `cache`, `cache_size`, `persist`
 and `version` (see "Keeping results").
 
 ```python
@@ -131,10 +131,10 @@ def above(values: list, least: float) -> int:
 - The parameter has the node's name; do not give it a `name`.
 - `type` is `float`, `int`, `bool`, `str`, an enum, a flag or a `Literal`.
 - `above` also binds `measurements` itself: a parameter is not the data it was made from.
-  Only the value entered is passed on, and only it counts for `cache` and `db`.
+  Only the value entered is passed on, and only it counts for `cache` and `persist`.
 - Until you enter a value it follows `default`. A value no longer allowed is marked invalid.
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
-- Not with `db` or `pyodide=True`.
+- Not with `persist` or `browser=True`.
 
 ### @image(dims, vmin=None, vmax=None)
 
@@ -170,7 +170,7 @@ def waves(count: int = 4) -> np.ndarray:
 A node's result is kept until a parameter it depends on changes (or the file is
 reloaded). With `@node(cache=True)` every result is kept in memory, by the values of all
 parameters upstream; `cache_size=10` keeps only the 10 last used. With
-`@node(db=True, version="1")` every result is also kept in a database, across reloads
+`@node(persist=True, version="1")` every result is also kept in a database, across reloads
 and restarts.
 
 ```python
@@ -182,7 +182,7 @@ def slow(x: float = 1.0) -> float:
     time.sleep(0.1)
     return 2 * x
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def expensive(n: int = 1000) -> int:
     return sum(range(n))
 ```
@@ -204,7 +204,7 @@ For the database:
   same parameters**: its code, a helper, a library or a data file changed. Plexure does
   not notice that, also not in nodes upstream without a version (the node's "…" menu
   lists them). Each version has its own table.
-- Explicit parameters upstream need names, different from each other. Pyodide nodes
+- Explicit parameters upstream need names, different from each other. Browser nodes
   cannot use it.
 - The database is `--database FILE` of `plexure ui|web`, else `$PLEXURE_DATABASE`, else a
   file below `~/.local/share/plexure/db/` (`$XDG_DATA_HOME`): one per script, shared by
@@ -221,7 +221,7 @@ For the database:
 import polars as pl
 from plexure import bind, node, query
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def experiment(a: float = 2.0, b: float = 3.0) -> float:
     return a * b
 
@@ -237,12 +237,12 @@ def summary(experiments: pl.DataFrame) -> str:
   parameter upstream (`a`, `b`; others as the UI names them), `<node>.version` per
   versioned node upstream and `result`. Only rows of the current version of
   `experiment`. It can be empty, with the same columns: handle that.
-- Only `db` nodes returning `float`, `int`, `bool` or `str` can be queried.
+- Only `persist` nodes returning `float`, `int`, `bool` or `str` can be queried.
 - `summary` does not wait for `experiment` and does not get its parameters. It runs
   again whenever plexure changes what is stored (a new result, 🗑).
-- `cache` and `db` work on it: results are kept by the data they were computed from,
+- `cache` and `persist` work on it: results are kept by the data they were computed from,
   so the data frame must be all it reads from `experiment`.
-- Polars is needed. Pyodide nodes cannot use `query`.
+- Polars is needed. Browser nodes cannot use `query`.
 
 What can be kept depends on the return annotation:
 
@@ -257,21 +257,21 @@ What can be kept depends on the return annotation:
 import numpy as np
 from plexure import image, node
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def samples(n: int = 1000) -> np.ndarray:
     return np.random.default_rng(0).random(n)
 
-@node(db="compress", version="1")
+@node(persist="compress", version="1")
 @image(dims="HxW", vmin=0, vmax=1)
 def noise(size: int = 64) -> np.ndarray:
     return np.random.default_rng(0).random((size, size))
 
-@node(db="inline", version="1")
+@node(persist="inline", version="1")
 def summary(n: int = 10) -> dict:
     return {"n": n, "squares": [i * i for i in range(n)]}
 ```
 
-`db` says how:
+`persist` says how:
 
 - `True`: as listed above.
 - `"file"`: the same, for what is not `float`, `int`, `bool` or `str`.
@@ -331,7 +331,7 @@ def detail(which: int) -> str:
 
 ### Selecting stored results
 
-The table of stored results (💾) of a `db` node can be clicked too, without anything in
+The table of stored results (💾) of a `persist` node can be clicked too, without anything in
 Python: a row restores the parameters it was computed with, explicit and implicit ones,
 so that the node shows the stored result. `@select` on such a node adds what else the
 click sets, by column of that table (`result` among them):
@@ -342,7 +342,7 @@ from plexure import Parameter, bind, node, select
 rate = Parameter(float, name="rate")
 baseline = Parameter(float, name="baseline")
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(r=rate)
 @select(rate=baseline)
 def experiment(r: float, steps: int = 100) -> float:
@@ -392,12 +392,12 @@ def detail(which: int) -> str:
 - A traceback of a callback is shown above the plot. Picking does nothing while pan or
   zoom is chosen. Highlight what was selected by changing the figure and calling
   `figure.canvas.draw_idle()`.
-- Not with `db`, `pyodide=True` or `@plot(interactive=False)`.
+- Not with `persist`, `browser=True` or `@plot(interactive=False)`.
 - Calling the function of the node yourself, pass any function.
 
 ## Nodes in the browser
 
-With `@node(pyodide=True)` the web UI computes the node in the browser, with Pyodide:
+With `@node(browser=True)` the web UI computes the node in the browser, with Pyodide:
 for quick filtering and plotting of what the server computed. The native UI ignores it.
 Install `plexure[pyodide]`; it works offline.
 
@@ -408,13 +408,13 @@ from plexure import bind, node
 def squares(count: int = 1000) -> list:
     return [n * n for n in range(count)]
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(values=squares)
 def large(values: list, least: int = 100) -> int:
     return sum(value >= least for value in values)
 ```
 
-- Only pyodide nodes can be bound to a pyodide node.
+- Only browser nodes can be bound to a browser node.
 - The browser imports the whole file, and the modules it imported from its directory, so
   anyone who can open the page can read them. Import what only the server has (such as
   torch) inside the functions using it. There are no data files in the browser.
@@ -592,7 +592,7 @@ def wave() -> plt.Figure:
   much faster. Make the figure with `pyplot`.
 - Interaction changes the figure the node returned, which downstream nodes also get.
 - Computing the node again starts over.
-- Make nodes `pyodide=True` for interaction without a server round trip in the web UI.
+- Make nodes `browser=True` for interaction without a server round trip in the web UI.
 
 ## Other functions
 
@@ -628,7 +628,7 @@ def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
   it got `True` is discarded**, also from the cache and database.
 - A cancelled node has a "▶" button to run it again.
 - On reload a node has 1 second to stop, on shutdown 10, before its process is killed.
-- Not for pyodide nodes in the browser, where it is always `False`.
+- Not for browser nodes in the browser, where it is always `False`.
 - To call the function yourself, pass the functions: `total(lambda n, total=None: None,
   lambda: False)`.
 

@@ -117,7 +117,7 @@ def chart(
 
 # Clicking a stored result restores `learning_rate` and `steps` by itself;
 # `@select` adds what else the click sets, by column of the table.
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(learning_rate=rate)
 @select(result=target)
 def experiment(learning_rate: float, steps: int = 50) -> float:

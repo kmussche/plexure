@@ -1,4 +1,4 @@
-"""The worker of the web UI that computes pyodide nodes, inside Pyodide in a web
+"""The worker of the web UI that computes browser nodes, inside Pyodide in a web
 worker of the browser (see ``plexure-web/pyodide_worker.js``).
 
 It is the same as the one of :mod:`plexure._worker`, with requests and events passed

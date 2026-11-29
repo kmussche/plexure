@@ -5,7 +5,7 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, Choices, DbMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
+    Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
     Limits, NodeId, PIL_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
@@ -254,7 +254,7 @@ fn is_structured(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
     class.is_subclass(&pydantic.getattr("BaseModel")?)
 }
 
-/// What results annotated like this are stored as by `db` nodes, beyond the
+/// What results annotated like this are stored as by `persist` nodes, beyond the
 /// primitive types: data frames, numpy arrays, PIL images and what is
 /// structured.
 fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
@@ -290,23 +290,23 @@ fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
     Ok(is_structured(annotation)?.then_some(ResultKind::Structured))
 }
 
-/// The `db` argument of `node`: `bool`, `"file"`, `"inline"` or `"compress"`;
+/// The `persist` argument of `node`: `bool`, `"file"`, `"inline"` or `"compress"`;
 /// `None` if nothing is to be kept.
-fn db_mode(db: Option<&Bound<'_, PyAny>>) -> PyResult<Option<DbMode>> {
-    const WRONG: &str = "db must be True, False, \"file\", \"inline\" or \"compress\"";
-    let Some(db) = db else {
+fn persist_mode(persist: Option<&Bound<'_, PyAny>>) -> PyResult<Option<PersistMode>> {
+    const WRONG: &str = "persist must be True, False, \"file\", \"inline\" or \"compress\"";
+    let Some(persist) = persist else {
         return Ok(None);
     };
-    if let Ok(db) = db.cast::<PyBool>() {
-        return Ok(db.is_true().then_some(DbMode::Auto));
+    if let Ok(persist) = persist.cast::<PyBool>() {
+        return Ok(persist.is_true().then_some(PersistMode::Auto));
     }
-    let Ok(text) = db.cast::<PyString>() else {
+    let Ok(text) = persist.cast::<PyString>() else {
         return Err(PyTypeError::new_err(WRONG));
     };
     match text.to_str()? {
-        "file" => Ok(Some(DbMode::File)),
-        "inline" => Ok(Some(DbMode::Inline)),
-        "compress" => Ok(Some(DbMode::Compress)),
+        "file" => Ok(Some(PersistMode::File)),
+        "inline" => Ok(Some(PersistMode::Inline)),
+        "compress" => Ok(Some(PersistMode::Compress)),
         _ => Err(PyValueError::new_err(WRONG)),
     }
 }
@@ -689,7 +689,7 @@ impl Query {
     }
 }
 
-/// Binds an input to all results the database has of a `db` node, as a Polars data
+/// Binds an input to all results the database has of a `persist` node, as a Polars data
 /// frame: `@bind(experiments=query(experiment))`.
 #[pyfunction]
 fn query(node: &Bound<'_, PyAny>) -> PyResult<Query> {
@@ -716,8 +716,8 @@ fn query(node: &Bound<'_, PyAny>) -> PyResult<Query> {
     let Some(stored) = g.graph.node(of.id) else {
         return refused("there is no such node");
     };
-    if !stored.storage.db {
-        return refused("only nodes with `db` can be queried");
+    if !stored.storage.persist {
+        return refused("only nodes with `persist` can be queried");
     }
     if ValueType::from_annotation(&stored.returns).is_none() {
         return refused("only nodes returning float, int, bool or str can be queried");
@@ -1134,7 +1134,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
 /// The decorator returned by `node()`.
 #[pyclass(module = "plexure", frozen)]
 struct NodeDecorator {
-    pyodide: bool,
+    browser: bool,
     confirm: bool,
     lazy: bool,
     storage: Storage,
@@ -1182,7 +1182,7 @@ impl NodeDecorator {
                 "a node returning a Parameter cannot have lazy=True",
             ));
         }
-        let node = register(py, &func, &bindings, decorations, self.pyodide, storage)?;
+        let node = register(py, &func, &bindings, decorations, self.browser, storage)?;
         if self.confirm {
             global().graph.set_confirm(node.id);
         }
@@ -1252,7 +1252,7 @@ fn register(
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
     decorations: Decorations<'_>,
-    pyodide: bool,
+    browser: bool,
     storage: Storage,
 ) -> PyResult<Node> {
     let name: String = func
@@ -1371,11 +1371,11 @@ fn register(
                 "node `{name}`: a node returning a Parameter {why}"
             )))
         };
-        if pyodide {
-            return refused("cannot have pyodide=True");
+        if browser {
+            return refused("cannot have browser=True");
         }
-        if storage.db {
-            return refused("cannot have db");
+        if storage.persist {
+            return refused("cannot have persist");
         }
         if decorations.image.is_some() || decorations.plot.is_some() {
             return refused("cannot have `image` or `plot`");
@@ -1395,15 +1395,15 @@ fn register(
             stored_as,
             Some(ResultKind::Frame | ResultKind::Structured)
         );
-        if pyodide {
+        if browser {
             return Err(graph_error(GraphError::BrowserSelect(name)));
         }
         // Else it applies to the table of stored results.
-        let stored = storage.db && ValueType::from_annotation(&returns).is_some();
+        let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
         if !frames && !stored {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}`: `select` needs a return annotation of a data frame or of a \
-                 structured value, or `db` and float, int, bool or str, not {returns}"
+                 structured value, or `persist` and float, int, bool or str, not {returns}"
             )));
         }
     }
@@ -1420,19 +1420,19 @@ fn register(
                 "node `{name}`: a node with a setter {why}"
             )))
         };
-        if pyodide {
+        if browser {
             return Err(graph_error(GraphError::BrowserSelect(name)));
         }
-        if storage.db {
-            return refused("cannot have db: callbacks cannot be stored");
+        if storage.persist {
+            return refused("cannot have persist: callbacks cannot be stored");
         }
         if decorations.plot.is_some_and(|plot| !plot.interactive) {
             return refused("needs interactive plots: nothing can be selected in a picture");
         }
     }
-    if storage.db {
+    if storage.persist {
         let image = decorations.image.is_some();
-        check_mode(&returns, stored_as, image, storage.db_mode)
+        check_mode(&returns, stored_as, image, storage.persist_mode)
             .map_err(|e| PyValueError::new_err(format!("node `{name}`: {e}")))?;
     }
 
@@ -1468,7 +1468,7 @@ fn register(
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                if pyodide {
+                if browser {
                     return Err(graph_error(GraphError::BrowserQuery(name)));
                 }
                 Binding::Query { node: n.id }
@@ -1518,7 +1518,7 @@ fn register(
     g.graph
         .check_targets(&name, &bindings_of, &existing)
         .map_err(graph_error)?;
-    if !pyodide
+    if !browser
         && let Some(from) = g
             .graph
             .browser_input(graph_inputs.iter().map(|i| i.binding))
@@ -1540,8 +1540,8 @@ fn register(
         .graph
         .add_node(name.clone(), doc, graph_inputs, returns)
         .map_err(graph_error)?;
-    if pyodide {
-        g.graph.set_pyodide(id).map_err(graph_error)?;
+    if browser {
+        g.graph.set_browser(id).map_err(graph_error)?;
     }
     let mut selectors = Vec::new();
     for (column, target) in &decorations.select {
@@ -1703,31 +1703,31 @@ fn stable_repr(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 }
 
 /// Decorator that turns a function into a node of the global compute graph. With
-/// `pyodide=True` the web UI computes it in the browser. With `cache=True` every
-/// result (or the `cache_size` last used) is kept in memory, and with `db` every
+/// `browser=True` the web UI computes it in the browser. With `cache=True` every
+/// result (or the `cache_size` last used) is kept in memory, and with `persist` every
 /// result is kept in a database, for which the `version` is needed.
 #[pyfunction]
-#[pyo3(signature = (*, pyodide=false, cache=false, cache_size=None, db=None, version=None, confirm=false, lazy=false))]
+#[pyo3(signature = (*, browser=false, cache=false, cache_size=None, persist=None, version=None, confirm=false, lazy=false))]
 fn node(
-    pyodide: bool,
+    browser: bool,
     cache: bool,
     cache_size: Option<&Bound<'_, PyAny>>,
-    db: Option<&Bound<'_, PyAny>>,
+    persist: Option<&Bound<'_, PyAny>>,
     version: Option<String>,
     confirm: bool,
     lazy: bool,
 ) -> PyResult<NodeDecorator> {
-    let db_mode = db_mode(db)?;
-    let db = db_mode.is_some();
+    let persist_mode = persist_mode(persist)?;
+    let persist = persist_mode.is_some();
     if version.as_deref() == Some("") {
         return Err(PyValueError::new_err("version must not be empty"));
     }
-    if db && version.is_none() {
-        return Err(PyValueError::new_err("db needs a version"));
+    if persist && version.is_none() {
+        return Err(PyValueError::new_err("persist needs a version"));
     }
-    if db && pyodide {
+    if persist && browser {
         return Err(PyValueError::new_err(
-            "db cannot be used with pyodide=True",
+            "persist cannot be used with browser=True",
         ));
     }
     let cache_size = self::cache_size(cache_size)?;
@@ -1737,12 +1737,12 @@ fn node(
     let storage = Storage {
         cache,
         cache_size,
-        db,
-        db_mode: db_mode.unwrap_or_default(),
+        persist,
+        persist_mode: persist_mode.unwrap_or_default(),
         version,
     };
     Ok(NodeDecorator {
-        pyodide,
+        browser,
         confirm,
         lazy,
         storage,

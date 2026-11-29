@@ -92,7 +92,7 @@ pub struct SetPyodide {
     pub mode: PyodideMode,
 }
 
-/// Whether the web UI computes pyodide nodes in the browser, and with how many web
+/// Whether the web UI computes browser nodes in the browser, and with how many web
 /// workers. Chosen for the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,19 +125,19 @@ pub struct Shutdown {
 /// About the database of the graph shown (see [`crate::database`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storing {
-    /// Its file, if there are `db` nodes.
+    /// Its file, if there are `persist` nodes.
     #[serde(default)]
     pub database: Option<String>,
-    /// The directory of the files of results, if `db` nodes have any.
+    /// The directory of the files of results, if `persist` nodes have any.
     #[serde(default)]
     pub data_storage: Option<String>,
-    /// Why `db` nodes keep nothing there.
+    /// Why `persist` nodes keep nothing there.
     #[serde(default)]
     pub disabled: BTreeMap<NodeId, String>,
     /// Why the result of a node was not stored, or what went wrong with it.
     #[serde(default)]
     pub warnings: BTreeMap<NodeId, String>,
-    /// The stored results of the `db` nodes which can be seen as a data frame.
+    /// The stored results of the `persist` nodes which can be seen as a data frame.
     #[serde(default)]
     pub tables: BTreeMap<NodeId, StoredTable>,
     /// Digests of the stored results of queried nodes, which what is computed
@@ -200,7 +200,7 @@ pub struct Snapshot {
     /// no UI has said yet.
     #[serde(default)]
     pub dark: Option<bool>,
-    /// What was chosen for pyodide nodes; `None` if no UI has said yet, which is
+    /// What was chosen for browser nodes; `None` if no UI has said yet, which is
     /// [`PyodideMode::default`].
     #[serde(default)]
     pub pyodide: Option<PyodideMode>,

@@ -438,12 +438,12 @@ async fn add_headers(mut response: Response) -> Response {
 /// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
-/// pyodide nodes. `POST /reset` gives all
+/// browser nodes. `POST /reset` gives all
 /// parameters their defaults again. `POST /select` sets parameters from a row of a data frame and
 /// `POST /unselect` unsets them. `POST /recompute` computes a node and what depends on it again,
 /// and `POST /clear` removes what is stored of them. `POST /logs/clear` forgets what was logged,
 /// `POST /runs/clear` the runs which ended. `POST /restore` is how a browser hands a new server what
-/// it stored of an earlier one. For computing pyodide nodes in the browser:
+/// it stored of an earlier one. For computing browser nodes in the browser:
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
 /// compute with, and `GET /pyodide/FILE` the files of Pyodide.
 pub fn router(session: Session) -> Router {

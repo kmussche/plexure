@@ -264,7 +264,7 @@ mod web {
         ctx.request_repaint();
     }
 
-    /// A web worker computing pyodide nodes, see `pyodide_worker.js`. Dropping it
+    /// A web worker computing browser nodes, see `pyodide_worker.js`. Dropping it
     /// ends it.
     struct PyWorker {
         /// Of what it says; 0 while it is a spare.
@@ -370,7 +370,7 @@ mod web {
         }
     }
 
-    /// Computes the pyodide nodes of what the server says, in a [`PyWorker`].
+    /// Computes the browser nodes of what the server says, in a [`PyWorker`].
     #[derive(Default)]
     struct Browser {
         follower: Follower,
@@ -795,7 +795,7 @@ mod web {
         }
 
         fn resume(&mut self, ctx: &Context, node: NodeId) {
-            // A pyodide node is computed here, with what the server computes for it.
+            // A browser node is computed here, with what the server computes for it.
             self.browser.follower.resume(node);
             self.node_action("/resume", node, ctx);
         }
@@ -817,7 +817,7 @@ mod web {
         }
 
         fn clear_results(&mut self, ctx: &Context, node: NodeId) {
-            // Also for pyodide nodes: all browser tabs follow the server.
+            // Also for browser nodes: all browser tabs follow the server.
             self.node_action("/clear", node, ctx);
         }
 

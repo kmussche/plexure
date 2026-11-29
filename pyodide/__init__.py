@@ -1,4 +1,4 @@
-"""The Pyodide distribution which the web UI of plexure computes pyodide nodes with
+"""The Pyodide distribution which the web UI of plexure computes browser nodes with
 in the browser. Installed by ``plexure[pyodide]``; there is nothing to call."""
 
 from pathlib import Path

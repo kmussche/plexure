@@ -132,9 +132,9 @@ def animation(speed: float = 1.0) -> plt.Figure:
     return figure
 
 
-@node(pyodide=True)
+@node(browser=True)
 def in_the_browser(harmonics: int = 3) -> plt.Figure:
-    "A pyodide node: the web UI computes and draws it in the browser"
+    "A browser node: the web UI computes and draws it in the browser"
     x = np.linspace(-np.pi, np.pi, 1000)
     terms = [np.sin((2 * k + 1) * x) / (2 * k + 1) for k in range(max(harmonics, 1))]
     figure, axes = plt.subplots()

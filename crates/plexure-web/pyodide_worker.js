@@ -1,4 +1,4 @@
-// A web worker computing pyodide nodes: `plexure._browser` inside Pyodide, which
+// A web worker computing browser nodes: `plexure._browser` inside Pyodide, which
 // the server serves below `pyodide/`. It posts the events of the worker protocol,
 // as strings, and after dealing with a message the size of its WebAssembly memory in
 // bytes, as a number.

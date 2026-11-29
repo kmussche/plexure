@@ -36,7 +36,7 @@ pub use progress::{Progress, Tracker};
 pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use graph::{
-    Binding, DbMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
+    Binding, PersistMode, DefaultValue, Edge, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter, ResultKind, Selector, Storage, ViewKind,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};

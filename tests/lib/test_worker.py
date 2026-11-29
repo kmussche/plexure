@@ -1152,7 +1152,7 @@ def test_what_is_logged_is_told(tmp_path):
 STORED = """
 from plexure import bind, node
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def number() -> float:
     return 3
 
@@ -1161,7 +1161,7 @@ def number() -> float:
 def doubled(x: float) -> str:
     return repr(2 * x)
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def huge() -> float:
     return 10**400
 """
@@ -1192,28 +1192,28 @@ import numpy as np
 import polars as pl
 from plexure import image, node
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def frame() -> pl.DataFrame:
     return pl.DataFrame({"a": [1, 2, None]})
 
-@node(db="compress", version="1")
+@node(persist="compress", version="1")
 @image(dims="HxWx3")
 def picture() -> np.ndarray:
     return np.arange(24, dtype="uint8").reshape(2, 4, 3)
 
-@node(db="inline", version="1")
+@node(persist="inline", version="1")
 def summary() -> dict:
     return {"shape": (2, 4), "weights": np.arange(3.0)}
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def odd() -> list:
     return [object()]
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def scalar() -> np.ndarray:
     return np.array(1.5)
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 def wrong() -> np.ndarray:
     return [1]
 """

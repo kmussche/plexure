@@ -1067,13 +1067,13 @@ def compute() -> int:
 }
 
 #[test]
-fn without_browsers_the_server_computes_pyodide_nodes() {
+fn without_browsers_the_server_computes_browser_nodes() {
     use plexure_core::PyodideMode;
     let path = script(
         "
 import plexure
 
-@plexure.node(pyodide=True)
+@plexure.node(browser=True)
 def compute() -> int:
     return 7
 ",
@@ -1237,7 +1237,7 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
 fn queries_give_the_stored_results_as_a_data_frame() {
     let path = script(
         "import polars as pl\nfrom plexure import bind, node, query\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def experiment(a: int = 1, flag: bool = True) -> float:\n\
          \x20   return float('inf') if a > 1 else a / 2\n\
          @node()\n@bind(all=query(experiment))\n\
@@ -1285,15 +1285,15 @@ fn results_of_db_nodes_survive_the_session() {
         "import itertools\n\
          from plexure import node, bind\n\
          calls = itertools.count()\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def count(x: int) -> str:\n    return f'{x} {next(calls)}'\n\
-         @node(db=True, version='1')\n@bind(value=count)\n\
+         @node(persist=True, version='1')\n@bind(value=count)\n\
          def length(value: str) -> float:\n    return len(value)\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def constant() -> bool:\n    return True\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def wrong() -> int:\n    return 'no'\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def unsupported() -> set:\n    return set()\n",
     );
     let database = path.with_file_name("results.sqlite3");
@@ -1357,11 +1357,11 @@ fn other_results_of_db_nodes_survive_the_session() {
          from plexure import node\n\
          calls = itertools.count()\n\
          class Colour(enum.Enum):\n    RED = 1\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def kept() -> dict:\n    return {'call': next(calls), 'is': (Colour.RED, 1.5)}\n\
-         @node(db='inline', version='1')\n\
+         @node(persist='inline', version='1')\n\
          def inline() -> list:\n    return [next(calls), (1,)]\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def odd() -> list:\n    return [{1}]\n",
     );
     let data = path.with_file_name("data");
@@ -1450,15 +1450,15 @@ fn arrays_frames_and_images_survive_the_session() {
          import polars as pl\n\
          import PIL.Image\n\
          from plexure import node, image\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def array() -> np.ndarray:\n    return np.arange(3)\n\
-         @node(db='inline', version='1')\n\
+         @node(persist='inline', version='1')\n\
          def inline() -> np.ndarray:\n    return np.arange(4)\n\
-         @node(db='compress', version='1')\n@image(dims='HxW')\n\
+         @node(persist='compress', version='1')\n@image(dims='HxW')\n\
          def shown() -> np.ndarray:\n    return np.zeros((2, 3), dtype='uint8')\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def picture() -> PIL.Image.Image:\n    return PIL.Image.new('RGB', (4, 2))\n\
-         @node(db=True, version='1')\n\
+         @node(persist=True, version='1')\n\
          def frame() -> pl.DataFrame:\n    return pl.DataFrame({'a': [1, 2]})\n",
     );
     let source = || {

@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 pub enum Update<T> {
     /// Of the session.
     Server(Batch<T>),
-    /// Of the browser's own Python worker, computing pyodide nodes. With
+    /// Of the browser's own Python worker, computing browser nodes. With
     /// `replaces`, instead of what the browser told before.
     Browser { records: Vec<T>, replaces: bool },
 }

@@ -1317,11 +1317,11 @@ class Worker:
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
             self.defines = {p["source"] for p in graph["parameters"] if "source" in p}
-            self.stored = [node.get("db", False) for node in graph["nodes"]]
+            self.stored = [node.get("persist", False) for node in graph["nodes"]]
             self.objects = [
                 {
                     "stored_as": node["stored_as"],
-                    "db_mode": node.get("db_mode", "auto"),
+                    "persist_mode": node.get("persist_mode", "auto"),
                     "image": node.get("image"),
                 }
                 if node.get("stored_as") and node["returns"] not in CONVERT
@@ -1334,7 +1334,7 @@ class Worker:
             self.choices = node_choices()
             self.plots = [_makes_figures(a) for a in annotations]
             loaded = {"event": "loaded", "graph": graph}
-            if any(node.get("pyodide") for node in graph["nodes"]):
+            if any(node.get("browser") for node in graph["nodes"]):
                 loaded["browser"] = _browser_sources(script)
         except BaseException as error:
             self.send({"event": "load_error", "error": _failure(error)["details"]})

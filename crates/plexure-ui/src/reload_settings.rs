@@ -26,7 +26,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         return;
     };
     let connected = app.backend.is_some();
-    // Only where pyodide nodes are computed in the browser.
+    // Only where browser nodes are computed in the browser.
     let browser = app.backend.as_ref().is_some_and(|b| b.computes_in_browser());
     let mut open = true;
     egui::Window::new("Reload settings")
@@ -43,7 +43,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 .rect;
             if browser {
                 ui.separator();
-                ui.label("Pyodide nodes");
+                ui.label("Browser nodes");
                 let choices = [
                     (PyodideMode::Off, "Off: compute on the server"),
                     (PyodideMode::One, "One worker in the browser"),

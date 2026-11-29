@@ -43,7 +43,7 @@ def work() -> None:
 # same parameters.
 
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(count=count)
 def measurements(count: int = 1000) -> pl.DataFrame:
     "A data frame: kept in a Parquet file"
@@ -57,7 +57,7 @@ def measurements(count: int = 1000) -> pl.DataFrame:
     )
 
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(table=measurements)
 def smoothed(table: pl.DataFrame) -> np.ndarray:
     "An array: kept in an NPY file"
@@ -66,7 +66,7 @@ def smoothed(table: pl.DataFrame) -> np.ndarray:
     return np.convolve(values, np.ones(25) / 25, mode="same")
 
 
-@node(db="compress", version="1")
+@node(persist="compress", version="1")
 @bind(count=count)
 @image(dims="BxHxW", vmin=-1, vmax=1)
 def rings(count: int = 1000) -> np.ndarray:
@@ -78,7 +78,7 @@ def rings(count: int = 1000) -> np.ndarray:
     return np.sin(frequencies[:, None, None] * radius).astype("float32")
 
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(values=smoothed)
 def chart(values: np.ndarray) -> PIL.Image.Image:
     "A PIL image: kept in a TIFF file"
@@ -102,7 +102,7 @@ class Report(BaseModel):
     extremes: pl.DataFrame
 
 
-@node(db=True, version="1")
+@node(persist=True, version="1")
 @bind(table=measurements, values=smoothed)
 def report(table: pl.DataFrame, values: np.ndarray) -> Report:
     """Structured data: a JSON file, with the array and data frame in it in files
@@ -116,7 +116,7 @@ def report(table: pl.DataFrame, values: np.ndarray) -> Report:
     )
 
 
-@node(db="inline", version="1")
+@node(persist="inline", version="1")
 @bind(found=report)
 def summary(found: Report) -> dict:
     "Small structured data: kept in the database itself"

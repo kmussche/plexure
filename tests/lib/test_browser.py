@@ -1,4 +1,4 @@
-"""``@node(pyodide=True)``: the graph, the encoding of values sent to the browser,
+"""``@node(browser=True)``: the graph, the encoding of values sent to the browser,
 and what the worker says and does for it. Running in an actual browser is tested in
 ``tests/e2e``."""
 
@@ -27,29 +27,29 @@ def fresh_graph():
     plexure.clear_graph()
 
 
-def test_pyodide_nodes_are_marked_in_the_graph():
+def test_browser_nodes_are_marked_in_the_graph():
     @node()
     def a() -> int:
         return 1
 
-    @node(pyodide=True)
+    @node(browser=True)
     @bind(x=a)
     def b(x: int) -> int:
         return x
 
-    @node(pyodide=True)
+    @node(browser=True)
     @bind(x=b)
     def c(x: int) -> int:
         return x
 
     nodes = plexure.graph()["nodes"]
-    assert [n.get("pyodide", False) for n in nodes] == [False, True, True]
+    assert [n.get("browser", False) for n in nodes] == [False, True, True]
     # Nothing changes about calling them.
     assert c(b(a())) == 1
 
 
-def test_only_pyodide_nodes_can_be_bound_to_pyodide_nodes():
-    @node(pyodide=True)
+def test_only_browser_nodes_can_be_bound_to_browser_nodes():
+    @node(browser=True)
     def b() -> int:
         return 1
 
@@ -63,7 +63,7 @@ def test_only_pyodide_nodes_can_be_bound_to_pyodide_nodes():
     assert [n["name"] for n in plexure.graph()["nodes"]] == ["b"]
 
 
-def test_pyodide_is_a_keyword_argument():
+def test_browser_is_a_keyword_argument():
     with pytest.raises(TypeError):
         node(True)
 
@@ -203,7 +203,7 @@ def numbers() -> list:
 def thing() -> object:
     return object()
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(values=numbers)
 def total(values: list) -> int:
     return sum(values)
@@ -244,7 +244,7 @@ def test_the_worker_says_what_browsers_need_and_exports_results(start, tmp_path)
     assert "unknown kind of value" in failure["details"]
 
 
-def test_graphs_without_pyodide_nodes_send_no_sources(start):  # noqa: F811
+def test_graphs_without_browser_nodes_send_no_sources(start):  # noqa: F811
     _, loaded = start("from plexure import node\n")
     assert "browser" not in loaded
 

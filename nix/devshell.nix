@@ -50,7 +50,7 @@ let
     cargo build --package plexure-py --features extension-module
     cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
   '';
-  # Builds the Pyodide distribution for pyodide nodes into target/pyodide.
+  # Builds the Pyodide distribution for browser nodes into target/pyodide.
   # With cargo rather than as the package `plexure-pyodide`, to rebuild only what
   # changed. It lacks the license notices.
   build-pyodide = pkgs.writeShellScriptBin "build-pyodide" ''

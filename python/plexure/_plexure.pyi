@@ -71,30 +71,30 @@ class _NodeDecorator:
 
 def node(
     *,
-    pyodide: bool = False,
+    browser: bool = False,
     cache: bool = False,
     cache_size: int | None = None,
-    db: bool | Literal["file", "inline", "compress"] = False,
+    persist: bool | Literal["file", "inline", "compress"] = False,
     version: str | None = None,
     confirm: bool = False,
     lazy: bool = False,
 ) -> _NodeDecorator:
     """Turn a function into a node of the global compute graph.
 
-    With ``pyodide=True`` the web UI computes it in the browser. Only other pyodide
+    With ``browser=True`` the web UI computes it in the browser. Only other browser
     nodes can be bound to it. It has no effect on the native UI.
 
     With ``cache=True`` its results are kept in memory by the values of the
     parameters upstream, and used instead of calling it again; ``cache_size`` keeps
     only that many, the least recently used one making room.
 
-    With ``db`` they are kept in a database, across restarts: results which are
+    With ``persist`` they are kept in a database, across restarts: results which are
     ``float``, ``int``, ``bool``, ``str``, Polars data frames, numpy arrays, PIL
     images or dicts, lists, tuples and pydantic models. ``version`` is then needed:
     change it whenever the node would return something else for the same
     parameters.
 
-    ``db=True`` keeps primitive results in the database and the others in files of
+    ``persist=True`` keeps primitive results in the database and the others in files of
     the data storage. ``"file"`` says the latter, ``"inline"`` keeps arrays and
     structured data in the database and ``"compress"`` compresses the files of
     arrays, images and the arrays and images in structured data.
@@ -113,7 +113,7 @@ class _Query:
 def query(node: Node[..., Any]) -> _Query:
     """All results the database has of ``node``, as a Polars data frame.
 
-    ``node`` needs ``db`` and returns ``float``, ``int``, ``bool`` or ``str``. Bind
+    ``node`` needs ``persist`` and returns ``float``, ``int``, ``bool`` or ``str``. Bind
     it: ``@bind(experiments=query(experiment))``. The frame has the rows of the
     node's current version: a column per parameter upstream of it, the versions of
     the versioned nodes upstream and ``result``. The parameters of ``node`` are not
@@ -177,7 +177,7 @@ def select(**columns: Node[..., Any] | Parameter[Any]) -> _SelectDecorator:
     returns: ``@select(id=sample)`` sets ``sample`` to the row's ``id``.
 
     A target is an explicit parameter or a node returning a ``Parameter``, and not
-    one upstream of the node. On a ``db`` node returning ``float``, ``int``,
+    one upstream of the node. On a ``persist`` node returning ``float``, ``int``,
     ``bool`` or ``str`` it applies to the table of stored results, whose rows also
     restore the parameters upstream. Apply below ``@node()``.
     """

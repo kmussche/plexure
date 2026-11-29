@@ -1211,14 +1211,14 @@ fn the_reload_settings_open_and_close_with_their_button() {
     open_reload_settings(&mut harness);
     harness.get_by_label("Watch for changes");
     // The native UI has no browser to compute in.
-    assert!(!has(&harness, "Pyodide nodes"));
+    assert!(!has(&harness, "Browser nodes"));
     assert!(mock.calls().is_empty());
     open_reload_settings(&mut harness);
     assert!(harness.query_by_label("Watch for changes").is_none());
 }
 
 #[test]
-fn how_browsers_compute_pyodide_nodes_is_chosen_for_the_session() {
+fn how_browsers_compute_browser_nodes_is_chosen_for_the_session() {
     let mock = Mock::new(Graph::new());
     mock.0.borrow_mut().in_browser = true;
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
@@ -1270,7 +1270,7 @@ fn without_a_backend_reloading_is_disabled() {
     let mut harness = harness(PlexureApp::default());
     open_reload_settings(&mut harness);
     // Nor is there a browser to compute in.
-    assert!(harness.query_by_label("Pyodide nodes").is_none());
+    assert!(harness.query_by_label("Browser nodes").is_none());
     for label in ["Reload", "Watch for changes"] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
@@ -2886,15 +2886,15 @@ fn every_icon_has_a_glyph() {
 }
 
 #[test]
-fn pyodide_nodes_are_marked_in_the_graph() {
+fn browser_nodes_are_marked_in_the_graph() {
     let mut graph = sample();
     let last = graph.nodes.last().unwrap().id;
     let name = graph.nodes[last.0].name.clone();
-    graph.set_pyodide(last).unwrap();
+    graph.set_browser(last).unwrap();
     let (_, mut harness) = connected(graph.clone());
     steps(&mut harness);
-    harness.get_by_label(&format!("{name} is a pyodide node"));
-    let marks = harness.query_all_by_label_contains("is a pyodide node");
+    harness.get_by_label(&format!("{name} is a browser node"));
+    let marks = harness.query_all_by_label_contains("is a browser node");
     assert_eq!(marks.count(), 1);
 }
 
@@ -2966,7 +2966,7 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
 fn db_nodes_say_how_they_are_kept() {
     let mut graph = sample();
     let storage = plexure_core::Storage {
-        db: true,
+        persist: true,
         version: Some("3".into()),
         ..plexure_core::Storage::default()
     };
@@ -3003,7 +3003,7 @@ fn db_nodes_say_how_they_are_kept() {
 fn db_nodes_with_files_say_where_they_are() {
     let mut graph = sample();
     let storage = plexure_core::Storage {
-        db: true,
+        persist: true,
         version: Some("1".into()),
         ..plexure_core::Storage::default()
     };
@@ -3140,7 +3140,7 @@ impl plexure_core::Results for TwoRows {
 fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let mut graph = sample();
     let storage = plexure_core::Storage {
-        db: true,
+        persist: true,
         version: Some("1".into()),
         ..plexure_core::Storage::default()
     };

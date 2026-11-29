@@ -761,10 +761,10 @@ fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     }
 }
 
-/// What there is to know about how the database keeps a `db` node's results.
+/// What there is to know about how the database keeps a `persist` node's results.
 pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
     let graph = &app.snapshot.graph;
-    let node = graph.node(id).filter(|n| n.storage.db)?;
+    let node = graph.node(id).filter(|n| n.storage.persist)?;
     let version = node.storage.version.as_deref().unwrap_or_default();
     let unversioned = unversioned(graph, id);
     let upstream = if unversioned.is_empty() {

@@ -2,7 +2,7 @@
 filtering and plotting it happen where it is looked at. Needs `plexure[pyodide]`
 (the nix package has it); the native UI runs all nodes itself.
 
-Run `python examples/pyodide.py` to serve it in the web UI.
+Run `python examples/browser.py` to serve it in the web UI.
 """
 
 import matplotlib.pyplot as plt
@@ -21,14 +21,14 @@ def measurements(count: int = 2000, seed: int = 1) -> pl.DataFrame:
     return pl.DataFrame({"x": x, "y": np.sin(x) + random.normal(0, 0.3, count)})
 
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=measurements)
 def selected(frame: pl.DataFrame, low: float = 2.0, high: float = 8.0) -> pl.DataFrame:
     "Changing the limits does not involve the server's computations"
     return frame.filter(pl.col("x").is_between(low, high))
 
 
-@node(pyodide=True)
+@node(browser=True)
 @bind(frame=selected)
 def scatter(frame: pl.DataFrame, size: float = 4.0) -> plt.Figure:
     figure, axes = plt.subplots()

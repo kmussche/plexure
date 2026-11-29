@@ -1,6 +1,6 @@
 # plexure-pyodide
 
-The files plexure's web UI needs to run `@node(pyodide=True)` nodes in the browser,
+The files plexure's web UI needs to run `@node(browser=True)` nodes in the browser,
 so that it works offline. Install it with `pip install "plexure[pyodide]"` rather
 than directly: its version has to be that of plexure.
 

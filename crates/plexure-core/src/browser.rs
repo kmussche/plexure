@@ -1,6 +1,6 @@
-//! Computing pyodide nodes in a browser. The server computes the other nodes (see
+//! Computing browser nodes. The server computes the other nodes (see
 //! [`Place::Server`]) and every browser runs the pyodide ones on its own, in a
-//! Python worker inside Pyodide. A pyodide node can only be bound to pyodide
+//! Python worker inside Pyodide. A browser node can only be bound to browser
 //! nodes, so data only ever goes from the server to the browser.
 //!
 //! Each file the server keeps a session of keeps its worker here too, so that
@@ -31,14 +31,14 @@ pub fn is_browser_run(run: RunId) -> bool {
     run >= FIRST_BROWSER_RUN
 }
 
-/// What a browser needs to compute pyodide nodes: the answer to `GET /browser`.
+/// What a browser needs to compute browser nodes: the answer to `GET /browser`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
     /// The graph the sources are of.
     pub graph_version: u64,
     /// The version of the server, which that of the plexure in Pyodide has to be.
     pub version: String,
-    /// Or why pyodide nodes cannot be computed.
+    /// Or why browser nodes cannot be computed.
     pub sources: Result<BrowserSources, String>,
 }
 
@@ -257,7 +257,7 @@ impl Follower {
         );
     }
 
-    /// Computes a pyodide node and what depends on it again. `false` if it is not
+    /// Computes a browser node and what depends on it again. `false` if it is not
     /// computed here, but by the server.
     pub fn recompute(&mut self, node: NodeId) -> bool {
         let Some(following) = &mut self.following else {
@@ -280,7 +280,7 @@ impl Follower {
         }
     }
 
-    /// Runs a lazy pyodide node which nothing else would.
+    /// Runs a lazy browser node which nothing else would.
     pub fn resume(&mut self, node: NodeId) {
         if let Some(following) = &mut self.following {
             following.engine.resume(node);
@@ -288,7 +288,7 @@ impl Follower {
         }
     }
 
-    /// Confirms a call of a pyodide node, asked about as `run`.
+    /// Confirms a call of a browser node, asked about as `run`.
     pub fn confirm(&mut self, run: RunId) {
         if let Some(following) = &mut self.following {
             following.engine.confirm(run);
@@ -390,7 +390,7 @@ impl Follower {
             self.runs.clear();
             self.runs_replaced = true;
         }
-        if off || !self.server.graph.has_pyodide() {
+        if off || !self.server.graph.has_browser_nodes() {
             if replaced {
                 self.drop_unneeded_spare();
             }
@@ -505,7 +505,7 @@ impl Follower {
                     following.engine.progress(run, n, total, at);
                 }
             }
-            // Pyodide nodes have nothing to select in.
+            // Browser nodes have nothing to select in.
             Ok(Event::Row { .. }) => {}
             Ok(Event::Page { id, rows, marked }) => {
                 if let Some(Query::Page(query)) = self.queries.remove(&id) {
@@ -553,7 +553,7 @@ impl Follower {
         }
     }
 
-    /// There is no worker (any more): all its pyodide nodes fail with `error`.
+    /// There is no worker (any more): all its browser nodes fail with `error`.
     fn lose(&mut self, generation: u64, error: &str) {
         if self
             .following
@@ -927,7 +927,7 @@ mod tests {
         let node = g.add_node("data", None, vec![x], "int").unwrap();
         let data = input("data", Binding::Node { node });
         let show = g.add_node("show", None, vec![data], "int").unwrap();
-        g.set_pyodide(show).unwrap();
+        g.set_browser(show).unwrap();
         g
     }
 
@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_cannot_load_fails_the_pyodide_nodes() {
+    fn a_worker_that_cannot_load_fails_the_browser_nodes() {
         let mut server = Server::new();
         let mut follower = Follower::default();
         server.compute("1");
@@ -1146,7 +1146,7 @@ mod tests {
         follower.event(2, Err("not installed".into()), 0.0);
         assert!(follower.take_actions(0.0).is_empty());
 
-        // Without pyodide nodes, none is kept.
+        // Without browser nodes, none is kept.
         let mut snapshot = server.snapshot();
         snapshot.graph_version += 1;
         snapshot.graph = Graph::new();
@@ -1308,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn graphs_without_pyodide_nodes_need_no_worker() {
+    fn graphs_without_browser_nodes_need_no_worker() {
         let mut follower = Follower::default();
         let mut graph = Graph::new();
         graph.add_node("a", None, vec![], "int").unwrap();

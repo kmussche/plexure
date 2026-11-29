@@ -519,7 +519,7 @@ def test_wrong_cache_arguments_are_errors(arguments, error, message):
 
 
 def test_inputs_can_query_the_database():
-    @node(db=True, version="1")
+    @node(persist=True, version="1")
     def experiment(a: int) -> float:
         return a
 
@@ -540,15 +540,15 @@ def test_wrong_queries_are_errors():
     def plain() -> int:
         return 1
 
-    @node(db=True, version="1")
+    @node(persist=True, version="1")
     def array() -> list:
         return []
 
-    @node(db=True, version="1")
+    @node(persist=True, version="1")
     def number() -> int:
         return 1
 
-    with pytest.raises(ValueError, match="only nodes with `db`"):
+    with pytest.raises(ValueError, match="only nodes with `persist`"):
         query(plain)
     with pytest.raises(ValueError, match="only nodes returning float"):
         query(array)
@@ -558,8 +558,8 @@ def test_wrong_queries_are_errors():
     def f(all: object) -> int:
         return 1
 
-    with pytest.raises(ValueError, match="a pyodide node has no database"):
-        node(pyodide=True)(bind(all=query(number))(f))
+    with pytest.raises(ValueError, match="a browser node has no database"):
+        node(browser=True)(bind(all=query(number))(f))
     old = query(number)
     plexure.clear_graph()
     with pytest.raises(ValueError, match="clear_graph"):
@@ -570,7 +570,7 @@ def test_nodes_say_what_goes_into_a_database():
     class Colour(enum.Enum):
         RED = 1
 
-    @node(db=True, version="2")
+    @node(persist=True, version="2")
     def stored(
         a: float = 1.0,
         b: list = (1, "x", None, b"y", Colour.RED),
@@ -584,8 +584,8 @@ def test_nodes_say_what_goes_into_a_database():
         return 1
 
     nodes = plexure.graph()["nodes"]
-    assert nodes[0]["db"] is True and nodes[0]["version"] == "2"
-    assert "db" not in nodes[1] and nodes[1]["version"] == "v"
+    assert nodes[0]["persist"] is True and nodes[0]["version"] == "2"
+    assert "persist" not in nodes[1] and nodes[1]["version"] == "v"
     defaults = [i["default"] for i in nodes[0]["inputs"]]
     # Only of what cannot be given a value, and if it always looks the same.
     assert "repr" not in defaults[0]
@@ -598,14 +598,14 @@ def test_nodes_say_what_goes_into_a_database():
 @pytest.mark.parametrize(
     ("arguments", "error", "message"),
     [
-        ({"db": 1}, TypeError, "db must be"),
-        ({"db": "yes"}, ValueError, "db must be"),
-        ({"db": "file"}, ValueError, "needs a version"),
+        ({"persist": 1}, TypeError, "persist must be"),
+        ({"persist": "yes"}, ValueError, "persist must be"),
+        ({"persist": "file"}, ValueError, "needs a version"),
         ({"version": 1}, TypeError, "version"),
         ({"version": ""}, ValueError, "must not be empty"),
-        ({"db": True}, ValueError, "needs a version"),
-        ({"db": True, "version": "1", "pyodide": True}, ValueError, "pyodide"),
-        ({"db": "inline", "version": "1", "pyodide": True}, ValueError, "pyodide"),
+        ({"persist": True}, ValueError, "needs a version"),
+        ({"persist": True, "version": "1", "browser": True}, ValueError, "browser"),
+        ({"persist": "inline", "version": "1", "browser": True}, ValueError, "browser"),
     ],
 )
 def test_wrong_database_arguments_are_errors(arguments, error, message):
@@ -626,22 +626,22 @@ def test_db_values_which_do_not_fit_the_type_are_errors(mode, annotation, what):
         return None
 
     f.__annotations__ = {"return": annotation}
-    message = f'db="{mode}" cannot be used for {what}'
+    message = f'persist="{mode}" cannot be used for {what}'
     with pytest.raises(ValueError, match=message):
-        node(db=mode, version="1")(f)
+        node(persist=mode, version="1")(f)
     assert plexure.graph()["nodes"] == []
 
 
 def test_nodes_say_what_their_results_are_stored_as():
-    @node(db=False)
+    @node(persist=False)
     def plain() -> int:
         return 1
 
-    @node(db="inline", version="1")
+    @node(persist="inline", version="1")
     def number() -> int:
         return 1
 
-    @node(db="compress", version="1")
+    @node(persist="compress", version="1")
     def tree() -> list[int]:
         return []
 
@@ -650,9 +650,9 @@ def test_nodes_say_what_their_results_are_stored_as():
         return 1
 
     nodes = plexure.graph()["nodes"]
-    assert "db" not in nodes[0] and "db_mode" not in nodes[0]
-    assert nodes[1]["db_mode"] == "inline" and "stored_as" not in nodes[1]
-    assert (nodes[2]["db_mode"], nodes[2]["stored_as"]) == ("compress", "structured")
+    assert "persist" not in nodes[0] and "persist_mode" not in nodes[0]
+    assert nodes[1]["persist_mode"] == "inline" and "stored_as" not in nodes[1]
+    assert (nodes[2]["persist_mode"], nodes[2]["stored_as"]) == ("compress", "structured")
     assert "stored_as" not in nodes[3]
 
 
@@ -671,7 +671,7 @@ def made(annotation, mode=True, decorate=None):
     f.__annotations__ = {"return": annotation}
     if decorate is not None:
         f = decorate(f)
-    node(db=mode, version="1")(f)
+    node(persist=mode, version="1")(f)
     return plexure.graph()["nodes"][-1].get("stored_as")
 
 assert made(np.ndarray) == "array"
@@ -691,7 +691,7 @@ for annotation, mode, decorate, what in [
     try:
         made(annotation, mode, decorate)
     except ValueError as error:
-        assert str(error).endswith(f'db="{mode}" cannot be used for {what}'), error
+        assert str(error).endswith(f'persist="{mode}" cannot be used for {what}'), error
     else:
         raise AssertionError(f"{what} {mode}")
 """
@@ -823,8 +823,8 @@ def test_nodes_returning_parameters():
     [
         (Parameter, {}, "annotate it with Parameter"),
         (Parameter[list], {}, "annotate it with Parameter"),
-        (Parameter[int], {"pyodide": True}, "cannot have pyodide"),
-        (Parameter[int], {"db": True, "version": "1"}, "cannot have db"),
+        (Parameter[int], {"browser": True}, "cannot have browser"),
+        (Parameter[int], {"persist": True, "version": "1"}, "cannot have persist"),
     ],
 )
 def test_what_nodes_returning_parameters_cannot_be(returns, options, message):
@@ -896,8 +896,8 @@ def test_select_refuses_what_cannot_be_selected():
 
     refused("data frame", lambda: plexure.node()(plexure.select(id=other)(text)))
     refused(
-        "pyodide",
-        lambda: plexure.node(pyodide=True)(plexure.select(id=other)(frame)),
+        "browser",
+        lambda: plexure.node(browser=True)(plexure.select(id=other)(frame)),
     )
     refused("can only set", lambda: plexure.select(id=uses))
     refused("can only set", lambda: plexure.select(id=3))
@@ -914,7 +914,7 @@ def test_select_applies_to_stored_results_of_db_nodes():
     rate = plexure.Parameter(float, name="rate")
     baseline = plexure.Parameter(float, name="baseline")
 
-    @plexure.node(db=True, version="1")
+    @plexure.node(persist=True, version="1")
     @plexure.bind(r=rate)
     @plexure.select(rate=baseline)
     def experiment(r: float) -> float:
@@ -925,7 +925,7 @@ def test_select_applies_to_stored_results_of_db_nodes():
     ]
     # Its own parameters can only be restored, not mapped.
     with pytest.raises(ValueError, match="upstream"):
-        plexure.node(db=True, version="1")(
+        plexure.node(persist=True, version="1")(
             plexure.bind(r=rate)(plexure.select(result=rate)(experiment.func))
         )
     with pytest.raises(TypeError, match="data frame"):
@@ -974,8 +974,8 @@ def test_setters_refuse_what_cannot_be_set():
         assert plexure.graph() == before
 
     to = plexure.bind(choose=plexure.setter(other))
-    refused("cannot have db", plexure.node(db=True, version="1"), to)
-    refused("pyodide", plexure.node(pyodide=True), to)
+    refused("cannot have persist", plexure.node(persist=True, version="1"), to)
+    refused("browser", plexure.node(browser=True), to)
     refused("interactive", plexure.node(), to, plexure.plot(interactive=False))
     refused("interactive", plexure.node(), to, plexure.plot(backend="svg"))
 

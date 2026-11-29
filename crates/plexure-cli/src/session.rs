@@ -52,11 +52,11 @@ struct Computed {
     /// When the runs underway started, and at what time of day that was.
     started: HashMap<u64, (Instant, String)>,
     graph_version: u64,
-    /// What browsers need to compute the pyodide nodes of the graph.
+    /// What browsers need to compute the browser nodes of the graph.
     browser: Option<Box<BrowserSources>>,
     /// Fingerprint of the file when it was loaded.
     fingerprint: Fingerprint,
-    /// The database of results, if there are `db` nodes.
+    /// The database of results, if there are `persist` nodes.
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
@@ -139,7 +139,7 @@ struct State {
     awaiting_restore: bool,
     /// Whether the dark theme was chosen.
     dark: Option<bool>,
-    /// What was chosen for pyodide nodes.
+    /// What was chosen for browser nodes.
     pyodide: Option<PyodideMode>,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
@@ -424,7 +424,7 @@ impl Session {
     }
 
     /// The session of the web server: like [`Self::awaiting_restore`], with the
-    /// pyodide nodes left to the browsers.
+    /// browser nodes left to the browsers.
     pub fn for_web(source: Source) -> Self {
         Self::start(State {
             source,
@@ -839,7 +839,7 @@ impl Session {
         }
     }
 
-    /// Chooses how browsers compute pyodide nodes; if they are not to, the
+    /// Chooses how browsers compute browser nodes; if they are not to, the
     /// session of the web server computes them itself.
     pub fn set_pyodide(&self, mode: PyodideMode) {
         let mut state = self.lock();
@@ -914,11 +914,11 @@ impl Session {
         }
     }
 
-    /// What a browser needs to compute the pyodide nodes of the graph shown.
+    /// What a browser needs to compute the browser nodes of the graph shown.
     pub fn bundle(&self) -> Bundle {
         let state = self.lock();
         let sources = match &state.shown.browser {
-            None => Err("there are no pyodide nodes".into()),
+            None => Err("there are no browser nodes".into()),
             Some(_) if self.dist(&state).is_none() => {
                 Err("Pyodide is not installed: install `plexure[pyodide]` for the \
                      Python running your files, or set PLEXURE_PYODIDE"

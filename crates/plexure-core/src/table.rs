@@ -52,7 +52,7 @@ pub struct PageQuery {
     /// Where in the result the data frame is; empty if it is the result.
     #[serde(default)]
     pub path: Path,
-    /// Set to ask for the stored results of a `db` node instead, with the
+    /// Set to ask for the stored results of a `persist` node instead, with the
     /// revision of those as `run` (see [`crate::state::StoredTable`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored: Option<NodeId>,

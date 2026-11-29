@@ -25,9 +25,9 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         "Remove all stored results of {}? What is shown stays.",
         names.join(", ")
     );
-    if storing.iter().any(|n| n.storage.db) {
+    if storing.iter().any(|n| n.storage.persist) {
         question += " Those in the database are removed for all who share it";
-        question += if storing.iter().any(|n| n.storage.db && n.stored_as.is_some()) {
+        question += if storing.iter().any(|n| n.storage.persist && n.stored_as.is_some()) {
             ", with their files."
         } else {
             "."

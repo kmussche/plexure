@@ -31,7 +31,7 @@ pub struct ParamId(pub usize);
 pub enum Binding {
     /// The output of another node.
     Node { node: NodeId },
-    /// All results the database has of a `db` node, as a data frame. It is no
+    /// All results the database has of a `persist` node, as a data frame. It is no
     /// data dependency: the node does not wait for that one, whose parameters
     /// are not its own.
     Query { node: NodeId },
@@ -84,10 +84,10 @@ pub enum ParamKey {
     Implicit { node: NodeId, input: usize },
 }
 
-/// What `db` says about how the database keeps results.
+/// What `persist` says about how the database keeps results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum DbMode {
+pub enum PersistMode {
     /// `True`: what fits the type, in the database for the primitive ones and
     /// else in a file.
     #[default]
@@ -100,7 +100,7 @@ pub enum DbMode {
     Compress,
 }
 
-impl DbMode {
+impl PersistMode {
     pub fn is_auto(&self) -> bool {
         *self == Self::Auto
     }
@@ -143,10 +143,10 @@ pub struct Storage {
     pub cache_size: Option<usize>,
     /// In a database (see [`crate::database`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub db: bool,
+    pub persist: bool,
     /// How.
-    #[serde(default, skip_serializing_if = "DbMode::is_auto")]
-    pub db_mode: DbMode,
+    #[serde(default, skip_serializing_if = "PersistMode::is_auto")]
+    pub persist_mode: PersistMode,
     /// Chosen by hand, to be changed when the node would return something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -155,7 +155,7 @@ pub struct Storage {
 impl Storage {
     /// Whether any are kept.
     pub fn any(&self) -> bool {
-        self.cache || self.db
+        self.cache || self.persist
     }
 }
 
@@ -189,7 +189,7 @@ pub struct Node {
     /// The web UI computes it in the browser, with Pyodide (see
     /// [`crate::browser`]). Only such nodes can be bound to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pyodide: bool,
+    pub browser: bool,
     /// The user has to confirm every call of its function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
@@ -302,17 +302,17 @@ impl fmt::Display for GraphError {
             Self::UnknownNode(id) => write!(f, "reference to unknown node {}", id.0),
             Self::BrowserInput { node, from } => write!(
                 f,
-                "node `{node}` cannot be bound to `{from}`: a pyodide node can only be \
-                 bound to pyodide nodes"
+                "node `{node}` cannot be bound to `{from}`: a browser node can only be \
+                 bound to browser nodes"
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BrowserQuery(node) => write!(
                 f,
-                "node `{node}` cannot use `query`: a pyodide node has no database"
+                "node `{node}` cannot use `query`: a browser node has no database"
             ),
             Self::BrowserSelect(node) => {
-                write!(f, "node `{node}` cannot set parameters: it is a pyodide node")
+                write!(f, "node `{node}` cannot set parameters: it is a browser node")
             }
             Self::SelectUpstream { node, parameter } => write!(
                 f,
@@ -395,7 +395,7 @@ impl Graph {
             image: None,
             plot: None,
             displayable: false,
-            pyodide: false,
+            browser: false,
             confirm: false,
             lazy: false,
             view: None,
@@ -466,7 +466,7 @@ impl Graph {
     /// Has selecting in the results of `node` set parameters.
     pub fn set_select(&mut self, node: NodeId, select: Vec<Selector>) -> Result<(), GraphError> {
         let found = self.node(node).ok_or(GraphError::UnknownNode(node))?;
-        if found.pyodide {
+        if found.browser {
             return Err(GraphError::BrowserSelect(found.name.clone()));
         }
         let name = found.name.clone();
@@ -550,17 +550,17 @@ impl Graph {
 
     /// Has `node` computed in the browser by the web UI. Fails if a node that is
     /// not is bound to it.
-    pub fn set_pyodide(&mut self, node: NodeId) -> Result<(), GraphError> {
+    pub fn set_browser(&mut self, node: NodeId) -> Result<(), GraphError> {
         if let Some(node) = self.nodes.get_mut(node.0) {
-            node.pyodide = true;
+            node.browser = true;
         }
         self.nodes.iter().try_for_each(|n| self.check_browser(n))
     }
 
-    /// That only pyodide nodes are bound to pyodide nodes. For a pyodide node
+    /// That only browser nodes are bound to browser nodes. For a browser node
     /// that is still to be added, use [`Self::browser_input`].
     fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
-        if node.pyodide {
+        if node.browser {
             let queries = |i: &Input| matches!(i.binding, Binding::Query { .. });
             if node.inputs.iter().any(queries) {
                 return Err(GraphError::BrowserQuery(node.name.clone()));
@@ -580,16 +580,16 @@ impl Graph {
         }
     }
 
-    /// The first pyodide node these bindings are bound to.
+    /// The first browser node these bindings are bound to.
     pub fn browser_input(&self, bindings: impl IntoIterator<Item = Binding>) -> Option<&Node> {
         bindings.into_iter().find_map(|binding| match binding {
-            Binding::Node { node } => self.node(node).filter(|n| n.pyodide),
+            Binding::Node { node } => self.node(node).filter(|n| n.browser),
             _ => None,
         })
     }
 
-    pub fn has_pyodide(&self) -> bool {
-        self.nodes.iter().any(|n| n.pyodide)
+    pub fn has_browser_nodes(&self) -> bool {
+        self.nodes.iter().any(|n| n.browser)
     }
 
     /// Whether the same arguments can be given to the same nodes of `other`: types
@@ -602,7 +602,7 @@ impl Graph {
             && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
                 a.name == b.name
                     && a.select == b.select
-                    && a.pyodide == b.pyodide
+                    && a.browser == b.browser
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
                         a.name == b.name && a.binding == b.binding && a.choices == b.choices
@@ -725,7 +725,7 @@ impl Graph {
             if let Some(source) = p.source {
                 let node = self.node(source).ok_or(GraphError::UnknownNode(source))?;
                 let again = self.parameters[..i].iter().any(|q| q.source == p.source);
-                if again || node.pyodide {
+                if again || node.browser {
                     return Err(GraphError::BadSource(node.name.clone()));
                 }
             }
@@ -737,7 +737,7 @@ impl Graph {
             self.check_node(n, self.nodes.len())?;
             self.check_browser(n)?;
             if !n.select.is_empty() {
-                if n.pyodide {
+                if n.browser {
                     return Err(GraphError::BrowserSelect(n.name.clone()));
                 }
                 let unknown = n.select.iter().find(|s| self.parameter(s.parameter).is_none());
@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(g.parameter_keys().len(), 1);
         g.validate().unwrap();
         assert_eq!(
-            g.set_pyodide(summary),
+            g.set_browser(summary),
             Err(GraphError::BrowserQuery("summary".into()))
         );
     }
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn only_pyodide_nodes_are_bound_to_pyodide_nodes() {
+    fn only_browser_nodes_are_bound_to_browser_nodes() {
         let mut g = Graph::new();
         let a = g.add_node("a", None, vec![], "int").unwrap();
         let bound = |node| Input {
@@ -1323,9 +1323,9 @@ mod tests {
             choices: None,
         };
         let b = g.add_node("b", None, vec![bound(a)], "int").unwrap();
-        g.set_pyodide(b).unwrap();
+        g.set_browser(b).unwrap();
         assert!(g.validate().is_ok());
-        assert!(g.has_pyodide());
+        assert!(g.has_browser_nodes());
 
         let c = g.add_node("c", None, vec![bound(b)], "int").unwrap();
         let error = GraphError::BrowserInput {
@@ -1333,7 +1333,7 @@ mod tests {
             from: "b".into(),
         };
         assert_eq!(g.validate(), Err(error));
-        g.set_pyodide(c).unwrap();
+        g.set_browser(c).unwrap();
         assert!(g.validate().is_ok());
 
         // How types are written does not matter, how nodes are connected does.
