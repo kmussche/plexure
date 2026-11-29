@@ -305,7 +305,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             name.min.x = header.left() + margin;
         }
         label(ui, name, egui::RichText::new(&node.name).strong());
-        if let Some(doc) = doc {
+        if let Some(doc) = &doc {
             let r = Rect::from_min_size(
                 Pos2::new(rect.left(), header.bottom()),
                 egui::vec2(rect.width(), DOC_HEIGHT),

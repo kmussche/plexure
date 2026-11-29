@@ -15,7 +15,7 @@ use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use plexure_core::{
     AnnotateRequest, InteractQuery,
-    COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, ExportQuery, FolderQuery, SearchQuery,
+    COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
     Folders, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
@@ -218,6 +218,14 @@ async fn pyodide(
 /// What a directory below the root contains.
 async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> Response {
     Json(session.list_dir(query)).into_response()
+}
+
+/// The docstring of a file below the root.
+async fn doc(State(session): State<Session>, Json(query): Json<DocQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || session.file_doc(query)).await {
+        Ok(doc) => Json(doc).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Which Python files there are below the root.
@@ -439,8 +447,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// answer with a snapshot. `POST /table` answers a page query with rows of a data
 /// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
 /// value query with part of a structured result. `GET /stats` says how much memory
-/// is used. `POST /files` lists a directory below the root, `POST /search` the files
-/// below it, all or those which define nodes, and `POST /open` shows
+/// is used. `POST /files` lists a directory below the root, `POST /doc` gives a file's docstring, `POST /search` the files
+/// below it, all or those which define nodes, `POST /doc` gives a file's docstring, and `POST /open` shows
 /// another file below it, keeping the Python session of the one before, which
 /// `POST /demand` says what a UI has in view,
 /// `POST /confirm` confirms a call, `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
@@ -643,6 +651,7 @@ pub fn router(session: Session) -> Router {
         .route("/data", post(data))
         .route("/pyodide/{file}", get(pyodide))
         .route("/files", post(files))
+        .route("/doc", post(doc))
         .route("/search", post(search))
         .route("/folders", post(folders))
         .route("/root", post(root))

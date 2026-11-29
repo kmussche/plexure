@@ -8,6 +8,7 @@ pub mod cache;
 pub mod commit;
 pub mod connection;
 pub mod database;
+pub mod doc;
 pub mod engine;
 pub mod files;
 pub mod fuzzy;
@@ -39,6 +40,7 @@ pub use database::{Database, Results};
 pub use mirror::wants_mirror;
 pub use progress::{Progress, Tracker};
 pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
+pub use doc::{DocQuery, FileDoc};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use search::{Found, Search, SearchQuery};
 pub use graph::{

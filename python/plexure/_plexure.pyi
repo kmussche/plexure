@@ -21,7 +21,8 @@ class Parameter(Generic[T]):
     ``max_length`` limit the characters of a ``str``. ``choices`` (of ``float``,
     ``int``, ``bool`` and ``str``, and not with the former) is a list of values,
     or a dict from what is shown to the value. ``default`` is the value until one
-    is entered.
+    is entered. ``description`` says what it is for, in Markdown: the UI shows it
+    when the pointer is over its name.
 
     A node can also return one, annotated ``Parameter[T]``, to say what its
     parameter is like: ``@bind`` inputs to that node to give them the value. It
@@ -42,6 +43,7 @@ class Parameter(Generic[T]):
         max_length: int | None = None,
         choices: list[T] | tuple[T, ...] | dict[str, T] | None = None,
         default: T | None = None,
+        description: str | None = None,
     ) -> None: ...
 
 class Node(Generic[P, R]):

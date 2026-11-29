@@ -17,7 +17,8 @@ The file browser is a panel with the tree of directories and Python files (`*.py
 the root, shown and hidden with "File browser" in the "View" menu. Hidden files and
 directories and `__pycache__` are left out. Directories are listed when opened; "🔃 Refresh"
 lists them anew. Clicking a file loads it; the browser stays. The toolbar names the chosen
-file.
+file. Hovering a file, in the tree or a list, shows its module docstring if it has one (see
+"Documentation").
 
 "Files" and "Modules" at its top choose what it shows: the tree, or the **modules**, the
 Python files below the root which define nodes, for projects where those are few among
@@ -201,6 +202,7 @@ explicit parameters have them.
 | `min_length`, `max_length` | `str` | the number of characters (Unicode code points); either or both |
 | `choices` | `float`, `int`, `bool`, `str` | what can be chosen: a list of values, or a dict from labels (`str`) to values. Not with any of the above |
 | `default` | all that can be entered | the value until one is entered |
+| `description` | all | what it is for, in Markdown (see "Documentation") |
 
 Values are of the parameter's type (an `int` is fine for a `float`; also what numpy's
 numbers convert to). These raise: an argument for a type it is not for, a value of another
@@ -221,6 +223,26 @@ choices, and a `default` which the limits or choices do not allow.
   restart is the label.
 - `default` takes precedence over the Python defaults of the inputs bound to the parameter.
   A Python default which the limits or choices do not allow does not prefill.
+
+### Documentation
+Users can document nodes (their docstring), explicit parameters (`description`, also of a
+returned `Parameter`) and files (the module docstring). All of it is Markdown, shown without
+images, and is not part of fingerprints or cache keys. The indentation of the code is
+removed as by Python's `inspect.cleandoc`; a blank one counts as none.
+
+- Input and output tables: hovering the name of a parameter or node shows it in a tooltip,
+  for parameters below the type and limits. The description of a parameter defined by a
+  node is there once the node has run, and is kept like its limits. Implicit parameters
+  have none.
+- File browser: hovering a file shows its module docstring, in the tree and in lists. The
+  file is read, not imported, anew each time the pointer comes to it: the first statement
+  has to be a string literal (not an f-string or bytes). Files over 1 MiB have none.
+- A text of more than 18 lines or 1200 characters is shortened in the tooltip to at most 12
+  lines and 800 characters, ending between paragraphs where it can, with a "Read more…"
+  button. That opens a window like "About plexure" with all of it, titled with the name,
+  closed by "Close", Escape or a click outside.
+- The graph view shows the first line of a node's docstring, without the Markdown marks of headings, code and strong
+  emphasis.
 
 ### Parameters defined by nodes
 A node can return a `Parameter`, so that what it is like depends on data:
@@ -396,7 +418,7 @@ again after panning or zooming.
 
 ### Input table
 Per parameter a row with its name and its input. Hovering the name shows the type in full,
-and any limits.
+any limits and the description (see "Documentation").
 
 "↺ Reset", at the right of the title, gives every parameter what it had before a value was
 entered: its default (of the `Parameter`, else of Python), or unset without one. A reset
@@ -406,7 +428,7 @@ value was entered and nothing is selected, and it asks for no confirmation.
 
 ### Output table
 Per node a row, in four aligned columns:
-- its name;
+- its name, with its docstring on hover (see "Documentation");
 - its value as text, cut off if it does not fit (a further line counts as not fitting).
   While it is computed there is a spinner, and if there is no value the row says why.
   Empty for a data frame, image, plot or structured value;

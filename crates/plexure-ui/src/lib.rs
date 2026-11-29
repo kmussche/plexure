@@ -12,6 +12,7 @@ mod annotation_view;
 mod clear_dialog;
 mod dock;
 mod docs_view;
+mod help;
 mod file_view;
 mod folder_dialog;
 mod graph_view;
@@ -43,7 +44,7 @@ use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
     Edit,
-    DirQuery, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
+    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
@@ -162,6 +163,13 @@ pub trait Backend {
     fn search_files(&mut self, ctx: &Context, query: SearchQuery);
     /// The answers that arrived since the last call.
     fn poll_searches(&mut self, ctx: &Context) -> Vec<Search>;
+    /// Asks for the docstring of a file below the root; answered through
+    /// [`Backend::poll_file_docs`].
+    fn request_file_doc(&mut self, _ctx: &Context, _query: DocQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_file_docs(&mut self, _ctx: &Context) -> Vec<FileDoc> {
+        Vec::new()
+    }
     /// Asks what directories there are in one, to choose another root; answered
     /// through [`Backend::poll_folders`].
     fn list_folders(&mut self, _ctx: &Context, _query: FolderQuery) {}
@@ -312,6 +320,8 @@ pub struct PlexureApp {
     told_theme: Option<bool>,
     /// The "About" window, while open.
     about: Option<about::About>,
+    /// The window with all of a long documentation text, while open.
+    help: Option<help::Window>,
     /// Where the tabs were drawn, by title.
     tab_rects: Vec<(String, Rect)>,
     /// Where the highlight toggles were drawn, as `panel upstream`.
@@ -373,6 +383,7 @@ impl Default for PlexureApp {
             dark: None,
             told_theme: None,
             about: None,
+            help: None,
             tab_rects: Vec::new(),
             highlight_buttons: Vec::new(),
             setting_rects: Vec::new(),
@@ -752,6 +763,9 @@ impl PlexureApp {
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
         }
+        for doc in backend.poll_file_docs(ctx) {
+            self.files.receive_doc(doc);
+        }
         for search in backend.poll_searches(ctx) {
             self.files.receive_search(search);
         }
@@ -886,6 +900,7 @@ impl PlexureApp {
             self.about = None;
             ui.ctx().request_repaint();
         }
+        help::show(self, ui.ctx());
         self.request_values(ui.ctx());
         self.autosave(ui.ctx(), new_snapshot);
     }

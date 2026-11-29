@@ -8,7 +8,7 @@ use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{
     PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
 use plexure_core::{Limits, ValueChoice};
-use plexure_core::{DirQuery, Entry, Found, Listing, Search, SearchQuery};
+use plexure_core::{DirQuery, DocQuery, FileDoc, Entry, Found, Listing, Search, SearchQuery};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
@@ -129,6 +129,10 @@ struct MockState {
     /// The directories there are.
     dirs: std::collections::HashMap<String, Vec<Entry>>,
     listings: Vec<Listing>,
+    /// The docstrings of files, and the answers not yet handed to the app.
+    file_docs: std::collections::BTreeMap<String, String>,
+    doc_answers: Vec<FileDoc>,
+    docs_asked: Vec<String>,
     /// The files with nodes there are.
     node_files: Vec<String>,
     /// All Python files there are.
@@ -454,6 +458,15 @@ impl Backend for Mock {
             query,
             entries: entries.ok_or_else(|| "no such directory".into()),
         });
+    }
+    fn request_file_doc(&mut self, _: &Context, query: DocQuery) {
+        let mut state = self.0.borrow_mut();
+        state.docs_asked.push(query.file.clone());
+        let doc = state.file_docs.get(&query.file).cloned();
+        state.doc_answers.push(FileDoc { query, doc });
+    }
+    fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
+        std::mem::take(&mut self.0.borrow_mut().doc_answers)
     }
     fn search_files(&mut self, _: &Context, query: SearchQuery) {
         let mut state = self.0.borrow_mut();
@@ -2257,6 +2270,64 @@ fn the_root_cannot_always_be_changed() {
     let (_, mut harness) = browsing();
     steps(&mut harness);
     assert!(!has(&harness, "Change root folder"));
+}
+
+#[test]
+fn files_show_their_docstring_on_hover() {
+    let (mock, mut harness) = browsing();
+    mock.update(|s| {
+        let doc = "What **top** does.".to_owned();
+        s.file_docs.insert("top.py".into(), doc);
+    });
+    steps(&mut harness);
+    harness.get_by_label("open top.py").hover();
+    harness.run_steps(60);
+    harness.get_by_label_contains("What");
+    assert_eq!(mock.0.borrow().docs_asked, ["top.py"]);
+}
+
+#[test]
+fn names_show_their_documentation_on_hover_and_long_ones_in_a_window() {
+    let mut g = Graph::new();
+    let long = format!("First part.\n\nMore to know.\n\n{}\nThe very end.", "More.\n\n".repeat(30));
+    g.add_node("long", Some(long), vec![], "int").unwrap();
+    g.add_node("brief", Some("Brief.\n\nBriefly said.".into()), vec![], "int")
+        .unwrap();
+    let p = g.add_parameter("int", Some("count".into()));
+    g.set_parameter_limits(
+        p,
+        Limits {
+            description: Some("How many.".into()),
+            ..Limits::default()
+        },
+    );
+    let x = input("x", "int", Binding::Parameter { parameter: p });
+    g.add_node("uses", None, vec![x], "int").unwrap();
+    let (_, mut harness) = connected(g);
+
+    harness.get_by_role_and_label(Role::Button, "count").hover();
+    harness.run_steps(60);
+    harness.get_by_label("How many.");
+    assert!(harness.query_all_by_label("int").next().is_some());
+
+    harness.get_by_role_and_label(Role::Button, "brief").hover();
+    harness.run_steps(60);
+    harness.get_by_label("Briefly said.");
+    assert!(!has(&harness, "Read more…"));
+
+    harness.get_by_role_and_label(Role::Button, "long").hover();
+    harness.run_steps(60);
+    harness.get_by_label("More to know.");
+    assert!(!has(&harness, "The very end."));
+    // Over to the button, which the tooltip stays open for.
+    harness.get_by_label("Read more…").hover();
+    steps(&mut harness);
+    harness.get_by_label("Read more…").click();
+    steps(&mut harness);
+    harness.get_by_label("The very end.");
+    harness.get_by_label("Close").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "The very end."));
 }
 
 #[test]

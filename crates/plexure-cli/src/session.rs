@@ -7,7 +7,7 @@ use crate::stats::{self, Gpu};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
-    Bundle, DataReply, DirQuery, Engine, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Search, SearchQuery, search,
+    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Search, SearchQuery, search,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     RowQuery, SavedSelection, SelectRow, Unselect,
@@ -769,6 +769,12 @@ impl Session {
         let root = self.lock().source.root().to_owned();
         let entries = files::list(&root, &query.dir);
         Listing { query, entries }
+    }
+
+    /// The docstring of a file below the root.
+    pub fn file_doc(&self, query: DocQuery) -> FileDoc {
+        let root = self.lock().source.root().to_owned();
+        doc::file_doc(&root, query)
     }
 
     /// The Python files below the root. May read all of them, so not for a thread

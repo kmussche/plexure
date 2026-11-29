@@ -344,6 +344,7 @@ struct Given<'a, 'py> {
     max_length: Option<&'a Bound<'py, PyAny>>,
     choices: Option<&'a Bound<'py, PyAny>>,
     default: Option<&'a Bound<'py, PyAny>>,
+    description: Option<&'a str>,
 }
 
 /// `value` of type `ty` as it would be entered; `what` names it in errors.
@@ -458,7 +459,10 @@ fn limits_of(ty: &str, choice: Option<&Choice>, given: &Given<'_, '_>) -> PyResu
             "{name} cannot be used with a parameter of type {ty}"
         ))),
     };
-    let mut limits = Limits::default();
+    let mut limits = Limits {
+        description: given.description.and_then(plexure_core::doc::clean),
+        ..Limits::default()
+    };
 
     if let Some(choices) = given.choices {
         if let Some((name, _)) = ranged.iter().chain(&lengths).find(|(_, v)| v.is_some()) {
@@ -552,7 +556,7 @@ impl Parameter {
     #[staticmethod]
     #[pyo3(signature = (
         ty, name=None, *, min=None, max=None, step=None, min_length=None, max_length=None,
-        choices=None, default=None
+        choices=None, default=None, description=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn _of(
@@ -565,6 +569,7 @@ impl Parameter {
         max_length: Option<&Bound<'_, PyAny>>,
         choices: Option<&Bound<'_, PyAny>>,
         default: Option<&Bound<'_, PyAny>>,
+        description: Option<&str>,
     ) -> PyResult<Self> {
         let choice = Choice::of(ty)?;
         let ty = annotation_text(ty)?;
@@ -576,6 +581,7 @@ impl Parameter {
             max_length,
             choices,
             default,
+            description,
         };
         let limits = limits_of(&ty, choice.as_ref(), &given)?;
         Ok(Self {
@@ -1779,6 +1785,7 @@ fn register(
         .and_then(|n| n.extract())
         .unwrap_or_else(|_| "<callable>".into());
     let doc: Option<String> = func.getattr("__doc__").ok().and_then(|d| d.extract().ok());
+    let doc = doc.as_deref().and_then(plexure_core::doc::clean);
 
     let inspect = py.import("inspect")?;
     let kwargs = PyDict::new(py);

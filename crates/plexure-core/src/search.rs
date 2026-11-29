@@ -94,7 +94,7 @@ fn find_in(root: &Path, nodes_only: bool, mut left: usize) -> Result<Found, Stri
 
 /// The text of a file, unless it is too large or not a regular file (reading a
 /// pipe would not end).
-fn read_source(path: &Path) -> Option<String> {
+pub(crate) fn read_source(path: &Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_SIZE {
         return None;

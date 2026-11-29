@@ -1,5 +1,6 @@
 //! The live view: the parameter and output tables.
 
+use crate::help;
 use crate::spinner::spinner;
 use crate::dock::Tab;
 use crate::highlight::tint;
@@ -200,7 +201,15 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     Selection::Parameter(key),
                 );
                 let hint = [Some(ty.clone()), limits.describe()];
-                named.on_hover_text(hint.into_iter().flatten().collect::<Vec<_>>().join("\n"));
+                let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
+                match &limits.description {
+                    Some(description) => {
+                        help::tooltip(app, &named, &label, Some(&hint), description);
+                    }
+                    None => {
+                        named.on_hover_text(hint);
+                    }
+                }
                 // The node saying what can be entered has not said.
                 let waiting = app
                     .snapshot
@@ -561,8 +570,12 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
         let show = columns(more.left() - gap - BUTTON_WIDTH, more.left() - gap);
         let named = columns(row.left(), row.left() + name_width);
         let text = columns(named.right() + gap, show.left() - gap);
+        let doc = node.doc.clone();
         cell(ui, (id.0, "name"), named, |ui| {
-            name(app, ui, &label, relation, !supported, Selection::Node(id));
+            let named = name(app, ui, &label, relation, !supported, Selection::Node(id));
+            if let Some(doc) = &doc {
+                help::tooltip(app, &named, &label, None, doc);
+            }
         });
         cell(ui, (id.0, "value"), text, |ui| literal(app, ui, id));
         cell(ui, (id.0, "show"), show, |ui| {

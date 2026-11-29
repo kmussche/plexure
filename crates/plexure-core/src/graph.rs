@@ -290,13 +290,15 @@ impl Node {
         self.inputs.iter().any(|i| i.binding == Binding::Cancel)
     }
 
-    /// The first non-empty line of the docstring.
-    pub fn doc_summary(&self) -> Option<&str> {
+    /// The first non-empty line of the docstring, as plain text: without the
+    /// Markdown marks of headings, code and strong emphasis.
+    pub fn doc_summary(&self) -> Option<String> {
         self.doc
             .as_deref()?
             .lines()
-            .map(str::trim)
+            .map(|l| l.trim().trim_start_matches('#').trim_start())
             .find(|l| !l.is_empty())
+            .map(|l| l.replace("**", "").replace('`', ""))
     }
 }
 

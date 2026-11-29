@@ -1246,3 +1246,37 @@ def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
     ]:
         with pytest.raises(TypeError, match=why):
             plexure.image("HxW", annotate=model)
+
+
+def test_nodes_and_parameters_are_documented():
+    count = Parameter[int]("count", description="""
+        How **many**:
+
+        - one
+        """)
+    blank = Parameter[int]("blank", description=" ")
+
+    @node()
+    @bind(n=count, m=blank)
+    def documented(n: int, m: int) -> int:
+        """Counts.
+
+        More about it:
+
+            indented()
+        """
+        return n
+
+    @node()
+    def undocumented() -> Parameter[int]:
+        return Parameter[int](description="Returned")
+
+    g = plexure.graph()
+    assert g["nodes"][0]["doc"] == "Counts.\n\nMore about it:\n\n    indented()"
+    assert g["nodes"][1]["doc"] is None
+    assert g["parameters"][0]["limits"] == {"description": "How **many**:\n\n- one"}
+    assert "limits" not in g["parameters"][1]
+    returned = undocumented()
+    assert json.loads(returned._returned("Parameter[int]")) == {"description": "Returned"}
+    with pytest.raises(TypeError):
+        Parameter[int](description=1)

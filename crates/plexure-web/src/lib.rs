@@ -6,7 +6,7 @@ mod web {
     use plexure_core::{
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
         Connection, FolderQuery, Folders,
-        AnnotateRequest, Edit, DataReply, DirQuery, Event, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
+        AnnotateRequest, Edit, DataReply, DirQuery, DocQuery, Event, FileDoc, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
@@ -629,6 +629,8 @@ mod web {
         values: Rc<RefCell<Vec<ValueData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
+        /// Docstrings of files not yet handed to the app.
+        file_docs: Rc<RefCell<Vec<FileDoc>>>,
         /// Searches for files, not yet handed to the app.
         searches: Rc<RefCell<Vec<Search>>>,
         /// Directories to choose a root from, not yet handed to the app.
@@ -1007,6 +1009,17 @@ mod web {
 
         fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
             std::mem::take(&mut *self.listings.borrow_mut())
+        }
+
+        fn request_file_doc(&mut self, ctx: &Context, q: DocQuery) {
+            query(ctx, "/doc", q, self.file_docs.clone(), |query, _| FileDoc {
+                query,
+                doc: None,
+            });
+        }
+
+        fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
+            std::mem::take(&mut *self.file_docs.borrow_mut())
         }
 
         fn search_files(&mut self, ctx: &Context, q: SearchQuery) {

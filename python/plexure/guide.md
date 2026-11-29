@@ -41,8 +41,8 @@ Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifff
 ### @node()
 
 Makes a function a node. Write the parentheses. Every parameter and the return value need
-a type annotation, and `*args` and `**kwargs` are not allowed. The first line of the
-docstring is shown in the graph. The result can still be called like the function. The
+a type annotation, and `*args` and `**kwargs` are not allowed. The docstring documents
+the node, see "Documentation of nodes, parameters and files". The result can still be called like the function. The
 options are `browser=True` (see "Nodes in the browser") and `cache`, `cache_size`, `persist`
 and `version` (see "Keeping results").
 
@@ -108,6 +108,35 @@ def describe(n: int, title: str, kind: str, tolerance: float) -> str:
 - `choices` (`float`, `int`, `bool`, `str`), a list or a dict from labels to values, makes
   a dropdown; the function gets the value. Not together with the above.
 - `default` is the value until one is entered; it goes before Python defaults.
+- `description` says what the parameter is for, see "Documentation of nodes, parameters
+  and files". It goes with any type.
+
+### Documentation of nodes, parameters and files
+
+Docstrings of nodes and files and the `description` of parameters are Markdown:
+
+```python
+"""Estimates the **mean** of samples."""
+
+from plexure import Parameter, bind, node
+
+size = Parameter[int]("size", default=100, description="How many *samples* to draw")
+
+@node()
+@bind(n=size)
+def mean(n: int) -> float:
+    """The mean of `n` samples.
+
+    - They are the numbers from 0 up to `n`.
+    """
+    return sum(range(n)) / n
+```
+
+In Inputs & Outputs the pointer over the name of a parameter or node shows it, and in the
+file browser over a file the docstring of the module (read without importing the file).
+Of a long one the tooltip has the beginning, and "Read more…" opens a window with all of
+it. The graph shows the first line of a node's docstring. A returned `Parameter` can have
+a `description` too, shown once its node has run.
 
 ### Parameters defined by nodes
 
@@ -855,7 +884,7 @@ def answer(question: float) -> float:
 
 ## User interface
 
-- Inputs & Outputs has the parameters (hover a name for its type and limits) and a row
+- Inputs & Outputs has the parameters (hover a name for its type, limits and documentation) and a row
   per node. "↺ Reset" gives all parameters their defaults again, or unsets them. "Parameter
   nodes" hides the rows of nodes returning a `Parameter`.
 - Runs lists what waits for confirmation, what is running and what has run, each with the

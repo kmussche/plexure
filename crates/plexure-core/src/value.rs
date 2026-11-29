@@ -152,6 +152,10 @@ pub struct Limits {
     /// label).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    /// What the parameter is for, as Markdown. It limits nothing, but comes and
+    /// goes with the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// The order of two numbers of type `ty`, as [`ValueType::parse`] takes them;

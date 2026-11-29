@@ -4,13 +4,13 @@
 //! either into a list of the files whose paths match it.
 
 use crate::spinner::spinner;
-use crate::{PlexureApp, folder_dialog};
+use crate::{PlexureApp, folder_dialog, help};
 use egui::collapsing_header::CollapsingState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     CollapsingHeader, Color32, Key, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, WidgetText,
 };
-use plexure_core::{DirQuery, Entry, Found, Listing, Search, SearchQuery, format_bytes, fuzzy};
+use plexure_core::{DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery, format_bytes, fuzzy};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How many matches are listed at most.
@@ -31,6 +31,10 @@ pub(crate) struct FileBrowser {
     pub dirs_open: BTreeMap<String, bool>,
     /// The directories asked for, by path; `None` while there is no answer.
     dirs: HashMap<String, Option<Result<Vec<Entry>, String>>>,
+    /// The docstrings known, by path; `None` for files without one.
+    docs: HashMap<String, Option<String>>,
+    /// The file under the pointer.
+    hovered: Option<String>,
     /// Where the rows were drawn last frame.
     rows: Vec<(String, Rect)>,
 }
@@ -48,6 +52,7 @@ impl FileBrowser {
     fn refresh(&mut self) {
         self.dirs.clear();
         self.found = None;
+        self.docs.clear();
     }
 
     pub(crate) fn receive_search(&mut self, search: Search) {
@@ -64,6 +69,10 @@ impl FileBrowser {
         if let Some(dir) = self.dirs.get_mut(&listing.query.dir) {
             *dir = Some(listing.entries);
         }
+    }
+
+    pub(crate) fn receive_doc(&mut self, doc: FileDoc) {
+        self.docs.insert(doc.query.file, doc.doc);
     }
 
     /// Forgets what was listed, for another root with these directories opened or
@@ -95,6 +104,12 @@ struct Actions {
     file: Option<String>,
     /// The file whose session to end.
     shutdown: Option<String>,
+    /// The file the pointer came to, to ask for its docstring.
+    doc: Option<String>,
+    /// The file under the pointer.
+    hovered: Option<String>,
+    /// The rows of files with a docstring, for their tooltips.
+    documented: Vec<(Response, String, String)>,
 }
 
 /// The files with a Python session, with what is known of the memory it uses.
@@ -227,6 +242,20 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         }
     });
 
+    // Asked for anew each time, as files change.
+    if actions.hovered.is_some() && actions.hovered != browser.hovered {
+        actions.doc.clone_from(&actions.hovered);
+    }
+    browser.hovered = actions.hovered.take();
+
+    for (response, path, doc) in std::mem::take(&mut actions.documented) {
+        help::tooltip(app, &response, &path, None, &doc);
+    }
+    if let Some(file) = actions.doc
+        && let Some(backend) = &mut app.backend
+    {
+        backend.request_file_doc(ui.ctx(), DocQuery { file });
+    }
     if change_root {
         app.folder_dialog = Some(folder_dialog::FolderDialog::new(&root));
         ui.ctx().request_repaint();
@@ -491,6 +520,14 @@ fn file_row(
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open {path}"))
     });
     browser.rows.push((path.clone(), response.rect));
+    if response.contains_pointer() {
+        actions.hovered = Some(path.clone());
+    }
+    if let Some(Some(doc)) = browser.docs.get(&path) {
+        actions
+            .documented
+            .push((response.clone(), path.clone(), doc.clone()));
+    }
     if response.clicked() {
         actions.file = Some(path);
     }

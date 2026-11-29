@@ -5,7 +5,7 @@ use crate::source::Source;
 use eframe::egui::Context;
 use plexure_core::{
     AnnotateRequest, Edit,
-    DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
+    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
@@ -32,6 +32,7 @@ struct LocalBackend {
     values: (Sender<ValueData>, Receiver<ValueData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
+    file_docs: Vec<FileDoc>,
     /// Searches for files arrive here, from threads of their own.
     searches: (Sender<Search>, Receiver<Search>),
     /// Likewise for directories to choose a root from.
@@ -199,6 +200,15 @@ impl Backend for LocalBackend {
         std::mem::take(&mut self.listings)
     }
 
+    fn request_file_doc(&mut self, ctx: &Context, query: DocQuery) {
+        self.file_docs.push(self.session.file_doc(query));
+        ctx.request_repaint();
+    }
+
+    fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
+        std::mem::take(&mut self.file_docs)
+    }
+
     fn search_files(&mut self, ctx: &Context, query: SearchQuery) {
         let (session, found, ctx) = (self.session.clone(), self.searches.0.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -330,6 +340,7 @@ pub fn run(source: Source) -> eframe::Result {
                 images: channel(),
                 frames: channel(),
                 listings: Vec::new(),
+                file_docs: Vec::new(),
                 folders: Vec::new(),
                 stats: None,
                 values: channel(),
