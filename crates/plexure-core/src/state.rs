@@ -189,6 +189,10 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Whether the file is being loaded right now.
     pub loading: bool,
+    /// Whether the file changed on disk since it was last loaded, as far as a UI
+    /// asked to check.
+    #[serde(default)]
+    pub changed: bool,
     /// The files whose graphs have a Python session, that of `graph` among them,
     /// ordered by name.
     #[serde(default)]

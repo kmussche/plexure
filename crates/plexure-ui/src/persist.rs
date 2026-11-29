@@ -12,7 +12,7 @@ use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
-use crate::{BoxIdentity, PlexureApp, Selection};
+use crate::{OnChange, BoxIdentity, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key, SavedSelection, Selected};
@@ -52,7 +52,7 @@ impl Window {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Global {
-    watch: bool,
+    on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide: PyodideMode,
     upstream: bool,
@@ -178,7 +178,7 @@ impl PlexureApp {
             last_save: f64::NEG_INFINITY,
         };
         if let Some(global) = parse::<Global>(&self.persistence.entries, GLOBAL) {
-            self.watch = global.watch;
+            self.on_change = global.on_change;
             // As does what it says about browser nodes.
             if self.snapshot.pyodide.is_none() {
                 self.pyodide_mode = global.pyodide;
@@ -291,7 +291,7 @@ impl PlexureApp {
     pub fn save(&mut self) -> bool {
         let mut entries = Vec::new();
         let global = Global {
-            watch: self.watch,
+            on_change: self.on_change,
             pyodide: self.pyodide_mode,
             upstream: self.upstream,
             downstream: self.downstream,

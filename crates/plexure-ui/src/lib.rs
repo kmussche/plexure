@@ -50,6 +50,7 @@ use plexure_core::{
 use persist::Persistence;
 use plexure_core::PyodideMode;
 pub use persist::{Store, Window};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 pub use image_view::ShownImage;
@@ -82,7 +83,20 @@ pub fn window_title(snapshot: &Snapshot) -> String {
     }
 }
 
-/// Seconds between checks for changes while watching.
+/// What to do when the file changes, chosen in the reload settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnChange {
+    /// Nothing: it is not even looked for.
+    #[default]
+    Ignore,
+    /// Highlight the Reload button, for the user to press.
+    Highlight,
+    /// Reload right away.
+    Reload,
+}
+
+/// Seconds between checks for changes, unless they are ignored.
 pub const WATCH_INTERVAL: f64 = 0.25;
 
 /// How a frontend connects the app to a session. Everything happens
@@ -91,9 +105,13 @@ pub trait Backend {
     /// Loads the file again, unconditionally.
     fn reload(&mut self, ctx: &Context);
     /// Loads the file again if it changed since the last load. Called repeatedly
-    /// (every [`WATCH_INTERVAL`]) while watching, so it must be cheap when nothing
-    /// changed.
+    /// (every [`WATCH_INTERVAL`]) with [`OnChange::Reload`], so it must be cheap when
+    /// nothing changed.
     fn reload_if_changed(&mut self, ctx: &Context);
+    /// Finds out whether the file changed since the last load, for
+    /// [`Snapshot::changed`]. Called like [`Backend::reload_if_changed`], with
+    /// [`OnChange::Highlight`].
+    fn check_changes(&mut self, ctx: &Context);
     /// Tells a session that awaits it (see [`Snapshot::awaiting_restore`]) what to
     /// restore from an earlier one.
     fn restore(&mut self, ctx: &Context, restore: Restore);
@@ -210,9 +228,9 @@ pub struct ToolbarRects {
     pub reload: Rect,
     /// "Reload settings" (⚙).
     pub settings: Rect,
-    /// "Watch for changes" and the choices for Pyodide (off, one and two
+    /// The choices for [`OnChange`] and for Pyodide (off, one and two
     /// workers), while the reload settings are open; else zero.
-    pub watch: Rect,
+    pub on_change: [Rect; 3],
     pub pyodide: [Rect; 3],
     /// "Dark mode".
     pub dark: Rect,
@@ -223,7 +241,7 @@ impl Default for ToolbarRects {
         Self {
             reload: Rect::ZERO,
             settings: Rect::ZERO,
-            watch: Rect::ZERO,
+            on_change: [Rect::ZERO; 3],
             pyodide: [Rect::ZERO; 3],
             dark: Rect::ZERO,
         }
@@ -269,13 +287,13 @@ pub struct PlexureApp {
     /// Whether the two also go through the nodes defining parameters.
     definitions: bool,
     backend: Option<Box<dyn Backend>>,
-    watch: bool,
+    on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide_mode: PyodideMode,
     /// What the session was told about that, until it says otherwise.
     told_pyodide: Option<PyodideMode>,
     reload_settings: Option<reload_settings::ReloadSettings>,
-    /// Egui time of the last check for changes while watching.
+    /// Egui time of the last check for changes.
     last_check: f64,
     toolbar: ToolbarRects,
     /// The window title last asked for.
@@ -354,7 +372,7 @@ impl Default for PlexureApp {
             downstream: false,
             definitions: false,
             backend: None,
-            watch: false,
+            on_change: OnChange::default(),
             pyodide_mode: PyodideMode::default(),
             told_pyodide: None,
             reload_settings: None,
@@ -399,7 +417,7 @@ impl std::fmt::Debug for PlexureApp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlexureApp")
             .field("snapshot", &self.snapshot)
-            .field("watch", &self.watch)
+            .field("on_change", &self.on_change)
             .finish_non_exhaustive()
     }
 }
@@ -543,9 +561,14 @@ impl PlexureApp {
         self.snapshot.error.as_deref()
     }
 
-    /// Whether the file is being watched for changes.
-    pub fn watching(&self) -> bool {
-        self.watch
+    /// What is done when the file changes.
+    pub fn on_change(&self) -> OnChange {
+        self.on_change
+    }
+
+    /// Whether the Reload button is highlighted, as the file changed.
+    pub fn reload_needed(&self) -> bool {
+        self.on_change == OnChange::Highlight && self.snapshot.changed
     }
 
     /// Whether the UI was dark last frame.
@@ -721,8 +744,8 @@ impl PlexureApp {
         ctx.request_repaint();
     }
 
-    /// Picks up new snapshots and, while watching, asks to reload. Whether there
-    /// was a new snapshot.
+    /// Picks up new snapshots and checks for changes of the file, if chosen. Whether
+    /// there was a new snapshot.
     fn drive_backend(&mut self, ctx: &Context) -> bool {
         let restore = std::mem::take(&mut self.restore_due).then(|| self.restore_request());
         // A session being restored is told the theme with that.
@@ -750,10 +773,14 @@ impl PlexureApp {
             backend.set_pyodide(ctx, mode);
         }
         let now = ctx.input(|i| i.time);
-        if self.watch {
+        if self.on_change != OnChange::Ignore {
             if now - self.last_check >= WATCH_INTERVAL {
                 self.last_check = now;
-                backend.reload_if_changed(ctx);
+                if self.on_change == OnChange::Reload {
+                    backend.reload_if_changed(ctx);
+                } else {
+                    backend.check_changes(ctx);
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
         }
@@ -1070,8 +1097,19 @@ impl PlexureApp {
                 ui.ctx().request_repaint();
             }
             ui.separator();
-            let can_reload = self.backend.is_some() && !self.watch;
-            let reload = ui.add_enabled(can_reload, egui::Button::new("⟳ Reload"));
+            let can_reload = self.backend.is_some() && self.on_change != OnChange::Reload;
+            let mut button = egui::Button::new("⟳ Reload");
+            let needed = self.reload_needed();
+            if needed {
+                let color = ui.visuals().warn_fg_color;
+                button = button
+                    .fill(highlight::tint(color))
+                    .stroke(egui::Stroke::new(1.5, color));
+            }
+            let mut reload = ui.add_enabled(can_reload, button);
+            if needed {
+                reload = reload.on_hover_text("The file changed since it was loaded");
+            }
             reload.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, can_reload, "Reload")
             });

@@ -386,8 +386,15 @@ fn reload_keeps_values_and_recomputes() {
     set(&session, "double.x", "5");
     assert_eq!(result(&session, "double").0, "10.0");
 
+    session.check_changes();
+    assert!(!session.snapshot().changed);
     std::fs::write(&path, MATHS.replace("2 * x", "3 * x")).unwrap();
+    session.check_changes();
+    // Noted, but not loaded.
+    assert!(session.snapshot().changed);
+    assert!(!session.snapshot().loading);
     session.reload_if_changed();
+    assert!(!session.snapshot().changed);
     session.wait_loaded();
     assert_eq!(result(&session, "double").0, "15.0");
 }
@@ -546,6 +553,8 @@ async fn reload_and_check_load_again() {
 
     let bigger = format!("{SAMPLE}\n@plexure.node()\ndef other() -> int:\n    return 1\n");
     std::fs::write(&path, bigger).unwrap();
+    assert_eq!(send(&router, post("/changes")).await.0, StatusCode::NO_CONTENT);
+    assert!(session.snapshot().changed);
     send(&router, post("/check")).await;
     session.wait_loaded();
     assert_eq!(names(&session.snapshot()), ["compute", "other"]);

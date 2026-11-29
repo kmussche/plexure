@@ -81,6 +81,8 @@ struct MockState {
     /// The runs which ended, not yet told.
     runs: Vec<RunRecord>,
     awaiting_restore: bool,
+    /// As [`Snapshot::changed`].
+    file_changed: bool,
     restores: Vec<Restore>,
     /// As in snapshots.
     dark: Option<bool>,
@@ -167,6 +169,7 @@ impl Mock {
                 digests: state.engine.digests().clone(),
             },
             error: state.error.clone(),
+            changed: state.file_changed,
             root: state.root.clone(),
             can_change_root: state.can_change_root,
             sessions: state.sessions.clone(),
@@ -536,6 +539,9 @@ impl Backend for Mock {
     }
     fn reload_if_changed(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("check".into());
+    }
+    fn check_changes(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("changes".into());
     }
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.update(|s| {
@@ -1266,14 +1272,14 @@ fn open_reload_settings(harness: &mut Harness<'static, PlexureApp>) {
 fn the_reload_settings_open_and_close_with_their_button() {
     let (mock, mut harness) = connected(Graph::new());
     harness.run_steps(4);
-    assert!(harness.query_by_label("Watch for changes").is_none());
+    assert!(harness.query_by_label("Do nothing").is_none());
     open_reload_settings(&mut harness);
-    harness.get_by_label("Watch for changes");
+    harness.get_by_label("Do nothing");
     // The native UI has no browser to compute in.
     assert!(!has(&harness, "Browser nodes"));
     assert!(mock.calls().is_empty());
     open_reload_settings(&mut harness);
-    assert!(harness.query_by_label("Watch for changes").is_none());
+    assert!(harness.query_by_label("Do nothing").is_none());
 }
 
 #[test]
@@ -1309,19 +1315,44 @@ fn nothing_is_reloaded_by_default() {
     let (mock, mut harness) = connected(Graph::new());
     harness.run_steps(20);
     assert!(mock.calls().is_empty());
-    assert!(!harness.state().watching());
+    assert_eq!(harness.state().on_change(), OnChange::Ignore);
 }
 
 #[test]
 fn watching_checks_for_changes_and_disables_reload() {
     let (mock, mut harness) = connected(Graph::new());
     open_reload_settings(&mut harness);
-    harness.get_by_label("Watch for changes").click();
+    harness.get_by_label("Reload automatically").click();
     harness.run_steps(20);
-    assert!(harness.state().watching());
+    assert_eq!(harness.state().on_change(), OnChange::Reload);
     assert!(mock.calls().iter().all(|c| c == "check"));
     assert!(!mock.calls().is_empty());
     assert!(harness.get_by_label("Reload").accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_change_can_highlight_the_reload_button_instead() {
+    let (mock, mut harness) = connected(Graph::new());
+    open_reload_settings(&mut harness);
+    harness.get_by_label("Highlight the Reload button").click();
+    harness.run_steps(20);
+    assert!(!mock.calls().is_empty());
+    assert!(mock.calls().iter().all(|c| c == "changes"));
+    assert!(!harness.state().reload_needed());
+
+    mock.update(|s| s.file_changed = true);
+    steps(&mut harness);
+    assert!(harness.state().reload_needed());
+    let reload = harness.get_by_label("Reload");
+    assert!(!reload.accesskit_node().is_disabled());
+    reload.click();
+    harness.run_steps(4);
+    assert!(mock.calls().iter().any(|c| c == "reload"));
+
+    // Only highlighted where that was chosen.
+    harness.get_by_label("Do nothing").click();
+    harness.run_steps(4);
+    assert!(!harness.state().reload_needed());
 }
 
 #[test]
@@ -1330,7 +1361,7 @@ fn without_a_backend_reloading_is_disabled() {
     open_reload_settings(&mut harness);
     // Nor is there a browser to compute in.
     assert!(harness.query_by_label("Browser nodes").is_none());
-    for label in ["Reload", "Watch for changes"] {
+    for label in ["Reload", "Highlight the Reload button", "Reload automatically"] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
 }
@@ -3151,7 +3182,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let mut harness = started(&mock, &memory);
     open_reload_settings(&mut harness);
     for label in [
-        "Watch for changes",
+        "Highlight the Reload button",
         "Two workers: one spare",
         "Highlight upstream",
         "Highlight downstream",
@@ -3176,7 +3207,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     mock.update(|s| s.awaiting_restore = true);
     let harness = started(&mock, &memory);
     let app = harness.state();
-    assert!(app.watching());
+    assert_eq!(app.on_change(), OnChange::Highlight);
     assert_eq!(app.pyodide_mode(), PyodideMode::Two);
     assert_eq!(
         mock.0.borrow().restores[0].pyodide,

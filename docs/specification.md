@@ -65,7 +65,8 @@ process stays, with the imported modules, the parameter values and the results, 
 is running carries on. Choosing it again shows it as it was left, at once, without
 importing or computing anything (but for figures, if the theme changed meanwhile, and
 browser nodes, if their setting did). If it changed on disk meanwhile, it is only loaded
-again by "⟳ Reload" or watching. Choosing the file already shown does nothing, unless
+again by "⟳ Reload" or watching (or the button is
+highlighted, if chosen). Choosing the file already shown does nothing, unless
 loading it failed or its worker exited, which it then tries again.
 
 A file which imports without defining any node gets no session: it is shown, with an
@@ -595,8 +596,13 @@ version shows the commit it was built from. The title of the native window, and 
 
 The toolbar has a "⟳ Reload" button, which loads the file again, and next to it a "⚙"
 button, "Reload settings", which opens (or closes) a small window with:
-- "Watch for changes", off at first, which reloads the file whenever it changes (there is
-  no command line option for this). The "⟳ Reload" button is disabled while watching.
+- "When the file changes" (there is no command line option for this):
+  - "Do nothing" (at first);
+  - "Highlight the Reload button": the "⟳ Reload" button is highlighted while the file
+    differs from what was last loaded (also if loading that failed, until it changes
+    again), and the user decides when to reload;
+  - "Reload automatically" ("watching"): the file is reloaded whenever it changes, and
+    the "⟳ Reload" button is disabled.
 - In the web UI, "Browser nodes": off, one worker (at first) or two workers (see "Nodes
   in the browser").
 
@@ -628,7 +634,7 @@ Kept for plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
 - "Highlight upstream", "Highlight downstream", "Highlight through parameter
-  definitions", "Watch for changes", the choice for
+  definitions", "When the file changes", the choice for
   browser nodes and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,

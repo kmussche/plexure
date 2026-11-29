@@ -15,7 +15,7 @@ mod web {
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
-    use plexure_ui::{Backend, LogUpdate, RunUpdate, PlexureApp, Store, window_title};
+    use plexure_ui::{Backend, LogUpdate, OnChange, RunUpdate, PlexureApp, Store, window_title};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
@@ -745,6 +745,27 @@ mod web {
         }
     }
 
+    impl ServerBackend {
+        /// Posts to `/check` or `/changes`, unless such a check is underway.
+        fn check(&self, path: &'static str, ctx: &Context) {
+            if self.checking.replace(true) {
+                return;
+            }
+            let (checking, server, ctx) = (self.checking.clone(), self.server.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let outcome = fetch_text(path, None, true).await;
+                checking.set(false);
+                // What it found is told by the events.
+                if let Err(error) = outcome
+                    && !RELOADING.get()
+                {
+                    server.borrow_mut().fail(error);
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
     impl Backend for ServerBackend {
         fn computes_in_browser(&self) -> bool {
             true
@@ -760,21 +781,11 @@ mod web {
         }
 
         fn reload_if_changed(&mut self, ctx: &Context) {
-            if self.checking.replace(true) {
-                return;
-            }
-            let (checking, server, ctx) = (self.checking.clone(), self.server.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let outcome = fetch_text("/check", None, true).await;
-                checking.set(false);
-                // A reload it started is told by the events.
-                if let Err(error) = outcome
-                    && !RELOADING.get()
-                {
-                    server.borrow_mut().fail(error);
-                    ctx.request_repaint();
-                }
-            });
+            self.check("/check", ctx);
+        }
+
+        fn check_changes(&mut self, ctx: &Context) {
+            self.check("/changes", ctx);
         }
 
         fn restore(&mut self, ctx: &Context, restore: Restore) {
@@ -1137,15 +1148,15 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise, for the browser tests (only if the
     /// page's address asks for it, see [`wants_mirror`]):
-    /// `data-nodes`, `data-error`, `data-watch`, `data-pyodide`, `data-upstream`,
+    /// `data-nodes`, `data-error`, `data-on-change`, `data-pyodide`, `data-upstream`,
     /// `data-downstream`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
-    /// `data-reload-enabled`, the output
+    /// `data-reload-enabled`, `data-reload-highlighted`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
-    /// while the reload settings are open, `data-watch-pos` / `data-pyodide-off-pos`,
-    /// `-one-pos` and `-two-pos`) /
+    /// while the reload settings are open, `data-change-ignore-pos`, `-highlight-pos`
+    /// and `-reload-pos`, and `data-pyodide-off-pos`, `-one-pos` and `-two-pos`) /
     /// `data-upstream-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
@@ -1284,7 +1295,8 @@ mod web {
             set("data-memory", Some(app.memory_lines().join("\n")));
             set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
             set("data-error", app.error().map(str::to_owned));
-            set("data-watch", Some(app.watching().to_string()));
+            let on_change = serde_json::to_value(app.on_change()).ok();
+            set("data-on-change", on_change.and_then(|c| c.as_str().map(str::to_owned)));
             let (upstream, downstream) = app.highlighting();
             set("data-upstream", Some(upstream.to_string()));
             set("data-dark", app.dark().map(|d| d.to_string()));
@@ -1295,7 +1307,9 @@ mod web {
             set("data-reload-pos", Some(pos(bar.reload)));
             let shown = |r: eframe::egui::Rect| (r != eframe::egui::Rect::ZERO).then(|| pos(r));
             set("data-settings-pos", Some(pos(bar.settings)));
-            set("data-watch-pos", shown(bar.watch));
+            set("data-change-ignore-pos", shown(bar.on_change[0]));
+            set("data-change-highlight-pos", shown(bar.on_change[1]));
+            set("data-change-reload-pos", shown(bar.on_change[2]));
             set("data-pyodide-off-pos", shown(bar.pyodide[0]));
             set("data-pyodide-one-pos", shown(bar.pyodide[1]));
             set("data-pyodide-two-pos", shown(bar.pyodide[2]));
@@ -1304,7 +1318,9 @@ mod web {
             let toggles = app.highlight_button_rects();
             let upstream_pos = toggles.iter().find(|(name, _)| name == "graph upstream");
             set("data-upstream-pos", upstream_pos.map(|&(_, rect)| pos(rect)));
-            set("data-reload-enabled", Some((!app.watching()).to_string()));
+            let enabled = app.on_change() != OnChange::Reload;
+            set("data-reload-enabled", Some(enabled.to_string()));
+            set("data-reload-highlighted", Some(app.reload_needed().to_string()));
         }
     }
 

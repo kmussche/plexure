@@ -53,6 +53,10 @@ impl Backend for LocalBackend {
         self.session.reload_if_changed();
     }
 
+    fn check_changes(&mut self, _: &Context) {
+        self.session.check_changes();
+    }
+
     fn restore(&mut self, _: &Context, restore: Restore) {
         self.session.restore(restore);
     }

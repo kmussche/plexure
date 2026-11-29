@@ -126,6 +126,8 @@ struct State {
     retiring: Vec<Computed>,
     /// Fingerprint of the script as of the latest load that was started.
     loaded: Fingerprint,
+    /// See [`Snapshot::changed`].
+    changed: bool,
     error: Option<String>,
     revision: u64,
     /// Numbers graphs.
@@ -362,6 +364,7 @@ impl State {
         }
         self.loading = None;
         self.loaded = parked.loaded;
+        self.changed = false;
         self.error = parked.error;
         self.apply_settings(&mut computed.engine);
         self.shown = computed;
@@ -588,6 +591,7 @@ impl Session {
                 state.loading = None;
                 state.error = None;
                 state.loaded = state.shown.fingerprint;
+                state.changed = false;
             }
             if retry {
                 self.start_loading(&mut state);
@@ -633,6 +637,7 @@ impl Session {
             state.loading = None;
             state.error = None;
             state.loaded = None;
+            state.changed = false;
         }
         self.inner.publish(&mut state);
     }
@@ -790,6 +795,17 @@ impl Session {
         let mut state = self.lock();
         if state.source.fingerprint() != state.loaded {
             self.start_loading(&mut state);
+        }
+    }
+
+    /// Notes in [`Snapshot::changed`] whether the script changed since the last
+    /// load, without loading it.
+    pub fn check_changes(&self) {
+        let mut state = self.lock();
+        let changed = state.source.fingerprint() != state.loaded;
+        if changed != state.changed {
+            state.changed = changed;
+            self.inner.publish(&mut state);
         }
     }
 
@@ -1065,6 +1081,7 @@ impl Session {
             graph_file: shown.path().map(|p| state.source.name_of(&p)),
             error: state.error.clone(),
             loading: state.loading.is_some(),
+            changed: state.changed,
             sessions: state
                 .sessions()
                 .into_iter()
@@ -1133,6 +1150,7 @@ impl Session {
         }
         // Taken before loading, so changes made while loading trigger another load.
         state.loaded = state.source.fingerprint();
+        state.changed = false;
         state.next_worker += 1;
         // Without a file there is nothing to import: the graph stays empty.
         if let Some(command) = state.source.command() {

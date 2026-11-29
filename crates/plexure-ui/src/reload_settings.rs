@@ -1,6 +1,6 @@
 //! The "Reload settings" window, opened with ⚙ in the toolbar.
 
-use crate::PlexureApp;
+use crate::{OnChange, PlexureApp};
 use egui::{Context, Pos2, Rect};
 use plexure_core::PyodideMode;
 
@@ -20,7 +20,7 @@ impl ReloadSettings {
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
-    app.toolbar.watch = Rect::ZERO;
+    app.toolbar.on_change = [Rect::ZERO; 3];
     app.toolbar.pyodide = [Rect::ZERO; 3];
     let Some(window) = &app.reload_settings else {
         return;
@@ -36,11 +36,17 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         .open(&mut open)
         .show(ctx, |ui| {
             ui.set_max_width(300.0);
-            let watch = egui::Checkbox::new(&mut app.watch, "Watch for changes");
-            app.toolbar.watch = ui
-                .add_enabled(connected, watch)
-                .on_hover_text("Reload whenever the file changes")
-                .rect;
+            ui.label("When the file changes");
+            let choices = [
+                (OnChange::Ignore, "Do nothing"),
+                (OnChange::Highlight, "Highlight the Reload button"),
+                (OnChange::Reload, "Reload automatically"),
+            ];
+            ui.add_enabled_ui(connected, |ui| {
+                for (rect, (choice, text)) in app.toolbar.on_change.iter_mut().zip(choices) {
+                    *rect = ui.radio_value(&mut app.on_change, choice, text).rect;
+                }
+            });
             if browser {
                 ui.separator();
                 ui.label("Browser nodes");

@@ -84,14 +84,14 @@ def canvas_of(page: Page, url: str):
 
 
 def click(page: Page, canvas, widget: str):
-    """Clicks a toolbar widget (such as "reload" or "watch"), found through the canvas's
+    """Clicks a toolbar widget (such as "reload" or "change-reload"), found through the canvas's
     `data-<widget>-pos` attribute (the center of the widget in CSS pixels)."""
     x, y = map(float, canvas.get_attribute(f"data-{widget}-pos").split(","))
     canvas.click(position={"x": x, "y": y})
 
 
 def toggle_setting(page: Page, canvas, name: str):
-    """Clicks "watch" or "pyodide-off", "-one" or "-two" in the reload settings,
+    """Clicks "change-ignore", "-highlight" or "-reload", or "pyodide-off", "-one" or "-two" in the reload settings,
     which it opens and closes again."""
     click(page, canvas, "settings")
     expect(canvas).to_have_attribute(f"data-{name}-pos", re.compile(","))
@@ -105,7 +105,7 @@ def test_graph_is_not_reloaded_by_default(page: Page, serve_script):
     script, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "1")
-    expect(canvas).to_have_attribute("data-watch", "false")
+    expect(canvas).to_have_attribute("data-on-change", "ignore")
 
     script.write_text(nodebook("one", "two"))
     page.wait_for_timeout(1500)
@@ -129,10 +129,10 @@ def test_reload_button(page: Page, serve_script):
 def test_watch_reloads_on_every_change(page: Page, serve_script):
     script, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
-    expect(canvas).to_have_attribute("data-watch", "false")
+    expect(canvas).to_have_attribute("data-on-change", "ignore")
 
-    toggle_setting(page, canvas, "watch")
-    expect(canvas).to_have_attribute("data-watch", "true")
+    toggle_setting(page, canvas, "change-reload")
+    expect(canvas).to_have_attribute("data-on-change", "reload")
     # The reload button is disabled while watching.
     expect(canvas).to_have_attribute("data-reload-enabled", "false")
 
@@ -142,12 +142,28 @@ def test_watch_reloads_on_every_change(page: Page, serve_script):
     expect(canvas).to_have_attribute("data-nodes", "4")
 
     # Unchecking stops watching and enables the button again.
-    toggle_setting(page, canvas, "watch")
-    expect(canvas).to_have_attribute("data-watch", "false")
+    toggle_setting(page, canvas, "change-ignore")
+    expect(canvas).to_have_attribute("data-on-change", "ignore")
     expect(canvas).to_have_attribute("data-reload-enabled", "true")
     script.write_text(nodebook("one"))
     page.wait_for_timeout(1500)
     expect(canvas).to_have_attribute("data-nodes", "4")
+
+
+def test_a_change_highlights_the_reload_button(page: Page, serve_script):
+    script, url = serve_script(nodebook("one"))
+    canvas = canvas_of(page, url)
+    toggle_setting(page, canvas, "change-highlight")
+    expect(canvas).to_have_attribute("data-on-change", "highlight")
+    expect(canvas).to_have_attribute("data-reload-highlighted", "false")
+
+    script.write_text(nodebook("one", "two"))
+    expect(canvas).to_have_attribute("data-reload-highlighted", "true")
+    expect(canvas).to_have_attribute("data-nodes", "1")
+
+    click(page, canvas, "reload")
+    expect(canvas).to_have_attribute("data-nodes", "2")
+    expect(canvas).to_have_attribute("data-reload-highlighted", "false")
 
 
 def test_import_error_is_shown_with_the_python_traceback(page: Page, serve_script):
@@ -172,8 +188,8 @@ def test_broken_edit_while_watching_keeps_the_graph_and_recovers(
     script, url = serve_script(nodebook("one", "two"))
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "2")
-    toggle_setting(page, canvas, "watch")
-    expect(canvas).to_have_attribute("data-watch", "true")
+    toggle_setting(page, canvas, "change-reload")
+    expect(canvas).to_have_attribute("data-on-change", "reload")
 
     script.write_text("def broken(:\n")
     expect(canvas).to_have_attribute("data-error", re.compile("SyntaxError"))
@@ -528,13 +544,13 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         expect(canvas).to_have_attribute("data-upstream", "true")
         click_at(page, canvas, "data-table-buttons", "frame")
         expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
-        toggle_setting(page, canvas, "watch")
-        wait_saved(page, '"watch":true')  # the last change
+        toggle_setting(page, canvas, "change-reload")
+        wait_saved(page, '"on_change":"reload"')  # the last change
 
     def check():
         canvas = canvas_of(page, url)
         expect(canvas).to_have_attribute("data-file", "state.py")
-        expect(canvas).to_have_attribute("data-watch", "true")
+        expect(canvas).to_have_attribute("data-on-change", "reload")
         expect(canvas).to_have_attribute("data-upstream", "true")
         expect(canvas).to_have_attribute("data-downstream", "false")
         # The value is entered again, the table open again. A new server imports
@@ -555,10 +571,10 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
 def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     _, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
-    toggle_setting(page, canvas, "watch")
-    expect(canvas).to_have_attribute("data-watch", "true")
-    wait_saved(page, '"watch":true')
-    expect(canvas_of(page, url)).to_have_attribute("data-watch", "true")
+    toggle_setting(page, canvas, "change-reload")
+    expect(canvas).to_have_attribute("data-on-change", "reload")
+    wait_saved(page, '"on_change":"reload"')
+    expect(canvas_of(page, url)).to_have_attribute("data-on-change", "reload")
 
     # As a newer plexure would leave the database.
     page.goto(f"{url}/nope")
@@ -571,7 +587,7 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     )
     errors = open_app(page, url)
     canvas = page.locator("canvas#plexure_canvas")
-    expect(canvas).to_have_attribute("data-watch", "false")
+    expect(canvas).to_have_attribute("data-on-change", "ignore")
     assert errors == []
 
 

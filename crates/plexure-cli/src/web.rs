@@ -443,7 +443,8 @@ async fn add_headers(mut response: Response) -> Response {
 /// stream of server-sent events with snapshots of the session and what is logged;
 /// `/state.json` has the current snapshot) and posts to `/parameter` (JSON, which browsers do not send
 /// cross-origin without permission), `/reload`, or `/check` (reload if the file
-/// changed). Loading and computing carry on in the background. All but `/check`
+/// changed) or `/changes` (only note whether it did). Loading and computing carry on
+/// in the background. All but `/check` and `/changes`
 /// answer with a snapshot. `POST /table` answers a page query with rows of a data
 /// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
 /// value query with part of a structured result. `GET /stats` says how much memory
@@ -577,6 +578,13 @@ pub fn router(session: Session) -> Router {
             "/check",
             post(|State(s): State<Session>| async move {
                 s.reload_if_changed();
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
+            "/changes",
+            post(|State(s): State<Session>| async move {
+                s.check_changes();
                 StatusCode::NO_CONTENT
             }),
         )

@@ -189,10 +189,9 @@ The UI is a set of dockable tabs: the graph and whatever you open from the outpu
 middle, inputs and outputs on the right, running computations below and the file browser
 at the side. Drag tabs to rearrange them; the **View** menu shows and hides the panels.
 
-The file is loaded once at startup. Use the **Reload** button to load it again, or tick
-**Watch for changes** in the reload settings (⚙) to reload automatically whenever it
-changes. If
-it cannot be imported, plexure shows the complete Python error and keeps the previous
+The file is loaded once at startup. Use the **Reload** button to load it again. The reload
+settings (⚙) choose whether a change of the file highlights that button or reloads
+automatically. If it cannot be imported, plexure shows the complete Python error and keeps the previous
 graph working.
 
 The 🌙 button in the toolbar switches the theme, of plots too (which runs the nodes

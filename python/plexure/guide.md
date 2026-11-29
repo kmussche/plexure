@@ -24,9 +24,10 @@ are there.
   able to `import plexure`: activate your virtual environment first.
 - From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.
   Put it under `if __name__ == "__main__":`.
-- "Reload" imports the file again. "Watch for changes", in the reload settings (⚙) next
-  to it, does so on every change. A file that fails to import leaves the previous graph
-  working.
+- "Reload" imports the file again. The reload settings (⚙) next to it choose what
+  happens when the file changes: nothing, the "Reload" button is highlighted so that you
+  reload when it suits you, or it is reloaded automatically. A file that fails to import
+  leaves the previous graph working.
 - The web UI runs your code on request. With `--host`, anyone who can reach it can run
   any Python file below the root. Changing the root there is only possible on the same
   machine and when listening there, unless `--allow-root-change` is given, with which
