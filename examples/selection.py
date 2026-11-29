@@ -40,6 +40,7 @@ import matplotlib.pyplot as plt
 # matplotlib imports numpy, which has to come before polars: the other way round
 # crashes with nixpkgs.
 import polars as pl
+from matplotlib.figure import Figure
 
 import plexure
 from plexure import Parameter, bind, node, select, setter
@@ -94,7 +95,7 @@ def chart(
     frame: pl.DataFrame,
     choose_city: Callable[[str | None], None],
     choose_country: Callable[[str | None], None],
-) -> plt.Figure:
+) -> Figure:
     "Click a point"
     figure, axes = plt.subplots()
     names = frame["city"].to_list()

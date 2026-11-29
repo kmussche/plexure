@@ -69,7 +69,9 @@ def check(tmp_path):
     def check(script):
         env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
         command = [sys.executable, "-c", PRELUDE + script, str(tmp_path / "data")]
-        done = subprocess.run(command, env=env, capture_output=True, text=True)
+        done = subprocess.run(
+            command, env=env, capture_output=True, text=True, check=False
+        )
         assert done.returncode == 0, done.stderr
 
     return check

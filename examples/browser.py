@@ -8,6 +8,7 @@ Run `python examples/browser.py` to serve it in the web UI.
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
+from matplotlib.figure import Figure
 
 import plexure
 from plexure import bind, node
@@ -30,7 +31,7 @@ def selected(frame: pl.DataFrame, low: float = 2.0, high: float = 8.0) -> pl.Dat
 
 @node(browser=True)
 @bind(frame=selected)
-def scatter(frame: pl.DataFrame, size: float = 4.0) -> plt.Figure:
+def scatter(frame: pl.DataFrame, size: float = 4.0) -> Figure:
     figure, axes = plt.subplots()
     axes.scatter(frame["x"].to_numpy(), frame["y"].to_numpy(), s=size)
     axes.set(xlabel="x", ylabel="y")

@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import plotnine as p9
+from matplotlib.figure import Figure
 
 import plexure
 from plexure import bind, node, plot
@@ -27,7 +28,7 @@ def waves(frequency: float = 1.0, points: int = 500) -> dict:
 
 @node()
 @bind(data=waves)
-def curves(data: dict) -> plt.Figure:
+def curves(data: dict) -> Figure:
     "A figure, which can be panned and zoomed"
     fig, axes = plt.subplots()
     axes.plot(data["x"], data["sin"], label="sin")
@@ -39,7 +40,7 @@ def curves(data: dict) -> plt.Figure:
 
 @node()
 @bind(data=waves)
-def several(data: dict) -> dict[str, plt.Figure]:
+def several(data: dict) -> dict[str, Figure]:
     "Figures can be inside structured values too"
     figures = {}
     for name in ["sin", "cos"]:

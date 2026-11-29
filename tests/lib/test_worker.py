@@ -426,14 +426,24 @@ def tree(worker, run, path=(), offset=0):
 
 
 def rows(page):
-    return [(c["key"], c["ty"], c["text"], c.get("len")) for c in page["Ok"]["children"]]
+    return [
+        (c["key"], c["ty"], c["text"], c.get("len")) for c in page["Ok"]["children"]
+    ]
 
 
 def test_structured_results_are_fetched_level_by_level(start):
     worker, loaded = start(STRUCTURES)
     nodes = loaded["graph"]["nodes"]
     assert [n.get("displayable", False) for n in nodes] == [
-        True, False, True, True, True, True, True, True, False
+        True,
+        False,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
     ]
 
     output = run(worker, 0, 1)
@@ -921,7 +931,6 @@ def test_figures_are_drawn_in_the_theme(start):
     assert "figures" not in done(8, 0, True)
 
 
-
 def draw(worker, id, run, backend="agg", size=None, path=()):
     """A plot drawn anew."""
     plot = {"backend": backend}
@@ -1175,7 +1184,11 @@ def test_results_for_a_database_are_exact_and_can_be_loaded(start):
     assert (output["text"], output["value"]) == ("3", {"value": "3.0"})
 
     send(worker, op="load", run=1, node=0, value={"value": "inf"})
-    assert receive(worker)["output"] == {"text": "inf", "ty": "float", "mismatch": False}
+    assert receive(worker)["output"] == {
+        "text": "inf",
+        "ty": "float",
+        "mismatch": False,
+    }
     arg = {"kind": "result", "name": "x", "run": 1}
     send(worker, op="run", run=2, node=1, args=[arg], dark=False)
     output = receive(worker)["output"]
@@ -1184,7 +1197,6 @@ def test_results_for_a_database_are_exact_and_can_be_loaded(start):
     # No float can hold it.
     send(worker, op="run", run=3, node=2, args=[], dark=False)
     assert "value" not in receive(worker)["output"]
-
 
 
 OBJECTS = """
@@ -1964,7 +1976,7 @@ def test_annotation_models_are_built_and_drawn(start):
     columns = [(name, 1.0) for name in "xywh"]
     columns += [("label", "shape's"), ("color", None), ("label_2", "model's")]
     output = run(worker, 2, 2, [argument("boxes", columns)])
-    assert output["text"] == "[(\"shape's\", \"model's\")]"
+    assert output["text"] == '[("shape\'s", "model\'s")]'
 
     columns[-1] = ("access", "EXECUTE")
     send(worker, op="run", run=3, node=1, args=[argument("marks", columns)])

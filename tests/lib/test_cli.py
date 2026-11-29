@@ -15,6 +15,7 @@ def run(*args):
         [sys.executable, "-c", "from plexure._cli import main; main()", *args],
         capture_output=True,
         text=True,
+        check=False,
     )
 
 

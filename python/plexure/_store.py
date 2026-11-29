@@ -352,9 +352,7 @@ class _Encoder:
             )
 
         def encoded(values: dict) -> dict:
-            return {
-                name: self.encode(item, depth + 2) for name, item in values.items()
-            }
+            return {name: self.encode(item, depth + 2) for name, item in values.items()}
 
         return {
             TAG: "model",

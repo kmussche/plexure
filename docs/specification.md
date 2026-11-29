@@ -1419,18 +1419,19 @@ batch changed), or the database cannot be used, the tab says so, nothing is chan
 nodes using them fail.
 
 ## Plots
-A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure` (which is
-what `plt.Figure` is), or a plotnine plot, annotated `-> plotnine.ggplot`. Neither can be a
+A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure`, or a
+plotnine plot, annotated `-> plotnine.ggplot`. Neither can be a
 parameter. matplotlib and plotnine are optional dependencies (`plexure[plot]`,
 `plexure[plotnine]`). plotnine plots are drawn with matplotlib, and everything below holds
 for both, "figure" meaning either. Plot compositions (`p1 | p2`) are not supported. As
 plotnine itself, a plot of a Polars data frame needs pyarrow.
 ```python
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from plexure import node
 
 @node()
-def plot() -> plt.Figure:
+def plot() -> Figure:
     fig, axes = plt.subplots()
     axes.plot([1, 3, 2])
     return fig
@@ -1446,7 +1447,7 @@ returns are shown:
 ```python
 @node()
 @plot(resolution=(800, 600))  # or: @plot(backend="svg"), @plot(interactive=False)
-def curves() -> plt.Figure: ...
+def curves() -> Figure: ...
 ```
 - `backend` is `"agg"` (default) or `"svg"`.
 - `resolution` is `"figure"` (default), `"area"` (the size of the plot area) or a
@@ -1577,6 +1578,7 @@ Tables of stored results can be selected in without either.
 from typing import Callable
 import matplotlib.pyplot as plt
 import polars as pl
+from matplotlib.figure import Figure
 from plexure import Parameter, bind, node, select, setter
 
 sample = Parameter[int]("sample")
@@ -1587,7 +1589,7 @@ def overview() -> pl.DataFrame: ...
 
 @node()
 @bind(frame=overview, choose=setter(sample))
-def scatter(frame: pl.DataFrame, choose: Callable[[int | None], None]) -> plt.Figure:
+def scatter(frame: pl.DataFrame, choose: Callable[[int | None], None]) -> Figure:
     fig, ax = plt.subplots()
     ax.scatter(frame["x"], frame["y"], picker=True)
     fig.canvas.mpl_connect("pick_event", lambda e: choose(frame["id"][int(e.ind[0])]))

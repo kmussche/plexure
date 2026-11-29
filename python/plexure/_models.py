@@ -14,7 +14,9 @@ def _is_pydantic(cls: type) -> bool:
 
 
 def is_model(cls: object) -> bool:
-    return isinstance(cls, type) and (dataclasses.is_dataclass(cls) or _is_pydantic(cls))
+    return isinstance(cls, type) and (
+        dataclasses.is_dataclass(cls) or _is_pydantic(cls)
+    )
 
 
 def _fields(cls: type):

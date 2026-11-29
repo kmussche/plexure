@@ -8,8 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import plexure
 import pytest
+
+import plexure
 
 GUIDE = Path(plexure.__file__).with_name("guide.md").read_text()
 EXAMPLES = re.findall(r"^```python\n(.*?)^```$", GUIDE, re.MULTILINE | re.DOTALL)
@@ -87,7 +88,11 @@ def test_the_example_computes_every_node(source, tmp_path):
                 if binding["kind"] == "node":
                     # Run ids are the node ids here.
                     args.append(
-                        {"kind": "result", "name": input["name"], "run": binding["node"]}
+                        {
+                            "kind": "result",
+                            "name": input["name"],
+                            "run": binding["node"],
+                        }
                     )
                 elif binding["kind"] in ("progress", "cancel"):
                     args.append({"kind": binding["kind"], "name": input["name"]})
@@ -141,7 +146,12 @@ def test_the_example_computes_every_node(source, tmp_path):
                 elif input.get("default") is None:
                     # A parameter to fill in: here only floats.
                     args.append(
-                        {"kind": "value", "name": input["name"], "ty": "float", "text": "2"}
+                        {
+                            "kind": "value",
+                            "name": input["name"],
+                            "ty": "float",
+                            "text": "2",
+                        }
                     )
             request = {"op": "run", "run": run, "node": node["id"], "args": args}
             worker.stdin.write(json.dumps(request) + "\n")

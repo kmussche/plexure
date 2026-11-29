@@ -120,6 +120,6 @@ class Capture:
                     },
                 }
             )
-        except Exception:
+        except Exception:  # noqa: S110
             # Logging must not make what logs fail.
             pass

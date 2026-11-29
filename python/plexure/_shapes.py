@@ -14,7 +14,9 @@ def _number(name: str, value: object) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise TypeError(f"{name} must be a number, not {type(value).__name__}") from None
+        raise TypeError(
+            f"{name} must be a number, not {type(value).__name__}"
+        ) from None
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")
     return number

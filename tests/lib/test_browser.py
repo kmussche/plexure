@@ -3,8 +3,6 @@ and what the worker says and does for it. Running in an actual browser is tested
 ``tests/e2e``."""
 
 import enum
-import importlib.util
-import json
 import math
 import os
 import subprocess
@@ -13,11 +11,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from test_worker import receive, require, send, start  # noqa: F401
 
 import plexure
 from plexure import _codec, bind, node
-
-from test_worker import receive, require, send, start  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

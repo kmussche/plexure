@@ -37,6 +37,15 @@ pythonpath = [ "python" ]
 [tool.ruff]
 src = [ "python" ]
 
+# The code blocks of the documentation are kept compact.
+[tool.ruff.format]
+exclude = [ "*.md" ]
+
+[tool.ruff.lint.per-file-ignores]
+# User code can raise anything, which has to be reported instead of ending the
+# worker.
+"python/plexure/*" = [ "BLE001" ]
+
 [tool.basedpyright]
 extraPaths = [ "python" ]
 # Without this, having a configuration turns on basedpyright's strictest defaults.

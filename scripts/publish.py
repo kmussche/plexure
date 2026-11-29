@@ -34,7 +34,7 @@ def cargo_version():
 
 def replace(file, pattern, replacement, count):
     path = ROOT / file
-    text, found = re.subn(pattern, replacement, path.read_text(), flags=re.M)
+    text, found = re.subn(pattern, replacement, path.read_text(), flags=re.MULTILINE)
     if found != count:
         sys.exit(f"{file}: expected {count} matches of {pattern!r}, found {found}")
     path.write_text(text)
@@ -143,7 +143,14 @@ def upload(directories):
             print(f"{file.name} is there already", flush=True)
             continue
         subprocess.run(
-            ["twine", "upload", "--non-interactive", "--repository-url", repository, file],
+            [
+                "twine",
+                "upload",
+                "--non-interactive",
+                "--repository-url",
+                repository,
+                file,
+            ],
             env=twine_env,
             check=True,
         )

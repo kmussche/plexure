@@ -163,7 +163,7 @@ def img() -> np.ndarray: ...
 Images can be zoomed and panned, hovering shows pixel values, and batches can be stepped
 through. See `examples/images.py` (`examples/overlays.py` for shapes drawn on them, `examples/annotations.py` for those the user draws); numpy, Pillow and tifffile come with `plexure[image]`.
 
-A node annotated `-> plt.Figure` (matplotlib) or `-> plotnine.ggplot` shows its plot with
+A node annotated `-> matplotlib.figure.Figure` or `-> plotnine.ggplot` shows its plot with
 "Show plot". It is interactive: it can be panned, zoomed and rotated, and the figure's
 callbacks, widgets and animations work. Unchecking "Interactive" in its tab (or
 `@plot(interactive=False)`) shows a zoomable picture, with a choice of backend (Agg or

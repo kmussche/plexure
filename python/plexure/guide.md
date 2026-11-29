@@ -538,13 +538,14 @@ Call it from callbacks of an interactive plot: picking, mouse and key events, wi
 from collections.abc import Callable
 
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from plexure import Parameter, bind, node, setter
 
 sample = Parameter[int]("sample")
 
 @node()
 @bind(choose=setter(sample))
-def squares(choose: Callable[[int | None], None], count: int = 20) -> plt.Figure:
+def squares(choose: Callable[[int | None], None], count: int = 20) -> Figure:
     figure, axes = plt.subplots()
     axes.scatter(range(count), [n * n for n in range(count)], picker=True)
     figure.canvas.mpl_connect("pick_event", lambda event: choose(int(event.ind[0])))
@@ -646,7 +647,7 @@ above, these are shown:
 - `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns;
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
   zoom and pixel values;
-- `matplotlib.figure.Figure` (`plt.Figure`) and `plotnine.ggplot`: "Show plot" (📈);
+- `matplotlib.figure.Figure` and `plotnine.ggplot`: "Show plot" (📈);
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.
 
@@ -659,6 +660,7 @@ from typing import NamedTuple
 
 import matplotlib.pyplot as plt
 import polars as pl
+from matplotlib.figure import Figure
 from plexure import bind, node
 
 class Summary(NamedTuple):
@@ -676,7 +678,7 @@ def summary(frame: pl.DataFrame) -> Summary:
 
 @node()
 @bind(frame=table)
-def plot(frame: pl.DataFrame) -> plt.Figure:
+def plot(frame: pl.DataFrame) -> Figure:
     fig, axes = plt.subplots()
     axes.plot(frame["n"], frame["square"])
     return fig
@@ -713,11 +715,12 @@ also makes it a picture):
 
 ```python
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from plexure import node, plot
 
 @node()
 @plot(resolution=(800, 600))
-def parabola(count: int = 50) -> plt.Figure:
+def parabola(count: int = 50) -> Figure:
     fig, axes = plt.subplots()
     axes.plot([n * n for n in range(count)])
     return fig
@@ -741,11 +744,12 @@ matters.
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 from matplotlib.widgets import Slider
 from plexure import node
 
 @node()
-def wave() -> plt.Figure:
+def wave() -> Figure:
     x = np.linspace(0, 10, 500)
     figure, axes = plt.subplots()
     figure.subplots_adjust(bottom=0.2)

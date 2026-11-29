@@ -3,9 +3,8 @@ import re
 import socket
 from pathlib import Path
 
-from conftest import serve
-
 import pytest
+from conftest import serve
 from playwright.sync_api import Page, expect
 
 
@@ -168,7 +167,9 @@ def test_a_change_highlights_the_reload_button(page: Page, serve_script):
 
 def test_import_error_is_shown_with_the_python_traceback(page: Page, serve_script):
     # A script that cannot be imported at startup does not stop plexure.
-    script, url = serve_script(nodebook("one", extra="\nraise RuntimeError('kaboom')\n"))
+    script, url = serve_script(
+        nodebook("one", extra="\nraise RuntimeError('kaboom')\n")
+    )
     canvas = canvas_of(page, url)
     expect(canvas).to_have_attribute("data-nodes", "0")
     expect(canvas).to_have_attribute("data-error", re.compile("Traceback"))
@@ -223,7 +224,7 @@ def slow(seconds: int) -> int:
 
 
 def expect_output(canvas, node: str, text: str, timeout: float | None = None):
-    entry = f'{json.dumps(node)}:{json.dumps(text, ensure_ascii=False)}'
+    entry = f"{json.dumps(node)}:{json.dumps(text, ensure_ascii=False)}"
     expect(canvas).to_have_attribute(
         "data-outputs", re.compile(re.escape(entry)), timeout=timeout
     )
@@ -293,7 +294,9 @@ def test_data_frames_are_shown_as_sortable_tables(page: Page, serve_script):
         expect(canvas).to_have_attribute(
             "data-tables", re.compile(rf'"rows":\[\["{first}"\]')
         )
-    expect(canvas).to_have_attribute("data-tables", re.compile(r'\["999999"\],\["999998"\]'))
+    expect(canvas).to_have_attribute(
+        "data-tables", re.compile(r'\["999999"\],\["999998"\]')
+    )
 
 
 IMAGES = """

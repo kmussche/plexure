@@ -1,9 +1,9 @@
 from collections.abc import Callable
-from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
+from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
-P = ParamSpec("P")
-R = TypeVar("R")
-T = TypeVar("T")
+P = ParamSpec("P")  # noqa: PYI001
+R = TypeVar("R")  # noqa: PYI001
+T = TypeVar("T")  # noqa: PYI001
 
 def version() -> str:
     """Return the plexure version."""

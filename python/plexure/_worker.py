@@ -25,6 +25,7 @@ import tokenize
 import traceback
 import typing
 from pathlib import Path
+from typing import ClassVar
 
 import plexure
 from plexure import _codec, _logging, _setter, _shapes, _store
@@ -244,7 +245,7 @@ class Table:
                 found = series.is_null()
             elif series.dtype.is_float():
                 number = float(value)
-                found = series.is_nan() if number != number else series == number
+                found = series.is_nan() if math.isnan(number) else series == number
             elif series.dtype.is_integer():
                 found = series == int(value)
             else:
@@ -580,7 +581,7 @@ class PilImage:
 
     # By mode: data type, channels and the values shown as black and white (None
     # for the limits of the data type).
-    MODES = {
+    MODES: ClassVar = {
         "L": ("uint8", 1, None),
         "LA": ("uint8", 2, None),
         "RGB": ("uint8", 3, None),
@@ -669,9 +670,7 @@ class FigureImage(PilImage):
             else:
                 figure = value
             try:
-                _check_size(
-                    *(int(n * FIGURE_SCALE) for n in figure.bbox.size), 4, 1
-                )
+                _check_size(*(int(n * FIGURE_SCALE) for n in figure.bbox.size), 4, 1)
                 drawing = _png(figure, figure.dpi * FIGURE_SCALE)
             finally:
                 _close(figure)
@@ -703,8 +702,10 @@ class FigureImage(PilImage):
                 self.interaction = _interact.Interaction(figure)
             _logging.node.name = self.node
             try:
-                with _dark_geoms(self.value) if _is_ggplot(self.value) else (
-                    contextlib.nullcontext()
+                with (
+                    _dark_geoms(self.value)
+                    if _is_ggplot(self.value)
+                    else (contextlib.nullcontext())
                 ):
                     return self.interaction.handle(query)
             finally:
@@ -890,7 +891,9 @@ class Struct:
         key = self.keys[index]
         if self.field:
             return _short(_clean(key))
-        return _leaf_text(key) if isinstance(key, enum.Enum) else _short(_clean(repr(key)))
+        return (
+            _leaf_text(key) if isinstance(key, enum.Enum) else _short(_clean(repr(key)))
+        )
 
     def summary(self) -> str:
         count = len(self.values)
@@ -977,9 +980,12 @@ def _has_pictures(root: Struct, figures: bool = False) -> bool:
     todo = [root]
     while todo:
         value = todo.pop()
-        if isinstance(value, Picture) and value.images is not None:
-            if not figures or value.images.info.get("figure"):
-                return True
+        if (
+            isinstance(value, Picture)
+            and value.images is not None
+            and (not figures or value.images.info.get("figure"))
+        ):
+            return True
         if isinstance(value, Struct) and id(value) not in seen:
             seen.add(id(value))
             todo.extend(value.values)
@@ -1336,9 +1342,7 @@ class Worker:
             # Reported by the runs which need it.
             self.unimported[run] = error
 
-    def load_result(
-        self, run: int, node: int, stored: dict, data: str | None
-    ) -> None:
+    def load_result(self, run: int, node: int, stored: dict, data: str | None) -> None:
         """Takes a result from the database. A primitive one right away, as what
         depends on it may be asked for next; others on a thread, as reading them
         takes a while."""
@@ -1355,9 +1359,7 @@ class Worker:
         output = {"text": _text(value), "ty": annotation, "mismatch": False}
         self.send({"event": "done", "run": run, "output": output})
 
-    def load_object(
-        self, run: int, node: int, stored: dict, data: str | None
-    ) -> None:
+    def load_object(self, run: int, node: int, stored: dict, data: str | None) -> None:
         _logging.node.name = self.names[node]
         try:
             about = self.objects[node]
@@ -1403,7 +1405,7 @@ class Worker:
             sys.modules[spec.name] = module
             # Compiled from the source every time: the bytecode cache can miss an
             # edit made within a second of the previous one.
-            exec(compile(script.read_bytes(), str(script), "exec"), module.__dict__)
+            exec(compile(script.read_bytes(), str(script), "exec"), module.__dict__)  # noqa: S102
             _restore_backend_variable()
             graph = plexure.graph()
             self.functions = node_functions()
@@ -1488,9 +1490,7 @@ class Worker:
         # Before the next request is read, which may be to cancel it.
         if canceller is not None:
             self.cancellers[run] = canceller
-        self.spawn(
-            self.call, run, node, function, positional, values, store, reporter
-        )
+        self.spawn(self.call, run, node, function, positional, values, store, reporter)
 
     def call(
         self, run, node, function, positional, keywords, store=None, reporter=None
@@ -1549,9 +1549,7 @@ class Worker:
                     output["value"] = _store.write(result, about, store)
         except BaseException as error:
             if not cancelled():
-                self.send(
-                    {"event": "failed", "run": run, "failure": _failure(error)}
-                )
+                self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
         self.report(run, result, output, table, images, tree)
 

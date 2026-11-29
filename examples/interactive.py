@@ -15,6 +15,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import FuncAnimation
+from matplotlib.figure import Figure
 from matplotlib.widgets import Button, Slider
 
 import plexure
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 @node()
-def walk(steps: int = 100_000, seed: int = 1) -> plt.Figure:
+def walk(steps: int = 100_000, seed: int = 1) -> Figure:
     "Pan and zoom into a long random walk; two axes which share x"
     random = np.random.default_rng(seed)
     position = np.cumsum(random.standard_normal(max(steps, 2)))
@@ -37,7 +38,7 @@ def walk(steps: int = 100_000, seed: int = 1) -> plt.Figure:
 
 
 @node()
-def surface(ripples: float = 1.0) -> plt.Figure:
+def surface(ripples: float = 1.0) -> Figure:
     "Drag to rotate, scroll to zoom"
     x, y = np.meshgrid(np.linspace(-3, 3, 60), np.linspace(-3, 3, 60))
     figure = plt.figure(layout="constrained")
@@ -47,7 +48,7 @@ def surface(ripples: float = 1.0) -> plt.Figure:
 
 
 @node()
-def widgets() -> plt.Figure:
+def widgets() -> Figure:
     "Matplotlib's own widgets"
     x = np.linspace(0, 2 * np.pi, 500)
     figure, axes = plt.subplots()
@@ -75,7 +76,7 @@ def widgets() -> plt.Figure:
 
 
 @node()
-def picking(points: int = 60) -> plt.Figure:
+def picking(points: int = 60) -> Figure:
     "Callbacks of the figure: click points, click elsewhere to add one"
     random = np.random.default_rng(2)
     x, y = list(random.uniform(0, 1, points)), list(random.uniform(0, 1, points))
@@ -110,7 +111,7 @@ def picking(points: int = 60) -> plt.Figure:
 
 
 @node()
-def animation(speed: float = 1.0) -> plt.Figure:
+def animation(speed: float = 1.0) -> Figure:
     "An animation; blit=True redraws only what moves, which is much faster"
     x = np.linspace(0, 4 * np.pi, 400)
     figure, axes = plt.subplots()
@@ -139,7 +140,7 @@ def animation(speed: float = 1.0) -> plt.Figure:
 
 
 @node(browser=True)
-def in_the_browser(harmonics: int = 3) -> plt.Figure:
+def in_the_browser(harmonics: int = 3) -> Figure:
     "A browser node: the web UI computes and draws it in the browser"
     x = np.linspace(-np.pi, np.pi, 1000)
     terms = [np.sin((2 * k + 1) * x) / (2 * k + 1) for k in range(max(harmonics, 1))]

@@ -167,7 +167,9 @@ def test_bind_errors():
         def b(x: int) -> int:
             return x
 
-    with pytest.raises(TypeError, match="only be bound to a node, a Parameter, a query"):
+    with pytest.raises(
+        TypeError, match="only be bound to a node, a Parameter, a query"
+    ):
         bind(x=3)
 
     with pytest.raises(TypeError):
@@ -220,8 +222,8 @@ def test_python_defaults_are_recorded():
         b: int = -3,
         c: bool = True,
         d: str = "",
-        e: int = None,
-        f: list[int] = [],
+        e: int = None,  # noqa: RUF013
+        f: list[int] = [],  # noqa: B006
         g: int = 1.5,
         h: int = 0,
         *,
@@ -375,7 +377,7 @@ def test_structured_return_annotations_are_marked_displayable():
         list[int]: ("list[int]", True),
         dict[str, list[int]]: ("dict[str, list[int]]", True),
         tuple[int, ...]: ("tuple[int, ...]", True),
-        typing.List[str]: ("typing.List[str]", True),
+        typing.List[str]: ("typing.List[str]", True),  # noqa: UP006
         Point: ("Point", True),
         Config: (Config.__qualname__, True),
         str: ("str", False),
@@ -400,7 +402,7 @@ def test_structured_return_annotations_are_marked_displayable():
 class Colour(enum.Enum):
     RED = 1
     GREEN = 2
-    CRIMSON = 1  # an alias of RED
+    CRIMSON = 1  # noqa: PIE796, an alias of RED
 
 
 class Mode(enum.Flag):
@@ -414,9 +416,9 @@ def test_enums_flags_and_literals_have_choices():
     def f(
         colour: Colour = Colour.CRIMSON,
         mode: Mode = Mode.BOTH,
-        none: Mode = Mode(0),
+        none: Mode = Mode(0),  # noqa: B008
         case: Literal["x", "y"] = "y",
-        mixed: Literal["1", 1, True, None, Colour.GREEN] = 1,
+        mixed: Literal["1", 1, True, None, Colour.GREEN] = 1,  # noqa: PYI061
         number: Literal[1, 2] = True,
         plain: int = 1,
     ) -> Colour:
@@ -575,7 +577,7 @@ def test_nodes_say_what_goes_into_a_database():
     def stored(
         a: float = 1.0,
         b: list = (1, "x", None, b"y", Colour.RED),
-        c: dict = {},
+        c: dict = {},  # noqa: B006
         d: object = (1.5, True),
     ) -> float:
         return a
@@ -612,7 +614,6 @@ def test_nodes_say_what_goes_into_a_database():
 def test_wrong_database_arguments_are_errors(arguments, error, message):
     with pytest.raises(error, match=message):
         node(**arguments)
-
 
 
 @pytest.mark.parametrize(
@@ -653,7 +654,10 @@ def test_nodes_say_what_their_results_are_stored_as():
     nodes = plexure.graph()["nodes"]
     assert "persist" not in nodes[0] and "persist_mode" not in nodes[0]
     assert nodes[1]["persist_mode"] == "inline" and "stored_as" not in nodes[1]
-    assert (nodes[2]["persist_mode"], nodes[2]["stored_as"]) == ("compress", "structured")
+    assert (nodes[2]["persist_mode"], nodes[2]["stored_as"]) == (
+        "compress",
+        "structured",
+    )
     assert "stored_as" not in nodes[3]
 
 
@@ -921,9 +925,7 @@ def test_select_applies_to_stored_results_of_db_nodes():
     def experiment(r: float) -> float:
         return r
 
-    assert plexure.graph()["nodes"][0]["select"] == [
-        {"column": "rate", "parameter": 1}
-    ]
+    assert plexure.graph()["nodes"][0]["select"] == [{"column": "rate", "parameter": 1}]
     # Its own parameters can only be restored, not mapped.
     with pytest.raises(ValueError, match="upstream"):
         plexure.node(persist=True, version="1")(
@@ -984,9 +986,7 @@ def test_setters_refuse_what_cannot_be_set():
         return x
 
     with pytest.raises(ValueError, match="upstream"):
-        plexure.node()(
-            plexure.bind(x=uses, choose=plexure.setter(sample))(downstream)
-        )
+        plexure.node()(plexure.bind(x=uses, choose=plexure.setter(sample))(downstream))
     assert plexure.graph() == before
     with pytest.raises(TypeError, match="can only set"):
         plexure.setter(uses)
@@ -1249,11 +1249,14 @@ def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
 
 
 def test_nodes_and_parameters_are_documented():
-    count = Parameter[int]("count", description="""
+    count = Parameter[int](
+        "count",
+        description="""
         How **many**:
 
         - one
-        """)
+        """,
+    )
     blank = Parameter[int]("blank", description=" ")
 
     @node()
@@ -1277,6 +1280,8 @@ def test_nodes_and_parameters_are_documented():
     assert g["parameters"][0]["limits"] == {"description": "How **many**:\n\n- one"}
     assert "limits" not in g["parameters"][1]
     returned = undocumented()
-    assert json.loads(returned._returned("Parameter[int]")) == {"description": "Returned"}
+    assert json.loads(returned._returned("Parameter[int]")) == {
+        "description": "Returned"
+    }
     with pytest.raises(TypeError):
         Parameter[int](description=1)
