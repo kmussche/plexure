@@ -1237,7 +1237,9 @@ impl Inner {
         state.shown.graph_version = state.graph_version;
         state.shown.source = Some(state.source.clone());
         state.shown.fingerprint = state.loaded;
-        state.shown.worker = worker;
+        // Without nodes there is nothing a session would be for: dropping the
+        // worker ends it.
+        state.shown.worker = worker.filter(|_| !state.shown.engine.graph().nodes.is_empty());
         state.shown.browser = browser;
         state.shown.database = database_path;
         state.shown.data_storage = data_storage;

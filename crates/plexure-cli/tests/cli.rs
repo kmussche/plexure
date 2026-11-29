@@ -1179,6 +1179,39 @@ fn sessions_of_other_files_are_kept_until_shut_down() {
 }
 
 #[test]
+fn a_file_without_nodes_gets_no_session() {
+    let root = two_files();
+    let empty = root.join("empty.py");
+    std::fs::write(&empty, "x = 1").unwrap();
+    let session = Session::new(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    session.open("empty.py");
+    session.wait_loaded();
+    let files = |s: &Snapshot| -> Vec<String> {
+        s.sessions.iter().map(|s| s.file.clone()).collect()
+    };
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.error, None);
+    assert_eq!(snapshot.graph_file.as_deref(), Some("empty.py"));
+    assert!(snapshot.graph.is_empty());
+    assert_eq!(files(&snapshot), ["a.py"]);
+
+    // Choosing it again imports it anew.
+    std::fs::copy(root.join("b.py"), &empty).unwrap();
+    session.open("empty.py");
+    session.wait_loaded();
+    assert_eq!(files(&session.snapshot()), ["a.py", "empty.py"]);
+
+    // So does a reload which leaves no nodes.
+    std::fs::write(&empty, "x = 1").unwrap();
+    session.reload();
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert!(snapshot.graph.is_empty());
+    assert_eq!(files(&snapshot), ["a.py"]);
+}
+
+#[test]
 fn a_file_that_fails_to_import_leaves_the_others_kept() {
     let root = two_files();
     std::fs::write(root.join("bad.py"), "raise ValueError('no')").unwrap();

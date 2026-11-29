@@ -67,6 +67,10 @@ browser nodes, if their setting did). If it changed on disk meanwhile, it is onl
 again by "⟳ Reload" or watching. Choosing the file already shown does nothing, unless
 loading it failed or its worker exited, which it then tries again.
 
+A file which imports without defining any node gets no session: it is shown, with an
+empty graph, but its worker ends right away, also when a reload leaves no nodes.
+Choosing it again or reloading imports it anew.
+
 A file with a session has a power button at the right of its row in the file browser;
 hovering over it shows the RAM the session uses (and in the web UI that of this tab's
 Pyodide worker for it). It **shuts down** the session: the processes and results are
