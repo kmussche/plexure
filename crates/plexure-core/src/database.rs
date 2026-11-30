@@ -454,7 +454,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             ));
         }
     };
-    if graph.nodes.iter().filter(|n| n.name == node.name).count() > 1 {
+    if graph.nodes().iter().filter(|n| n.name == node.name).count() > 1 {
         return Err(format!(
             "another node of the file is also named `{}`",
             node.name
@@ -798,6 +798,7 @@ pub fn file_name(identity: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::GraphBuilder;
     use crate::graph::{DefaultValue, Input, Storage};
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
@@ -819,12 +820,12 @@ mod tests {
     }
 
     /// `Load(Scale)` with a version, and `total(load, n, other: list = ...)`.
-    fn graph() -> Graph {
-        let mut g = Graph::new();
+    fn graph() -> GraphBuilder {
+        let mut g = GraphBuilder::new();
         let scale = g.add_parameter("float", Some("Scale".into()));
         let x = input("x", "float", Binding::Parameter { parameter: scale });
         let load = g.add_node("Load", None, vec![x], "float").unwrap();
-        g.set_storage(load, versioned("v@1"));
+        g.nodes[load.0].storage = versioned("v@1");
         let mut other = input("other", "list", Binding::Implicit);
         other.default = Some(DefaultValue {
             text: None,
@@ -836,7 +837,7 @@ mod tests {
             other,
         ];
         let total = g.add_node("total", None, inputs, "int").unwrap();
-        g.set_storage(total, versioned("2"));
+        g.nodes[total.0].storage = versioned("2");
         g
     }
 
@@ -845,7 +846,7 @@ mod tests {
     #[test]
     fn a_table_has_the_parameters_and_versions_upstream() {
         let g = graph();
-        let table = table(&g, TOTAL, "src/My.py").unwrap();
+        let table = table(&g.clone().build().unwrap(), TOTAL, "src/My.py").unwrap();
         assert_eq!(table.name, "src/%4dy.py@total@2");
         let columns: Vec<_> = table
             .columns
@@ -864,10 +865,10 @@ mod tests {
         assert_eq!(table.result_columns(), [("result", "INTEGER")]);
         assert!(table.folder.starts_with("total@2-"), "{}", table.folder);
         assert!(table.fingerprint.contains("(1, 2)"));
-        assert_eq!(unversioned(&g, TOTAL), [] as [&str; 0]);
+        assert_eq!(unversioned(&g.clone().build().unwrap(), TOTAL), [] as [&str; 0]);
 
         let key = |scale: &str, n: &str| {
-            Key::of(&g, TOTAL, |param| match param {
+            Key::of(&g.clone().build().unwrap(), TOTAL, |param| match param {
                 ParamKey::Explicit { .. } => Some(scale.to_owned()),
                 _ => Some(n.to_owned()),
             })
@@ -884,8 +885,8 @@ mod tests {
 
     #[test]
     fn stored_results_have_readable_columns() {
-        let named = |g: &Graph| -> Vec<(String, &str)> {
-            let fields = table(g, TOTAL, "a.py").unwrap().fields;
+        let named = |g: &GraphBuilder| -> Vec<(String, &str)> {
+            let fields = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap().fields;
             fields.into_iter().map(|f| (f.name.clone(), f.dtype())).collect()
         };
         let expected = |names: [&str; 4]| -> Vec<(String, &str)> {
@@ -899,7 +900,7 @@ mod tests {
         g.parameters[0].name = Some("n".into());
         assert_eq!(named(&g), expected(["n", "n_2", "Load.version", "result"]));
         g.nodes[1].returns = "numpy.ndarray".into();
-        g.set_stored_as(TOTAL, ResultKind::Array);
+        g.nodes[TOTAL.0].stored_as = Some(ResultKind::Array);
         assert_eq!(named(&g), []);
     }
 
@@ -909,8 +910,8 @@ mod tests {
         let mut data = input("all", "polars.DataFrame", Binding::Query { node: TOTAL });
         data.ty = "polars.DataFrame".into();
         let summary = g.add_node("summary", None, vec![data], "float").unwrap();
-        g.set_storage(summary, versioned("1"));
-        let table_of = |g: &Graph| table(g, summary, "a.py").unwrap();
+        g.nodes[summary.0].storage = versioned("1");
+        let table_of = |g: &GraphBuilder| table(&g.clone().build().unwrap(), summary, "a.py").unwrap();
         let of_summary = table_of(&g);
         // Nothing of what is upstream of the queried node.
         let names = |t: &Table| -> Vec<String> {
@@ -923,7 +924,7 @@ mod tests {
         changed.nodes[0].inputs[0].name = "y".into();
         assert_eq!(table_of(&changed).fingerprint, of_summary.fingerprint);
 
-        let source = table(&g, TOTAL, "a.py").unwrap();
+        let source = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap();
         let line = |n: i64| {
             let version = Cell::Text("v@1".into());
             vec![Cell::Real(f64::INFINITY), Cell::Int(n), version, Cell::Int(2 * n)]
@@ -948,7 +949,7 @@ mod tests {
 
     #[test]
     fn the_fingerprint_is_of_names_bindings_and_fixed_defaults() {
-        let fingerprint = |g: &Graph| table(g, TOTAL, "a.py").unwrap().fingerprint;
+        let fingerprint = |g: &GraphBuilder| table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap().fingerprint;
         let old = fingerprint(&graph());
         let mut g = graph();
         g.nodes[1].doc = Some("other".into());
@@ -970,10 +971,10 @@ mod tests {
 
     #[test]
     fn says_why_a_node_has_no_table() {
-        let why = |change: &dyn Fn(&mut Graph)| {
+        let why = |change: &dyn Fn(&mut GraphBuilder)| {
             let mut g = graph();
             change(&mut g);
-            table(&g, TOTAL, "a.py").unwrap_err()
+            table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap_err()
         };
         let has = |reason: String, part: &str| assert!(reason.contains(part), "{reason}");
         has(why(&|g| g.nodes[1].returns = "list".into()), "annotation");
@@ -1001,8 +1002,8 @@ mod tests {
     fn other_types_have_rows_which_say_what_they_hold() {
         let mut g = graph();
         g.nodes[1].returns = "numpy.ndarray".into();
-        g.set_stored_as(TOTAL, ResultKind::Array);
-        let table = table(&g, TOTAL, "a.py").unwrap();
+        g.nodes[TOTAL.0].stored_as = Some(ResultKind::Array);
+        let table = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap();
         assert_eq!(table.result, ResultType::Object);
         assert_eq!(table.result_columns(), [("format", "TEXT"), ("result", "BLOB")]);
         assert!(table.cell("1").is_err());
@@ -1033,7 +1034,7 @@ mod tests {
 
     #[test]
     fn results_only_own_files_of_their_table() {
-        let table = table(&graph(), TOTAL, "a.py").unwrap();
+        let table = table(&graph().clone().build().unwrap(), TOTAL, "a.py").unwrap();
         let folder = &table.folder;
         let id = "0123456789abcdef0123456789abcdef";
         let file = |path: String| parts(&table, &Stored::File(path));
@@ -1069,7 +1070,7 @@ mod tests {
         let mut g = graph();
         let mut of = |returns: &str| {
             g.nodes[1].returns = returns.into();
-            table(&g, TOTAL, "a.py").unwrap()
+            table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap()
         };
         let float = of("float");
         for text in ["1.5", "-0.0", "inf", "1e+300", "3.0"] {

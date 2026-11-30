@@ -216,7 +216,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
 
 /// Which data frame the tab of `target` shows.
 fn table_ref(app: &PlexureApp, target: &Target) -> Option<TableRef> {
-    let mut nodes = app.snapshot.graph.nodes.iter();
+    let mut nodes = app.snapshot.graph.nodes().iter();
     let node = nodes.find(|n| n.name == target.node)?.id;
     Some(TableRef {
         node,
@@ -341,7 +341,7 @@ fn contents(
             && let Some(backend) = &mut app.backend
         {
             if target.stored {
-                let mut nodes = app.snapshot.graph.nodes.iter();
+                let mut nodes = app.snapshot.graph.nodes().iter();
                 query.stored = nodes.find(|n| n.name == target.node).map(|n| n.id);
             }
             view.pending = Some((query.clone(), info.clone()));

@@ -140,7 +140,7 @@ fn selection_identity(graph: &Graph, selection: Selection) -> Option<(bool, Stri
 
 fn find_selection(graph: &Graph, (is_node, name): &(bool, String)) -> Option<Selection> {
     if *is_node {
-        let node = graph.nodes.iter().find(|n| &n.name == name)?;
+        let node = graph.nodes().iter().find(|n| &n.name == name)?;
         Some(Selection::Node(node.id))
     } else {
         let mut keys = graph.parameter_keys().into_iter();

@@ -225,7 +225,7 @@ pub struct ShownValue {
 
 /// The state of the run `node` last finished.
 pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Output)> {
-    let id = app.snapshot.graph.nodes.iter().find(|n| n.name == node)?.id;
+    let id = app.snapshot.graph.nodes().iter().find(|n| n.name == node)?.id;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { run, output, .. }) => Some((*run, output)),
         _ => None,
@@ -265,7 +265,7 @@ pub(crate) fn target_item(
     let id = app
         .snapshot
         .graph
-        .nodes
+        .nodes()
         .iter()
         .find(|n| n.name == target.node)
         .map(|n| n.id)
@@ -358,7 +358,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
     let id = app
         .snapshot
         .graph
-        .nodes
+        .nodes()
         .iter()
         .find(|n| n.name == name)
         .map(|n| n.id);

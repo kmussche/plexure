@@ -111,7 +111,7 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
 
 /// Where nodes define parameters, whether they have rows.
 fn parameter_nodes_toggle(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.snapshot.graph.parameters.iter().all(|p| p.source.is_none()) {
+    if app.snapshot.graph.parameters().iter().all(|p| p.source.is_none()) {
         return;
     }
     let shown = !app.hide_parameter_nodes;
@@ -133,7 +133,7 @@ fn parameter_nodes_toggle(app: &mut PlexureApp, ui: &mut Ui) {
 /// Whether a node has a row in the output table. A hidden node defining a
 /// parameter has one while there is something about it to see to.
 fn listed(app: &PlexureApp, id: NodeId) -> bool {
-    let parameters = &app.snapshot.graph.parameters;
+    let parameters = &app.snapshot.graph.parameters();
     if !app.hide_parameter_nodes || parameters.iter().all(|p| p.source != Some(id)) {
         return true;
     }
@@ -541,9 +541,9 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let font = TextStyle::Button.resolve(ui.style());
     let padding = 2.0 * ui.spacing().button_padding.x;
     let gap = ui.spacing().item_spacing.x;
-    let nodes = app.snapshot.graph.nodes.iter();
+    let nodes = app.snapshot.graph.nodes().iter();
     let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
-    let listed = app.snapshot.graph.nodes.iter().filter(|n| rows.contains(&n.id));
+    let listed = app.snapshot.graph.nodes().iter().filter(|n| rows.contains(&n.id));
     let longest = listed.fold(0.0_f32, |longest, node| {
         let name = ui
             .painter()
@@ -554,7 +554,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let name_width = longest.min((width - buttons - gap - MIN_VALUE_WIDTH).max(MIN_VALUE_WIDTH));
     let width = width.max(name_width + gap + MIN_VALUE_WIDTH + buttons);
     for (i, id) in rows.into_iter().enumerate() {
-        let node = &app.snapshot.graph.nodes[id.0];
+        let node = &app.snapshot.graph.nodes()[id.0];
         let (id, label) = (node.id, node.name.clone());
         let supported = node.has_supported_output();
         let relation = highlight.nodes.get(&id).copied();

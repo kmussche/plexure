@@ -2,7 +2,7 @@
 //! JSON document per line. An event may be followed by bytes (see
 //! [`Event::bytes_following`]).
 
-use crate::graph::{Graph, ParamId};
+use crate::graph::{GraphBuilder, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
@@ -226,7 +226,8 @@ pub struct BrowserSources {
 pub enum Event {
     /// The file was imported; sent first.
     Loaded {
-        graph: Graph,
+        /// Still to be checked.
+        graph: GraphBuilder,
         /// What browsers need to compute the browser nodes, if there are any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<Box<BrowserSources>>,

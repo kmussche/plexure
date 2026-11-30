@@ -1293,7 +1293,7 @@ mod web {
             set("data-table-buttons", serde_json::to_string(&buttons).ok());
             set("data-tables", serde_json::to_string(&tables).ok());
             set("data-memory", Some(app.memory_lines().join("\n")));
-            set("data-nodes", Some(app.snapshot().graph.nodes.len().to_string()));
+            set("data-nodes", Some(app.snapshot().graph.nodes().len().to_string()));
             set("data-error", app.error().map(str::to_owned));
             let on_change = serde_json::to_value(app.on_change()).ok();
             set("data-on-change", on_change.and_then(|c| c.as_str().map(str::to_owned)));

@@ -7,9 +7,14 @@
 //!
 //! The graph only describes structure (names, docs, type annotations as text); it
 //! does not know how to run anything.
+//!
+//! A [`GraphBuilder`] puts one together; a [`Graph`] is checked and does not
+//! change.
 
+mod builder;
 mod edges;
 
+pub use builder::GraphBuilder;
 pub use edges::{Edge, EdgeKind, Followed, Passes, Vertex};
 
 use crate::image::{ImageSpec, PlotSettings};
@@ -284,6 +289,30 @@ pub struct Node {
 }
 
 impl Node {
+    /// A node with these inputs and nothing else to say about it. Its id is given
+    /// by the [`GraphBuilder`] it is added to.
+    pub fn new(name: impl Into<String>, inputs: Vec<Input>, returns: impl Into<String>) -> Self {
+        Self {
+            id: NodeId(0),
+            name: name.into(),
+            doc: None,
+            inputs,
+            returns: returns.into(),
+            image: None,
+            overlays: Vec::new(),
+            annotate: None,
+            plot: None,
+            displayable: false,
+            browser: false,
+            confirm: false,
+            lazy: false,
+            view: None,
+            stored_as: None,
+            select: Vec::new(),
+            storage: Storage::default(),
+        }
+    }
+
     /// Whether the live view can show its results.
     pub fn has_supported_output(&self) -> bool {
         self.displayable || self.image.is_some() || is_supported_output(&self.returns)
@@ -327,6 +356,19 @@ pub struct Parameter {
 }
 
 impl Parameter {
+    /// A parameter of any value of type `ty`. Its id is given by the
+    /// [`GraphBuilder`] it is added to.
+    pub fn new(ty: impl Into<String>, name: Option<String>) -> Self {
+        Self {
+            id: ParamId(0),
+            ty: ty.into(),
+            name,
+            choices: None,
+            limits: Limits::default(),
+            source: None,
+        }
+    }
+
     /// Name shown to humans.
     pub fn display_name(&self) -> String {
         match &self.name {
@@ -352,6 +394,11 @@ pub enum GraphError {
         from: String,
     },
     UnknownParameter(ParamId),
+    /// A node uses annotations which the node `of` does not have.
+    NoSuchLayer {
+        node: String,
+        of: String,
+    },
     /// A node which cannot say what a parameter is like does so.
     BadSource(String),
     /// A node which runs in the browser queries the database.
@@ -383,6 +430,10 @@ impl fmt::Display for GraphError {
                  bound to browser nodes"
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
+            Self::NoSuchLayer { node, of } => write!(
+                f,
+                "node `{node}` uses annotations which `{of}` does not have"
+            ),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BrowserQuery(node) => write!(
                 f,
@@ -408,20 +459,27 @@ impl fmt::Display for GraphError {
 
 impl std::error::Error for GraphError {}
 
-/// A parameterized compute graph.
+/// A parameterized compute graph, which is valid: see [`GraphBuilder::build`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "GraphBuilder")]
 pub struct Graph {
-    pub nodes: Vec<Node>,
-    pub parameters: Vec<Parameter>,
+    nodes: Vec<Node>,
+    parameters: Vec<Parameter>,
 }
 
 impl Graph {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.parameters.is_empty()
+    }
+
+    /// Indexed by [`NodeId`].
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    /// Indexed by [`ParamId`].
+    pub fn parameters(&self) -> &[Parameter] {
+        &self.parameters
     }
 
     pub fn node(&self, id: NodeId) -> Option<&Node> {
@@ -430,78 +488,6 @@ impl Graph {
 
     pub fn parameter(&self, id: ParamId) -> Option<&Parameter> {
         self.parameters.get(id.0)
-    }
-
-    /// Defines an explicit parameter.
-    pub fn add_parameter(&mut self, ty: impl Into<String>, name: Option<String>) -> ParamId {
-        let id = ParamId(self.parameters.len());
-        self.parameters.push(Parameter {
-            id,
-            ty: ty.into(),
-            name,
-            choices: None,
-            limits: Limits::default(),
-            source: None,
-        });
-        id
-    }
-
-    /// Adds a node. It can only be bound to nodes that already exist, which keeps
-    /// the graph acyclic by construction.
-    pub fn add_node(
-        &mut self,
-        name: impl Into<String>,
-        doc: Option<String>,
-        inputs: Vec<Input>,
-        returns: impl Into<String>,
-    ) -> Result<NodeId, GraphError> {
-        let id = NodeId(self.nodes.len());
-        let node = Node {
-            id,
-            name: name.into(),
-            doc,
-            inputs,
-            returns: returns.into(),
-            image: None,
-            overlays: Vec::new(),
-            annotate: None,
-            plot: None,
-            displayable: false,
-            browser: false,
-            confirm: false,
-            lazy: false,
-            view: None,
-            stored_as: None,
-            select: Vec::new(),
-            storage: Storage::default(),
-        };
-        self.check_node(&node, id.0)?;
-        self.nodes.push(node);
-        Ok(id)
-    }
-
-    /// Has the arrays `node` returns seen as images.
-    pub fn set_image(&mut self, node: NodeId, image: ImageSpec) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.image = Some(image);
-        }
-    }
-
-    /// Has the results of `overlays` drawn on the images `node` returns.
-    pub fn set_overlays(&mut self, node: NodeId, overlays: Vec<NodeId>) -> Result<(), GraphError> {
-        if let Some(&later) = overlays.iter().find(|o| o.0 >= node.0) {
-            return Err(GraphError::UnknownNode(later));
-        }
-        let found = self.nodes.get_mut(node.0).ok_or(GraphError::UnknownNode(node))?;
-        found.overlays = overlays;
-        self.check_browser(&self.nodes[node.0])
-    }
-
-    /// Has the user able to annotate the images of `node`.
-    pub fn set_annotate(&mut self, node: NodeId, annotate: Annotate) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.annotate = Some(annotate);
-        }
     }
 
     /// The parameters the annotations of `node` are kept by.
@@ -534,36 +520,8 @@ impl Graph {
         self.affected(|id, i| self.nodes[id.0].inputs[i].binding == binding)
     }
 
-    /// Has every call of the function of `node` wait to be confirmed.
-    pub fn set_confirm(&mut self, node: NodeId) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.confirm = true;
-        }
-    }
-
-    /// Has `node` only computed once something shows or needs its result.
-    pub fn set_lazy(&mut self, node: NodeId) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.lazy = true;
-        }
-    }
-
-    /// Says what shows the results of `node`.
-    pub fn set_view(&mut self, node: NodeId, view: ViewKind) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.view = Some(view);
-        }
-    }
-
     pub fn has_lazy(&self) -> bool {
         self.nodes.iter().any(|n| n.lazy)
-    }
-
-    /// Says which results of `node` are kept.
-    pub fn set_storage(&mut self, node: NodeId, storage: Storage) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.storage = storage;
-        }
     }
 
     /// Whether `node` or a node depending on it has results which are kept.
@@ -573,86 +531,6 @@ impl Graph {
         nodes
             .iter()
             .any(|&n| self.node(n).is_some_and(|n| n.storage.any()))
-    }
-
-    /// Sets how the plots `node` returns are drawn by default.
-    pub fn set_plot(&mut self, node: NodeId, plot: PlotSettings) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.plot = Some(plot);
-        }
-    }
-
-    /// Has selecting in the results of `node` set parameters.
-    pub fn set_select(&mut self, node: NodeId, select: Vec<Selector>) -> Result<(), GraphError> {
-        let found = self.node(node).ok_or(GraphError::UnknownNode(node))?;
-        if found.browser {
-            return Err(GraphError::BrowserSelect(found.name.clone()));
-        }
-        let name = found.name.clone();
-        let overlays = found.overlays.iter().map(|&node| Binding::Node { node });
-        let bindings: Vec<Binding> = found.inputs.iter().map(|i| i.binding).chain(overlays).collect();
-        let parameters: Vec<ParamId> = select.iter().map(|s| s.parameter).collect();
-        self.check_targets(&name, &bindings, &parameters)?;
-        self.nodes[node.0].select = select;
-        Ok(())
-    }
-
-    /// That a node `name` with these bindings may set `parameters`: they exist
-    /// and none is upstream of it, counting all edges, those of setting among
-    /// them.
-    pub fn check_targets(
-        &self,
-        name: &str,
-        bindings: &[Binding],
-        parameters: &[ParamId],
-    ) -> Result<(), GraphError> {
-        if let Some(&unknown) = parameters.iter().find(|p| self.parameter(**p).is_none()) {
-            return Err(GraphError::UnknownParameter(unknown));
-        }
-        let upstream = self.upstream_of_bindings(bindings);
-        match parameters.iter().find(|p| upstream.contains(p)) {
-            Some(&parameter) => Err(GraphError::SelectUpstream {
-                node: name.to_owned(),
-                parameter: self.parameters[parameter.0].display_name(),
-            }),
-            None => Ok(()),
-        }
-    }
-
-    /// The explicit parameters upstream of a node with these bindings along any
-    /// edge.
-    fn upstream_of_bindings(&self, bindings: &[Binding]) -> BTreeSet<ParamId> {
-        let mut found = BTreeSet::new();
-        let mut seen = HashSet::new();
-        let mut nodes = Vec::new();
-        let mut todo: Vec<Binding> = bindings.to_vec();
-        loop {
-            match todo.pop() {
-                Some(
-                    Binding::Node { node }
-                    | Binding::Query { node }
-                    | Binding::Annotations { node, .. },
-                ) => nodes.push(node),
-                Some(Binding::Parameter { parameter }) if found.insert(parameter) => {
-                    // What says what it is like, and what sets it.
-                    nodes.extend(self.parameter(parameter).and_then(|p| p.source));
-                    nodes.extend(self.setting(parameter));
-                }
-                Some(_) => {}
-                None => {
-                    let Some(node) = nodes.pop() else {
-                        return found;
-                    };
-                    if seen.insert(node)
-                        && let Some(node) = self.node(node)
-                    {
-                        todo.extend(node.inputs.iter().map(|i| i.binding));
-                        let overlays = node.overlays.iter();
-                        todo.extend(overlays.map(|&node| Binding::Node { node }));
-                    }
-                }
-            }
-        }
     }
 
     /// The nodes which set `parameter`, with `select` or a setter.
@@ -672,51 +550,6 @@ impl Graph {
         });
         let selectors = node.select.iter().map(|s| s.parameter);
         selectors.chain(setters).collect()
-    }
-
-    /// Has `node` computed in the browser by the web UI. Fails if a node that is
-    /// not is bound to it.
-    pub fn set_browser(&mut self, node: NodeId) -> Result<(), GraphError> {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.browser = true;
-        }
-        self.nodes.iter().try_for_each(|n| self.check_browser(n))
-    }
-
-    /// That only browser nodes are bound to browser nodes. For a browser node
-    /// that is still to be added, use [`Self::browser_input`].
-    fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
-        if node.browser {
-            let queries = |i: &Input| matches!(i.binding, Binding::Query { .. });
-            if node.inputs.iter().any(queries) {
-                return Err(GraphError::BrowserQuery(node.name.clone()));
-            }
-            let annotated = |i: &Input| matches!(i.binding, Binding::Annotations { .. });
-            if node.annotate.is_some() || node.inputs.iter().any(annotated) {
-                return Err(GraphError::BrowserAnnotations(node.name.clone()));
-            }
-            let sets = |i: &Input| matches!(i.binding, Binding::Setter { .. });
-            if node.inputs.iter().any(sets) {
-                return Err(GraphError::BrowserSelect(node.name.clone()));
-            }
-            return Ok(());
-        }
-        let overlays = node.overlays.iter().map(|&node| Binding::Node { node });
-        match self.browser_input(node.inputs.iter().map(|i| i.binding).chain(overlays)) {
-            Some(from) => Err(GraphError::BrowserInput {
-                node: node.name.clone(),
-                from: from.name.clone(),
-            }),
-            None => Ok(()),
-        }
-    }
-
-    /// The first browser node these bindings are bound to.
-    pub fn browser_input(&self, bindings: impl IntoIterator<Item = Binding>) -> Option<&Node> {
-        bindings.into_iter().find_map(|binding| match binding {
-            Binding::Node { node } => self.node(node).filter(|n| n.browser),
-            _ => None,
-        })
     }
 
     pub fn has_browser_nodes(&self) -> bool {
@@ -743,27 +576,6 @@ impl Graph {
             })
     }
 
-    /// Gives the type of an explicit parameter a fixed set of values.
-    pub fn set_parameter_choices(&mut self, parameter: ParamId, choices: Choices) {
-        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
-            parameter.choices = Some(choices);
-        }
-    }
-
-    /// Says what else the values of an explicit parameter have to be.
-    pub fn set_parameter_limits(&mut self, parameter: ParamId, limits: Limits) {
-        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
-            parameter.limits = limits;
-        }
-    }
-
-    /// Has `node` say what `parameter` is like.
-    pub fn set_parameter_source(&mut self, parameter: ParamId, node: NodeId) {
-        if let Some(parameter) = self.parameters.get_mut(parameter.0) {
-            parameter.source = Some(node);
-        }
-    }
-
     /// The node which says what a parameter is like, if one does.
     pub fn parameter_source(&self, key: ParamKey) -> Option<NodeId> {
         match key {
@@ -780,14 +592,6 @@ impl Graph {
         })
     }
 
-    /// The node defining the parameter an input is bound to.
-    fn defining(&self, binding: Binding) -> Option<NodeId> {
-        match binding {
-            Binding::Parameter { parameter } => self.parameter(parameter)?.source,
-            _ => None,
-        }
-    }
-
     /// How the user gives a parameter a value; `None` if they cannot.
     pub fn parameter_kind(&self, key: ParamKey) -> Option<Kind<'_>> {
         let choices = match key {
@@ -800,94 +604,6 @@ impl Graph {
             Some(choices) => Some(Kind::Choice(choices)),
             None => ValueType::from_annotation(self.parameter_type(key)).map(Kind::Value),
         }
-    }
-
-    /// Marks the results of `node` as ones the live view can show.
-    pub fn set_displayable(&mut self, node: NodeId) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.displayable = true;
-        }
-    }
-
-    /// Says what the results of `node` are stored as.
-    pub fn set_stored_as(&mut self, node: NodeId, kind: ResultKind) {
-        if let Some(node) = self.nodes.get_mut(node.0) {
-            node.stored_as = Some(kind);
-        }
-    }
-
-    /// Checks one node; references must point below `node_limit`.
-    fn check_node(&self, node: &Node, node_limit: usize) -> Result<(), GraphError> {
-        let mut seen = HashSet::new();
-        if let Some(&later) = node.overlays.iter().find(|o| o.0 >= node_limit) {
-            return Err(GraphError::UnknownNode(later));
-        }
-        for input in &node.inputs {
-            if !seen.insert(input.name.as_str()) {
-                return Err(GraphError::DuplicateInput {
-                    node: node.name.clone(),
-                    input: input.name.clone(),
-                });
-            }
-            match input.binding {
-                Binding::Node { node }
-                | Binding::Query { node }
-                | Binding::Annotations { node, .. }
-                    if node.0 >= node_limit =>
-                {
-                    return Err(GraphError::UnknownNode(node));
-                }
-                Binding::Parameter { parameter } | Binding::Setter { parameter }
-                    if parameter.0 >= self.parameters.len() =>
-                {
-                    return Err(GraphError::UnknownParameter(parameter));
-                }
-                Binding::Parameter { .. } => {
-                    if let Some(source) = self.defining(input.binding)
-                        && source.0 >= node_limit
-                    {
-                        return Err(GraphError::UnknownNode(source));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// Checks all invariants: ids match positions, references resolve, input names
-    /// are unique per node and the graph is acyclic.
-    pub fn validate(&self) -> Result<(), GraphError> {
-        for (i, p) in self.parameters.iter().enumerate() {
-            if p.id.0 != i {
-                return Err(GraphError::BadId(format!("parameter {i}")));
-            }
-            if let Some(source) = p.source {
-                let node = self.node(source).ok_or(GraphError::UnknownNode(source))?;
-                let again = self.parameters[..i].iter().any(|q| q.source == p.source);
-                if again || node.browser {
-                    return Err(GraphError::BadSource(node.name.clone()));
-                }
-            }
-        }
-        for (i, n) in self.nodes.iter().enumerate() {
-            if n.id.0 != i {
-                return Err(GraphError::BadId(format!("node {i}")));
-            }
-            self.check_node(n, self.nodes.len())?;
-            self.check_browser(n)?;
-            if !n.select.is_empty() {
-                if n.browser {
-                    return Err(GraphError::BrowserSelect(n.name.clone()));
-                }
-                let unknown = n.select.iter().find(|s| self.parameter(s.parameter).is_none());
-                if let Some(selector) = unknown {
-                    return Err(GraphError::UnknownParameter(selector.parameter));
-                }
-            }
-        }
-        // Setting a parameter upstream of the node would be a cycle.
-        self.topological_order().map(|_| ())
     }
 
     /// The `(node, input index)` pairs that are implicit parameters.
@@ -1224,10 +940,9 @@ impl Graph {
 
     /// Parses and validates a graph from JSON.
     pub fn from_json(json: &str) -> Result<Self, GraphError> {
-        let graph: Self =
+        let graph: GraphBuilder =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
-        graph.validate()?;
-        Ok(graph)
+        graph.build()
     }
 }
 
@@ -1247,27 +962,28 @@ mod tests {
             column: "x".into(),
             parameter,
         };
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let p = graph.add_parameter("int", None);
         let q = graph.add_parameter("int", None);
-        let uses = |graph: &mut Graph, name: &str, binding| {
+        let uses = |graph: &mut GraphBuilder, name: &str, binding| {
             graph
                 .add_node(name, None, vec![input(binding)], "int")
                 .unwrap()
         };
         let a = uses(&mut graph, "a", Binding::Parameter { parameter: q });
         let b = uses(&mut graph, "b", Binding::Parameter { parameter: p });
-        assert!(matches!(
-            graph.set_select(a, vec![selector(q)]),
-            Err(GraphError::SelectUpstream { .. })
-        ));
-        graph.set_select(b, vec![selector(q)]).unwrap();
+        let refused = |graph: &GraphBuilder| {
+            matches!(graph.clone().build(), Err(GraphError::SelectUpstream { .. }))
+        };
+        let mut own = graph.clone();
+        own.nodes[a.0].select = vec![selector(q)];
+        assert!(refused(&own));
+        graph.nodes[b.0].select = vec![selector(q)];
         // `a` would set `p`, which `b` uses, which sets `q`, which `a` uses.
-        assert!(matches!(
-            graph.set_select(a, vec![selector(p)]),
-            Err(GraphError::SelectUpstream { .. })
-        ));
-        graph.validate().unwrap();
+        let mut both = graph.clone();
+        both.nodes[a.0].select = vec![selector(p)];
+        assert!(refused(&both));
+        let graph = graph.build().unwrap();
         // The parameter comes after what sets it, and so does what uses it.
         assert_eq!(graph.layers().unwrap(), [3, 1]);
         assert_eq!(graph.topological_order().unwrap(), [b, a]);
@@ -1275,6 +991,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// Something to annotate.
+    fn rectangles() -> Annotate {
+        let layer = Layer {
+            name: "Rectangle".into(),
+            shape: ShapeKind::Rectangle,
+            fields: Vec::new(),
+        };
+        Annotate {
+            layers: vec![layer],
+            key: None,
+        }
+    }
 
     fn input(name: &str, binding: Binding) -> Input {
         Input {
@@ -1288,13 +1017,15 @@ mod tests {
 
     #[test]
     fn a_query_is_not_a_data_dependency() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let x = input("x", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "int").unwrap();
         let query = input("all", Binding::Query { node: experiment });
         let summary = g.add_node("summary", None, vec![query], "int").unwrap();
         let from = input("s", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![from], "int").unwrap();
+
+        let g = g.build().unwrap();
 
         assert!(g.parameter_set(report).is_empty());
         assert!(g.upstream_nodes(summary).is_empty());
@@ -1306,17 +1037,18 @@ mod tests {
         assert_eq!(g.layers().unwrap(), [0, 1, 2]);
         assert_eq!(g.input_parameter(summary, 0), None);
         assert_eq!(g.parameter_keys().len(), 1);
-        g.validate().unwrap();
+        let mut browser = g.to_builder();
+        browser.nodes[summary.0].browser = true;
         assert_eq!(
-            g.set_browser(summary),
+            browser.build(),
             Err(GraphError::BrowserQuery("summary".into()))
         );
     }
 
     #[test]
     fn highlighting_is_the_same_in_both_directions() {
-        let mut g = Graph::new();
-        let node = |g: &mut Graph, name: &str, bindings: &[Binding]| {
+        let mut g = GraphBuilder::new();
+        let node = |g: &mut GraphBuilder, name: &str, bindings: &[Binding]| {
             let inputs = bindings.iter().enumerate();
             let inputs = inputs.map(|(i, &b)| input(&format!("i{i}"), b)).collect();
             g.add_node(name, None, inputs, "int").unwrap()
@@ -1324,8 +1056,9 @@ mod tests {
         let data = |node| Binding::Node { node };
         let drawn = node(&mut g, "drawn", &[]);
         let image = node(&mut g, "image", &[]);
-        g.set_overlays(image, vec![drawn]).unwrap();
+        g.nodes[image.0].overlays = vec![drawn];
         let cropped = node(&mut g, "cropped", &[data(image)]);
+        g.nodes[image.0].annotate = Some(rectangles());
         let annotations = Binding::Annotations {
             node: image,
             layer: 0,
@@ -1334,11 +1067,12 @@ mod tests {
         let marked = node(&mut g, "marked", &[annotations]);
         let bounds = node(&mut g, "bounds", &[data(marked)]);
         let p = g.add_parameter("int", None);
-        g.set_parameter_source(p, bounds);
+        g.parameters[p.0].source = Some(bounds);
         let bound = Binding::Parameter { parameter: p };
         let last = node(&mut g, "last", &[bound]);
         let all = node(&mut g, "all", &[Binding::Query { node: last }]);
 
+        let g = g.build().unwrap();
         let ids = [drawn, image, cropped, marked, bounds, last, all];
         for from in ids {
             let (down, _) = g.downstream_through_definitions([from]);
@@ -1357,7 +1091,7 @@ mod tests {
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).
     fn sample() -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let compute = g.add_node("compute", None, vec![], "int").unwrap();
         g.add_node(
             "answer",
@@ -1387,13 +1121,12 @@ mod tests {
         .unwrap();
         g.add_node("foo", None, vec![input("x", Binding::Implicit)], "float")
             .unwrap();
-        g
+        g.build().unwrap()
     }
 
     #[test]
     fn builds_and_validates() {
         let g = sample();
-        g.validate().unwrap();
         let between_nodes: Vec<_> = g.edges().filter_map(|e| e.nodes()).collect();
         assert_eq!(between_nodes, [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]);
         // The other two: the parameter `p` as `bar` and `baz` get it.
@@ -1406,11 +1139,12 @@ mod tests {
 
     #[test]
     fn edges_are_all_relations() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let a = g.add_node("a", None, vec![], "int").unwrap();
         let p = g.add_parameter("int", None);
         let q = g.add_parameter("int", None);
-        g.set_parameter_source(p, a);
+        g.parameters[p.0].source = Some(a);
+        g.nodes[a.0].annotate = Some(rectangles());
         let layer = 0;
         let b = g
             .add_node(
@@ -1429,10 +1163,11 @@ mod tests {
                 "int",
             )
             .unwrap();
-        g.set_overlays(b, vec![a]).unwrap();
+        g.nodes[b.0].overlays = vec![a];
         let column = "x".into();
-        g.set_select(b, vec![Selector { column, parameter: q }]).unwrap();
+        g.nodes[b.0].select = vec![Selector { column, parameter: q }];
 
+        let g = g.build().unwrap();
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));
         let (p, q) = (Vertex::Parameter(p), Vertex::Parameter(q));
         let found: Vec<_> = g.edges().map(|e| (e.from, e.to, e.kind, e.input)).collect();
@@ -1479,10 +1214,11 @@ mod tests {
 
     #[test]
     fn upstream_and_downstream_nodes() {
-        let mut g = sample();
+        let mut g = sample().to_builder();
         let baz = Binding::Node { node: NodeId(3) };
         g.add_node("last", None, vec![input("x", baz)], "float")
             .unwrap();
+        let g = g.build().unwrap();
         assert_eq!(
             g.upstream_nodes(NodeId(5)),
             BTreeSet::from([NodeId(2), NodeId(3)])
@@ -1497,7 +1233,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_references() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let err = g
             .add_node(
                 "a",
@@ -1525,8 +1261,52 @@ mod tests {
     }
 
     #[test]
+    fn what_is_refused_adds_nothing() {
+        let mut g = GraphBuilder::new();
+        let a = g.add_node("a", None, vec![], "int").unwrap();
+        let p = g.next_parameter();
+        let added = vec![Parameter::new("int", None)];
+        // Sets what it is also bound to.
+        let bound = input("x", Binding::Parameter { parameter: p });
+        let set = input("set", Binding::Setter { parameter: p });
+        let mut node = Node::new("b", vec![bound, set], "int");
+        let before = g.clone();
+        let error = g.try_add(added.clone(), node.clone()).unwrap_err();
+        assert!(matches!(error, GraphError::SelectUpstream { .. }));
+        assert_eq!(g, before);
+
+        node.inputs.pop();
+        node.inputs.push(input("y", Binding::Node { node: a }));
+        assert_eq!(g.try_add(added, node), Ok(NodeId(1)));
+        assert_eq!(g.parameters[0].id, p);
+        g.build().unwrap();
+    }
+
+    #[test]
+    fn annotations_have_to_be_of_a_layer_there_is() {
+        let mut g = GraphBuilder::new();
+        let image = g.add_node("image", None, vec![], "int").unwrap();
+        g.nodes[image.0].annotate = Some(rectangles());
+        let binding = |layer| Binding::Annotations {
+            node: image,
+            layer,
+            all: false,
+        };
+        g.add_node("ok", None, vec![input("x", binding(0))], "int")
+            .unwrap();
+        let error = g
+            .add_node("bad", None, vec![input("x", binding(1))], "int")
+            .unwrap_err();
+        let expected = GraphError::NoSuchLayer {
+            node: "bad".into(),
+            of: "image".into(),
+        };
+        assert_eq!(error, expected);
+    }
+
+    #[test]
     fn rejects_duplicate_inputs() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let err = g
             .add_node(
                 "a",
@@ -1546,7 +1326,7 @@ mod tests {
 
     #[test]
     fn json_with_cycle_is_rejected() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         g.add_node("a", None, vec![], "int").unwrap();
         g.add_node(
             "b",
@@ -1558,7 +1338,7 @@ mod tests {
         g.nodes[0]
             .inputs
             .push(input("y", Binding::Node { node: NodeId(1) }));
-        assert_eq!(g.validate(), Err(GraphError::Cycle));
+        assert_eq!(g.clone().build(), Err(GraphError::Cycle));
         assert_eq!(Graph::from_json(&g.to_json()), Err(GraphError::Cycle));
     }
 
@@ -1569,7 +1349,7 @@ mod tests {
 
     #[test]
     fn only_browser_nodes_are_bound_to_browser_nodes() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let a = g.add_node("a", None, vec![], "int").unwrap();
         let bound = |node| Input {
             name: "x".into(),
@@ -1579,30 +1359,31 @@ mod tests {
             choices: None,
         };
         let b = g.add_node("b", None, vec![bound(a)], "int").unwrap();
-        g.set_browser(b).unwrap();
-        assert!(g.validate().is_ok());
-        assert!(g.has_browser_nodes());
+        g.nodes[b.0].browser = true;
+        assert!(g.clone().build().unwrap().has_browser_nodes());
 
-        let c = g.add_node("c", None, vec![bound(b)], "int").unwrap();
+        let mut c = Node::new("c", vec![bound(b)], "int");
         let error = GraphError::BrowserInput {
             node: "c".into(),
             from: "b".into(),
         };
-        assert_eq!(g.validate(), Err(error));
-        g.set_browser(c).unwrap();
-        assert!(g.validate().is_ok());
+        assert_eq!(g.try_add(Vec::new(), c.clone()), Err(error));
+        assert_eq!(g.nodes.len(), 2);
+        c.browser = true;
+        g.try_add(Vec::new(), c).unwrap();
+        let g = g.build().unwrap();
 
         // How types are written does not matter, how nodes are connected does.
-        let mut other = g.clone();
+        let mut other = g.to_builder();
         other.nodes[0].returns = "builtins.int".into();
-        assert!(g.same_shape(&other));
+        assert!(g.same_shape(&other.clone().build().unwrap()));
         other.nodes[1].inputs[0].binding = Binding::Implicit;
-        assert!(!g.same_shape(&other));
+        assert!(!g.same_shape(&other.build().unwrap()));
     }
 
     #[test]
     fn a_node_can_define_a_parameter() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let load = g.add_node("load", None, vec![], "int").unwrap();
         let x = input("x", Binding::Node { node: load });
         let n = input("n", Binding::Implicit);
@@ -1610,10 +1391,10 @@ mod tests {
             .add_node("bounds", None, vec![x, n], "Parameter[int]")
             .unwrap();
         let p = g.add_parameter("int", Some("bounds".into()));
-        g.set_parameter_source(p, bounds);
+        g.parameters[p.0].source = Some(bounds);
         let t = input("t", Binding::Parameter { parameter: p });
         let select = g.add_node("select", None, vec![t], "int").unwrap();
-        g.validate().unwrap();
+        let g = g.build().unwrap();
         let key = ParamKey::Explicit { parameter: p };
 
         // No data dependency: only for the order and the layout.
@@ -1629,8 +1410,8 @@ mod tests {
         assert_eq!(params, BTreeSet::from([key]));
 
         // Whose own parameter the node cannot use.
-        let mut cyclic = g.clone();
+        let mut cyclic = g.to_builder();
         cyclic.nodes[bounds.0].inputs[1].binding = Binding::Parameter { parameter: p };
-        assert_eq!(cyclic.validate(), Err(GraphError::Cycle));
+        assert_eq!(cyclic.build(), Err(GraphError::Cycle));
     }
 }

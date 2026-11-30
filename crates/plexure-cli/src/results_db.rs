@@ -844,9 +844,9 @@ pub fn open(
     explicit: Option<&Path>,
     data: Option<&Path>,
 ) -> Option<Opened> {
-    let nodes: Vec<_> = graph.nodes.iter().filter(|n| n.storage.persist).collect();
+    let nodes: Vec<_> = graph.nodes().iter().filter(|n| n.storage.persist).collect();
     let layers: Vec<(NodeId, usize)> = graph
-        .nodes
+        .nodes()
         .iter()
         .flat_map(|n| {
             let layers = n.annotate.as_ref().map_or(0, |a| a.layers.len());
@@ -928,6 +928,7 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plexure_core::GraphBuilder;
     use plexure_core::cache::Key;
     use plexure_core::graph::{LayerField, ShapeKind};
     use plexure_core::{Binding, Input, ResultKind, Shape, Storage};
@@ -950,7 +951,7 @@ mod tests {
 
     /// A node `f(x: float) -> returns`.
     fn graph(returns: &str, input: &str) -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let x = Input {
             name: input.into(),
             ty: "float".into(),
@@ -959,15 +960,12 @@ mod tests {
             choices: None,
         };
         let f = g.add_node("F", None, vec![x], returns).unwrap();
-        g.set_storage(
-            f,
-            Storage {
+        g.nodes[f.0].storage = Storage {
                 persist: true,
                 version: Some("1".into()),
                 ..Storage::default()
-            },
-        );
-        g
+            };
+        g.build().unwrap()
     }
 
     fn row(table: &Table, graph: &Graph, text: &str) -> Vec<Cell> {
@@ -1041,8 +1039,9 @@ mod tests {
     fn files_are_removed_with_their_rows() {
         let dir = scratch("files");
         let data = dir.join("data");
-        let mut graph = graph("numpy.ndarray", "x");
-        graph.set_stored_as(NodeId(0), ResultKind::Array);
+        let mut graph = graph("numpy.ndarray", "x").to_builder();
+        graph.nodes[0].stored_as = Some(ResultKind::Array);
+        let graph = graph.build().unwrap();
         let table = database::table(&graph, NodeId(0), "a.py").unwrap();
         let mut results = SqliteResults::open(&dir.join("r.sqlite3"))
             .unwrap()
@@ -1111,8 +1110,9 @@ mod tests {
     #[test]
     fn a_node_without_parameters_has_one_result() {
         let dir = scratch("single");
-        let mut graph = graph("str", "x");
+        let mut graph = graph("str", "x").to_builder();
         graph.nodes[0].inputs.clear();
+        let graph = graph.build().unwrap();
         let table = database::table(&graph, NodeId(0), "a.py").unwrap();
         let mut results = SqliteResults::open(&dir.join("r.sqlite3")).unwrap();
         results.prepare(&table).unwrap();
@@ -1143,7 +1143,7 @@ mod tests {
         let columns = prepare(&mut results, &graph("float", "x")).unwrap_err();
         assert!(columns.contains("other columns"), "{columns}");
         // The same columns, but made of something else.
-        let mut other = graph("int", "x");
+        let mut other = graph("int", "x").to_builder();
         let unfillable = Input {
             name: "y".into(),
             ty: "list".into(),
@@ -1152,11 +1152,11 @@ mod tests {
             choices: None,
         };
         other.nodes[0].inputs.push(unfillable);
-        let fingerprint = prepare(&mut results, &other).unwrap_err();
+        let fingerprint = prepare(&mut results, &other.clone().build().unwrap()).unwrap_err();
         assert!(fingerprint.contains("fingerprint"), "{fingerprint}");
         // Another version has a table of its own.
         other.nodes[0].storage.version = Some("2".into());
-        prepare(&mut results, &other).unwrap();
+        prepare(&mut results, &other.build().unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

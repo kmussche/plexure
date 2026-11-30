@@ -1277,7 +1277,7 @@ impl Inner {
         state.shown.fingerprint = state.loaded;
         // Without nodes there is nothing a session would be for: dropping the
         // worker ends it.
-        state.shown.worker = worker.filter(|_| !state.shown.engine.graph().nodes.is_empty());
+        state.shown.worker = worker.filter(|_| !state.shown.engine.graph().nodes().is_empty());
         state.shown.browser = browser;
         state.shown.database = database_path;
         state.shown.data_storage = data_storage;
@@ -1367,8 +1367,8 @@ impl Inner {
                 self.logs_changed(&state);
                 return;
             }
-            Some(Ok(Event::Loaded { graph, browser })) if loading => match graph.validate() {
-                Ok(()) => self.loaded(&mut state, graph, browser),
+            Some(Ok(Event::Loaded { graph, browser })) if loading => match graph.build() {
+                Ok(graph) => self.loaded(&mut state, graph, browser),
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
             Some(Ok(Event::Export { id: export, data })) if running => {

@@ -31,10 +31,10 @@ impl Layout {
     pub fn new(graph: &Graph) -> Self {
         let layers = graph
             .layers()
-            .unwrap_or_else(|_| vec![0; graph.nodes.len()]);
+            .unwrap_or_else(|_| vec![0; graph.nodes().len()]);
         // Parameters a node defines or sets are in a column after it.
         let columns: Vec<usize> = graph
-            .parameters
+            .parameters()
             .iter()
             .map(|p| graph.parameter_layer(p.id, &layers))
             .collect();
@@ -55,7 +55,7 @@ impl Layout {
             rect
         };
         // Those at the start first, above the nodes there.
-        let mut parameters = vec![Rect::NOTHING; graph.parameters.len()];
+        let mut parameters = vec![Rect::NOTHING; graph.parameters().len()];
         for (rect, &column) in parameters.iter_mut().zip(&columns) {
             if column == 0 {
                 *rect = place(0, size);
@@ -63,7 +63,7 @@ impl Layout {
         }
 
         let nodes = graph
-            .nodes
+            .nodes()
             .iter()
             .zip(&layers)
             .map(|(node, &layer)| {
@@ -84,11 +84,11 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plexure_core::{Binding, Input};
+    use plexure_core::{GraphBuilder, Binding, Input};
 
     #[test]
     fn columns_follow_layers_and_nothing_overlaps() {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let a = g.add_node("a", None, vec![], "int").unwrap();
         let b = g.add_node("b", None, vec![], "int").unwrap();
         let input = |name: &str, binding| Input {
@@ -110,7 +110,7 @@ mod tests {
         .unwrap();
         g.add_parameter("int", None);
 
-        let layout = Layout::new(&g);
+        let layout = Layout::new(&g.build().unwrap());
         assert!(layout.nodes[2].min.x > layout.nodes[0].max.x);
         assert_eq!(layout.nodes[0].min.x, layout.nodes[1].min.x);
         assert!(layout.nodes[1].min.y >= layout.nodes[0].max.y);

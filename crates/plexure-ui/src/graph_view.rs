@@ -143,7 +143,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 let rect = layout.nodes[node.0];
                 match edge.input {
                     Some(input) => {
-                        let doc = graph.nodes[node.0].doc_summary().is_some();
+                        let doc = graph.nodes()[node.0].doc_summary().is_some();
                         let row = row_rect(rect, doc, input);
                         Pos2::new(row.left(), row.center().y)
                     }
@@ -172,7 +172,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
-    for parameter in &graph.parameters {
+    for parameter in graph.parameters() {
         let i = parameter.id.0;
         let rect = layout.parameters[i];
         let key = ParamKey::Explicit {
@@ -220,7 +220,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
-    for node in &graph.nodes {
+    for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
         let (clicked, delta) = box_area(ui, rect, Id::unique(("node-box", node.id.0)));
         if clicked {

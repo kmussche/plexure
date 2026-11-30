@@ -231,12 +231,11 @@ impl Snapshot {
         serde_json::to_string(self).expect("a snapshot is always serializable")
     }
 
-    /// Parses a snapshot, validating the graph in it.
+    /// Parses a snapshot. The graph in it is validated as it is parsed.
     pub fn from_json(json: &str) -> Result<Self, GraphError> {
         let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
-        snapshot.graph.validate()?;
-        if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes.len() {
+        if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes().len() {
             return Err(GraphError::Json("node states do not match the graph".into()));
         }
         Ok(snapshot)
@@ -250,10 +249,11 @@ mod tests {
 
     #[test]
     fn roundtrips_and_validates() {
-        let mut graph = Graph::new();
+        let mut graph = crate::GraphBuilder::new();
         graph.add_node("a", None, vec![], "int").unwrap();
         graph.add_parameter("int", None);
         let mut engine = Engine::default();
+        let graph = graph.build().unwrap();
         engine.set_graph(graph.clone());
         let snapshot = Snapshot {
             session: 7,

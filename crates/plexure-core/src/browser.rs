@@ -478,7 +478,7 @@ impl Follower {
         }
         match event {
             Ok(Event::Loaded { graph, .. }) => {
-                if graph.same_shape(&following.graph) {
+                if graph.build().is_ok_and(|graph| graph.same_shape(&following.graph)) {
                     following.interpreter = Interpreter::Ready;
                 } else {
                     let error = "the file defines other nodes in the browser than on the server";
@@ -903,6 +903,7 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::GraphBuilder;
     use crate::state::OpenSession;
     use crate::engine::Place;
     use crate::graph::{Binding, Input, ParamId, ParamKey};
@@ -921,14 +922,14 @@ mod tests {
             default: None,
             choices: None,
         };
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let p = g.add_parameter("int", None);
         let x = input("x", Binding::Parameter { parameter: p });
         let node = g.add_node("data", None, vec![x], "int").unwrap();
         let data = input("data", Binding::Node { node });
         let show = g.add_node("show", None, vec![data], "int").unwrap();
-        g.set_browser(show).unwrap();
-        g
+        g.nodes[show.0].browser = true;
+        g.build().unwrap()
     }
 
     struct Server {
@@ -976,7 +977,7 @@ mod tests {
 
     fn loaded() -> Event {
         Event::Loaded {
-            graph: graph(),
+            graph: graph().to_builder(),
             browser: None,
         }
     }
@@ -1150,7 +1151,7 @@ mod tests {
         // Without browser nodes, none is kept.
         let mut snapshot = server.snapshot();
         snapshot.graph_version += 1;
-        snapshot.graph = Graph::new();
+        snapshot.graph = GraphBuilder::new().build().unwrap();
         snapshot.nodes.clear();
         snapshot.params.clear();
         follower.follow(snapshot, 0.0);
@@ -1311,11 +1312,11 @@ mod tests {
     #[test]
     fn graphs_without_browser_nodes_need_no_worker() {
         let mut follower = Follower::default();
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         graph.add_node("a", None, vec![], "int").unwrap();
         let snapshot = Snapshot {
             graph_version: 1,
-            graph,
+            graph: graph.build().unwrap(),
             nodes: vec![NodeState::Waiting],
             ..Snapshot::default()
         };
@@ -1327,19 +1328,20 @@ mod tests {
     #[test]
     fn each_browser_keeps_its_own_results() {
         let mut server = Server::new();
-        let mut graph = graph();
+        let mut graph = graph().to_builder();
         let storage = crate::graph::Storage {
             cache: true,
             ..Default::default()
         };
-        graph.set_storage(NodeId(1), storage);
+        graph.nodes[1].storage = storage;
+        let graph = graph.build().unwrap();
         server.engine.set_graph(graph.clone());
         server.engine.take_requests();
         let mut follower = Follower::default();
         let first = server.compute("1");
         follower.follow(server.snapshot(), 0.0);
         let loaded = Event::Loaded {
-            graph,
+            graph: graph.to_builder(),
             browser: None,
         };
         follower.event(1, Ok(loaded), 0.0);

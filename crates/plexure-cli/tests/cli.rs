@@ -168,7 +168,7 @@ fn wait_until(session: &Session, ready: impl Fn(&Snapshot) -> bool) -> Snapshot 
 }
 
 fn names(snapshot: &Snapshot) -> Vec<&str> {
-    snapshot.graph.nodes.iter().map(|n| n.name.as_str()).collect()
+    snapshot.graph.nodes().iter().map(|n| n.name.as_str()).collect()
 }
 
 fn node<'a>(snapshot: &'a Snapshot, name: &str) -> &'a NodeState {
@@ -259,7 +259,7 @@ def costly() -> dict:
     return {'a': 1}
 ";
     let session = session(&script(source));
-    let snapshot = wait_until(&session, |s| !s.graph.nodes.is_empty());
+    let snapshot = wait_until(&session, |s| !s.graph.nodes().is_empty());
     assert_eq!(*node(&snapshot, "costly"), NodeState::Idle);
 
     let demand = |client, nodes: &[&str]| Demand {
@@ -292,7 +292,7 @@ def costly() -> int:
     return 7
 ";
     let session = session(&script(source));
-    let snapshot = wait_until(&session, |s| !s.graph.nodes.is_empty());
+    let snapshot = wait_until(&session, |s| !s.graph.nodes().is_empty());
     let NodeState::Blocked { run, .. } = *node(&snapshot, "costly") else {
         panic!("{snapshot:#?}");
     };

@@ -64,7 +64,7 @@ fn render(settings: PlotSettings, area: Vec2, ppp: f32) -> Option<PlotRender> {
 
 /// How the plots of node `name` are drawn unless chosen otherwise.
 fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
-    let node = app.snapshot.graph.nodes.iter().find(|n| n.name == name);
+    let node = app.snapshot.graph.nodes().iter().find(|n| n.name == name);
     node.and_then(|n| n.plot).unwrap_or_default()
 }
 
@@ -413,7 +413,7 @@ fn contents(
     let annotated = app
         .snapshot
         .graph
-        .nodes
+        .nodes()
         .iter()
         .find(|n| n.name == target.node)
         // Of the result of the node itself, not of images inside it.
@@ -577,7 +577,7 @@ fn fetch_overlays(
     view: &mut ImageView,
 ) -> (bool, Vec<String>) {
     let graph = &app.snapshot.graph;
-    let node = graph.nodes.iter().find(|n| n.name == target.node);
+    let node = graph.nodes().iter().find(|n| n.name == target.node);
     let overlays: Vec<(NodeId, String)> = node
         .into_iter()
         .flat_map(|n| &n.overlays)

@@ -5,7 +5,8 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphError, ImageSpec, Input, Kind,
+    Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
+    Input, Kind, Node as GraphNode, Parameter as GraphParameter,
     Limits, NodeId, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
@@ -16,13 +17,13 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The global compute graph. `epoch` changes on `clear_graph`, so that objects
 /// created before are recognised as stale instead of aliasing new ones.
 struct Global {
-    graph: Graph,
+    graph: GraphBuilder,
     /// The node functions, indexed like the graph's nodes.
     functions: Vec<Py<PyAny>>,
     /// The values of explicit parameters with choices, indexed like the graph's
@@ -36,7 +37,7 @@ struct Global {
 }
 
 static GLOBAL: Mutex<Global> = Mutex::new(Global {
-    graph: Graph {
+    graph: GraphBuilder {
         nodes: Vec::new(),
         parameters: Vec::new(),
     },
@@ -650,19 +651,80 @@ impl Parameter {
 }
 
 impl Parameter {
-    /// Its place in the graph, adding it if it is not there yet.
-    fn register(&self, py: Python<'_>, g: &mut Global) -> ParamId {
-        let mut id = self.id.lock().unwrap_or_else(PoisonError::into_inner);
-        *id.get_or_insert_with(|| {
-            let id = g.graph.add_parameter(self.ty.clone(), self.name.clone());
-            let values = self.choice.as_ref().map(|choice| {
-                g.graph.set_parameter_choices(id, choice.choices.clone());
-                choice.clone_values(py)
-            });
-            g.graph.set_parameter_limits(id, self.limits.clone());
-            g.parameter_values.push(values);
-            id
-        })
+    /// As the graph is to have it, and its values.
+    fn spec(&self, py: Python<'_>) -> (GraphParameter, Values) {
+        let mut parameter = GraphParameter::new(self.ty.clone(), self.name.clone());
+        parameter.choices = self.choice.as_ref().map(|c| c.choices.clone());
+        parameter.limits = self.limits.clone();
+        let values = self.choice.as_ref().map(|choice| choice.clone_values(py));
+        (parameter, values)
+    }
+}
+
+/// The values of a parameter or input with choices.
+type Values = Option<Vec<Py<PyAny>>>;
+
+/// The parameters a node to be added brings with it: they are only in the graph
+/// once it is.
+struct Staged<'a> {
+    /// The id the first one gets.
+    first: ParamId,
+    parameters: Vec<GraphParameter>,
+    values: Vec<Values>,
+    /// Those made with `Parameter()`, to be told their id.
+    made: Vec<(&'a Parameter, ParamId)>,
+}
+
+impl<'a> Staged<'a> {
+    fn new(g: &Global) -> Self {
+        Self {
+            first: g.graph.next_parameter(),
+            parameters: Vec::new(),
+            values: Vec::new(),
+            made: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, parameter: GraphParameter, values: Values) -> ParamId {
+        let id = ParamId(self.first.0 + self.parameters.len());
+        self.parameters.push(parameter);
+        self.values.push(values);
+        id
+    }
+
+    /// The id of `parameter`, if it is in the graph or about to be.
+    fn found(&self, parameter: &Parameter) -> Option<ParamId> {
+        let found = *parameter.id.lock().unwrap_or_else(PoisonError::into_inner);
+        let staged = self.made.iter().find(|(p, _)| std::ptr::eq(*p, parameter));
+        found.or(staged.map(|&(_, id)| id))
+    }
+
+    /// The id of `parameter`, which it gets now if it is not in the graph yet.
+    fn parameter(&mut self, py: Python<'_>, parameter: &'a Parameter) -> ParamId {
+        if let Some(id) = self.found(parameter) {
+            return id;
+        }
+        let (spec, values) = parameter.spec(py);
+        let id = self.push(spec, values);
+        self.made.push((parameter, id));
+        id
+    }
+
+    /// The same of what is to be set; `None` for a node which defines nothing,
+    /// which [`Target::of`] refuses.
+    fn target(&mut self, py: Python<'_>, target: &'a Target) -> Option<ParamId> {
+        match target {
+            Target::Node(n) => n.get().parameter,
+            Target::Parameter(p) => Some(self.parameter(py, p.get())),
+        }
+    }
+
+    /// Once the node and the parameters are in the graph.
+    fn commit(self, g: &mut Global) {
+        for (parameter, id) in self.made {
+            *parameter.id.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+        }
+        g.parameter_values.extend(self.values);
     }
 }
 
@@ -885,22 +947,11 @@ impl Target {
         }
     }
 
-    /// The epoch it is from, and its place in the graph if it has one.
-    fn place(&self) -> (u64, Option<ParamId>) {
+    /// The epoch it is from.
+    fn epoch(&self) -> u64 {
         match self {
-            Self::Node(n) => (n.get().epoch, n.get().parameter),
-            Self::Parameter(p) => {
-                let p = p.get();
-                (p.epoch, *p.id.lock().unwrap_or_else(PoisonError::into_inner))
-            }
-        }
-    }
-
-    /// Its place in the graph, adding it if it is not there yet.
-    fn register(&self, py: Python<'_>, g: &mut Global) -> Option<ParamId> {
-        match self {
-            Self::Node(n) => n.get().parameter,
-            Self::Parameter(p) => Some(p.get().register(py, g)),
+            Self::Node(n) => n.get().epoch,
+            Self::Parameter(p) => p.get().epoch,
         }
     }
 
@@ -1625,21 +1676,13 @@ impl NodeDecorator {
             image,
             plot,
         };
-        let storage = self.storage.clone();
         // Before registering, so that nothing is added if it is refused.
         if self.lazy && func.is_callable() && returns_parameter(&func)? {
             return Err(PyValueError::new_err(
                 "a node returning a Parameter cannot have lazy=True",
             ));
         }
-        let node = register(py, &func, &bindings, decorations, self.browser, storage)?;
-        if self.confirm {
-            global().graph.set_confirm(node.id);
-        }
-        if self.lazy {
-            global().graph.set_lazy(node.id);
-        }
-        Ok(node)
+        register(py, &func, &bindings, decorations, self)
     }
 }
 
@@ -1696,39 +1739,21 @@ struct Decorations<'a> {
     plot: Option<PlotSettings>,
 }
 
-/// The parameters `entries` name among those upstream of the node about to be
-/// added, whose inputs are `inputs`.
+/// The parameters `entries` name among those upstream of `this`, the node about
+/// to be added, which `graph` has already.
 fn annotation_key(
-    g: &Global,
-    node: &str,
-    inputs: &[Input],
+    graph: &Graph,
+    epoch: u64,
+    staged: &Staged<'_>,
+    this: &GraphNode,
     entries: &[KeyEntry],
 ) -> PyResult<Vec<ParamKey>> {
-    let this = NodeId(g.graph.nodes.len());
-    let mut upstream = BTreeSet::new();
-    for (i, input) in inputs.iter().enumerate() {
-        match input.binding {
-            Binding::Implicit => {
-                upstream.insert(ParamKey::Implicit {
-                    node: this,
-                    input: i,
-                });
-            }
-            Binding::Parameter { parameter } => {
-                upstream.insert(ParamKey::Explicit { parameter });
-            }
-            Binding::Node { node } => upstream.extend(g.graph.parameter_set(node)),
-            Binding::Annotations {
-                node, all: false, ..
-            } => upstream.extend(g.graph.annotation_key(node)),
-            _ => {}
-        }
-    }
+    let upstream = graph.parameter_set(this.id);
     let label = |key: ParamKey| match key {
-        ParamKey::Implicit { node: of, input } if of == this => {
-            inputs.get(input).map(|i| i.name.clone()).unwrap_or_default()
+        ParamKey::Implicit { node, input } if node == this.id => {
+            this.inputs.get(input).map(|i| i.name.clone()).unwrap_or_default()
         }
-        _ => g.graph.parameter_label(key),
+        _ => graph.parameter_label(key),
     };
     entries
         .iter()
@@ -1736,35 +1761,26 @@ fn annotation_key(
             let (found, said) = match entry {
                 KeyEntry::Parameter(p) => {
                     let p = p.get();
-                    let id = *p.id.lock().unwrap_or_else(PoisonError::into_inner);
-                    let key = id
-                        .filter(|_| p.epoch == g.epoch)
+                    let key = staged
+                        .found(p)
+                        .filter(|_| p.epoch == epoch)
                         .map(|parameter| ParamKey::Explicit { parameter });
                     let said = p.name.clone().unwrap_or_else(|| "a parameter".into());
                     (key.filter(|key| upstream.contains(key)), said)
                 }
                 // Also an input which is bound to a parameter or node of that name.
                 KeyEntry::Name(name) => {
-                    let own = inputs.iter().position(|i| i.name == *name).and_then(|i| {
-                        match inputs[i].binding {
-                            Binding::Implicit => Some(ParamKey::Implicit {
-                                node: this,
-                                input: i,
-                            }),
-                            Binding::Parameter { parameter } => {
-                                Some(ParamKey::Explicit { parameter })
-                            }
-                            _ => None,
-                        }
-                    });
+                    let own = this.inputs.iter().position(|i| i.name == *name);
+                    let own = own.and_then(|i| graph.input_parameter(this.id, i));
                     let named = || upstream.iter().copied().find(|&k| label(k) == *name);
                     (own.or_else(named), name.clone())
                 }
             };
             found.ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "node `{node}`: `annotation_key` has {said}, which is not a parameter \
-                     upstream of it"
+                    "node `{}`: `annotation_key` has {said}, which is not a parameter \
+                     upstream of it",
+                    this.name
                 ))
             })
         })
@@ -1777,9 +1793,10 @@ fn register(
     func: &Bound<'_, PyAny>,
     bindings: &[(&str, &Source)],
     decorations: Decorations<'_>,
-    browser: bool,
-    storage: Storage,
+    settings: &NodeDecorator,
 ) -> PyResult<Node> {
+    let browser = settings.browser;
+    let storage = &settings.storage;
     let name: String = func
         .getattr("__name__")
         .and_then(|n| n.extract())
@@ -1940,9 +1957,6 @@ fn register(
             stored_as,
             Some(ResultKind::Frame | ResultKind::Structured)
         );
-        if browser {
-            return Err(graph_error(GraphError::BrowserSelect(name)));
-        }
         // Else it applies to the table of stored results.
         let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
         if !frames && !stored {
@@ -1965,9 +1979,6 @@ fn register(
                 "node `{name}`: a node with a setter {why}"
             )))
         };
-        if browser {
-            return Err(graph_error(GraphError::BrowserSelect(name)));
-        }
         if storage.persist {
             return refused("cannot have persist: callbacks cannot be stored");
         }
@@ -1991,6 +2002,7 @@ fn register(
 
     let mut g = global();
     let epoch = g.epoch;
+    let mut staged = Staged::new(&g);
     let mut graph_inputs = Vec::new();
     let mut input_values = Vec::new();
     for (iname, ty, default, choice) in inputs {
@@ -2013,9 +2025,6 @@ fn register(
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                if browser {
-                    return Err(graph_error(GraphError::BrowserAnnotations(name)));
-                }
                 Binding::Annotations {
                     node: n.id,
                     layer: *layer,
@@ -2027,19 +2036,14 @@ fn register(
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                if browser {
-                    return Err(graph_error(GraphError::BrowserQuery(name)));
-                }
                 Binding::Query { node: n.id }
             }
-            // Added to the graph below, like what `select` sets.
+            // Bound below, after the other parameters.
             Some((_, Source::Setter(target))) => {
-                if target.place().0 != epoch {
+                if target.epoch() != epoch {
                     return Err(stale(&iname));
                 }
-                Binding::Setter {
-                    parameter: ParamId(usize::MAX),
-                }
+                Binding::Implicit
             }
             Some((_, Source::Progress)) => Binding::Progress,
             Some((_, Source::Cancel)) => Binding::Cancel,
@@ -2048,9 +2052,8 @@ fn register(
                 if p.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                // Added to the graph below, once nothing can be refused.
                 Binding::Parameter {
-                    parameter: p.register(py, &mut g),
+                    parameter: staged.parameter(py, p),
                 }
             }
         };
@@ -2062,131 +2065,80 @@ fn register(
             choices,
         });
     }
-    // Before adding it, so that nothing is added if it is refused. Parameters not
-    // in the graph yet cannot be upstream of anything.
-    let selected = decorations.select.iter().copied();
-    let mut existing = Vec::new();
-    for (what, target) in selected.chain(setters.iter().copied()) {
-        let (target_epoch, id) = target.place();
-        if target_epoch != epoch {
-            return Err(stale(what));
-        }
-        existing.extend(id);
-    }
-    let overlay_of = decorations.image.map_or(&[][..], |image| &image.overlays);
-    let mut overlays = Vec::new();
-    for overlay in overlay_of {
-        let overlay = overlay.get();
-        if overlay.epoch != epoch {
-            return Err(stale("overlay"));
-        }
-        let shown = g.graph.node(overlay.id);
-        if !browser && shown.is_some_and(|n| n.browser) {
-            return Err(graph_error(GraphError::BrowserInput {
-                node: name,
-                from: overlay.name.clone(),
-            }));
-        }
-        overlays.push(overlay.id);
-    }
-    let annotate = match decorations.image.filter(|image| !image.layers.is_empty()) {
-        None => None,
-        Some(image) => {
-            let refused = |why: &str| {
-                Err(PyValueError::new_err(format!("node `{name}`: {why}")))
-            };
-            if browser {
-                return Err(graph_error(GraphError::BrowserAnnotations(name)));
-            }
-            if view != Some(ViewKind::Image) {
-                return refused("`annotate` needs a node returning images");
-            }
-            let key = match &image.key {
-                None => None,
-                Some(entries) => Some(annotation_key(&g, &name, &graph_inputs, entries)?),
-            };
-            Some(AnnotateSpec {
-                layers: image.layers.iter().map(|(l, _)| l.clone()).collect(),
-                key,
-            })
-        }
-    };
-    let bindings_of: Vec<Binding> = graph_inputs
-        .iter()
-        .map(|i| i.binding)
-        .chain(overlays.iter().map(|&node| Binding::Node { node }))
-        .collect();
-    g.graph
-        .check_targets(&name, &bindings_of, &existing)
-        .map_err(graph_error)?;
-    if !browser
-        && let Some(from) = g
-            .graph
-            .browser_input(graph_inputs.iter().map(|i| i.binding))
-    {
-        return Err(graph_error(GraphError::BrowserInput {
-            node: name,
-            from: from.name.clone(),
-        }));
-    }
-    // Now that nothing can be refused.
     for (input, target) in &setters {
-        let parameter = target.register(py, &mut g);
+        let parameter = staged.target(py, target);
         let found = graph_inputs.iter_mut().find(|i| i.name == *input);
         if let (Some(input), Some(parameter)) = (found, parameter) {
             input.binding = Binding::Setter { parameter };
         }
     }
-    let id = g
-        .graph
-        .add_node(name.clone(), doc, graph_inputs, returns)
-        .map_err(graph_error)?;
-    if browser {
-        g.graph.set_browser(id).map_err(graph_error)?;
-    }
-    let mut selectors = Vec::new();
-    for (column, target) in &decorations.select {
-        let parameter = target.register(py, &mut g);
-        selectors.extend(parameter.map(|parameter| Selector {
-            column: (*column).to_owned(),
+    let mut node = GraphNode::new(name.clone(), graph_inputs, returns);
+    node.id = g.graph.next_node();
+    node.doc = doc;
+    node.browser = browser;
+    node.confirm = settings.confirm;
+    node.lazy = settings.lazy;
+    node.storage = storage.clone();
+    node.stored_as = stored_as;
+    node.image = spec.cloned();
+    node.plot = decorations.plot;
+    node.displayable = displayable;
+    node.view = view;
+    let selected = decorations.select.iter().copied();
+    for (column, target) in selected {
+        if target.epoch() != epoch {
+            return Err(stale(column));
+        }
+        let parameter = staged.target(py, target);
+        node.select.extend(parameter.map(|parameter| Selector {
+            column: column.to_owned(),
             parameter,
         }));
     }
-    if !selectors.is_empty() {
-        g.graph.set_select(id, selectors).map_err(graph_error)?;
+    let overlay_of = decorations.image.map_or(&[][..], |image| &image.overlays);
+    for overlay in overlay_of {
+        let overlay = overlay.get();
+        if overlay.epoch != epoch {
+            return Err(stale("overlay"));
+        }
+        node.overlays.push(overlay.id);
     }
-    g.graph.set_storage(id, storage);
-    if let Some(kind) = stored_as {
-        g.graph.set_stored_as(id, kind);
-    }
-    if let Some(spec) = spec {
-        g.graph.set_image(id, spec.clone());
-    }
-    if !overlays.is_empty() {
-        g.graph.set_overlays(id, overlays).map_err(graph_error)?;
-    }
-    if let Some(annotate) = annotate {
-        g.graph.set_annotate(id, annotate);
-    }
-    if let Some(plot) = decorations.plot {
-        g.graph.set_plot(id, plot);
-    }
-    if displayable {
-        g.graph.set_displayable(id);
-    }
-    if let Some(view) = view {
-        g.graph.set_view(id, view);
+    if let Some(image) = decorations.image.filter(|image| !image.layers.is_empty()) {
+        if !browser && view != Some(ViewKind::Image) {
+            return Err(PyValueError::new_err(format!(
+                "node `{name}`: `annotate` needs a node returning images"
+            )));
+        }
+        node.annotate = Some(AnnotateSpec {
+            layers: image.layers.iter().map(|(l, _)| l.clone()).collect(),
+            key: None,
+        });
+        if let Some(entries) = &image.key {
+            // As it will be, for what is upstream of the node.
+            let mut preview = g.graph.clone();
+            let id = preview
+                .try_add(staged.parameters.clone(), node.clone())
+                .map_err(graph_error)?;
+            let preview = preview.build().map_err(graph_error)?;
+            node.id = id;
+            let key = annotation_key(&preview, epoch, &staged, &node, entries)?;
+            if let Some(annotate) = &mut node.annotate {
+                annotate.key = Some(key);
+            }
+        }
     }
     let parameter = defines.map(|(ty, choice)| {
-        let parameter = g.graph.add_parameter(ty, Some(name.clone()));
-        let values = choice.map(|choice| {
-            g.graph.set_parameter_choices(parameter, choice.choices);
-            choice.values
-        });
-        g.graph.set_parameter_source(parameter, id);
-        g.parameter_values.push(values);
-        parameter
+        let mut parameter = GraphParameter::new(ty, Some(name.clone()));
+        parameter.source = Some(node.id);
+        parameter.choices = choice.as_ref().map(|c| c.choices.clone());
+        staged.push(parameter, choice.map(|c| c.values))
     });
+    // All of it, or nothing if it is refused.
+    let id = g
+        .graph
+        .try_add(std::mem::take(&mut staged.parameters), node)
+        .map_err(graph_error)?;
+    staged.commit(&mut g);
     g.functions.push(func.clone().unbind());
     g.input_values.push(input_values);
     let classes = decorations.image.into_iter().flat_map(|i| &i.layers);
@@ -2370,7 +2322,7 @@ fn graph_json() -> String {
 fn clear_graph() {
     let held = {
         let mut g = global();
-        g.graph = Graph::new();
+        g.graph = GraphBuilder::new();
         g.epoch += 1;
         (
             std::mem::take(&mut g.functions),

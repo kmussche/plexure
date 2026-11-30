@@ -240,7 +240,7 @@ impl Engine {
     pub fn follower(graph: Graph, first_run: RunId) -> Self {
         Self {
             place: Place::Browser,
-            nodes: vec![NodeState::Waiting; graph.nodes.len()],
+            nodes: vec![NodeState::Waiting; graph.nodes().len()],
             graph,
             next_run: first_run,
             ..Self::default()
@@ -433,7 +433,7 @@ impl Engine {
             self.nodes[node.0] = NodeState::Waiting;
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
-        if self.graph.nodes[node.0].lazy {
+        if self.graph.nodes()[node.0].lazy {
             self.wanted.insert(node);
         }
         self.schedule();
@@ -452,7 +452,7 @@ impl Engine {
     fn needed(&self, order: &[NodeId]) -> Vec<bool> {
         let mut needed = vec![false; self.nodes.len()];
         for &id in order.iter().rev() {
-            let node = &self.graph.nodes[id.0];
+            let node = &self.graph.nodes()[id.0];
             needed[id.0] = !node.lazy
                 || self.demanded.contains(&node.name)
                 || self.wanted.contains(&id)
@@ -465,7 +465,7 @@ impl Engine {
                             EdgeKind::Data => needed[to.0] && !self.settled(to),
                             // Drawn on something in view.
                             EdgeKind::Overlay => {
-                                self.demanded.contains(&self.graph.nodes[to.0].name)
+                                self.demanded.contains(&self.graph.nodes()[to.0].name)
                             }
                             // Neither waits for it.
                             EdgeKind::Query | EdgeKind::Annotations { .. } => false,
@@ -486,7 +486,7 @@ impl Engine {
         match self.nodes[node.0] {
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. } => true,
             NodeState::Cancelled { node: cancelled } if cancelled == node => true,
-            _ => (0..self.graph.nodes[node.0].inputs.len()).any(|i| {
+            _ => (0..self.graph.nodes()[node.0].inputs.len()).any(|i| {
                 self.graph.input_parameter(node, i).is_some_and(|key| {
                     self.graph.parameter_kind(key).is_some()
                         && self.graph.parameter_source(key).is_none()
@@ -648,7 +648,7 @@ impl Engine {
     /// Forgets the graph and the values of its parameters, before switching to an
     /// unrelated graph. Run ids stay unique.
     pub fn forget_values(&mut self) {
-        self.graph = Graph::new();
+        self.graph = Graph::default();
         self.params.clear();
         self.limits.clear();
         self.selected.clear();
@@ -919,7 +919,7 @@ impl Engine {
                 self.limits.insert(key, limits);
             }
         }
-        self.nodes = vec![NodeState::Waiting; graph.nodes.len()];
+        self.nodes = vec![NodeState::Waiting; graph.nodes().len()];
         self.graph = graph;
         self.wanted.clear();
         self.interrupt();
@@ -1204,7 +1204,7 @@ impl Engine {
             return;
         }
         for selection in saved {
-            let mut nodes = self.graph.nodes.iter();
+            let mut nodes = self.graph.nodes().iter();
             let Some(node) = nodes.find(|n| n.name == selection.node).map(|n| n.id) else {
                 continue;
             };
@@ -1277,7 +1277,7 @@ impl Engine {
         }
         let browser: BTreeSet<NodeId> = self
             .graph
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| n.browser)
             .map(|n| n.id)
@@ -1424,7 +1424,7 @@ impl Engine {
         );
         let dropped = self.redo(&owned);
         self.invalidate(owned);
-        if had && self.graph.nodes[node.0].lazy {
+        if had && self.graph.nodes()[node.0].lazy {
             self.wanted.insert(node);
         }
         self.forget_unused(dropped);
@@ -1528,7 +1528,7 @@ impl Engine {
         } else {
             self.save(active.run, node, &key, output.mismatch, value)
         };
-        let storage = &self.graph.nodes[node.0].storage;
+        let storage = &self.graph.nodes()[node.0].storage;
         if !storage.cache {
             return (Vec::new(), warning);
         }
@@ -1807,7 +1807,7 @@ impl Engine {
         let (name, params) = if loading {
             Default::default()
         } else {
-            let name = self.graph.nodes[node.0].name.clone();
+            let name = self.graph.nodes()[node.0].name.clone();
             (name, self.run_params(node))
         };
         self.active.insert(
@@ -1848,7 +1848,7 @@ impl Engine {
         {
             return state;
         }
-        let node = &self.graph.nodes[id.0];
+        let node = &self.graph.nodes()[id.0];
         let mut args = Vec::new();
         let mut waiting = false;
         let mut pending = false;
@@ -1868,7 +1868,7 @@ impl Engine {
                             Some(Err(why)) => why.as_str(),
                             _ => "there is no database",
                         };
-                        let name = &self.graph.nodes[from.0].name;
+                        let name = &self.graph.nodes()[from.0].name;
                         unavailable = Some(format!("cannot query `{name}`: {why}"));
                     }
                 }
@@ -1909,7 +1909,7 @@ impl Engine {
                     // A missing value, which is waited for above.
                     Ok(None) => {}
                     Err(why) => {
-                        let name = &self.graph.nodes[from.0].name;
+                        let name = &self.graph.nodes()[from.0].name;
                         unavailable =
                             Some(format!("cannot read the annotations of `{name}`: {why}"));
                     }
@@ -1968,7 +1968,7 @@ impl Engine {
                 let all_default = self
                     .graph
                     .parameter_inputs(key)
-                    .all(|(n, i)| self.graph.nodes[n.0].inputs[i].default.is_some());
+                    .all(|(n, i)| self.graph.nodes()[n.0].inputs[i].default.is_some());
                 waiting |= !all_default;
                 continue;
             };
@@ -2186,7 +2186,7 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
     }
     let mut defaults = graph
         .parameter_inputs(key)
-        .filter_map(|(n, i)| graph.nodes[n.0].inputs[i].default.as_ref())
+        .filter_map(|(n, i)| graph.nodes()[n.0].inputs[i].default.as_ref())
         .map(|d| d.text.as_deref());
     let Some(Some(first)) = defaults.next() else {
         return state(None);
@@ -2206,6 +2206,7 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::GraphBuilder;
     use crate::database::{Cell, Results, Stored, Table};
     use crate::graph::ResultKind;
     use crate::graph::{DefaultValue, Input, Storage};
@@ -2228,7 +2229,7 @@ mod tests {
 
     /// compute; bar(p); baz(p, bar); after(baz)
     fn sample() -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         g.add_node("compute", None, vec![], "int").unwrap();
         let p = g.add_parameter("float", None);
         let bound = Binding::Parameter { parameter: p };
@@ -2253,7 +2254,7 @@ mod tests {
             "float",
         )
         .unwrap();
-        g
+        g.build().unwrap()
     }
 
     fn engine(graph: Graph) -> Engine {
@@ -2390,7 +2391,7 @@ mod tests {
     }
 
     fn with_default(ty: &str, texts: &[Option<&str>]) -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let p = g.add_parameter(ty, Some("p".into()));
         for (i, text) in texts.iter().enumerate() {
             let mut x = input("x", ty, Binding::Parameter { parameter: p });
@@ -2400,7 +2401,7 @@ mod tests {
             });
             g.add_node(format!("n{i}"), None, vec![x], ty).unwrap();
         }
-        g
+        g.build().unwrap()
     }
 
     #[test]
@@ -2427,7 +2428,7 @@ mod tests {
                 store: None,
             }]
         );
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         g.add_node(
             "n",
             None,
@@ -2435,22 +2436,19 @@ mod tests {
             "int",
         )
         .unwrap();
-        assert_eq!(engine(g).node_states(), [NodeState::Waiting]);
+        assert_eq!(engine(g.build().unwrap()).node_states(), [NodeState::Waiting]);
     }
 
     fn with_choices(options: &[&str], multiple: bool) -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let p = g.add_parameter("Color", Some("p".into()));
-        g.set_parameter_choices(
-            p,
-            Choices {
+        g.parameters[p.0].choices = Some(Choices {
                 options: options.iter().map(|&o| o.to_owned()).collect(),
                 multiple,
-            },
-        );
+            });
         let x = input("x", "Color", Binding::Parameter { parameter: p });
         g.add_node("n", None, vec![x], "int").unwrap();
-        g
+        g.build().unwrap()
     }
 
     #[test]
@@ -2567,9 +2565,9 @@ mod tests {
         assert_eq!(e.params()[0].state.text.as_deref(), Some("5"));
         assert!(matches!(e.node_states()[1], NodeState::Running { .. }));
 
-        let mut other_type = Graph::new();
+        let mut other_type = GraphBuilder::new();
         other_type.add_parameter("int", None);
-        e.set_graph(other_type);
+        e.set_graph(other_type.build().unwrap());
         assert_eq!(e.params()[0].state.text, None);
     }
 
@@ -2626,7 +2624,7 @@ mod tests {
 
     /// compute; bar(p); and in the browser: show(bar, p); more(show); free()
     fn browser_sample() -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let p = g.add_parameter("float", None);
         let bound = Binding::Parameter { parameter: p };
         g.add_node("compute", None, vec![], "int").unwrap();
@@ -2644,13 +2642,13 @@ mod tests {
                 "float",
             )
             .unwrap();
-        g.set_browser(show).unwrap();
+        g.nodes[show.0].browser = true;
         let more = input("v", "float", Binding::Node { node: show });
         let more = g.add_node("more", None, vec![more], "float");
-        g.set_browser(more.unwrap()).unwrap();
+        g.nodes[more.unwrap().0].browser = true;
         let free = g.add_node("free", None, vec![], "float").unwrap();
-        g.set_browser(free).unwrap();
-        g
+        g.nodes[free.0].browser = true;
+        g.build().unwrap()
     }
 
     #[test]
@@ -2734,7 +2732,7 @@ mod tests {
 
     #[test]
     fn a_server_computes_browser_nodes_only_without_browsers() {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let data = graph.add_node("data", None, vec![], "int").unwrap();
         let input = crate::graph::Input {
             name: "data".into(),
@@ -2744,9 +2742,9 @@ mod tests {
             choices: None,
         };
         let show = graph.add_node("show", None, vec![input], "int").unwrap();
-        graph.set_browser(show).unwrap();
+        graph.nodes[show.0].browser = true;
         let mut engine = Engine::new(Place::Server);
-        engine.set_graph(graph);
+        engine.set_graph(graph.build().unwrap());
         engine.done(0, Output::default());
         engine.take_requests();
         assert_eq!(engine.node_states()[1], NodeState::Browser);
@@ -2769,7 +2767,7 @@ mod tests {
 
     /// `first(x)` and `second(first)`, keeping results as said.
     fn chain(first: Option<usize>, second: bool) -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let x = input("x", "float", Binding::Implicit);
         let a = g.add_node("first", None, vec![x], "float").unwrap();
         let v = input("v", "float", Binding::Node { node: a });
@@ -2779,9 +2777,9 @@ mod tests {
             cache_size,
             ..Storage::default()
         };
-        g.set_storage(a, storage(first.is_some(), first.filter(|&n| n > 0)));
-        g.set_storage(b, storage(second, None));
-        g
+        g.nodes[a.0].storage = storage(first.is_some(), first.filter(|&n| n > 0));
+        g.nodes[b.0].storage = storage(second, None);
+        g.build().unwrap()
     }
 
     const X: ParamKey = ParamKey::Implicit {
@@ -3024,17 +3022,14 @@ mod tests {
 
     #[test]
     fn a_browser_follows_what_the_server_was_told_to_drop() {
-        let mut graph = browser_sample();
-        graph.set_storage(
-            NodeId(4),
-            Storage {
+        let mut graph = browser_sample().to_builder();
+        graph.nodes[4].storage = Storage {
                 cache: true,
                 ..Storage::default()
-            },
-        );
+            };
         let mut server = Engine::new(Place::Server);
-        server.set_graph(graph.clone());
-        let mut e = Engine::follower(graph, 100);
+        server.set_graph(graph.clone().build().unwrap());
+        let mut e = Engine::follower(graph.build().unwrap(), 100);
         let follow = |e: &mut Engine, server: &Engine| {
             e.follow(
                 &server.params(),
@@ -3196,14 +3191,15 @@ mod tests {
 
     /// `first(x)` and `second(first)`, the second one kept in `fake`.
     fn persisted(fake: &Fake, cache: bool) -> Engine {
-        let mut g = chain(None, false);
+        let mut g = chain(None, false).to_builder();
         let storage = Storage {
             cache,
             persist: true,
             version: Some("1".into()),
             ..Storage::default()
         };
-        g.set_storage(NodeId(1), storage);
+        g.nodes[1].storage = storage;
+        let g = g.build().unwrap();
         let table = crate::database::table(&g, NodeId(1), "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
@@ -3243,7 +3239,7 @@ mod tests {
     /// `experiment(x)`, kept in `fake`; `summary`, which queries it and keeps its
     /// own results in memory and there; and `report(summary)`, cached.
     fn queried(fake: &Fake) -> Engine {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let x = input("x", "float", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "float").unwrap();
         let all = input("all", "polars.DataFrame", Binding::Query { node: experiment });
@@ -3256,11 +3252,11 @@ mod tests {
             version: persist.then(|| "1".into()),
             ..Storage::default()
         };
-        g.set_storage(experiment, storage(false, true));
-        g.set_storage(summary, storage(true, true));
-        g.set_storage(report, storage(true, false));
+        g.nodes[experiment.0].storage = storage(false, true);
+        g.nodes[summary.0].storage = storage(true, true);
+        g.nodes[report.0].storage = storage(true, false);
         let tables = [experiment, summary]
-            .map(|n| (n, Ok(crate::database::table(&g, n, "a.py").unwrap())));
+            .map(|n| (n, Ok(crate::database::table(&g.clone().build().unwrap(), n, "a.py").unwrap())));
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
@@ -3268,7 +3264,7 @@ mod tests {
             tables: tables.into(),
             data: None,
         }));
-        e.set_graph(g);
+        e.set_graph(g.build().unwrap());
         e
     }
 
@@ -3510,15 +3506,16 @@ mod tests {
 
     /// `first(x)` and `second(first)`, the second one an array kept in `fake`.
     fn persisted_array(fake: &Fake) -> Engine {
-        let mut g = chain(None, false);
+        let mut g = chain(None, false).to_builder();
         g.nodes[1].returns = "numpy.ndarray".into();
-        g.set_stored_as(NodeId(1), ResultKind::Array);
+        g.nodes[1].stored_as = Some(ResultKind::Array);
         let storage = Storage {
             persist: true,
             version: Some("1".into()),
             ..Storage::default()
         };
-        g.set_storage(NodeId(1), storage);
+        g.nodes[1].storage = storage;
+        let g = g.build().unwrap();
         let table = crate::database::table(&g, NodeId(1), "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
@@ -3633,27 +3630,23 @@ mod tests {
 
     /// load(); bounds(load) -> Parameter[float]; select(t: bounds); show(select)
     fn defined(cache: bool) -> Graph {
-        let mut g = Graph::new();
+        let mut g = GraphBuilder::new();
         let load = g.add_node("load", None, vec![], "float").unwrap();
         let x = input("x", "float", Binding::Node { node: load });
         let bounds = g
             .add_node("bounds", None, vec![x], "Parameter[float]")
             .unwrap();
         let p = g.add_parameter("float", Some("bounds".into()));
-        g.set_parameter_source(p, bounds);
+        g.parameters[p.0].source = Some(bounds);
         let t = input("t", "float", Binding::Parameter { parameter: p });
         let select = g.add_node("select", None, vec![t], "float").unwrap();
-        g.set_storage(
-            select,
-            Storage {
+        g.nodes[select.0].storage = Storage {
                 cache,
                 ..Storage::default()
-            },
-        );
+            };
         let v = input("v", "float", Binding::Node { node: select });
         g.add_node("show", None, vec![v], "float").unwrap();
-        g.validate().unwrap();
-        g
+        g.build().unwrap()
     }
 
     /// Finishes the run of a node defining a parameter.
@@ -3791,7 +3784,7 @@ mod tests {
 
     /// `frame`, whose column `id` sets `sample`, and `detail` computed from that.
     fn selecting() -> Engine {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let sample = graph.add_parameter("int", Some("sample".into()));
         let frame = graph
             .add_node("frame", None, vec![], "polars.DataFrame")
@@ -3800,10 +3793,10 @@ mod tests {
             column: "id".into(),
             parameter: sample,
         };
-        graph.set_select(frame, vec![selector]).unwrap();
+        graph.nodes[frame.0].select = vec![selector];
         let which = input("which", "int", Binding::Parameter { parameter: sample });
         graph.add_node("detail", None, vec![which], "int").unwrap();
-        engine(graph)
+        engine(graph.build().unwrap())
     }
 
     fn table_of(column: &str, dtype: &str) -> Output {
@@ -3959,24 +3952,21 @@ mod tests {
     #[test]
     fn stored_results_restore_their_parameters_and_set_what_is_mapped() {
         let fake = Fake::default();
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let baseline = graph.add_parameter("float", Some("baseline".into()));
         let x = input("x", "float", Binding::Implicit);
         let node = graph.add_node("experiment", None, vec![x], "float").unwrap();
-        graph.set_storage(
-            node,
-            Storage {
+        graph.nodes[node.0].storage = Storage {
                 persist: true,
                 version: Some("1".into()),
                 ..Storage::default()
-            },
-        );
+            };
         let selector = crate::graph::Selector {
             column: "result".into(),
             parameter: baseline,
         };
-        graph.set_select(node, vec![selector]).unwrap();
-        let table = crate::database::table(&graph, node, "a.py").unwrap();
+        graph.nodes[node.0].select = vec![selector];
+        let table = crate::database::table(&graph.clone().build().unwrap(), node, "a.py").unwrap();
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
@@ -3984,7 +3974,7 @@ mod tests {
             tables: [(node, Ok(table))].into(),
             data: None,
         }));
-        e.set_graph(graph);
+        e.set_graph(graph.build().unwrap());
         let x = ParamKey::Implicit { node, input: 0 };
         for (value, result) in [("1.0", "10.0"), ("2.0", "20.0")] {
             e.set_parameter(x, Some(value.into()));
@@ -4030,14 +4020,13 @@ mod tests {
 
     #[test]
     fn setters_set_parameters_for_the_plot_of_a_current_result() {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let sample = graph.add_parameter("int", Some("sample".into()));
         let setter = input("choose", "object", Binding::Setter { parameter: sample });
         graph.add_node("plot", None, vec![setter], "int").unwrap();
         let which = input("which", "int", Binding::Parameter { parameter: sample });
         graph.add_node("detail", None, vec![which], "int").unwrap();
-        graph.validate().unwrap();
-        let mut e = engine(graph);
+        let mut e = engine(graph.build().unwrap());
         // It does not wait for the value of what it sets.
         let requests = e.take_requests();
         let [Request::Run { run, args, .. }] = &requests[..] else {
@@ -4058,14 +4047,14 @@ mod tests {
 
     /// slow(x, progress, cancel); after(slow)
     fn long_running() -> Engine {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let x = input("x", "int", Binding::Implicit);
         let report = input("report", "object", Binding::Progress);
         let stop = input("stop", "object", Binding::Cancel);
         let slow = graph.add_node("slow", None, vec![x, report, stop], "int").unwrap();
         let from = input("slow", "int", Binding::Node { node: slow });
         graph.add_node("after", None, vec![from], "int").unwrap();
-        engine(graph)
+        engine(graph.build().unwrap())
     }
 
     const SLOW_X: ParamKey = ParamKey::Implicit {
@@ -4158,13 +4147,13 @@ mod tests {
 
     /// costly(x), which is to be confirmed; after(costly)
     fn confirming() -> Engine {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let x = input("x", "int", Binding::Implicit);
         let costly = graph.add_node("costly", None, vec![x], "int").unwrap();
-        graph.set_confirm(costly);
+        graph.nodes[costly.0].confirm = true;
         let from = input("costly", "int", Binding::Node { node: costly });
         graph.add_node("after", None, vec![from], "int").unwrap();
-        engine(graph)
+        engine(graph.build().unwrap())
     }
 
     fn ticket(e: &Engine) -> RunId {
@@ -4212,16 +4201,16 @@ mod tests {
 
     /// a(x), lazy; b(a), lazy unless `eager`
     fn lazy(eager: bool) -> Engine {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let x = input("x", "int", Binding::Implicit);
         let a = graph.add_node("a", None, vec![x], "int").unwrap();
-        graph.set_lazy(a);
+        graph.nodes[a.0].lazy = true;
         let from = input("a", "int", Binding::Node { node: a });
         let b = graph.add_node("b", None, vec![from], "int").unwrap();
         if !eager {
-            graph.set_lazy(b);
+            graph.nodes[b.0].lazy = true;
         }
-        engine(graph)
+        engine(graph.build().unwrap())
     }
 
     fn demand(e: &mut Engine, names: &[&str]) {
@@ -4256,11 +4245,12 @@ mod tests {
 
     #[test]
     fn overlays_are_needed_by_what_is_in_view_and_not_waited_for() {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let boxes = graph.add_node("boxes", None, vec![], "list").unwrap();
-        graph.set_lazy(boxes);
+        graph.nodes[boxes.0].lazy = true;
         let img = graph.add_node("img", None, vec![], "ndarray").unwrap();
-        graph.set_overlays(img, vec![boxes]).unwrap();
+        graph.nodes[img.0].overlays = vec![boxes];
+        let graph = graph.build().unwrap();
         assert_eq!(graph.upstream_nodes(img), Default::default());
         let mut e = engine(graph);
         assert_eq!(started_nodes(&mut e), [1]);
@@ -4291,16 +4281,16 @@ mod tests {
 
     #[test]
     fn kept_results_of_lazy_nodes_are_shown_unasked() {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let x = input("x", "int", Binding::Implicit);
         let a = graph.add_node("a", None, vec![x], "int").unwrap();
-        graph.set_lazy(a);
+        graph.nodes[a.0].lazy = true;
         let storage = crate::graph::Storage {
             cache: true,
             ..Default::default()
         };
-        graph.set_storage(a, storage);
-        let mut e = engine(graph);
+        graph.nodes[a.0].storage = storage;
+        let mut e = engine(graph.build().unwrap());
         e.set_parameter(SLOW_X, Some("1".into()));
         demand(&mut e, &["a"]);
         let run = runs(&mut e)[0].0;

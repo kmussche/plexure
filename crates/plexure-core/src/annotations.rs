@@ -313,7 +313,7 @@ pub fn table(graph: &Graph, id: NodeId, layer: usize, script: &str) -> Result<Ta
     let node = graph.node(id).ok_or("there is no such node")?;
     let annotate = node.annotate.as_ref().ok_or("it has no annotations")?;
     let layer = annotate.layers.get(layer).ok_or("there is no such layer")?;
-    if graph.nodes.iter().filter(|n| n.name == node.name).count() > 1 {
+    if graph.nodes().iter().filter(|n| n.name == node.name).count() > 1 {
         return Err(format!(
             "another node of the file is also named `{}`",
             node.name
@@ -456,10 +456,11 @@ pub struct NodeAnnotations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::GraphBuilder;
     use crate::graph::{Annotate as Declared, Binding, Input, Layer, ShapeKind};
 
     fn graph() -> (Graph, NodeId) {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let x = Input {
             name: "x".into(),
             ty: "int".into(),
@@ -473,8 +474,8 @@ mod tests {
             shape: ShapeKind::Rectangle,
             fields: Vec::new(),
         }];
-        graph.set_annotate(node, Declared { layers, key: None });
-        (graph, node)
+        graph.nodes[node.0].annotate = Some(Declared { layers, key: None });
+        (graph.build().unwrap(), node)
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use plexure_core::GraphBuilder;
 use crate::icons;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -30,7 +31,7 @@ fn input(name: &str, ty: &str, binding: Binding) -> Input {
 
 /// compute; answer(compute); bar(scale, y); odd(items: list) -> dict
 fn sample() -> Graph {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let compute = g
         .add_node(
             "compute",
@@ -64,7 +65,7 @@ fn sample() -> Graph {
         "dict",
     )
     .unwrap();
-    g
+    g.build().unwrap()
 }
 
 const SCALE: ParamKey = ParamKey::Explicit {
@@ -888,7 +889,7 @@ fn nodes_defining_parameters_can_be_left_out_of_the_outputs() {
 
 #[test]
 fn bool_parameters_have_an_unset_state() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node(
         "n",
         None,
@@ -896,7 +897,7 @@ fn bool_parameters_have_an_unset_state() {
         "bool",
     )
     .unwrap();
-    let (mock, mut harness) = connected(g);
+    let (mock, mut harness) = connected(g.build().unwrap());
     harness.get_by_label("true").click();
     steps(&mut harness);
     harness.get_by_label("unset").click();
@@ -962,7 +963,7 @@ fn runs_which_ended_stay_listed_until_cleared() {
 
 #[test]
 fn replaced_runs_are_listed_as_stale() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node(
         "slow",
         None,
@@ -970,7 +971,7 @@ fn replaced_runs_are_listed_as_stale() {
         "int",
     )
     .unwrap();
-    let (_, mut harness) = connected(g);
+    let (_, mut harness) = connected(g.build().unwrap());
     type_into(&mut harness, "slow.x", "1");
     harness.get_by_label("unset slow.x").click();
     steps(&mut harness);
@@ -1072,9 +1073,9 @@ fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
     assert_eq!(drawn(&harness).nodes.len(), 2);
 
     // Nodes of a new graph may depend on each other differently.
-    let mut graph = Graph::new();
+    let mut graph = GraphBuilder::new();
     graph.add_node("compute", None, vec![], "int").unwrap();
-    mock.update(|state| state.engine.set_graph(graph));
+    mock.update(|state| state.engine.set_graph(graph.build().unwrap()));
     steps(&mut harness);
     assert_eq!(*drawn(&harness), Highlight::default());
 }
@@ -1242,16 +1243,16 @@ fn boxes_can_be_dragged_and_stay_there_after_a_reload() {
     assert!(after.y > before.y && after.x > before.x, "{before:?} {after:?}");
 
     // A changed graph that still has the node keeps its position.
-    let mut bigger = sample();
+    let mut bigger = sample().to_builder();
     bigger.add_node("new", None, vec![], "int").unwrap();
-    mock.update(|s| s.engine.set_graph(bigger));
+    mock.update(|s| s.engine.set_graph(bigger.build().unwrap()));
     steps(&mut harness);
     assert_eq!(harness.state().layout().nodes[0].min, after);
 }
 
 #[test]
 fn reload_button_reloads() {
-    let (mock, mut harness) = connected(Graph::new());
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     harness.get_by_label("Reload").click();
     harness.run();
     assert_eq!(mock.calls(), ["reload"]);
@@ -1270,7 +1271,7 @@ fn open_reload_settings(harness: &mut Harness<'static, PlexureApp>) {
 
 #[test]
 fn the_reload_settings_open_and_close_with_their_button() {
-    let (mock, mut harness) = connected(Graph::new());
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     harness.run_steps(4);
     assert!(harness.query_by_label("Do nothing").is_none());
     open_reload_settings(&mut harness);
@@ -1284,7 +1285,7 @@ fn the_reload_settings_open_and_close_with_their_button() {
 
 #[test]
 fn how_browsers_compute_browser_nodes_is_chosen_for_the_session() {
-    let mock = Mock::new(Graph::new());
+    let mock = Mock::new(GraphBuilder::new().build().unwrap());
     mock.0.borrow_mut().in_browser = true;
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
@@ -1312,7 +1313,7 @@ fn how_browsers_compute_browser_nodes_is_chosen_for_the_session() {
 
 #[test]
 fn nothing_is_reloaded_by_default() {
-    let (mock, mut harness) = connected(Graph::new());
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     harness.run_steps(20);
     assert!(mock.calls().is_empty());
     assert_eq!(harness.state().on_change(), OnChange::Ignore);
@@ -1320,7 +1321,7 @@ fn nothing_is_reloaded_by_default() {
 
 #[test]
 fn watching_checks_for_changes_and_disables_reload() {
-    let (mock, mut harness) = connected(Graph::new());
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     open_reload_settings(&mut harness);
     harness.get_by_label("Reload automatically").click();
     harness.run_steps(20);
@@ -1332,7 +1333,7 @@ fn watching_checks_for_changes_and_disables_reload() {
 
 #[test]
 fn a_change_can_highlight_the_reload_button_instead() {
-    let (mock, mut harness) = connected(Graph::new());
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     open_reload_settings(&mut harness);
     harness.get_by_label("Highlight the Reload button").click();
     harness.run_steps(20);
@@ -1412,10 +1413,10 @@ const ROWS: u64 = 10_000_000;
 
 /// A session with a computed data frame of [`ROWS`] rows, its table open.
 fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node("frame", None, vec![], "polars.DataFrame")
         .unwrap();
-    let (mock, mut harness) = connected(g);
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     let column = |name: &str| Column {
         name: name.into(),
@@ -1518,7 +1519,7 @@ fn columns_can_be_hidden_and_unhidden() {
 
 #[test]
 fn data_frame_parameters_are_unsupported() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node(
         "n",
         None,
@@ -1526,7 +1527,7 @@ fn data_frame_parameters_are_unsupported() {
         "int",
     )
     .unwrap();
-    let (_, harness) = connected(g);
+    let (_, harness) = connected(g.build().unwrap());
     harness.get_by_label("unsupported data type: polars.DataFrame");
 }
 
@@ -1547,10 +1548,10 @@ fn batch_info() -> ImageInfo {
 
 /// A node `img` with `@image`, computed with the given result.
 fn with_image(output: Output) -> (Mock, Harness<'static, PlexureApp>) {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let node = g.add_node("img", None, vec![], "ndarray").unwrap();
-    g.set_image(node, ImageSpec::new("BxHxWx3", None, None).unwrap());
-    let (mock, mut harness) = connected(g);
+    g.nodes[node.0].image = Some(ImageSpec::new("BxHxWx3", None, None).unwrap());
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| s.engine.done(run, output));
     steps(&mut harness);
@@ -1609,12 +1610,12 @@ fn large_images_are_converted_over_several_frames() {
 
 #[test]
 fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let boxes = g.add_node("boxes", None, vec![], "list").unwrap();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
-    g.set_image(img, ImageSpec::new("BxHxWx3", None, None).unwrap());
-    g.set_overlays(img, vec![boxes]).unwrap();
-    let (mock, mut harness) = connected(g);
+    g.nodes[img.0].image = Some(ImageSpec::new("BxHxWx3", None, None).unwrap());
+    g.nodes[img.0].overlays = vec![boxes];
+    let (mock, mut harness) = connected(g.build().unwrap());
     let requests = mock.0.borrow_mut().engine.take_requests();
     let run_of = |node| {
         let found = requests.iter().find_map(|r| match r {
@@ -1672,16 +1673,16 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     use plexure_core::graph::{Annotate, Layer, ShapeKind};
     use plexure_core::{Change, Edit};
 
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
-    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
     let layers = vec![Layer {
         name: "Rectangle".into(),
         shape: ShapeKind::Rectangle,
         fields: Vec::new(),
     }];
-    g.set_annotate(img, Annotate { layers, key: None });
-    let (mock, mut harness) = connected(g);
+    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
@@ -1840,9 +1841,9 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
     use plexure_core::graph::{Annotate, Layer, ShapeKind};
     use plexure_core::Change;
 
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
-    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
     let layer = |name: &str, shape| Layer {
         name: name.into(),
         shape,
@@ -1852,8 +1853,8 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
         layer("Point", ShapeKind::Point),
         layer("Polygon", ShapeKind::Polygon),
     ];
-    g.set_annotate(img, Annotate { layers, key: None });
-    let (mock, mut harness) = connected(g);
+    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
@@ -1954,9 +1955,9 @@ fn annotations_of_models_have_widgets_for_their_fields() {
     use plexure_core::graph::{Annotate, Layer, LayerField, ShapeKind};
     use plexure_core::{Change, Choices};
 
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
-    g.set_image(img, ImageSpec::new("HxWx3", None, None).unwrap());
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
     let field = |name: &str, ty: &str, choices: Option<&[&str]>, default: &str| LayerField {
         name: name.into(),
         ty: ty.into(),
@@ -1974,8 +1975,8 @@ fn annotations_of_models_have_widgets_for_their_fields() {
             field("seen", "bool", None, "false"),
         ],
     }];
-    g.set_annotate(img, Annotate { layers, key: None });
-    let (mock, mut harness) = connected(g);
+    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
@@ -2144,12 +2145,12 @@ fn arrays_that_cannot_be_shown_as_images_say_why() {
 
 #[test]
 fn text_which_does_not_fit_can_be_opened_in_a_tab() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     for name in ["short", "long", "lines"] {
         g.add_node(name, None, vec![], "str").unwrap();
     }
     let long = "a long text ".repeat(30);
-    let (mock, mut harness) = connected(g);
+    let (mock, mut harness) = connected(g.build().unwrap());
     let requests = mock.0.borrow_mut().engine.take_requests();
     mock.update(|s| {
         for request in requests {
@@ -2201,7 +2202,7 @@ fn toggle_view(harness: &mut Harness<'static, PlexureApp>, entry: &str) {
 
 /// A session without a file, offering `top.py` and `sub/inner.py`.
 fn browsing() -> (Mock, Harness<'static, PlexureApp>) {
-    let mock = Mock::new(Graph::new());
+    let mock = Mock::new(GraphBuilder::new().build().unwrap());
     let entry = |name: &str, is_dir| Entry {
         name: name.into(),
         is_dir,
@@ -2319,22 +2320,19 @@ fn files_show_their_docstring_on_hover() {
 
 #[test]
 fn names_show_their_documentation_on_hover_and_long_ones_in_a_window() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let long = format!("First part.\n\nMore to know.\n\n{}\nThe very end.", "More.\n\n".repeat(30));
     g.add_node("long", Some(long), vec![], "int").unwrap();
     g.add_node("brief", Some("Brief.\n\nBriefly said.".into()), vec![], "int")
         .unwrap();
     let p = g.add_parameter("int", Some("count".into()));
-    g.set_parameter_limits(
-        p,
-        Limits {
+    g.parameters[p.0].limits = Limits {
             description: Some("How many.".into()),
             ..Limits::default()
-        },
-    );
+        };
     let x = input("x", "int", Binding::Parameter { parameter: p });
     g.add_node("uses", None, vec![x], "int").unwrap();
-    let (_, mut harness) = connected(g);
+    let (_, mut harness) = connected(g.build().unwrap());
 
     harness.get_by_role_and_label(Role::Button, "count").hover();
     harness.run_steps(60);
@@ -2616,10 +2614,10 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
 
 /// A node returning [`structure`], with its "Show value" button clicked.
 fn structured() -> (Mock, Harness<'static, PlexureApp>, u64) {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let node = g.add_node("config", None, vec![], "dict").unwrap();
-    g.set_displayable(node);
-    let (mock, mut harness) = connected(g);
+    g.nodes[node.0].displayable = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     finish(&mock, run, true);
     steps(&mut harness);
@@ -2800,14 +2798,14 @@ fn choosing() -> (Mock, Harness<'static, PlexureApp>) {
             multiple,
         })
     };
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let mut colour = input("colour", "Colour", Binding::Implicit);
     colour.choices = choices(&["RED", "GREEN"], false);
     let mut mode = input("mode", "Mode", Binding::Implicit);
     mode.choices = choices(&["READ", "WRITE"], true);
     let node = g.add_node("n", None, vec![colour, mode], "Colour").unwrap();
-    g.set_displayable(node);
-    connected(g)
+    g.nodes[node.0].displayable = true;
+    connected(g.build().unwrap())
 }
 
 #[test]
@@ -2858,10 +2856,10 @@ fn any_number_of_flags_can_be_ticked() {
 #[test]
 fn types_of_inputs_are_in_the_tooltip_of_their_name() {
     let ty = "Literal['alpha', 'beta', 'gamma', 'delta']";
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node("n", None, vec![input("x", ty, Binding::Implicit)], "int")
         .unwrap();
-    let (_, mut harness) = connected(g);
+    let (_, mut harness) = connected(g.build().unwrap());
     assert!(harness.query_by_label(ty).is_none());
     harness.get_by_role_and_label(Role::Button, "n.x").hover();
     harness.run_steps(60);
@@ -2869,10 +2867,10 @@ fn types_of_inputs_are_in_the_tooltip_of_their_name() {
 }
 
 fn plot_graph() -> Graph {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     g.add_node("plot", None, vec![], plexure_core::FIGURE)
         .unwrap();
-    g
+    g.build().unwrap()
 }
 
 fn finish_plot(mock: &Mock, run: u64) {
@@ -2903,13 +2901,13 @@ fn finish_plot(mock: &Mock, run: u64) {
 /// A computed plot, its tab open.
 /// A plot whose node says it is a picture.
 fn picture_graph() -> Graph {
-    let mut graph = plot_graph();
+    let mut graph = plot_graph().to_builder();
     let picture = PlotSettings {
         interactive: false,
         ..PlotSettings::default()
     };
-    graph.set_plot(NodeId(0), picture);
-    graph
+    graph.nodes[0].plot = Some(picture);
+    graph.build().unwrap()
 }
 
 fn with_plot() -> (Mock, Harness<'static, PlexureApp>) {
@@ -2999,13 +2997,14 @@ fn plot_settings_choose_how_the_plot_is_drawn() {
 
 #[test]
 fn plots_are_drawn_as_the_node_says_until_chosen() {
-    let mut graph = plot_graph();
+    let mut graph = plot_graph().to_builder();
     let svg = PlotSettings {
         backend: PlotBackend::Svg,
         interactive: false,
         ..PlotSettings::default()
     };
-    graph.set_plot(NodeId(0), svg);
+    graph.nodes[0].plot = Some(svg);
+    let graph = graph.build().unwrap();
     let (mock, mut harness) = with_plot_of(graph);
     assert_eq!(last_plot(&mock).map(|p| p.backend), Some(PlotBackend::Svg));
 
@@ -3301,11 +3300,11 @@ fn the_theme_is_as_it_was_after_a_restart() {
 
 /// A session with a computed data frame of the file `a.py`.
 fn frame_of_file() -> Mock {
-    let mut graph = Graph::new();
+    let mut graph = GraphBuilder::new();
     graph
         .add_node("frame", None, vec![], "polars.DataFrame")
         .unwrap();
-    let mock = of_file(graph);
+    let mock = of_file(graph.build().unwrap());
     let run = mock.run_of(0);
     let column = Column {
         name: "n".into(),
@@ -3546,10 +3545,11 @@ fn every_icon_has_a_glyph() {
 
 #[test]
 fn browser_nodes_are_marked_in_the_graph() {
-    let mut graph = sample();
+    let mut graph = sample().to_builder();
     let last = graph.nodes.last().unwrap().id;
     let name = graph.nodes[last.0].name.clone();
-    graph.set_browser(last).unwrap();
+    graph.nodes[last.0].browser = true;
+    let graph = graph.build().unwrap();
     let (_, mut harness) = connected(graph.clone());
     steps(&mut harness);
     harness.get_by_label(&format!("{name} is a browser node"));
@@ -3559,12 +3559,13 @@ fn browser_nodes_are_marked_in_the_graph() {
 
 #[test]
 fn kept_results_say_where_they_are_from_and_can_be_cleared() {
-    let mut graph = sample();
+    let mut graph = sample().to_builder();
     let storage = plexure_core::Storage {
         cache: true,
         ..plexure_core::Storage::default()
     };
-    graph.set_storage(NodeId(1), storage);
+    graph.nodes[1].storage = storage;
+    let graph = graph.build().unwrap();
     let mock = Mock::new(graph);
     let run = mock.run_of(0);
     mock.update(|s| s.engine.done(run, Output::default()));
@@ -3623,13 +3624,14 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
 
 #[test]
 fn db_nodes_say_how_they_are_kept() {
-    let mut graph = sample();
+    let mut graph = sample().to_builder();
     let storage = plexure_core::Storage {
         persist: true,
         version: Some("3".into()),
         ..plexure_core::Storage::default()
     };
-    graph.set_storage(NodeId(1), storage);
+    graph.nodes[1].storage = storage;
+    let graph = graph.build().unwrap();
     // Not of a type the database takes.
     let why = "the return annotation is `str`";
     let mock = Mock::new(graph);
@@ -3661,14 +3663,15 @@ fn db_nodes_say_how_they_are_kept() {
 
 #[test]
 fn db_nodes_with_files_say_where_they_are() {
-    let mut graph = sample();
+    let mut graph = sample().to_builder();
     let storage = plexure_core::Storage {
         persist: true,
         version: Some("1".into()),
         ..plexure_core::Storage::default()
     };
-    graph.set_storage(NodeId(1), storage);
-    graph.set_stored_as(NodeId(1), plexure_core::ResultKind::Array);
+    graph.nodes[1].storage = storage;
+    graph.nodes[1].stored_as = Some(plexure_core::ResultKind::Array);
+    let graph = graph.build().unwrap();
     let mock = Mock::new(graph);
     mock.update(|s| s.data_storage = Some("/data/files".into()));
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
@@ -3846,16 +3849,17 @@ impl plexure_core::Results for TwoRows {
 
 #[test]
 fn the_stored_results_of_db_nodes_are_shown_as_tables() {
-    let mut graph = sample();
+    let mut graph = sample().to_builder();
     let storage = plexure_core::Storage {
         persist: true,
         version: Some("1".into()),
         ..plexure_core::Storage::default()
     };
     let node = NodeId(1);
-    graph.set_storage(node, storage);
+    graph.nodes[node.0].storage = storage;
     graph.nodes[1].returns = "int".into();
     graph.nodes[1].inputs.push(input("which", "int", Binding::Implicit));
+    let graph = graph.build().unwrap();
     let table = plexure_core::database::table(&graph, node, "a.py").unwrap();
     let columns: Vec<String> = table.fields.iter().map(|f| f.name.clone()).collect();
     let mock = Mock::new(graph);
@@ -4055,22 +4059,17 @@ fn failing_callbacks_and_timers_of_interactive_plots() {
 /// k (an int with a step), mode (choices of floats); n(k, mode); bounds(n)
 /// -> Parameter[float]; select(bounds)
 fn limited() -> Graph {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let k = g.add_parameter("int", Some("k".into()));
-    g.set_parameter_limits(
-        k,
-        Limits {
+    g.parameters[k.0].limits = Limits {
             min: Some("1".into()),
             max: Some("9".into()),
             step: Some("2".into()),
             default: Some("3".into()),
             ..Limits::default()
-        },
-    );
+        };
     let mode = g.add_parameter("float", Some("mode".into()));
-    g.set_parameter_limits(
-        mode,
-        Limits {
+    g.parameters[mode.0].limits = Limits {
             choices: Some(vec![
                 ValueChoice {
                     label: "Fast".into(),
@@ -4082,8 +4081,7 @@ fn limited() -> Graph {
                 },
             ]),
             ..Limits::default()
-        },
-    );
+        };
     let n = g
         .add_node(
             "n",
@@ -4100,10 +4098,10 @@ fn limited() -> Graph {
         .add_node("bounds", None, vec![x], "Parameter[str]")
         .unwrap();
     let p = g.add_parameter("str", Some("bounds".into()));
-    g.set_parameter_source(p, bounds);
+    g.parameters[p.0].source = Some(bounds);
     let t = input("t", "str", Binding::Parameter { parameter: p });
     g.add_node("select", None, vec![t], "int").unwrap();
-    g
+    g.build().unwrap()
 }
 
 fn value_of(mock: &Mock, label: &str) -> Option<String> {
@@ -4227,7 +4225,7 @@ fn highlighting_goes_through_definitions_when_asked() {
 
 /// A node whose rows set `sample` (column `a`) and `other` (column `b`).
 fn with_selectable_table() -> (Mock, Harness<'static, PlexureApp>) {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let frame = g
         .add_node("frame", None, vec![], "polars.DataFrame")
         .unwrap();
@@ -4235,8 +4233,8 @@ fn with_selectable_table() -> (Mock, Harness<'static, PlexureApp>) {
         column: column.into(),
         parameter: g.add_parameter("int", Some(format!("sample {column}"))),
     });
-    g.set_select(frame, selectors.into()).unwrap();
-    let (mock, mut harness) = connected(g);
+    g.nodes[frame.0].select = selectors.into();
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     let column = |name: &str| Column {
         name: name.into(),
@@ -4315,7 +4313,7 @@ fn tables_of_nodes_without_select_cannot_be_selected_in() {
 
 #[test]
 fn long_runs_show_progress_and_can_be_cancelled() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let input = |name: &str, binding| Input {
         name: name.into(),
         ty: "object".into(),
@@ -4328,7 +4326,7 @@ fn long_runs_show_progress_and_can_be_cancelled() {
         input("stop", Binding::Cancel),
     ];
     g.add_node("slow", None, inputs, "int").unwrap();
-    let (mock, mut harness) = connected(g);
+    let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| s.engine.progress(run, 1.0, Some(4.0), 1.0));
     steps(&mut harness);
@@ -4352,11 +4350,11 @@ fn long_runs_show_progress_and_can_be_cancelled() {
 
 #[test]
 fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let costly = g.add_node("costly", None, vec![], "dict").unwrap();
-    g.set_displayable(costly);
-    g.set_confirm(costly);
-    let (mock, mut harness) = connected(g);
+    g.nodes[costly.0].displayable = true;
+    g.nodes[costly.0].confirm = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
     assert!(has(&harness, "needs confirmation"));
     harness.get_by_label("costly: blocked");
 
@@ -4381,14 +4379,14 @@ fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
 
 #[test]
 fn lazy_nodes_are_computed_for_their_tabs_or_on_request() {
-    let mut g = Graph::new();
+    let mut g = GraphBuilder::new();
     let config = g.add_node("config", None, vec![], "dict").unwrap();
-    g.set_displayable(config);
-    g.set_view(config, plexure_core::ViewKind::Value);
-    g.set_lazy(config);
+    g.nodes[config.0].displayable = true;
+    g.nodes[config.0].view = Some(plexure_core::ViewKind::Value);
+    g.nodes[config.0].lazy = true;
     let number = g.add_node("number", None, vec![], "int").unwrap();
-    g.set_lazy(number);
-    let (mock, mut harness) = connected(g);
+    g.nodes[number.0].lazy = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
     let running = || mock.0.borrow().engine.active().count();
     assert_eq!(running(), 0);
     assert!(has(&harness, "not computed"));

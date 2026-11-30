@@ -104,7 +104,7 @@ impl Engine {
 
     /// The annotations of every node which has them, for the current values.
     pub fn annotation_views(&self) -> BTreeMap<NodeId, NodeAnnotations> {
-        let annotated = self.graph.nodes.iter().filter(|n| n.annotate.is_some());
+        let annotated = self.graph.nodes().iter().filter(|n| n.annotate.is_some());
         annotated
             .map(|node| (node.id, self.annotation_view(node.id)))
             .collect()
@@ -113,7 +113,7 @@ impl Engine {
     fn annotation_view(&self, node: NodeId) -> NodeAnnotations {
         let mut view = NodeAnnotations::default();
         let found = self.annotation_at(node).and_then(|(key, at)| {
-            let annotate = self.graph.nodes[node.0].annotate.as_ref();
+            let annotate = self.graph.nodes()[node.0].annotate.as_ref();
             let layers = annotate.map_or(0, |a| a.layers.len());
             let items = (0..layers).map(|layer| {
                 let (_, rows) = self.layer(node, layer)?;
@@ -202,7 +202,7 @@ impl Engine {
 
     /// The bindings to a layer, each once.
     fn consumers(&self, node: NodeId, layer: usize) -> Vec<Binding> {
-        let inputs = self.graph.nodes.iter().flat_map(|n| &n.inputs);
+        let inputs = self.graph.nodes().iter().flat_map(|n| &n.inputs);
         let mut found = Vec::new();
         for input in inputs {
             let ours = matches!(
@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::annotations;
     use crate::database::{Database, Results, Stored};
-    use crate::graph::{Annotate, Graph, Input, Layer, ParamKey, ShapeKind};
+    use crate::graph::{Annotate, GraphBuilder, Input, Layer, ParamKey, ShapeKind};
     use crate::protocol::{Arg, Output, Request};
     use crate::shapes::Shape;
     use crate::{Engine, Place};
@@ -412,7 +412,7 @@ mod tests {
     /// img(frame, brightness), annotated by frame; count(boxes) of the current
     /// ones.
     fn engine() -> Engine {
-        let mut graph = Graph::new();
+        let mut graph = GraphBuilder::new();
         let inputs = vec![
             input("frame", "int", Binding::Implicit),
             input("brightness", "int", Binding::Implicit),
@@ -424,7 +424,7 @@ mod tests {
             fields: Vec::new(),
         }];
         let key = Some(vec![FRAME]);
-        graph.set_annotate(img, Annotate { layers, key });
+        graph.nodes[img.0].annotate = Some(Annotate { layers, key });
         let binding = Binding::Annotations {
             node: img,
             layer: 0,
@@ -432,7 +432,7 @@ mod tests {
         };
         let boxes = input("boxes", "list[plexure.Rectangle]", binding);
         graph.add_node("count", None, vec![boxes], "int").unwrap();
-        let table = annotations::table(&graph, img, 0, "a.py").unwrap();
+        let table = annotations::table(&graph.clone().build().unwrap(), img, 0, "a.py").unwrap();
         let mut engine = Engine::new(Place::Server);
         engine.set_database(Some(Database {
             results: Box::new(Memory::default()),
@@ -440,7 +440,7 @@ mod tests {
             annotations: [((img, 0), Ok(table))].into(),
             data: None,
         }));
-        engine.set_graph(graph);
+        engine.set_graph(graph.build().unwrap());
         engine
     }
 

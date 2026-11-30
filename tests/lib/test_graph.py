@@ -52,6 +52,31 @@ def test_example_graph():
     assert answer(1) == "The answer is 1"
 
 
+def test_a_refused_node_adds_nothing():
+    parameter = Parameter[int]("n")
+
+    @node(browser=True)
+    def source() -> int:
+        return 1
+
+    def refused(x: int, n: int) -> int:
+        return x
+
+    with pytest.raises(ValueError, match="only be bound to browser nodes"):
+        node()(bind(x=source, n=parameter)(refused))
+    g = plexure.graph()
+    assert [n["name"] for n in g["nodes"]] == ["source"]
+    assert g["parameters"] == []
+
+    # Which can still be added.
+    @node()
+    @bind(n=parameter)
+    def used(n: int) -> int:
+        return n
+
+    assert [p["name"] for p in plexure.graph()["parameters"]] == ["n"]
+
+
 def test_parameters():
     @node()
     def foo(x: float) -> float:
