@@ -7,6 +7,7 @@
 //! of the data storage, a directory beside the database; the rows then name the
 //! files.
 
+use crate::graph::Query;
 use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
 use crate::graph::{Binding, PersistMode, Graph, NodeId, ParamKey, ResultKind};
@@ -469,7 +470,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         return Err(format!("two nodes upstream are named `{name}`"));
     }
     let queried: Vec<_> = graph
-        .query_set(id)
+        .history_set(id)
         .into_iter()
         .filter_map(|n| graph.node(n))
         .collect();
@@ -507,10 +508,10 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Node { node } => {
                     json!({"node": graph.node(node).map(|n| n.name.as_str())})
                 }
-                Binding::Query { node } => {
+                Binding::Query { node, what: Query::History } => {
                     json!({"query": graph.node(node).map(|n| n.name.as_str())})
                 }
-                Binding::Annotations { node, layer, all } => json!({
+                Binding::Query { node, what: Query::Annotations { layer, all } } => json!({
                     "annotations": graph.node(node).map(|n| n.name.as_str()),
                     "layer": layer,
                     "all": all,
@@ -907,7 +908,7 @@ mod tests {
     #[test]
     fn queries_are_found_again_by_their_data() {
         let mut g = graph();
-        let mut data = input("all", "polars.DataFrame", Binding::Query { node: TOTAL });
+        let mut data = input("all", "polars.DataFrame", Binding::Query { node: TOTAL, what: Query::History });
         data.ty = "polars.DataFrame".into();
         let summary = g.add_node("summary", None, vec![data], "float").unwrap();
         g.nodes[summary.0].storage = versioned("1");

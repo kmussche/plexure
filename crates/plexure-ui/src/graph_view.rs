@@ -6,6 +6,7 @@ use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use plexure_core::Query;
 use plexure_core::{Binding, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
@@ -158,7 +159,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         match edge.kind {
             EdgeKind::Data | EdgeKind::Overlay => curve(ui, from, to, edge_stroke),
             // Dashed: not the result of the node, but all that is stored.
-            EdgeKind::Query | EdgeKind::Annotations { .. } => {
+            EdgeKind::Query(_) => {
                 dashed_curve(ui, from, to, edge_stroke)
             }
             EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
@@ -333,11 +334,11 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     format!("{}  · cancel", input.name),
                     visuals.text_color(),
                 ),
-                Binding::Query { .. } => (
-                    format!("{}: {}  · query", input.name, input.ty),
+                Binding::Query { what: Query::History, .. } => (
+                    format!("{}: {}  · history", input.name, input.ty),
                     visuals.text_color(),
                 ),
-                Binding::Annotations { .. } => (
+                Binding::Query { what: Query::Annotations { .. }, .. } => (
                     format!("{}: {}  · annotations", input.name, input.ty),
                     visuals.text_color(),
                 ),

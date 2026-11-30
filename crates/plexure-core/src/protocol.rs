@@ -38,7 +38,7 @@ pub enum Arg {
     /// The result of an earlier run.
     Result { name: String, run: RunId },
     /// A data frame of what the database has of a node.
-    Query { name: String, data: QueryData },
+    History { name: String, data: QueryData },
     /// The annotations of a layer.
     Annotations {
         name: String,

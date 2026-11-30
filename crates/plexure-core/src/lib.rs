@@ -43,7 +43,7 @@ pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, Param
 pub use doc::{DocQuery, FileDoc};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use search::{Found, Search, SearchQuery};
-pub use graph::{
+pub use graph::{Query, 
     Binding, PersistMode, DefaultValue, Edge, EdgeKind, Followed, Passes, Vertex, Direction, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter, ResultKind, Selector, Storage, ViewKind,
 };

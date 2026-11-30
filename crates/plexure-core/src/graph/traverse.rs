@@ -1,5 +1,6 @@
 //! Walking the graph: the one traversal, and what it is asked.
 
+use crate::graph::Query;
 use super::{Binding, Edge, EdgeKind, Followed, Graph, NodeId, ParamKey, Vertex};
 use std::collections::BTreeSet;
 
@@ -82,19 +83,19 @@ impl Graph {
         nodes(&found)
     }
 
-    /// The nodes computed from the database results of `node`: those which query
-    /// it, and everything depending on them.
-    pub fn query_dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
-        self.computed_from(node, |kind| kind == EdgeKind::Query)
+    /// The nodes computed from the history of `node`: those which query it, and
+    /// everything depending on them.
+    pub fn history_dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
+        self.computed_from(node, |kind| kind == EdgeKind::Query(Query::History))
     }
 
-    /// The nodes computed from `binding`, an [`Binding::Annotations`]: those
-    /// bound to it, and everything depending on them.
+    /// The nodes computed from `binding`, a query of annotations: those bound to
+    /// it, and everything depending on them.
     pub fn annotation_dependents(&self, binding: Binding) -> BTreeSet<NodeId> {
-        let Binding::Annotations { node, layer, all } = binding else {
+        let Binding::Query { node, what: what @ Query::Annotations { .. } } = binding else {
             return BTreeSet::new();
         };
-        let bound = EdgeKind::Annotations { layer, all };
+        let bound = EdgeKind::Query(what);
         self.computed_from(node, |kind| kind == bound)
     }
 
@@ -105,10 +106,10 @@ impl Graph {
         found.into_iter().flat_map(|n| self.incoming(Vertex::Node(n)))
     }
 
-    /// The nodes whose database results `node` is computed from: those it
-    /// queries, or a node upstream of it does.
-    pub fn query_set(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let queries = self.taken(node).filter(|e| e.kind == EdgeKind::Query);
+    /// The nodes whose history `node` is computed from: those it queries, or a
+    /// node upstream of it does.
+    pub fn history_set(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let queries = self.taken(node).filter(|e| e.kind == EdgeKind::Query(Query::History));
         queries.filter_map(|e| e.from.node()).collect()
     }
 
@@ -117,7 +118,7 @@ impl Graph {
     pub fn annotation_set(&self, node: NodeId) -> BTreeSet<(NodeId, usize, bool)> {
         self.taken(node)
             .filter_map(|edge| match edge.kind {
-                EdgeKind::Annotations { layer, all } => Some((edge.from.node()?, layer, all)),
+                EdgeKind::Query(Query::Annotations { layer, all }) => Some((edge.from.node()?, layer, all)),
                 _ => None,
             })
             .collect()

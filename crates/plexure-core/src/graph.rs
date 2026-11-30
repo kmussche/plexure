@@ -45,10 +45,9 @@ pub struct ParamId(pub usize);
 pub enum Binding {
     /// The output of another node.
     Node { node: NodeId },
-    /// All results the database has of a `persist` node, as a data frame. It is no
-    /// data dependency: the node does not wait for that one, whose parameters
-    /// are not its own.
-    Query { node: NodeId },
+    /// What the database has of a node, as `what` says. It is no data
+    /// dependency: the node does not wait for that one, nor get its result.
+    Query { node: NodeId, what: Query },
     /// An explicit [`Parameter`], possibly shared with other inputs.
     Parameter { parameter: ParamId },
     /// A function which sets a parameter, for the user's actions. It is no data
@@ -58,17 +57,24 @@ pub enum Binding {
     Progress,
     /// A function telling the node whether to stop. No data dependency.
     Cancel,
-    /// The annotations the user made on the images of a node. No data
-    /// dependency: neither on its result nor on its parameters other than those
-    /// the annotations are kept by.
+    /// Not bound: an implicit parameter owned by this input alone.
+    Implicit,
+}
+
+/// What of a node is queried from the database ([`Binding::Query`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Query {
+    /// All results the database has of a `persist` node, as a data frame. The
+    /// parameters of the node are not those of the one querying it.
+    History,
+    /// The annotations the user made on the images of a node. Only the
+    /// parameters they are kept by are those of the one querying them.
     Annotations {
-        node: NodeId,
         layer: usize,
         /// Those for all parameter values, not just the current ones.
         all: bool,
     },
-    /// Not bound: an implicit parameter owned by this input alone.
-    Implicit,
 }
 
 /// One named input of a node.
@@ -407,7 +413,7 @@ pub enum GraphError {
     /// A node which cannot say what a parameter is like does so.
     BadSource(String),
     /// A node which runs in the browser queries the database.
-    BrowserQuery(String),
+    BrowserHistory(String),
     /// A node which runs in the browser sets parameters.
     BrowserSelect(String),
     /// A node sets a parameter which is upstream of it.
@@ -440,9 +446,9 @@ impl fmt::Display for GraphError {
                 "node `{node}` uses annotations which `{of}` does not have"
             ),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
-            Self::BrowserQuery(node) => write!(
+            Self::BrowserHistory(node) => write!(
                 f,
-                "node `{node}` cannot use `query`: a browser node has no database"
+                "node `{node}` cannot query a history: a browser node has no database"
             ),
             Self::BrowserSelect(node) => {
                 write!(f, "node `{node}` cannot set parameters: it is a browser node")
@@ -625,7 +631,6 @@ impl Graph {
         match self.node(node)?.inputs.get(input)?.binding {
             Binding::Node { .. }
             | Binding::Query { .. }
-            | Binding::Annotations { .. }
             | Binding::Setter { .. }
             | Binding::Progress
             | Binding::Cancel => None,
@@ -687,9 +692,9 @@ impl Graph {
         ids.filter(|&id| self.parameter_set(id).contains(&key)).collect()
     }
 
-    /// All nodes some node queries.
+    /// All nodes whose history some node queries.
     pub fn queried(&self) -> BTreeSet<NodeId> {
-        let queries = self.edges().filter(|e| e.kind == EdgeKind::Query);
+        let queries = self.edges().filter(|e| e.kind == EdgeKind::Query(Query::History));
         queries.filter_map(|e| e.from.node()).collect()
     }
 
@@ -813,7 +818,7 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "int").unwrap();
-        let query = input("all", Binding::Query { node: experiment });
+        let query = input("all", Binding::Query { node: experiment, what: Query::History });
         let summary = g.add_node("summary", None, vec![query], "int").unwrap();
         let from = input("s", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![from], "int").unwrap();
@@ -823,10 +828,10 @@ mod tests {
         assert!(g.parameter_set(report).is_empty());
         assert!(g.upstream_nodes(summary).is_empty());
         assert!(g.downstream_nodes(experiment).is_empty());
-        assert_eq!(g.query_set(report), BTreeSet::from([experiment]));
-        assert!(g.query_set(experiment).is_empty());
+        assert_eq!(g.history_set(report), BTreeSet::from([experiment]));
+        assert!(g.history_set(experiment).is_empty());
         assert_eq!(g.queried(), BTreeSet::from([experiment]));
-        assert_eq!(g.query_dependents(experiment), BTreeSet::from([summary, report]));
+        assert_eq!(g.history_dependents(experiment), BTreeSet::from([summary, report]));
         assert_eq!(g.layers(), [0, 1, 2]);
         assert_eq!(g.input_parameter(summary, 0), None);
         assert_eq!(g.parameter_keys().len(), 1);
@@ -834,7 +839,7 @@ mod tests {
         browser.nodes[summary.0].browser = true;
         assert_eq!(
             browser.build(),
-            Err(GraphError::BrowserQuery("summary".into()))
+            Err(GraphError::BrowserHistory("summary".into()))
         );
     }
 
@@ -852,10 +857,9 @@ mod tests {
         g.nodes[image.0].overlays = vec![drawn];
         let cropped = node(&mut g, "cropped", &[data(image)]);
         g.nodes[image.0].annotate = Some(rectangles());
-        let annotations = Binding::Annotations {
+        let annotations = Binding::Query {
             node: image,
-            layer: 0,
-            all: false,
+            what: Query::Annotations { layer: 0, all: false },
         };
         let marked = node(&mut g, "marked", &[annotations]);
         let bounds = node(&mut g, "bounds", &[data(marked)]);
@@ -863,7 +867,7 @@ mod tests {
         g.parameters[p.0].source = Some(bounds);
         let bound = Binding::Parameter { parameter: p };
         let last = node(&mut g, "last", &[bound]);
-        let all = node(&mut g, "all", &[Binding::Query { node: last }]);
+        let all = node(&mut g, "all", &[Binding::Query { node: last, what: Query::History }]);
 
         let g = g.build().unwrap();
         let ids = [drawn, image, cropped, marked, bounds, last, all];
@@ -945,8 +949,8 @@ mod tests {
                 None,
                 vec![
                     input("data", Binding::Node { node: a }),
-                    input("query", Binding::Query { node: a }),
-                    input("drawn", Binding::Annotations { node: a, layer, all: true }),
+                    input("query", Binding::Query { node: a, what: Query::History }),
+                    input("drawn", Binding::Query { node: a, what: Query::Annotations { layer, all: true } }),
                     input("p", Binding::Parameter { parameter: p }),
                     input("set", Binding::Setter { parameter: q }),
                     input("own", Binding::Implicit),
@@ -964,12 +968,12 @@ mod tests {
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));
         let (p, q) = (Vertex::Parameter(p), Vertex::Parameter(q));
         let found: Vec<_> = g.edges().map(|e| (e.from, e.to, e.kind, e.input)).collect();
-        let annotations = EdgeKind::Annotations { layer, all: true };
+        let annotations = EdgeKind::Query(Query::Annotations { layer, all: true });
         assert_eq!(
             found,
             [
                 (a, b, EdgeKind::Data, Some(0)),
-                (a, b, EdgeKind::Query, Some(1)),
+                (a, b, EdgeKind::Query(Query::History), Some(1)),
                 (a, b, annotations, Some(2)),
                 (p, b, EdgeKind::Argument, Some(3)),
                 (b, q, EdgeKind::Setter, Some(4)),
@@ -1080,10 +1084,9 @@ mod tests {
         let mut g = GraphBuilder::new();
         let image = g.add_node("image", None, vec![], "int").unwrap();
         g.nodes[image.0].annotate = Some(rectangles());
-        let binding = |layer| Binding::Annotations {
+        let binding = |layer| Binding::Query {
             node: image,
-            layer,
-            all: false,
+            what: Query::Annotations { layer, all: false },
         };
         g.add_node("ok", None, vec![input("x", binding(0))], "int")
             .unwrap();

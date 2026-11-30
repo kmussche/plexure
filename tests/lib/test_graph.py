@@ -557,8 +557,10 @@ def test_inputs_can_query_the_database():
         return ""
 
     (_, summary_node) = plexure.graph()["nodes"]
-    assert summary_node["inputs"][0]["binding"] == {"kind": "query", "node": 0}
-    assert repr(query(experiment)) == "query(experiment)"
+    binding = {"kind": "query", "node": 0, "what": "history"}
+    assert summary_node["inputs"][0]["binding"] == binding
+    assert repr(query(experiment)) == 'query(experiment, "history")'
+    assert repr(query(experiment, "history")) == repr(query(experiment))
     # Nothing of what is queried is a parameter.
     assert plexure.graph()["parameters"] == []
 
@@ -582,6 +584,15 @@ def test_wrong_queries_are_errors():
         query(array)
     with pytest.raises(TypeError, match="takes a node"):
         query(len)
+    with pytest.raises(ValueError, match="only nodes with `persist`"):
+        query(plain, "history")
+    with pytest.raises(ValueError, match='is "history" or a shape'):
+        query(number, "runs")
+    with pytest.raises(ValueError, match="no `@image\\(annotate"):
+        query(number, plexure.Rectangle)
+    for what in [(), ("history",)]:
+        with pytest.raises(ValueError, match="`all` is only for annotations"):
+            query(number, *what, all=True)
 
     def f(all: object) -> int:
         return 1
@@ -1147,7 +1158,7 @@ def test_annotations_are_declared_and_bound():
         raise NotImplementedError
 
     @node()
-    @plexure.bind(boxes=plexure.annotations(picture))
+    @plexure.bind(boxes=plexure.query(picture))
     def boxes(boxes: list[plexure.Rectangle]) -> int:
         return len(boxes)
 
@@ -1155,13 +1166,13 @@ def test_annotations_are_declared_and_bound():
     assert found["layers"] == [{"name": "Rectangle", "shape": "rectangle"}]
     assert found["key"] == [{"kind": "implicit", "node": 0, "input": 0}]
     [bound] = by_name(plexure.graph(), "boxes")["inputs"]
-    assert bound["binding"]["kind"] == "annotations"
+    assert bound["binding"]["what"] == {"annotations": {"layer": 0, "all": False}}
 
     def bound_to(annotation, **arguments):
         def use(value: annotation) -> int:
             return 0
 
-        node()(plexure.bind(value=plexure.annotations(picture, **arguments))(use))
+        node()(plexure.bind(value=plexure.query(picture, **arguments))(use))
 
     for annotation, arguments, why in [
         (list, {}, r"annotated list\[Rectangle\]"),
@@ -1170,7 +1181,7 @@ def test_annotations_are_declared_and_bound():
         with pytest.raises(TypeError, match=why):
             bound_to(annotation, **arguments)
     with pytest.raises(ValueError, match="no `@image\\(annotate"):
-        plexure.annotations(boxes)
+        plexure.query(boxes)
     with pytest.raises(TypeError, match="can be plexure.Rectangle"):
         plexure.image("HxW", annotate=int)
     with pytest.raises(ValueError, match="more than once"):
@@ -1202,11 +1213,13 @@ def test_points_and_polygons_are_checked():
     def picture() -> object:
         return []
 
-    with pytest.raises(ValueError, match="say which shape"):
-        plexure.annotations(picture)
+    with pytest.raises(ValueError, match="say what: Point or Polygon"):
+        plexure.query(picture)
+    with pytest.raises(ValueError, match="only nodes with `persist`"):
+        plexure.query(picture, "history")
     with pytest.raises(ValueError, match="not annotated with that shape"):
-        plexure.annotations(picture, plexure.Rectangle)
-    plexure.annotations(picture, plexure.Polygon)
+        plexure.query(picture, plexure.Rectangle)
+    plexure.query(picture, plexure.Polygon)
 
 
 class Verdict(enum.Enum):
@@ -1242,7 +1255,7 @@ def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
     def use(value: list[Defect]) -> int:
         return 0
 
-    node()(plexure.bind(value=plexure.annotations(picture, Defect))(use))
+    node()(plexure.bind(value=plexure.query(picture, Defect))(use))
 
     @dataclasses.dataclass
     class NoShape:

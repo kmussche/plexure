@@ -18,10 +18,10 @@ from plexure import (
     Point,
     Polygon,
     Rectangle,
-    annotations,
     bind,
     image,
     node,
+    query,
 )
 
 framenr = Parameter[int]("framenr", min=0, max=9, step=1, default=0)
@@ -56,21 +56,21 @@ def frame(framenr: int, brightness: int) -> np.ndarray:
 
 
 @node()
-@bind(rectangles=annotations(frame, Rectangle))
+@bind(rectangles=query(frame, Rectangle))
 def count(rectangles: list[Rectangle]) -> int:
     "How many rectangles the current frame has"
     return len(rectangles)
 
 
 @node()
-@bind(rectangles=annotations(frame, Rectangle))
+@bind(rectangles=query(frame, Rectangle))
 def areas(rectangles: pl.DataFrame) -> pl.DataFrame:
     "Those of the current frame as a data frame"
     return rectangles.with_columns(area=pl.col("w") * pl.col("h"))
 
 
 @node()
-@bind(points=annotations(frame, Point), polygons=annotations(frame, Polygon))
+@bind(points=query(frame, Point), polygons=query(frame, Polygon))
 def inside(points: list[Point], polygons: list[Polygon]) -> list:
     "Which points are within which polygons"
 
@@ -90,14 +90,14 @@ def inside(points: list[Point], polygons: list[Polygon]) -> list:
 
 
 @node()
-@bind(reviews=annotations(frame, Review))
+@bind(reviews=query(frame, Review))
 def to_check(reviews: list[Review]) -> list[str]:
     "The comments of what is not good"
     return [r.comment for r in reviews if r.quality is not Quality.GOOD]
 
 
 @node()
-@bind(rectangles=annotations(frame, Rectangle, all=True))
+@bind(rectangles=query(frame, Rectangle, all=True))
 def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
     "Of all frames, for instance to export them"
     return rectangles.group_by("framenr").len().sort("framenr")

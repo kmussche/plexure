@@ -239,12 +239,12 @@ def frame() -> Image:
 ### Annotations: what the user draws
 
 With `@image(annotate=Rectangle)` the user can draw rectangles on the images of a node.
-`annotations(node)` gives them to other nodes.
+`query(node)` gives them to other nodes (see "query: what the database has").
 
 ```python
 import numpy as np
 import polars as pl
-from plexure import Parameter, Rectangle, annotations, bind, image, node
+from plexure import Parameter, Rectangle, bind, image, node, query
 
 framenr = Parameter[int]("framenr", default=0)
 
@@ -255,12 +255,12 @@ def frame(framenr: int, brightness: int = 40) -> np.ndarray:
     return np.full((64, 64), brightness, np.uint8)
 
 @node()
-@bind(rectangles=annotations(frame))
+@bind(rectangles=query(frame))
 def count(rectangles: list[Rectangle]) -> int:
     return len(rectangles)
 
 @node()
-@bind(rectangles=annotations(frame, all=True))
+@bind(rectangles=query(frame, all=True))
 def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
     return rectangles.group_by("framenr").len()
 ```
@@ -268,7 +268,7 @@ def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
 - The shapes are `Rectangle`, `Point(x, y, label=None, color=None)` and
   `Polygon(points, label=None, color=None)` (at least three `(x, y)` corners, closed).
   They also work as overlays. With several, `annotate=[Rectangle, Point]`, say which one
-  you want: `annotations(frame, Point)`. The data frame has `x` and `y` for points, and a
+  you want: `query(frame, Point)`. The data frame has `x` and `y` for points, and a
   `points` column (a list of pairs) for polygons.
 - Points: click to add one. Polygons: click the corners, and close with Enter, a double
   click or a click on the first corner; drag a corner, or the middle of an edge to add
@@ -281,7 +281,7 @@ def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
   `version` is needed), by the values of all parameters upstream of the node, here only of
   those in `annotation_key` (parameters, or names of inputs). Without it, changing
   `brightness` would show other rectangles.
-- `annotations(node)` gives those of the current values, as `list[Rectangle]` or a data
+- `query(node)` gives those of the current values, as `list[Rectangle]` or a data
   frame with a column per key parameter, then `x`, `y`, `w`, `h`, `label` and `color`.
   For a batch (`B` in `dims`) it is `list[list[Rectangle]]`, a list per image, and the
   data frame has an `index` column. With `all=True` (data frames only) it gives those of
@@ -303,7 +303,7 @@ A `dataclass` or `pydantic.BaseModel` with exactly one field which is a `Rectang
 import dataclasses
 import enum
 import numpy as np
-from plexure import Rectangle, annotations, bind, image, node
+from plexure import Rectangle, bind, image, node, query
 
 class Quality(enum.Enum):
     GOOD = 1
@@ -321,7 +321,7 @@ def scan(size: int = 64) -> np.ndarray:
     return np.zeros((size, size), np.uint8)
 
 @node()
-@bind(reviews=annotations(scan))
+@bind(reviews=query(scan))
 def bad(reviews: list[Review]) -> list:
     return [r.comment for r in reviews if r.quality is Quality.BAD]
 ```
@@ -387,7 +387,13 @@ For the database:
 - Rewiring what is upstream of a node without changing its version disables its database,
   with a warning in its menu. Change the version then.
 
-### query(node): all stored results as an input
+### query: what the database has of a node
+
+`query(node, what)` binds an input to what the database has of a node. `what` is
+`"history"`, all stored results of a `persist` node, or the shape or model of annotations
+(see "Annotations: what the user draws"). It can be omitted if there is only one thing to
+query: the history of a node without annotations, or the only layer of annotations.
+
 
 ```python
 import polars as pl

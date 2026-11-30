@@ -1830,7 +1830,7 @@ def test_overlays_of_images_and_of_nodes(start):
 
 
 ANNOTATED = """
-from plexure import Rectangle, annotations, bind, image, node
+from plexure import Rectangle, bind, image, node, query
 
 @node()
 @image("BxHxW", annotate=Rectangle)
@@ -1838,7 +1838,7 @@ def pictures() -> object:
     return []
 
 @node()
-@bind(boxes=annotations(pictures))
+@bind(boxes=query(pictures))
 def per_image(boxes: list[list[Rectangle]]) -> str:
     return repr([[(r.x, r.label) for r in image] for image in boxes])
 """
@@ -1870,7 +1870,7 @@ def test_annotations_of_polygons_are_given_as_polygons(start):
     require("polars")
     source = """
 import polars as pl
-from plexure import Polygon, annotations, bind, image, node
+from plexure import Polygon, bind, image, node, query
 
 @node()
 @image("HxW", annotate=Polygon)
@@ -1878,12 +1878,12 @@ def picture() -> object:
     return []
 
 @node()
-@bind(shapes=annotations(picture))
+@bind(shapes=query(picture))
 def listed(shapes: list[Polygon]) -> str:
     return repr(shapes[0].points)
 
 @node()
-@bind(shapes=annotations(picture))
+@bind(shapes=query(picture))
 def framed(shapes: pl.DataFrame) -> str:
     return f"{shapes['points'].dtype} {shapes['points'][0].to_list()[1]}"
 """
@@ -1911,7 +1911,7 @@ import enum
 from typing import Literal
 
 import pydantic
-from plexure import Point, Rectangle, annotations, bind, image, node
+from plexure import Point, Rectangle, bind, image, node, query
 
 class Access(enum.Flag):
     READ = enum.auto()
@@ -1934,12 +1934,12 @@ def picture() -> object:
     return []
 
 @node()
-@bind(marks=annotations(picture, Mark))
+@bind(marks=query(picture, Mark))
 def marks(marks: list[Mark]) -> str:
     return repr([(m.where.x, m.access.value, m.weight, m.kind) for m in marks])
 
 @node()
-@bind(boxes=annotations(picture, Box))
+@bind(boxes=query(picture, Box))
 def boxes(boxes: list[Box]) -> str:
     return repr([(b.rect.label, b.label) for b in boxes])
 

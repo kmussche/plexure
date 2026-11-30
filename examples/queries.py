@@ -13,7 +13,10 @@ Run `python examples/queries.py` to open it in the native UI, or
 💾 in the row of `experiment` shows what is stored, which is what a query gets.
 In the graph, the dashed edges are queries.
 
-The nodes show the ways of using `query`:
+`query(experiment)` is short for `query(experiment, "history")`: the history of a node
+is the only thing to query of it.
+
+The nodes show the ways of using it:
 
 - `runs`, `best` and `chart` only query. They have no parameters, do not wait for
   `experiment` and work with whatever is stored, also with nothing.

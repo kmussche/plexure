@@ -3,6 +3,7 @@
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
+use crate::graph::Query;
 use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
@@ -464,7 +465,7 @@ impl Engine {
                                 self.demanded.contains(&self.graph.nodes()[to.0].name)
                             }
                             // Neither waits for it.
-                            EdgeKind::Query | EdgeKind::Annotations { .. } => false,
+                            EdgeKind::Query(_) => false,
                             // Not between nodes.
                             EdgeKind::Argument
                             | EdgeKind::Definition
@@ -714,7 +715,7 @@ impl Engine {
             Err(_) => self.digests.remove(&node),
         };
         self.queries.insert(node, data);
-        self.invalidate(self.graph.query_dependents(node));
+        self.invalidate(self.graph.history_dependents(node));
     }
 
     /// Looks at what the database has of `node` again.
@@ -1366,7 +1367,7 @@ impl Engine {
             return None;
         }
         let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
-        for queried in self.graph.query_set(node) {
+        for queried in self.graph.history_set(node) {
             let digest = self.digests.get(&queried)?.clone();
             key.data.push((DataSource::Query(queried), digest));
         }
@@ -1408,7 +1409,7 @@ impl Engine {
         }
         let owned: BTreeSet<NodeId> = nodes.into_iter().filter(|&n| self.owns(n)).collect();
         // Others may have written to the database meanwhile.
-        let queried = owned.iter().flat_map(|&n| self.graph.query_set(n));
+        let queried = owned.iter().flat_map(|&n| self.graph.history_set(n));
         let queried: BTreeSet<NodeId> = queried.collect();
         for &node in owned.union(&queried) {
             self.refresh(node);
@@ -1852,9 +1853,9 @@ impl Engine {
         let mut blocked = None;
         let mut unavailable = None;
         for (i, input) in node.inputs.iter().enumerate() {
-            if let Binding::Query { node: from } = input.binding {
+            if let Binding::Query { node: from, what: Query::History } = input.binding {
                 match self.queries.get(&from) {
-                    Some(Ok(data)) => args.push(Arg::Query {
+                    Some(Ok(data)) => args.push(Arg::History {
                         name: input.name.clone(),
                         data: data.clone(),
                     }),
@@ -1869,10 +1870,9 @@ impl Engine {
                 }
                 continue;
             }
-            if let Binding::Annotations {
+            if let Binding::Query {
                 node: from,
-                layer,
-                all,
+                what: Query::Annotations { layer, all },
             } = input.binding
             {
                 let key = match all {
@@ -3237,7 +3237,7 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", "float", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "float").unwrap();
-        let all = input("all", "polars.DataFrame", Binding::Query { node: experiment });
+        let all = input("all", "polars.DataFrame", Binding::Query { node: experiment, what: Query::History });
         let summary = g.add_node("summary", None, vec![all], "float").unwrap();
         let s = input("s", "float", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![s], "float").unwrap();
@@ -3271,7 +3271,7 @@ mod tests {
             .filter_map(|request| match request {
                 Request::Run { run, node, args, .. } => {
                     let rows = args.iter().find_map(|arg| match arg {
-                        Arg::Query { data, .. } => Some(data.values[0].len()),
+                        Arg::History { data, .. } => Some(data.values[0].len()),
                         _ => None,
                     });
                     Some((node, (run, Some(rows.unwrap_or_default()))))

@@ -1449,7 +1449,7 @@ class Worker:
                             "server"
                         ) from self.unimported[arg["run"]]
                     values[arg["name"]] = self.results[arg["run"]]
-                elif arg["kind"] == "query":
+                elif arg["kind"] == "history":
                     values[arg["name"]] = _query_frame(arg["data"])
                 elif arg["kind"] == "annotations":
                     layer = self.annotated[node].get(arg["name"])

@@ -1,5 +1,6 @@
 //! Putting a [`Graph`] together, and what makes one valid.
 
+use crate::graph::Query;
 use super::traverse::reach;
 use super::{
     Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
@@ -205,7 +206,7 @@ impl Graph {
                     _ => {}
                 }
             }
-            if let EdgeKind::Annotations { layer, .. } = edge.kind
+            if let EdgeKind::Query(Query::Annotations { layer, .. }) = edge.kind
                 && let Some(of) = edge.from.node().and_then(|id| self.node(id))
                 && of.annotate.as_ref().is_none_or(|a| layer >= a.layers.len())
             {
@@ -252,10 +253,10 @@ impl Graph {
             };
         }
         let has = |wanted: fn(EdgeKind) -> bool| node.edges().any(|e| wanted(e.kind));
-        if has(|kind| kind == EdgeKind::Query) {
-            return Err(GraphError::BrowserQuery(name()));
+        if has(|kind| kind == EdgeKind::Query(Query::History)) {
+            return Err(GraphError::BrowserHistory(name()));
         }
-        if node.annotate.is_some() || has(|k| matches!(k, EdgeKind::Annotations { .. })) {
+        if node.annotate.is_some() || has(|k| matches!(k, EdgeKind::Query(Query::Annotations { .. }))) {
             return Err(GraphError::BrowserAnnotations(name()));
         }
         if has(|kind| matches!(kind, EdgeKind::Setter | EdgeKind::Select)) {

@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Any, Generic, Literal, ParamSpec, TypeVar
+from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 P = ParamSpec("P")  # noqa: PYI001
 R = TypeVar("R")  # noqa: PYI001
@@ -102,18 +102,34 @@ def node(
     """
 
 class _Query:
-    """All stored results of a node, to bind an input to."""
+    """What is queried of a node, to bind an input to."""
 
-def query(node: Node[..., Any]) -> _Query:
-    """All results the database has of ``node``, as a Polars data frame.
+@overload
+def query(node: Node[..., Any], what: Literal["history"] | None = None) -> _Query:
+    """What the database has of ``node``: its history or its annotations. Bind it:
+    ``@bind(experiments=query(experiment))``.
 
-    ``node`` needs ``persist`` and returns ``float``, ``int``, ``bool`` or ``str``. Bind
-    it: ``@bind(experiments=query(experiment))``. The frame has the rows of the
-    node's current version: a column per parameter upstream of it, the versions of
-    the versioned nodes upstream and ``result``. The parameters of ``node`` are not
-    parameters of the node querying it, which is computed again whenever plexure
-    changes what is stored.
+    ``what`` says which, and can be omitted if there is only one thing to query.
+
+    ``"history"``: all results of a ``persist`` node returning ``float``, ``int``,
+    ``bool`` or ``str``, as a Polars data frame. It has the rows of the node's current
+    version: a column per parameter upstream of it, the versions of the versioned
+    nodes upstream and ``result``. The parameters of ``node`` are not parameters of
+    the node querying it.
+
+    A shape, for a node with ``@image(annotate=...)``: what the user drew on its
+    images for the current parameter values, as ``list[Rectangle]`` (for a batch
+    ``list[list[Rectangle]]``) or a Polars data frame by the annotation of the input.
+    With ``all=True``, data frames only, what was drawn for all values.
+
+    The node querying does not wait for ``node``, and is computed again whenever
+    what it is given changes.
     """
+
+@overload
+def query(
+    node: Node[..., Any], what: type | None = None, *, all: bool = False
+) -> _Query: ...
 
 class Setter:
     """A function setting a parameter, to bind an input to."""
@@ -152,13 +168,7 @@ def cancel() -> Cancel:
     """
 
 def bind(
-    **bindings: Node[..., Any]
-    | Parameter[Any]
-    | _Query
-    | _Annotations
-    | Setter
-    | Progress
-    | Cancel,
+    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter | Progress | Cancel,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
     setters, :func:`progress` or :func:`cancel`.
@@ -206,19 +216,9 @@ def image(
     for that node, nor get its result. ``dims`` is only needed for arrays.
 
     With ``annotate`` (:class:`plexure.Rectangle`) the user can draw on the images,
-    see :func:`annotations`. What is drawn is kept in the database by the values of
+    see :func:`query`. What is drawn is kept in the database by the values of
     all parameters upstream, or of those in ``annotation_key``.
     """
-
-class _Annotations: ...
-
-def annotations(
-    node: Node[..., Any], shape: type | None = None, *, all: bool = False
-) -> _Annotations:
-    """Bind an input to what the user drew on the images of ``node``, for the current
-    parameter values: ``list[Rectangle]`` (for a batch ``list[list[Rectangle]]``) or a
-    Polars data frame by the annotation of the input. With ``all=True``, data frames
-    only, what was drawn for all values."""
 
 def _is_color(text: str) -> bool: ...
 

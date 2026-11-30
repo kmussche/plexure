@@ -1,6 +1,6 @@
 //! Annotations: shapes the user draws on the images of a node
 //! (`@image(annotate=...)`), kept in the database and given to nodes bound to
-//! them with `annotations(node)`.
+//! them with `query(node, shape)`.
 //!
 //! They are kept by the values of the parameters of [`Graph::annotation_key`], and
 //! for a batch by the image in it. This says what their table is and what the

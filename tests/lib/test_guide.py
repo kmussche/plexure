@@ -107,13 +107,16 @@ def test_the_example_computes_every_node(source, tmp_path):
                             "choices": parameter.get("choices"),
                         }
                     )
-                elif binding["kind"] == "query":
+                elif binding["kind"] == "query" and binding["what"] == "history":
                     data = no_results(graph["nodes"][binding["node"]])
-                    args.append({"kind": "query", "name": input["name"], "data": data})
-                elif binding["kind"] == "annotations":
+                    args.append(
+                        {"kind": "history", "name": input["name"], "data": data}
+                    )
+                elif binding["kind"] == "query":
                     form = "frame" if input["ty"] == "polars.DataFrame" else "list"
                     annotated = graph["nodes"][binding["node"]]
-                    data = no_annotations(graph, annotated, binding["layer"])
+                    layer = binding["what"]["annotations"]["layer"]
+                    data = no_annotations(graph, annotated, layer)
                     args.append(
                         {
                             "kind": "annotations",

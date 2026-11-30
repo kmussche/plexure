@@ -11,6 +11,7 @@ use plexure_core::{
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
+use plexure_core::Query as Queried;
 use plexure_core::ParamKey;
 use plexure_core::graph::{Annotate as AnnotateSpec, Layer, LayerField, ShapeKind};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -764,57 +765,6 @@ impl Node {
     }
 }
 
-/// All stored results of a node, as `query` gives them to `bind`.
-#[pyclass(module = "plexure", frozen)]
-struct Query {
-    node: Py<Node>,
-}
-
-#[pymethods]
-impl Query {
-    fn __repr__(&self) -> String {
-        format!("query({})", self.node.get().name)
-    }
-}
-
-/// Binds an input to all results the database has of a `persist` node, as a Polars data
-/// frame: `@bind(experiments=query(experiment))`.
-#[pyfunction]
-fn query(node: &Bound<'_, PyAny>) -> PyResult<Query> {
-    let Ok(node) = node.cast::<Node>() else {
-        return Err(PyTypeError::new_err(format!(
-            "`query` takes a node, not {}",
-            node.get_type().qualname()?
-        )));
-    };
-    let of = node.get();
-    let g = global();
-    if of.epoch != g.epoch {
-        return Err(PyValueError::new_err(format!(
-            "`query({})`: the node is from before `clear_graph`",
-            of.name
-        )));
-    }
-    let refused = |why: &str| {
-        Err(PyValueError::new_err(format!(
-            "`query({})`: {why}",
-            of.name
-        )))
-    };
-    let Some(stored) = g.graph.node(of.id) else {
-        return refused("there is no such node");
-    };
-    if !stored.storage.persist {
-        return refused("only nodes with `persist` can be queried");
-    }
-    if ValueType::from_annotation(&stored.returns).is_none() {
-        return refused("only nodes returning float, int, bool or str can be queried");
-    }
-    Ok(Query {
-        node: node.clone().unbind(),
-    })
-}
-
 /// A function setting a parameter, as `setter` gives it to `bind`.
 #[pyclass(module = "plexure", frozen, name = "Setter")]
 struct Setter {
@@ -883,12 +833,7 @@ enum Source {
     Cancel,
     Setter(Target),
     Node(Py<Node>),
-    Query(Py<Node>),
-    Annotations {
-        node: Py<Node>,
-        layer: usize,
-        all: bool,
-    },
+    Query { node: Py<Node>, what: Queried },
     Parameter(Py<Parameter>),
 }
 
@@ -899,11 +844,9 @@ impl Source {
             Self::Cancel => Self::Cancel,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
-            Self::Query(n) => Self::Query(n.clone_ref(py)),
-            Self::Annotations { node, layer, all } => Self::Annotations {
+            Self::Query { node, what } => Self::Query {
                 node: node.clone_ref(py),
-                layer: *layer,
-                all: *all,
+                what: *what,
             },
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
         }
@@ -1425,67 +1368,111 @@ fn key_entries(key: &Bound<'_, PyAny>) -> PyResult<Vec<KeyEntry>> {
         .collect()
 }
 
-/// The annotations of a node, as `annotations` gives them to `bind`.
+/// What is queried of a node, as `query` gives it to `bind`.
 #[pyclass(module = "plexure", frozen)]
-struct Annotations {
+struct Query {
     node: Py<Node>,
-    layer: usize,
-    all: bool,
+    what: Queried,
+    /// How `what` was said, for `repr`.
+    said: String,
 }
 
 #[pymethods]
-impl Annotations {
+impl Query {
     fn __repr__(&self) -> String {
-        let all = if self.all { ", all=True" } else { "" };
-        format!("annotations({}{all})", self.node.get().name)
+        format!("query({}, {})", self.node.get().name, self.said)
     }
 }
 
-/// Binds an input to the annotations the user made on the images of a node with
-/// `@image(annotate=...)`: a list of shapes, or a Polars data frame by the
-/// annotation of the input. They are those of the current parameter values, with
-/// `all=True` (data frames only) of all. `shape` says which, if there are
-/// several.
+/// Binds an input to what the database has of a node: `what` is `"history"`, all
+/// results of a `persist` node as a Polars data frame, or a shape of a node with
+/// `@image(annotate=...)`, what the user drew: a list of shapes, or a data frame
+/// by the annotation of the input. Those are of the current parameter values, with
+/// `all=True` (data frames only) of all. `what` can be omitted if there is only
+/// one thing to query.
 #[pyfunction]
-#[pyo3(signature = (node, shape=None, *, all=false))]
-fn annotations(
-    node: &Bound<'_, PyAny>,
-    shape: Option<&Bound<'_, PyAny>>,
-    all: bool,
-) -> PyResult<Annotations> {
+#[pyo3(signature = (node, what=None, *, all=false))]
+fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) -> PyResult<Query> {
     let Ok(node) = node.cast::<Node>() else {
         return Err(PyTypeError::new_err(format!(
-            "`annotations` takes a node, not {}",
+            "`query` takes a node, not {}",
             node.get_type().qualname()?
         )));
     };
     let of = node.get();
-    let g = global();
     let refused = |why: &str| {
-        Err(PyValueError::new_err(format!(
-            "`annotations({})`: {why}",
-            of.name
-        )))
+        PyValueError::new_err(format!("`query({})`: {why}", of.name))
     };
+    let g = global();
     if of.epoch != g.epoch {
-        return refused("the node is from before `clear_graph`");
+        return Err(refused("the node is from before `clear_graph`"));
     }
-    let Some(annotate) = g.graph.node(of.id).and_then(|n| n.annotate.as_ref()) else {
-        return refused("the node has no `@image(annotate=...)`");
+    let Some(found) = g.graph.node(of.id) else {
+        return Err(refused("there is no such node"));
     };
+    let no_history = if !found.storage.persist {
+        Some("only nodes with `persist` have a history")
+    } else if ValueType::from_annotation(&found.returns).is_none() {
+        Some("only nodes returning float, int, bool or str have a history")
+    } else {
+        None
+    };
+    let layers = found.annotate.as_ref().map_or(&[][..], |a| &a.layers);
     let classes = g.layers.get(of.id.0).map_or(&[][..], Vec::as_slice);
-    let layer = match shape {
-        Some(wanted) => classes.iter().position(|c| c.class.bind(wanted.py()).is(wanted)),
-        None if annotate.layers.len() == 1 => Some(0),
-        None => return refused("say which shape: the node has several"),
+    let what = match what {
+        None => match (no_history, layers.len()) {
+            (None, 0) => Queried::History,
+            (Some(_), 1) => Queried::Annotations { layer: 0, all },
+            (Some(why), 0) => {
+                return Err(refused(&format!(
+                    "there is nothing to query: {why}, and it has no `@image(annotate=...)`"
+                )));
+            }
+            _ => {
+                let history = no_history.is_none().then_some("\"history\"");
+                let shapes = layers.iter().map(|l| l.name.as_str());
+                let choices: Vec<&str> = history.into_iter().chain(shapes).collect();
+                return Err(refused(&format!("say what: {}", choices.join(" or "))));
+            }
+        },
+        Some(said) if said.is_instance_of::<PyString>() => {
+            if said.extract::<&str>()? != "history" {
+                return Err(refused(&format!(
+                    "what to query is \"history\" or a shape, not {}",
+                    said.repr()?
+                )));
+            }
+            if let Some(why) = no_history {
+                return Err(refused(why));
+            }
+            Queried::History
+        }
+        Some(wanted) => {
+            if layers.is_empty() {
+                return Err(refused("the node has no `@image(annotate=...)`"));
+            }
+            let found = classes.iter().position(|c| c.class.bind(wanted.py()).is(wanted));
+            let Some(layer) = found else {
+                return Err(refused("the node is not annotated with that shape"));
+            };
+            Queried::Annotations { layer, all }
+        }
     };
-    let Some(layer) = layer else {
-        return refused("the node is not annotated with that shape");
+    let said = match what {
+        Queried::History if all => {
+            return Err(refused("`all` is only for annotations: a history has all results"));
+        }
+        Queried::History => "\"history\"".to_owned(),
+        Queried::Annotations { layer, all } => {
+            let name = layers.get(layer).map_or("", |l| l.name.as_str());
+            let all = if all { ", all=True" } else { "" };
+            format!("{name}{all}")
+        }
     };
-    Ok(Annotations {
+    Ok(Query {
         node: node.clone().unbind(),
-        layer,
-        all,
+        what,
+        said,
     })
 }
 
@@ -1601,13 +1588,10 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
         } else if let Ok(param) = value.cast::<Parameter>() {
             Source::Parameter(param.clone().unbind())
         } else if let Ok(query) = value.cast::<Query>() {
-            Source::Query(query.get().node.clone_ref(py))
-        } else if let Ok(of) = value.cast::<Annotations>() {
-            let of = of.get();
-            Source::Annotations {
-                node: of.node.clone_ref(py),
-                layer: of.layer,
-                all: of.all,
+            let query = query.get();
+            Source::Query {
+                node: query.node.clone_ref(py),
+                what: query.what,
             }
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
@@ -1617,7 +1601,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Cancel
         } else {
             return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node, a Parameter, a query, annotations, \
+                "input `{name}` can only be bound to a node, a Parameter, a query, \
                  a setter, progress() or cancel(), not {}",
                 value.get_type().qualname()?
             )));
@@ -1838,7 +1822,7 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        if let Some((_, Source::Annotations { node, layer, all })) =
+        if let Some((_, Source::Query { node, what: Queried::Annotations { layer, all } })) =
             bindings.iter().find(|(n, _)| *n == pname)
         {
             let g = global();
@@ -1876,8 +1860,7 @@ fn register(
                 bound,
                 Some(
                     Source::Node(_)
-                        | Source::Query(_)
-                        | Source::Annotations { .. }
+                        | Source::Query { .. }
                         | Source::Setter(_)
                         | Source::Progress
                         | Source::Cancel
@@ -2020,23 +2003,15 @@ fn register(
                     None => Binding::Node { node: n.id },
                 }
             }
-            Some((_, Source::Annotations { node, layer, all })) => {
+            Some((_, Source::Query { node, what })) => {
                 let n = node.get();
                 if n.epoch != epoch {
                     return Err(stale(&iname));
                 }
-                Binding::Annotations {
+                Binding::Query {
                     node: n.id,
-                    layer: *layer,
-                    all: *all,
+                    what: *what,
                 }
-            }
-            Some((_, Source::Query(n))) => {
-                let n = n.get();
-                if n.epoch != epoch {
-                    return Err(stale(&iname));
-                }
-                Binding::Query { node: n.id }
             }
             // Bound below, after the other parameters.
             Some((_, Source::Setter(target))) => {
@@ -2375,8 +2350,9 @@ fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
         .map(|node| {
             let inputs = PyDict::new(py);
             for input in &node.inputs {
-                let Binding::Annotations {
-                    node: of, layer, ..
+                let Binding::Query {
+                    node: of,
+                    what: Queried::Annotations { layer, .. },
                 } = input.binding
                 else {
                     continue;
@@ -2423,8 +2399,6 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(node, m)?)?;
     m.add_function(wrap_pyfunction!(query, m)?)?;
-    m.add_function(wrap_pyfunction!(annotations, m)?)?;
-    m.add_class::<Annotations>()?;
     m.add_class::<Query>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;

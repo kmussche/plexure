@@ -62,7 +62,7 @@ impl Value {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Key {
     pub params: Vec<(ParamKey, Value)>,
-    /// A digest of the stored results of each node in [`Graph::query_set`], and
+    /// A digest of the stored results of each node in [`Graph::history_set`], and
     /// of the annotations in [`Graph::annotation_set`].
     pub data: Vec<(DataSource, String)>,
 }

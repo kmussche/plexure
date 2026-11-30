@@ -14,6 +14,7 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
+use crate::graph::Query;
 use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
@@ -46,9 +47,7 @@ pub enum EdgeKind {
     /// An input gets the result of a node ([`Binding::Node`]).
     Data,
     /// An input gets what the database has of a node ([`Binding::Query`]).
-    Query,
-    /// An input gets the annotations of a node ([`Binding::Annotations`]).
-    Annotations { layer: usize, all: bool },
+    Query(Query),
     /// An input gets the value of a parameter ([`Binding::Parameter`]).
     Argument,
     /// A node is drawn on the images of another one.
@@ -80,8 +79,7 @@ impl EdgeKind {
     pub fn carries_result(self) -> bool {
         match self {
             Self::Data => true,
-            Self::Query
-            | Self::Annotations { .. }
+            Self::Query(_)
             | Self::Argument
             | Self::Overlay
             | Self::Definition
@@ -92,22 +90,21 @@ impl EdgeKind {
 
     pub fn highlighted(self) -> Followed {
         match self {
-            Self::Data | Self::Annotations { .. } | Self::Argument | Self::Definition => {
+            Self::Data | Self::Query(Query::Annotations { .. }) | Self::Argument | Self::Definition => {
                 Followed::Always
             }
             Self::Overlay => Followed::AtTheEnd,
-            Self::Query | Self::Setter | Self::Select => Followed::Never,
+            Self::Query(Query::History) | Self::Setter | Self::Select => Followed::Never,
         }
     }
 
     pub fn passes(self) -> Passes {
         match self {
             Self::Data => Passes::All,
-            Self::Annotations { all: false, .. } => Passes::AnnotationKey,
+            Self::Query(Query::Annotations { all: false, .. }) => Passes::AnnotationKey,
             Self::Argument => Passes::Itself,
             // All annotations, for whatever values.
-            Self::Annotations { all: true, .. }
-            | Self::Query
+            Self::Query(Query::Annotations { all: true, .. } | Query::History)
             | Self::Overlay
             | Self::Definition
             | Self::Setter
@@ -153,11 +150,7 @@ impl Binding {
         let this = Vertex::Node(node);
         let (from, to, kind) = match self {
             Self::Node { node } => (Vertex::Node(node), this, EdgeKind::Data),
-            Self::Query { node } => (Vertex::Node(node), this, EdgeKind::Query),
-            Self::Annotations { node, layer, all } => {
-                let kind = EdgeKind::Annotations { layer, all };
-                (Vertex::Node(node), this, kind)
-            }
+            Self::Query { node, what } => (Vertex::Node(node), this, EdgeKind::Query(what)),
             Self::Parameter { parameter } => {
                 (Vertex::Parameter(parameter), this, EdgeKind::Argument)
             }

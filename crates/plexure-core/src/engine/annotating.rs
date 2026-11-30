@@ -2,6 +2,7 @@
 //! all rows of the database, changes them as the user says, remembers how to take
 //! that back, and computes again what depends on what changed.
 
+use crate::graph::Query;
 use super::Engine;
 use crate::annotations::{Change, Edit, Item, NodeAnnotations, Row, Table};
 use crate::database::{self, Cell};
@@ -157,7 +158,7 @@ impl Engine {
         // What the nodes bound to the layer are given now.
         let consumers = self.consumers(node, step.layer);
         let given = |engine: &Self, binding: &Binding| match *binding {
-            Binding::Annotations { node, layer, all } => engine
+            Binding::Query { node, what: Query::Annotations { layer, all } } => engine
                 .annotation_data(node, layer, all)
                 .ok()
                 .flatten()
@@ -207,7 +208,8 @@ impl Engine {
         for input in inputs {
             let ours = matches!(
                 input.binding,
-                Binding::Annotations { node: n, layer: l, .. } if n == node && l == layer
+                Binding::Query { node: n, what: Query::Annotations { layer: l, .. } }
+                    if n == node && l == layer
             );
             if ours && !found.contains(&input.binding) {
                 found.push(input.binding);
@@ -425,10 +427,9 @@ mod tests {
         }];
         let key = Some(vec![FRAME]);
         graph.nodes[img.0].annotate = Some(Annotate { layers, key });
-        let binding = Binding::Annotations {
+        let binding = Binding::Query {
             node: img,
-            layer: 0,
-            all: false,
+            what: Query::Annotations { layer: 0, all: false },
         };
         let boxes = input("boxes", "list[plexure.Rectangle]", binding);
         graph.add_node("count", None, vec![boxes], "int").unwrap();

@@ -1114,7 +1114,19 @@ Without the entry, persistence is disabled for the node (see above) or its type 
 shown. Clicking a row restores its parameter values (see "Selecting from results").
 
 ### Queries
-An input can be bound to everything the database has of a node:
+`query(node, what=None, *, all=False)` is the one way to bind an input to what the database
+has of a node. `what` says what of it:
+- `"history"`: all results of a `persist` node returning `float`, `int`, `bool` or `str`;
+- a shape or model of `@image(annotate=...)`: those annotations, see "Annotations".
+
+It can be omitted if there is only one thing to query, that is for a node with a history
+and for one with a single layer of annotations. (No node has both: a history needs a
+primitive result, annotations an image.) Otherwise leaving it out fails the import, as do
+asking for something the node does not have, any other string, and `all=True` with
+`"history"`, which always has all results.
+
+#### History
+An input can be bound to all results the database has of a node:
 ```python
 from plexure import node, bind, query
 
@@ -1130,9 +1142,9 @@ types and order, with the choices as strings. It is empty, with the same columns
 types, while nothing is stored. Results which are never stored (see "Results that are not
 stored") are not in it. Polars is needed; the annotation of the input is not checked.
 
-These fail the import of the file: `query` of something else than a node, of a node
-without `persist` or one not returning `float`, `int`, `bool` or `str`, and a browser node
-using `query`.
+These fail the import of the file: `query` of something else than a node, the history of a
+node without `persist` or one not returning `float`, `int`, `bool` or `str`, and a browser
+node using `query`.
 
 **A query is no data dependency.**
 - The node does not wait for the queried one. It runs with what is stored, also while the
@@ -1159,7 +1171,8 @@ A node querying one whose persistence is disabled fails, saying why; so does one
 cannot be read. All rows are read after each change and given to the node whole, which is
 meant for thousands of rows rather than millions.
 
-The graph view draws the edge of a query dashed, and says `query` at the input.
+The graph view draws the edge of a query dashed, and says `history` or `annotations` at the
+input.
 
 ### Origin, recomputing and clearing
 In the output table, the menu of a node with `cache` or `persist` says whether the shown
@@ -1379,8 +1392,8 @@ joined by `|`, a taken name getting a number). A stored choice which is not one 
 fails consumers of the list. Overlay nodes and `Image.overlays` can hold instances of any
 such class, drawn as their shape.
 
-**Using them.** `@bind(x=annotations(node, shape=None, all=False))`; `shape` is needed if
-the node has several layers. The input is annotated `polars.DataFrame`, or `list[S]` for the layer's shape `S`,
+**Using them.** `@bind(x=query(node, shape, all=False))` (see "Queries"); `shape` can be
+omitted if the node has one layer. The input is annotated `polars.DataFrame`, or `list[S]` for the layer's shape `S`,
 for a batch `list[list[S]]` (a list per image, up to the last one with any).
 Anything else, and `all=True` with other than a data frame, fails the import, as do browser
 nodes. The data frame has a column per key parameter which can be given a value (the

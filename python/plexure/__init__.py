@@ -6,8 +6,8 @@ stored results of one, with :func:`query`), set parameters by selecting rows wit
 computations report :func:`progress` and be told to :func:`cancel` (the inputs of
 these are annotated :class:`SetValue`, :class:`SetProgress` and
 :class:`ShouldStop`), show arrays
-with :func:`image`, have the user draw on them and use what was drawn with
-:func:`annotations`, and choose how plots are drawn with :func:`plot`, then run
+with :func:`image`, have the user draw on them and :func:`query` what was drawn,
+and choose how plots are drawn with :func:`plot`, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
@@ -24,7 +24,6 @@ from ._plexure import (
     Node,
     Parameter,
     add,
-    annotations,
     bind,
     cancel,
     clear_graph,
@@ -54,7 +53,6 @@ __all__ = [
     "ShouldStop",
     "__version__",
     "add",
-    "annotations",
     "bind",
     "cancel",
     "clear_graph",
