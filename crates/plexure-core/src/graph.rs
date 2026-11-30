@@ -10,7 +10,7 @@
 
 mod edges;
 
-pub use edges::{Edge, EdgeKind, Passes, Vertex};
+pub use edges::{Edge, EdgeKind, Followed, Passes, Vertex};
 
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
@@ -1077,53 +1077,69 @@ impl Graph {
     }
 
     /// The nodes and parameters `start` depends on, also through the nodes which
-    /// define parameters; for highlighting. `start` is not part of it.
+    /// define parameters; for highlighting (see [`Followed`]). `start` is not
+    /// part of it.
     pub fn upstream_through_definitions(
         &self,
         start: NodeId,
     ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
+        let edges: Vec<Edge> = self.edges().collect();
         let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
-        let mut todo = vec![start];
-        while let Some(id) = todo.pop() {
-            let Some(n) = self.node(id) else { continue };
-            for (i, input) in n.inputs.iter().enumerate() {
-                params.extend(self.input_parameter(id, i));
-                let from = match input.binding {
-                    Binding::Node { node } | Binding::Annotations { node, .. } => Some(node),
-                    binding => self.defining(binding),
-                };
-                if let Some(from) = from
-                    && nodes.insert(from)
-                {
-                    todo.push(from);
+        let mut seen = HashSet::new();
+        let mut todo = vec![Vertex::Node(start)];
+        for edge in edges.iter().filter(|e| e.to == Vertex::Node(start)) {
+            if edge.kind.highlighted() == Followed::AtTheEnd {
+                todo.push(edge.from);
+                nodes.extend(edge.from.node());
+            }
+        }
+        while let Some(vertex) = todo.pop() {
+            if let Some(n) = vertex.node().and_then(|id| self.node(id)) {
+                let own = (0..n.inputs.len()).filter_map(|i| self.input_parameter(n.id, i));
+                params.extend(own);
+            }
+            for edge in edges.iter().filter(|e| e.to == vertex) {
+                if edge.kind.highlighted() == Followed::Always && seen.insert(edge.from) {
+                    todo.push(edge.from);
+                    nodes.extend(edge.from.node());
                 }
             }
-            todo.extend(n.overlays.iter().filter(|&&from| nodes.insert(from)));
         }
         (nodes, params)
     }
 
     /// The nodes and parameters depending on the nodes in `start`, also through
-    /// the nodes which define parameters; for highlighting.
+    /// the nodes which define parameters; for highlighting (see [`Followed`]).
     pub fn downstream_through_definitions(
         &self,
         start: impl IntoIterator<Item = NodeId>,
     ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
+        let edges: Vec<Edge> = self.edges().collect();
         let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
-        let mut todo: Vec<NodeId> = start.into_iter().collect();
-        // Those which show one of them, which nothing else depends on for that.
-        let mut showing = BTreeSet::new();
-        while let Some(id) = todo.pop() {
-            let shown_by = self.nodes.iter().filter(|n| n.overlays.contains(&id));
-            showing.extend(shown_by.map(|n| n.id));
-            let mut next = self.downstream_nodes(id);
-            if let Some(key) = self.defined_parameter(id) {
-                params.insert(key);
-                next.extend(self.downstream_set(key));
+        let mut seen = HashSet::new();
+        let mut todo: Vec<Vertex> = start.into_iter().map(Vertex::Node).collect();
+        // Those at the end, which nothing else depends on for that.
+        let mut last = BTreeSet::new();
+        while let Some(vertex) = todo.pop() {
+            for edge in edges.iter().filter(|e| e.from == vertex) {
+                match edge.kind.highlighted() {
+                    Followed::Always if seen.insert(edge.to) => {
+                        todo.push(edge.to);
+                        match edge.to {
+                            Vertex::Node(node) => {
+                                nodes.insert(node);
+                            }
+                            Vertex::Parameter(parameter) => {
+                                params.insert(ParamKey::Explicit { parameter });
+                            }
+                        }
+                    }
+                    Followed::AtTheEnd => last.extend(edge.to.node()),
+                    Followed::Always | Followed::Never => {}
+                }
             }
-            todo.extend(next.into_iter().filter(|&n| nodes.insert(n)));
         }
-        nodes.extend(showing);
+        nodes.extend(last);
         (nodes, params)
     }
 
@@ -1295,6 +1311,48 @@ mod tests {
             g.set_browser(summary),
             Err(GraphError::BrowserQuery("summary".into()))
         );
+    }
+
+    #[test]
+    fn highlighting_is_the_same_in_both_directions() {
+        let mut g = Graph::new();
+        let node = |g: &mut Graph, name: &str, bindings: &[Binding]| {
+            let inputs = bindings.iter().enumerate();
+            let inputs = inputs.map(|(i, &b)| input(&format!("i{i}"), b)).collect();
+            g.add_node(name, None, inputs, "int").unwrap()
+        };
+        let data = |node| Binding::Node { node };
+        let drawn = node(&mut g, "drawn", &[]);
+        let image = node(&mut g, "image", &[]);
+        g.set_overlays(image, vec![drawn]).unwrap();
+        let cropped = node(&mut g, "cropped", &[data(image)]);
+        let annotations = Binding::Annotations {
+            node: image,
+            layer: 0,
+            all: false,
+        };
+        let marked = node(&mut g, "marked", &[annotations]);
+        let bounds = node(&mut g, "bounds", &[data(marked)]);
+        let p = g.add_parameter("int", None);
+        g.set_parameter_source(p, bounds);
+        let bound = Binding::Parameter { parameter: p };
+        let last = node(&mut g, "last", &[bound]);
+        let all = node(&mut g, "all", &[Binding::Query { node: last }]);
+
+        let ids = [drawn, image, cropped, marked, bounds, last, all];
+        for from in ids {
+            let (down, _) = g.downstream_through_definitions([from]);
+            for to in ids {
+                let (up, _) = g.upstream_through_definitions(to);
+                assert_eq!(down.contains(&to), up.contains(&from), "{from:?} {to:?}");
+            }
+        }
+        let through = |from| g.downstream_through_definitions([from]).0;
+        assert_eq!(through(image), BTreeSet::from([cropped, marked, bounds, last]));
+        // What is only drawn on an image is not part of what is computed from it.
+        assert_eq!(through(drawn), BTreeSet::from([image]));
+        let up = g.upstream_through_definitions(cropped).0;
+        assert_eq!(up, BTreeSet::from([image]));
     }
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).

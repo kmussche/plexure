@@ -90,6 +90,16 @@ impl EdgeKind {
         }
     }
 
+    pub fn highlighted(self) -> Followed {
+        match self {
+            Self::Data | Self::Annotations { .. } | Self::Argument | Self::Definition => {
+                Followed::Always
+            }
+            Self::Overlay => Followed::AtTheEnd,
+            Self::Query | Self::Setter | Self::Select => Followed::Never,
+        }
+    }
+
     pub fn passes(self) -> Passes {
         match self {
             Self::Data => Passes::All,
@@ -104,6 +114,19 @@ impl EdgeKind {
             | Self::Select => Passes::Nothing,
         }
     }
+}
+
+/// How highlighting what depends on what follows an edge, when asked to also go
+/// through parameter definitions. Without, it goes by what carries results and
+/// passes parameters. Both ways follow the same edges: what is upstream of a
+/// node has it downstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Followed {
+    Always,
+    /// Only as the last step downstream, so the first one upstream: nothing
+    /// depends on what it goes to because of it.
+    AtTheEnd,
+    Never,
 }
 
 /// One relation of the graph.

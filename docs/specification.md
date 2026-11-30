@@ -431,7 +431,11 @@ again after panning or zooming.
 - **Highlight through parameter definitions** (🔗, off at first): the two also follow the
   edges from nodes to the parameters they define (see "Parameters defined by nodes"). Then a
   defined parameter has its node and what that depends on upstream, and what depends on a
-  node includes the parameter it defines and what is bound to that.
+  node includes the parameter it defines and what is bound to that. They then also follow
+  annotations (to what uses them) and overlays. An overlay is only followed at one end:
+  the images an overlay node is drawn on are downstream of it, but what is computed from
+  them is not. Queries and setting parameters are not followed. Either way, what is
+  upstream of a node has that node downstream.
 
 ### Input table
 Per parameter a row with its name and its input. Hovering the name shows the type in full,
@@ -1338,8 +1342,8 @@ batch; or a list per image (each a list of shapes, or `None`), images beyond it 
 none. The same holds for `Image.overlays`.
 
 **An overlay is no data dependency**, though the graph has an edge for it and "what
-depends on what" highlighting follows it. The image does not wait for the overlay node,
-gets nothing from it, and is not computed again when it changes; 🔄 and 🗑 do not pass the
+depends on what" highlighting through parameter definitions follows it (see "User
+interface"). The image does not wait for the overlay node, gets nothing from it, and is not computed again when it changes; 🔄 and 🗑 do not pass the
 edge, nor do cache and database keys. A lazy overlay node is computed while a tab of an
 image it is drawn on is open. Being able to name only nodes which exist, overlays cannot
 make a cycle.
