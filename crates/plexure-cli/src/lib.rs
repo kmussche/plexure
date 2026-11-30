@@ -76,12 +76,38 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
     },
-    /// Print the result of a node, waiting for it.
+    /// Print the result of a node, waiting for it: rows of a data frame, and an
+    /// image or plot as a PNG file.
     Show {
         node: String,
-        /// Do not shorten a long result.
+        /// Do not shorten long results.
         #[arg(long)]
         full: bool,
+        /// A part of a structured result: which child to take, from the result
+        /// down, such as `1.0`.
+        #[arg(long, value_name = "PATH", value_parser = client::path)]
+        at: Option<std::vec::Vec<u64>>,
+        /// List the parts of a structured result.
+        #[arg(long)]
+        tree: bool,
+        /// The most rows of a data frame.
+        #[arg(long, default_value_t = 20)]
+        rows: u32,
+        /// The first row of a data frame, or part of a value.
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// The column to sort a data frame by.
+        #[arg(long, value_name = "COLUMN")]
+        sort: Option<String>,
+        /// Sort from the largest down.
+        #[arg(long, requires = "sort")]
+        desc: bool,
+        /// Which image of a batch.
+        #[arg(long, default_value_t = 0)]
+        index: u64,
+        /// Where to write an image.
+        #[arg(long, value_name = "FILE")]
+        png: Option<PathBuf>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -101,6 +127,32 @@ pub enum Command {
     },
     /// Print the parameters of a session and how its nodes are.
     Status {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Print what Python's `logging` recorded.
+    Logs {
+        /// Only of this node.
+        #[arg(long)]
+        node: Option<String>,
+        /// The least level.
+        #[arg(long, value_enum, default_value_t = Level::Debug)]
+        level: Level,
+        /// The most records, of the latest.
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Print the runs underway and those which ended.
+    Runs {
+        /// The most of those which ended.
+        #[arg(long, default_value_t = 20)]
+        tail: usize,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -191,6 +243,27 @@ pub enum Command {
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
     },
+}
+
+/// A level of Python's `logging`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Level {
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+impl Level {
+    /// Python's number of it.
+    pub fn number(self) -> u32 {
+        match self {
+            Self::Debug => 10,
+            Self::Info => 20,
+            Self::Warning => 30,
+            Self::Error => 40,
+        }
+    }
 }
 
 /// How long a command waits.

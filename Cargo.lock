@@ -2845,6 +2845,7 @@ dependencies = [
  "jiff",
  "plexure-core",
  "plexure-ui",
+ "png",
  "rusqlite",
  "rust-embed",
  "serde",

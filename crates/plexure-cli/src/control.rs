@@ -2,8 +2,15 @@
 //! which [`plexure_core::command`] goes.
 
 use crate::session::Session;
-use plexure_core::{COMMIT, NodeId, NodeState, Snapshot};
-use plexure_core::command::{self, Answer, Command, Envelope, Info, SessionKind};
+use plexure_core::command::{
+    self, Answer, Command, Content, ContentQuery, Envelope, Info, RunningReport, SessionKind,
+    TableRows, ValuePart,
+};
+use plexure_core::table::MAX_PAGE;
+use plexure_core::{
+    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, Snapshot, Sort, ValueQuery,
+};
+use std::sync::mpsc::channel;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -15,6 +22,8 @@ use std::time::{Duration, Instant};
 const MAX_WAIT: f64 = 24.0 * 3600.0;
 /// How long asking how things are waits for an edited file to be imported.
 const STATUS_LOAD_WAIT: Duration = Duration::from_secs(60);
+/// How long the worker may take to give part of a result.
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
 /// How often a headless session looks whether it has been idle for too long.
 const IDLE_CHECK: Duration = Duration::from_secs(1);
 
@@ -227,6 +236,12 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         let file = session.file();
         file.map(|f| f.display().to_string())
     };
+    // Only looking at what there is.
+    match command {
+        Command::Logs { node, level, tail } => return Ok(logs(session, node, level, tail)),
+        Command::Runs { tail } => return Ok(runs(session, tail)),
+        _ => {}
+    }
     // The file may have been edited since.
     if !matches!(command, Command::Reload { .. }) {
         session.reload_if_changed();
@@ -238,7 +253,10 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         | Command::Reload { wait } => seconds(wait),
         // Only for the file to be imported.
         Command::Status => STATUS_LOAD_WAIT,
-        Command::Hello | Command::Stop => Duration::ZERO,
+        Command::Content(_) => ANSWER_WAIT,
+        Command::Hello | Command::Stop | Command::Logs { .. } | Command::Runs { .. } => {
+            Duration::ZERO
+        }
     };
     let deadline = Instant::now() + wait;
     let left = || deadline.saturating_duration_since(Instant::now());
@@ -250,6 +268,9 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     let outdated = loaded.error.is_some() || loaded.loading;
     if outdated {
         return Ok(Answer::Report(command::report(&loaded, name(session), None)));
+    }
+    if let Command::Content(query) = &command {
+        return content(session, &loaded, query).map(Answer::Content);
     }
     let node = match &command {
         Command::Show { node, .. } => Some(node),
@@ -288,6 +309,126 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     // Another file may be shown by now.
     still_shows(session, file)?;
     Ok(Answer::Report(command::report(&snapshot, name(session), node)))
+}
+
+fn logs(session: &Session, node: Option<String>, level: u32, tail: usize) -> Answer {
+    let mut records: Vec<_> = session
+        .logs(0)
+        .entries
+        .into_iter()
+        .map(|entry| entry.record)
+        .filter(|r| r.level >= level && node.as_ref().is_none_or(|n| r.node.as_ref() == Some(n)))
+        .collect();
+    records.drain(..records.len().saturating_sub(tail));
+    Answer::Logs(records)
+}
+
+fn runs(session: &Session, tail: usize) -> Answer {
+    let mut ended: Vec<_> = session.runs(0).entries.into_iter().map(|e| e.record).collect();
+    ended.drain(..ended.len().saturating_sub(tail));
+    let snapshot = session.snapshot();
+    let running = snapshot
+        .running
+        .iter()
+        .map(|run| RunningReport {
+            node: snapshot
+                .graph
+                .node(run.node)
+                .map_or_else(String::new, |n| n.name.clone()),
+            elapsed_secs: run.elapsed_secs,
+            progress: run.progress.map(|p| p.describe(0.0)),
+            stale: run.stale,
+        })
+        .collect();
+    Answer::Runs { running, ended }
+}
+
+/// What `ask` is answered with, once the worker has.
+fn answered<T: Send + 'static>(ask: impl FnOnce(Box<dyn FnOnce(T) + Send>)) -> Result<T, String> {
+    let (sender, receiver) = channel();
+    ask(Box::new(move |data| {
+        let _ = sender.send(data);
+    }));
+    receiver
+        .recv_timeout(ANSWER_WAIT)
+        .map_err(|_| "the Python worker did not answer".into())
+}
+
+/// Part of the current result of a node.
+fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Result<Content, String> {
+    let node = command::resolve_node(&snapshot.graph, &query.node)?;
+    let Some(NodeState::Done { run, output, .. }) = snapshot.nodes.get(node.0) else {
+        return Err(format!("`{}` has no result", query.node));
+    };
+    let (run, path) = (*run, query.at.clone());
+    let mut table = output.table.clone();
+    let mut image = output.image.clone();
+    // What is at the path, or the result itself if it is neither of these.
+    if !path.is_empty() || (table.is_none() && image.is_none()) {
+        if !output.tree {
+            return Err(format!("the result of `{}` has no parts", query.node));
+        }
+        let value = ValueQuery {
+            run,
+            path: path.clone(),
+            offset: query.offset,
+        };
+        let page = answered(|reply| session.value(value, reply))?.page?;
+        table = page.item.table.clone();
+        image = page.item.image.clone();
+        if table.is_none() && image.is_none() {
+            return Ok(Content::Value(ValuePart {
+                offset: query.offset,
+                page,
+            }));
+        }
+    }
+    if let Some(table) = table {
+        let sort = match &query.sort {
+            None => None,
+            Some(name) => {
+                let column = table.columns.iter().position(|c| c.name == *name);
+                Some(Sort {
+                    column: column.ok_or_else(|| format!("there is no column `{name}`"))?,
+                    descending: query.descending,
+                })
+            }
+        };
+        let page = PageQuery {
+            run,
+            path,
+            stored: None,
+            sort,
+            offset: query.offset,
+            limit: query.rows.min(MAX_PAGE),
+            mark: None,
+        };
+        let rows = answered(|reply| session.page(page, reply))?.rows?;
+        return Ok(Content::Table(TableRows {
+            columns: table.columns.to_vec(),
+            offset: query.offset,
+            total: table.rows,
+            rows,
+        }));
+    }
+    let info = *image.ok_or("there is nothing to show")?;
+    let batch = info.batch.unwrap_or(1);
+    if query.index >= batch {
+        return Err(format!("there is no image {}: there are {batch}", query.index));
+    }
+    let wanted = ImageQuery {
+        run,
+        path,
+        index: query.index,
+        plot: None,
+        overlay: false,
+    };
+    let content = answered(|reply| session.image(wanted, reply))?.content?;
+    Ok(Content::Image {
+        info,
+        index: query.index,
+        content,
+    })
 }
 
 /// Answers the command line about the headless `session` on the socket of this

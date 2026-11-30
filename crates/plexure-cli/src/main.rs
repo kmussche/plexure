@@ -1,7 +1,7 @@
 use clap::Parser;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
-use plexure_core::command::Assignment;
+use plexure_core::command::{Assignment, ContentQuery};
 use std::time::Duration;
 use plexure_cli::source::Source;
 use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
@@ -17,6 +17,8 @@ async fn main() -> ExitCode {
         | Command::Set { .. }
         | Command::Show { .. }
         | Command::Wait { .. }
+        | Command::Logs { .. }
+        | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -62,6 +64,8 @@ async fn main() -> ExitCode {
         | Command::Set { .. }
         | Command::Show { .. }
         | Command::Wait { .. }
+        | Command::Logs { .. }
+        | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -151,10 +155,47 @@ fn on_session(command: Command) -> Result<u8, String> {
         Command::Show {
             node,
             full,
+            at,
+            tree,
+            rows,
+            offset,
+            sort,
+            desc,
+            index,
+            png,
             target,
             wait,
             output,
-        } => client::show(&target, node, full, wait.timeout, output.json),
+        } => {
+            let options = client::Show {
+                query: ContentQuery {
+                    node,
+                    at: at.unwrap_or_default(),
+                    offset,
+                    rows,
+                    sort,
+                    descending: desc,
+                    index,
+                },
+                tree,
+                full,
+                png,
+                wait: wait.timeout,
+            };
+            client::show(&target, &options, output.json)
+        }
+        Command::Logs {
+            node,
+            level,
+            tail,
+            target,
+            output,
+        } => client::logs(&target, node, level.number(), tail, output.json),
+        Command::Runs {
+            tail,
+            target,
+            output,
+        } => client::runs(&target, tail, output.json),
         Command::Wait {
             node,
             target,

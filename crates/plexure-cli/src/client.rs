@@ -4,8 +4,10 @@
 use crate::control::{runtime_dir, socket};
 use plexure_core::COMMIT;
 use plexure_core::command::{
-    self, Answer, Assignment, Command, Envelope, Info, Report, SessionKind, Status,
+    self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, Report, SessionKind,
+    Shown, Status,
 };
+use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -311,6 +313,13 @@ pub fn assignment(text: &str) -> Result<Assignment, String> {
     })
 }
 
+/// `1.0`, a path into a structured result.
+pub fn path(text: &str) -> Result<Vec<u64>, String> {
+    text.split('.')
+        .map(|part| part.parse().map_err(|_| format!("`{text}` is not a path such as `1.0`")))
+        .collect()
+}
+
 /// Sends `command`, which is answered with a report, to the session of `target`.
 fn on_session(target: &Target, command: Command) -> Result<Report, String> {
     let info = find(target)?;
@@ -349,20 +358,150 @@ pub fn reload(target: &Target, wait: f64, json: bool) -> Result<u8, String> {
     Ok(conclude(&report, json, command::render))
 }
 
-pub fn show(
+/// What `plexure show` is told.
+pub struct Show {
+    pub query: ContentQuery,
+    /// List the parts of a structured result, rather than printing it.
+    pub tree: bool,
+    pub full: bool,
+    pub png: Option<PathBuf>,
+    pub wait: f64,
+}
+
+pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
+    let info = find(target)?;
+    same_python(&info)?;
+    let command = Command::Show {
+        node: options.query.node.clone(),
+        wait: options.wait,
+    };
+    let mut report = report_of(&info, command)?;
+    let view = match report.nodes.first().map(|n| &n.status) {
+        Some(Status::Done { view, .. }) => Some(view.clone()),
+        _ => None,
+    };
+    let done = view.is_some();
+    // Data frames and images are not in the report, nor parts of values.
+    let fetch = view.is_some_and(|view| {
+        matches!(view.as_deref(), Some("table" | "image"))
+            || options.tree
+            || !options.query.at.is_empty()
+    });
+    if fetch && report.error.is_none() {
+        report.content = Some(content(&info, options)?);
+    }
+    let code = conclude(&report, json, |r| command::render_result(r, options.full));
+    Ok(if code == 0 && !done { UNAVAILABLE } else { code })
+}
+
+/// Fetches part of a result, writing an image to a file.
+fn content(info: &Info, options: &Show) -> Result<Shown, String> {
+    let path = socket(&runtime_dir()?, info.id);
+    let command = Command::Content(options.query.clone());
+    let answer = ask(&path, info.file.clone(), command, None)
+        .map_err(|e| format!("cannot ask session {}: {e}", info.id))?;
+    match answer {
+        Answer::Content(Content::Table(table)) => Ok(Shown::Table(table)),
+        Answer::Content(Content::Value(part)) => Ok(Shown::Value(part)),
+        Answer::Content(Content::Image {
+            info: image,
+            index,
+            content,
+        }) => {
+            let file = match &options.png {
+                Some(file) => file.clone(),
+                None => {
+                    let mut name = format!("{}-{}", info.id, options.query.node);
+                    for part in options.query.at.iter().chain([&index]) {
+                        name += &format!("-{part}");
+                    }
+                    runtime_dir()?.join(name).with_extension("png")
+                }
+            };
+            let (file, shapes) = write_image(&image, &content, file)?;
+            Ok(Shown::Image {
+                info: image,
+                index,
+                file: file.display().to_string(),
+                shapes,
+            })
+        }
+        Answer::Error(error) => Err(error),
+        other => Err(format!("unexpected answer: {other:?}")),
+    }
+}
+
+/// Writes what is shown of an image, as `file` (or, for one drawn as SVG, next to
+/// where that says); the file and how many shapes go on top of it.
+fn write_image(
+    info: &ImageInfo,
+    content: &ImageContent,
+    file: PathBuf,
+) -> Result<(PathBuf, usize), String> {
+    let failed = |file: &Path, e: &dyn std::fmt::Display| {
+        format!("cannot write {}: {e}", file.display())
+    };
+    match content {
+        ImageContent::Raster(pixels) => {
+            pixels.validate()?;
+            let range = info.range(pixels.dtype);
+            let rgba = pixels.rgba(0, 0, pixels.width, pixels.height, range, |p| p);
+            let out = std::fs::File::create(&file).map_err(|e| failed(&file, &e))?;
+            let mut encoder =
+                png::Encoder::new(std::io::BufWriter::new(out), pixels.width, pixels.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(rgba.as_flattened()))
+                .map_err(|e| failed(&file, &e))?;
+            Ok((file, pixels.shapes.len()))
+        }
+        ImageContent::Svg { svg } => {
+            let file = file.with_extension("svg");
+            std::fs::write(&file, svg).map_err(|e| failed(&file, &e))?;
+            Ok((file, 0))
+        }
+        ImageContent::Shapes { .. } => Err("this is no image".into()),
+    }
+}
+
+/// Sends a command which is not answered with a report.
+fn answer_of(target: &Target, command: Command) -> Result<Answer, String> {
+    let info = find(target)?;
+    same_python(&info)?;
+    let path = socket(&runtime_dir()?, info.id);
+    match ask(&path, info.file.clone(), command, None) {
+        Ok(Answer::Error(error)) => Err(error),
+        Ok(answer) => Ok(answer),
+        Err(e) => Err(format!("cannot ask session {}: {e}", info.id)),
+    }
+}
+
+pub fn logs(
     target: &Target,
-    node: String,
-    full: bool,
-    wait: f64,
+    node: Option<String>,
+    level: u32,
+    tail: usize,
     json: bool,
 ) -> Result<u8, String> {
-    let report = on_session(target, Command::Show { node, wait })?;
-    let code = conclude(&report, json, |r| command::render_result(r, full));
-    let done = matches!(
-        report.nodes.first().map(|n| &n.status),
-        Some(Status::Done { .. })
-    );
-    Ok(if code == 0 && !done { UNAVAILABLE } else { code })
+    match answer_of(target, Command::Logs { node, level, tail })? {
+        Answer::Logs(records) if json => print_json(&records),
+        Answer::Logs(records) => print(&command::render_logs(&records)),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Runs { tail })? {
+        Answer::Runs { running, ended } if json => {
+            print_json(&serde_json::json!({"running": running, "ended": ended}));
+        }
+        Answer::Runs { running, ended } => print(&command::render_runs(&running, &ended)),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
 }
 
 pub fn list(json: bool) -> Result<u8, String> {
@@ -375,6 +514,22 @@ pub fn list(json: bool) -> Result<u8, String> {
         print(&format!("{}\n", listed(&all).trim_start().replace("\n  ", "\n")));
     }
     Ok(0)
+}
+
+/// Removes the images written for a session.
+fn remove_images(id: u32) {
+    let Ok(entries) = runtime_dir().and_then(|d| std::fs::read_dir(d).map_err(|e| e.to_string()))
+    else {
+        return;
+    };
+    let prefix = format!("{id}-");
+    for path in entries.filter_map(|e| Some(e.ok()?.path())) {
+        let image = path.extension().is_some_and(|x| x == "png" || x == "svg");
+        let named = path.file_name().and_then(|n| n.to_str());
+        if image && named.is_some_and(|n| n.starts_with(&prefix)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Ends the headless session of `target`, or with `all` every one.
@@ -397,6 +552,7 @@ pub fn stop(target: &Target, all: bool) -> Result<u8, String> {
         if let Some(log) = &info.log {
             let _ = std::fs::remove_file(log);
         }
+        remove_images(info.id);
         print(&format!("stopped session {}\n", info.id));
     }
     Ok(0)

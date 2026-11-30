@@ -58,8 +58,17 @@ plexure stop
 - Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
   flags separated by `|`.
 - `show NODE` prints the result of a node, or the traceback if it failed, and computes
-  lazy ones. Long results are shortened without `--full`. The contents of data frames
-  and images are not shown yet, only what they are.
+  lazy ones. Long results are shortened without `--full`.
+- Of a data frame `show` prints rows: `--rows` (20), `--offset`, `--sort COLUMN` and
+  `--desc`.
+- An image or plot is written to a PNG file whose name `show` prints, or to
+  `--png FILE`; open it to see it. `--index` chooses one of a batch. `vmin`/`vmax` are
+  applied, overlays are not drawn.
+- Dicts, lists and the like are printed as text. `--tree` lists their parts, numbered,
+  and `--at 1.0` shows a part by those numbers, also a data frame or image inside.
+- `logs` prints what `logging` recorded (`--node`, `--level warning`, `--tail 50`),
+  `runs` the runs which ended, with their parameter values and duration, and those
+  underway.
 - `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
   do that by themselves when the file changed, but not for modules it imports.
 - Waiting ends after `--timeout SECONDS` (60), and computing goes on.

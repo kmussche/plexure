@@ -237,3 +237,67 @@ fn commands_go_to_the_session_of_a_web_server() {
     project.ok(&["stop", "--all"]);
     assert_eq!(project.sockets(), 1);
 }
+
+const RESULTS: &str = "
+import logging
+import numpy
+import polars
+from plexure import image, node
+
+log = logging.getLogger(__name__)
+
+@node()
+def frame(size: int = 30) -> polars.DataFrame:
+    log.info('making %s rows', size)
+    return polars.DataFrame({'n': list(range(size))})
+
+@node()
+@image('BxHxW', vmin=0, vmax=1)
+def pictures() -> numpy.ndarray:
+    return numpy.zeros((2, 4, 5))
+
+@node()
+def nested() -> dict:
+    return {'a': [1, 2], 'b': polars.DataFrame({'x': [7]})}
+";
+
+#[test]
+fn data_frames_images_values_logs_and_runs_are_shown() {
+    let project = Project::new();
+    project.write(RESULTS);
+    project.ok(&["start", "model.py"]);
+
+    let shown = project.ok(&["show", "frame", "--rows", "2", "--sort", "n", "--desc"]);
+    assert_eq!(shown, "rows 0 to 1 of 30 (the first is 0)\nn (Int64)\n29\n28\n");
+    let (code, _, stderr) = project.run(&["show", "frame", "--sort", "m"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("no column `m`"), "{stderr}");
+
+    let png = project.dir.join("one.png");
+    let shown = project.ok(&["show", "pictures", "--index", "1", "--png", png.to_str().unwrap()]);
+    assert!(shown.contains("image of 5x4") && shown.contains("1 of 2"), "{shown}");
+    assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
+    // Without a name it is next to the socket, and goes with the session.
+    let json = project.ok(&["show", "pictures", "--json"]);
+    assert!(json.contains("-pictures-0.png"), "{json}");
+    assert!(project.run(&["show", "pictures", "--index", "2"]).2.contains("there are 2"));
+
+    assert!(project.ok(&["show", "nested"]).starts_with('{'));
+    let tree = project.ok(&["show", "nested", "--tree"]);
+    assert!(tree.contains("0: 'a' (list)"), "{tree}");
+    assert!(tree.contains("[a data frame of 1 rows]"), "{tree}");
+    let part = project.ok(&["show", "nested", "--at", "0"]);
+    assert!(part.contains("1: 1 (int) = 2"), "{part}");
+    let inner = project.ok(&["show", "nested", "--at", "1"]);
+    assert!(inner.contains("x (Int64)\n7\n"), "{inner}");
+
+    let logs = project.ok(&["logs", "--node", "frame"]);
+    assert!(logs.contains("INFO") && logs.contains("making 30 rows"), "{logs}");
+    assert_eq!(project.ok(&["logs", "--level", "error"]), "");
+    let runs = project.ok(&["runs"]);
+    assert!(runs.contains("frame(frame.size=30)") && runs.contains("done"), "{runs}");
+
+    project.ok(&["stop"]);
+    let left = std::fs::read_dir(project.dir.join("run")).unwrap().count();
+    assert_eq!(left, 0);
+}

@@ -141,6 +141,8 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `set NAME=VALUE... [--unset NAME]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
 | `wait [NODE]` | Waits and prints the status. |
+| `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
+| `runs [--tail N]` | Prints the latest runs which ended and those underway. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings, return type and state, with the parameters a waiting one misses. |
 | `reload` | Imports the file again. |
 | `sessions` | Lists the sessions: id, kind and file. |
@@ -155,8 +157,15 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
   imports). If loading fails, the commands print the Python error and do nothing; the
   session stays.
 - Waiting is limited by `--timeout SECONDS` (default 60). Computing goes on.
-- Results are printed as text, shortened to 4000 characters without `--full`. The rows
-  of data frames and the pixels of images are not available yet.
+- Results are printed as text, shortened to 4000 characters without `--full`.
+- Of a data frame, `show` prints a range of rows (`--rows`, default 20, at most 1000,
+  from `--offset`), sorted by `--sort COLUMN` (`--desc`).
+- An image or plot is written as a PNG file (`--png FILE`, else next to the session's
+  socket, removed by `stop`) as it is shown at first: with `vmin`/`vmax`, without
+  overlays, which are counted. `--index` chooses one of a batch.
+- `--tree` lists the parts of a structured value, numbered from 0 (100 at a time, from
+  `--offset`), and `--at 1.0` goes to one by those numbers; a data frame or image there
+  is shown as a result is.
 - `--json` prints reports as JSON (every command but `stop`).
 - Exit codes: 0 success; 1 error; 2 usage; 3 a node considered failed, was cancelled or
   has a failed one upstream; 4 `show` found no result; 5 still underway. `status` is 0
@@ -187,8 +196,7 @@ go to the UI rather than to a headless session, and `start` starts nothing.
 - Whoever can use the socket (the user's own processes) can run nodes of a UI. If the
   socket cannot be made, the UI warns and works without.
 
-Not there yet: confirming, cancelling, recomputing, clearing, logs, runs, history and
-annotations.
+Not there yet: confirming, cancelling, recomputing, clearing, history and annotations.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges

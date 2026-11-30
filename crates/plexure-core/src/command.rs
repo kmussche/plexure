@@ -8,6 +8,11 @@
 
 use crate::engine::NodeState;
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
+use crate::history::{Outcome, RunRecord};
+use crate::image::{ImageContent, ImageInfo};
+use crate::logs::LogRecord;
+use crate::table::{Column, Rows};
+use crate::tree::{Item, ValuePage};
 use crate::state::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -38,8 +43,96 @@ pub enum Command {
     Wait { node: Option<String>, wait: f64 },
     /// Import the file again.
     Reload { wait: f64 },
+    /// Part of the result of a node which has one: rows of a data frame, an
+    /// image, or the children of a value.
+    Content(ContentQuery),
+    /// The latest records of what Python's `logging` recorded.
+    Logs {
+        node: Option<String>,
+        /// The least level.
+        level: u32,
+        tail: usize,
+    },
+    /// The runs underway, and the latest which ended.
+    Runs { tail: usize },
     /// End the session.
     Stop,
+}
+
+/// What [`Command::Content`] asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentQuery {
+    pub node: String,
+    /// Which part of a structured result: the child to take, from the result
+    /// down.
+    pub at: Vec<u64>,
+    /// The first row of a data frame, or child of a value.
+    pub offset: u64,
+    /// The most rows.
+    pub rows: u32,
+    /// The column to sort a data frame by.
+    pub sort: Option<String>,
+    pub descending: bool,
+    /// Which image of a batch.
+    pub index: u64,
+}
+
+/// The answer to a [`ContentQuery`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Content {
+    Table(TableRows),
+    Image {
+        info: ImageInfo,
+        index: u64,
+        content: ImageContent,
+    },
+    Value(ValuePart),
+}
+
+/// Rows of a data frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableRows {
+    pub columns: Vec<Column>,
+    /// Of the first one, from 0.
+    pub offset: u64,
+    /// How many there are.
+    pub total: u64,
+    pub rows: Rows,
+}
+
+/// A value in a structured result and some of its children.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValuePart {
+    /// Of the first child, from 0.
+    pub offset: u64,
+    pub page: ValuePage,
+}
+
+/// What was seen of a result, as a report says it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Shown {
+    Table(TableRows),
+    Value(ValuePart),
+    Image {
+        info: ImageInfo,
+        index: u64,
+        /// Where it was written to.
+        file: String,
+        /// How many shapes are drawn on it where it is shown, which the file
+        /// does not have.
+        shapes: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunningReport {
+    pub node: String,
+    pub elapsed_secs: f64,
+    pub progress: Option<String>,
+    /// Its inputs changed, so its result will be discarded.
+    pub stale: bool,
 }
 
 /// A [`Command`] as sent.
@@ -88,6 +181,12 @@ pub struct Info {
 pub enum Answer {
     Info(Info),
     Report(Report),
+    Content(Content),
+    Logs(Vec<LogRecord>),
+    Runs {
+        running: Vec<RunningReport>,
+        ended: Vec<RunRecord>,
+    },
     Stopped,
     /// Why the command was not done.
     Error(String),
@@ -104,7 +203,8 @@ pub enum Status {
         ty: String,
         /// It is not of the annotated type.
         mismatch: bool,
-        /// What of it cannot be seen here: `table`, `image`.
+        /// What more there is to see of it: `table`, `image`, or `value` (one
+        /// with parts).
         view: Option<String>,
     },
     Failed {
@@ -192,6 +292,9 @@ pub struct Report {
     /// Of the node asked about, or all of them.
     pub nodes: Vec<NodeReport>,
     pub params: Vec<ParamReport>,
+    /// Of the one node `show` asked about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Shown>,
 }
 
 impl Report {
@@ -331,8 +434,10 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             mismatch: output.mismatch,
             view: if output.table.is_some() {
                 Some("table".into())
+            } else if output.image.is_some() {
+                Some("image".into())
             } else {
-                output.image.is_some().then(|| "image".into())
+                output.tree.then(|| "value".into())
             },
         },
         Some(NodeState::Failed { failure }) => Status::Failed {
@@ -422,6 +527,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         awaiting_restore: snapshot.awaiting_restore,
         nodes,
         params,
+        content: None,
     }
 }
 
@@ -537,6 +643,191 @@ pub fn render(report: &Report) -> String {
     text
 }
 
+/// A cell or a value on one line, shortened unless `full`.
+fn cell(text: &str, full: bool) -> String {
+    let text = text.replace('\n', "\\n").replace('\t', "\\t");
+    match full {
+        true => text,
+        false => shortened(&text, SHORT),
+    }
+}
+
+/// The columns of a data frame lined up.
+fn render_table(table: &TableRows, full: bool) -> String {
+    let header = table
+        .columns
+        .iter()
+        .map(|c| format!("{} ({})", c.name, c.dtype))
+        .collect::<Vec<_>>();
+    let rows: Vec<Vec<String>> = table
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| v.as_ref().map_or_else(|| "null".into(), |v| cell(v, full)))
+                .collect()
+        })
+        .collect();
+    let widths: Vec<usize> = (0..header.len())
+        .map(|i| {
+            let cells = rows.iter().filter_map(|r| r.get(i));
+            cells.chain([&header[i]]).map(|c| c.chars().count()).max().unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, &w)| format!("{c:<w$}"))
+            .collect();
+        padded.join("  ").trim_end().to_owned()
+    };
+    let mut text = match table.rows.len() as u64 {
+        0 => format!("no rows from {} on, of {}", table.offset, table.total),
+        n => format!(
+            "rows {} to {} of {} (the first is 0)",
+            table.offset,
+            table.offset + n - 1,
+            table.total
+        ),
+    };
+    text.push('\n');
+    for cells in std::iter::once(&header).chain(&rows) {
+        let _ = writeln!(text, "{}", line(cells));
+    }
+    text
+}
+
+/// What more there is to say about an item of a value than its text.
+fn item_note(item: &Item) -> String {
+    if let Some(table) = &item.table {
+        return format!(" [a data frame of {} rows]", table.rows);
+    }
+    if let Some(image) = &item.image {
+        return format!(" [an image, {}x{}]", image.width, image.height);
+    }
+    match item.len {
+        Some(len) => format!(" [{len} parts]"),
+        None => String::new(),
+    }
+}
+
+fn render_value(part: &ValuePart, full: bool) -> String {
+    let item = &part.page.item;
+    let mut text = format!(
+        "{}: {}{}\n",
+        item.ty,
+        cell(&item.text, full),
+        item_note(item)
+    );
+    for (index, child) in (part.offset..).zip(&part.page.children) {
+        let _ = writeln!(
+            text,
+            "  {index}: {} ({}) = {}{}",
+            child.key,
+            child.ty,
+            cell(&child.text, full),
+            item_note(child)
+        );
+    }
+    let shown = part.offset + part.page.children.len() as u64;
+    if let Some(len) = item.len.filter(|&len| len > shown) {
+        let _ = writeln!(text, "  … {} more, from `--offset {shown}`", len - shown);
+    }
+    text
+}
+
+/// What [`Shown`] is as text.
+fn render_shown(shown: &Shown, full: bool) -> String {
+    match shown {
+        Shown::Table(table) => render_table(table, full),
+        Shown::Value(part) => render_value(part, full),
+        Shown::Image {
+            info,
+            index,
+            file,
+            shapes,
+        } => {
+            let kind = if info.figure { "plot" } else { "image" };
+            let mut text = format!("{kind} of {}x{}", info.width, info.height);
+            if !info.figure {
+                let _ = write!(text, ", {} channels of {}", info.channels, info.dtype);
+            }
+            if let Some(dims) = &info.dims {
+                let _ = write!(text, ", dims {dims}");
+            }
+            if let Some(batch) = info.batch {
+                let _ = write!(text, ", number {index} of {batch} (`--index`)");
+            }
+            let _ = write!(text, "\nwritten to {file}\n");
+            if let Some(note) = &info.note {
+                let _ = writeln!(text, "note: {note}");
+            }
+            if *shapes > 0 {
+                let _ = writeln!(text, "note: its {shapes} shapes are not drawn in the file");
+            }
+            text
+        }
+    }
+}
+
+fn describe_values(params: &[crate::history::RunParam]) -> String {
+    let described: Vec<String> = params
+        .iter()
+        .map(|p| match &p.value {
+            Some(value) => format!("{}={}", p.name, one_line(value)),
+            None => format!("{} unset", p.name),
+        })
+        .collect();
+    described.join(", ")
+}
+
+/// The runs, those underway last.
+pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
+    let mut text = String::new();
+    for run in ended {
+        let outcome = match &run.outcome {
+            Outcome::Done => "done".to_owned(),
+            Outcome::Failed { message, .. } => format!("failed: {}", one_line(message)),
+            Outcome::Cancelled => "cancelled".into(),
+            Outcome::Discarded => "discarded".into(),
+            Outcome::Interrupted => "interrupted".into(),
+        };
+        let _ = writeln!(
+            text,
+            "{}  {}({})  {:.2} s  {outcome}",
+            run.started,
+            run.node,
+            describe_values(&run.params),
+            run.duration_secs
+        );
+    }
+    for run in running {
+        let progress = run.progress.as_ref().map_or_else(String::new, |p| format!(", {p}"));
+        let stale = if run.stale { ", stale" } else { "" };
+        let _ = writeln!(
+            text,
+            "underway  {}  for {:.0} s{progress}{stale}",
+            run.node, run.elapsed_secs
+        );
+    }
+    text
+}
+
+/// A line per record, and those of a traceback below it.
+pub fn render_logs(records: &[LogRecord]) -> String {
+    let mut text = String::new();
+    for record in records {
+        let node = record.node.as_ref().map_or_else(String::new, |n| format!(" [{n}]"));
+        let _ = writeln!(
+            text,
+            "{} {} {}{node}: {}",
+            record.time, record.level_name, record.logger, record.message
+        );
+    }
+    text
+}
+
 /// The result of the one node of `report`: all of it with `full`.
 pub fn render_result(report: &Report, full: bool) -> String {
     let Some(node) = report.nodes.first() else {
@@ -544,11 +835,15 @@ pub fn render_result(report: &Report, full: bool) -> String {
     };
     let limit = if full { usize::MAX } else { LONG };
     let mut text = match &node.status {
+        Status::Done { .. } if report.content.is_some() => {
+            let shown = report.content.as_ref();
+            shown.map_or_else(String::new, |s| render_shown(s, full))
+        }
         Status::Done {
             text,
             ty,
             mismatch,
-            view,
+            ..
         } => {
             let mut shown = shortened(text, limit);
             shown.push('\n');
@@ -557,12 +852,6 @@ pub fn render_result(report: &Report, full: bool) -> String {
                     shown,
                     "warning: a {ty}, but annotated to return {}",
                     node.returns
-                );
-            }
-            if let Some(view) = view {
-                let _ = writeln!(
-                    shown,
-                    "note: the contents of a {view} cannot be shown on the command line yet"
                 );
             }
             shown
@@ -700,6 +989,42 @@ mod tests {
         let text = render(&failed);
         assert!(text.contains("failed: ValueError: boom"), "{text}");
         assert!(text.contains("not run: `double` failed"), "{text}");
+    }
+
+    #[test]
+    fn tables_and_values_say_where_they_are() {
+        let table = TableRows {
+            columns: vec![Column {
+                name: "a".into(),
+                dtype: "String".into(),
+            }],
+            offset: 2,
+            total: 10,
+            rows: vec![vec![Some("x\ny".into())], vec![None]],
+        };
+        let text = render_table(&table, false);
+        assert_eq!(
+            text,
+            "rows 2 to 3 of 10 (the first is 0)\na (String)\nx\\ny\nnull\n"
+        );
+
+        let item = |key: &str, len| Item {
+            key: key.into(),
+            ty: "list".into(),
+            text: "[…]".into(),
+            len,
+            ..Item::default()
+        };
+        let part = ValuePart {
+            offset: 1,
+            page: ValuePage {
+                item: item("", Some(5)),
+                children: vec![item("'b'", Some(2))],
+            },
+        };
+        let text = render_value(&part, false);
+        assert!(text.contains("1: 'b' (list) = […] [2 parts]"), "{text}");
+        assert!(text.contains("3 more, from `--offset 2`"), "{text}");
     }
 
     #[test]

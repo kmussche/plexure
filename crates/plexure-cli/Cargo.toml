@@ -21,6 +21,7 @@ futures-util = "0.3.34"
 jiff = "1.0.3"
 plexure-core.workspace = true
 plexure-ui.workspace = true
+png = "0.18"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rust-embed = { version = "8.14.0", features = ["interpolate-folder-path", "mime-guess"] }
 serde = { version = "1.0.229", features = ["derive"] }
