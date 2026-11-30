@@ -15,6 +15,7 @@
 //! [`Parameter::source`]: super::Parameter::source
 
 use crate::graph::Query;
+use serde::{Deserialize, Serialize};
 use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
@@ -88,13 +89,29 @@ impl EdgeKind {
         }
     }
 
+    /// Which type of edge it is to the user choosing what to highlight.
+    pub fn group(self) -> EdgeGroup {
+        match self {
+            Self::Data => EdgeGroup::Data,
+            Self::Argument => EdgeGroup::Parameter,
+            Self::Definition => EdgeGroup::Definition,
+            Self::Query(Query::History) => EdgeGroup::History,
+            Self::Query(Query::Annotations { .. }) => EdgeGroup::Annotations,
+            Self::Overlay => EdgeGroup::Overlay,
+            Self::Setter => EdgeGroup::Setter,
+            Self::Select => EdgeGroup::Select,
+        }
+    }
+
     pub fn highlighted(self) -> Followed {
         match self {
-            Self::Data | Self::Query(Query::Annotations { .. }) | Self::Argument | Self::Definition => {
-                Followed::Always
-            }
+            Self::Data
+            | Self::Query(_)
+            | Self::Argument
+            | Self::Definition
+            | Self::Setter
+            | Self::Select => Followed::Always,
             Self::Overlay => Followed::AtTheEnd,
-            Self::Query(Query::History) | Self::Setter | Self::Select => Followed::Never,
         }
     }
 
@@ -113,17 +130,43 @@ impl EdgeKind {
     }
 }
 
-/// How highlighting what depends on what follows an edge, when asked to also go
-/// through parameter definitions. Without, it goes by what carries results and
-/// passes parameters. Both ways follow the same edges: what is upstream of a
-/// node has it downstream.
+/// The types of edges the user chooses from for highlighting, see
+/// [`Graph::related`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeGroup {
+    Data,
+    Parameter,
+    Definition,
+    History,
+    Annotations,
+    Overlay,
+    Setter,
+    Select,
+}
+
+impl EdgeGroup {
+    /// All, in the order they are offered.
+    pub const ALL: [Self; 8] = [
+        Self::Data,
+        Self::Parameter,
+        Self::Definition,
+        Self::History,
+        Self::Annotations,
+        Self::Overlay,
+        Self::Setter,
+        Self::Select,
+    ];
+}
+
+/// How highlighting what depends on what follows an edge of a chosen type. Both
+/// ways follow the same edges: what is upstream of a node has it downstream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Followed {
     Always,
     /// Only as the last step downstream, so the first one upstream: nothing
     /// depends on what it goes to because of it.
     AtTheEnd,
-    Never,
 }
 
 /// One relation of the graph.

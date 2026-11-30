@@ -417,25 +417,35 @@ titled with the icon of the button which opens them (see "Layout") and the name,
 Clicking a node or parameter selects it: its name in the live output view, or its box in
 the graph view (an implicit parameter: its row in the node's box). There is one selection,
 highlighted in both the graph and the tables; clicking it again clears it. By default only
-the selection itself is highlighted. Two icon toggles, both off at first, add what is
-related to it, each in its own color, more subtle than that of the selection. They are in
-a bar at the bottom of the graph view and again in one below the tables of the live output
-view; the two bars show and change the same state.
+the selection itself is highlighted. What is related to it is highlighted too while
+**Highlight related** (💡, off at first) is on. Next to it, **Highlight settings** (⚙) opens
+a popup saying what that includes. Both are in a bar at the bottom of the graph view and
+again in one below the tables of the live output view; the two bars show and change the
+same state.
 
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
 again after panning or zooming.
-- **Highlight upstream** (⬅, green): everything the selected node depends on, directly or
-  indirectly: nodes and parameters. A parameter has nothing upstream.
-- **Highlight downstream** (➡, violet): every node that depends on the selection, directly or
-  indirectly.
-- **Highlight through parameter definitions** (🔗, off at first): the two also follow the
-  edges from nodes to the parameters they define (see "Parameters defined by nodes"). Then a
-  defined parameter has its node and what that depends on upstream, and what depends on a
-  node includes the parameter it defines and what is bound to that. They then also follow
-  annotations (to what uses them) and overlays. An overlay is only followed at one end:
-  the images an overlay node is drawn on are downstream of it, but what is computed from
-  them is not. Queries and setting parameters are not followed. Either way, what is
-  upstream of a node has that node downstream.
+
+The settings are:
+- **Direction**: "Upstream" (green), everything the selection depends on, directly or
+  indirectly; "Downstream" (violet), everything that depends on it; or "Both" (the
+  default). Each has its color, more subtle than that of the selection.
+- **Edges followed**, each type on or off by itself:
+  - "Data" (on at first): from a node to those bound to its result.
+  - "Parameters" (on at first): from a parameter to the nodes it is an input of. An
+    implicit parameter is related to its node in this way; nothing is upstream of it.
+  - "Parameter definitions": from a node to the parameter it defines (see "Parameters
+    defined by nodes").
+  - "History queries": from a node to those querying its history.
+  - "Annotation queries": from a node to those querying its annotations.
+  - "Overlays": from an overlay node to the images it is drawn on. It is only followed at
+    one end: those images are downstream of the overlay node, but what is computed from
+    them is not.
+  - "Setters": from a node to the parameters it sets with `setter`.
+  - "Row selections": from a node to the parameters `@select` sets.
+
+Highlighting follows chains of edges of any of the chosen types, and nothing else. Either
+way, what is upstream of a node has that node downstream.
 
 ### Input table
 Per parameter a row with its name and its input. Hovering the name shows the type in full,
@@ -671,8 +681,7 @@ Nothing has to be saved by hand.
 Kept for plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
-- "Highlight upstream", "Highlight downstream", "Highlight through parameter
-  definitions", "When the file changes", the choice for
+- "Highlight related" and its settings, "When the file changes", the choice for
   browser nodes and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
@@ -1373,7 +1382,7 @@ batch; or a list per image (each a list of shapes, or `None`), images beyond it 
 none. The same holds for `Image.overlays`.
 
 **An overlay is no data dependency**, though the graph has an edge for it and "what
-depends on what" highlighting through parameter definitions follows it (see "User
+depends on what" highlighting follows it when asked to (see "User
 interface"). The image does not wait for the overlay node, gets nothing from it, and is not computed again when it changes; 🔄 and 🗑 do not pass the
 edge, nor do cache and database keys. A lazy overlay node is computed while a tab of an
 image it is drawn on is open. Being able to name only nodes which exist, overlays cannot

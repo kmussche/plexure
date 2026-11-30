@@ -17,8 +17,8 @@ mod index;
 mod traverse;
 
 pub use builder::GraphBuilder;
-pub use edges::{Edge, EdgeKind, Followed, Passes, Vertex};
-pub use traverse::Direction;
+pub use edges::{Edge, EdgeGroup, EdgeKind, Followed, Passes, Vertex};
+pub use traverse::{Direction, ParamOrNode};
 
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
@@ -871,19 +871,30 @@ mod tests {
 
         let g = g.build().unwrap();
         let ids = [drawn, image, cropped, marked, bounds, last, all];
+        let every = BTreeSet::from(EdgeGroup::ALL);
+        let related = |from, direction, chosen: &BTreeSet<EdgeGroup>| {
+            g.related(ParamOrNode::Node(from), direction, chosen).0
+        };
         for from in ids {
-            let (down, _) = g.downstream_through_definitions([from]);
+            let down = related(from, Direction::Downstream, &every);
             for to in ids {
-                let (up, _) = g.upstream_through_definitions(to);
+                let up = related(to, Direction::Upstream, &every);
                 assert_eq!(down.contains(&to), up.contains(&from), "{from:?} {to:?}");
             }
         }
-        let through = |from| g.downstream_through_definitions([from]).0;
-        assert_eq!(through(image), BTreeSet::from([cropped, marked, bounds, last]));
+        let through = |from| related(from, Direction::Downstream, &every);
+        assert_eq!(through(image), BTreeSet::from([cropped, marked, bounds, last, all]));
         // What is only drawn on an image is not part of what is computed from it.
         assert_eq!(through(drawn), BTreeSet::from([image]));
-        let up = g.upstream_through_definitions(cropped).0;
+        let up = related(cropped, Direction::Upstream, &every);
         assert_eq!(up, BTreeSet::from([image]));
+
+        // Only what is chosen is followed.
+        let data = BTreeSet::from([EdgeGroup::Data]);
+        assert_eq!(related(image, Direction::Downstream, &data), BTreeSet::from([cropped]));
+        assert!(related(drawn, Direction::Downstream, &data).is_empty());
+        let history = BTreeSet::from([EdgeGroup::History]);
+        assert_eq!(related(all, Direction::Upstream, &history), BTreeSet::from([last]));
     }
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).
@@ -1198,10 +1209,11 @@ mod tests {
         assert!(g.upstream_nodes(select).is_empty());
         assert!(g.downstream_nodes(load) == BTreeSet::from([bounds]));
         assert_eq!(g.layers(), [0, 1, 3]);
-        let (nodes, params) = g.upstream_through_definitions(select);
+        let every = BTreeSet::from(EdgeGroup::ALL);
+        let (nodes, params) = g.related(ParamOrNode::Node(select), Direction::Upstream, &every);
         assert_eq!(nodes, BTreeSet::from([load, bounds]));
         assert_eq!(params.len(), 2);
-        let (nodes, params) = g.downstream_through_definitions([load]);
+        let (nodes, params) = g.related(ParamOrNode::Node(load), Direction::Downstream, &every);
         assert_eq!(nodes, BTreeSet::from([bounds, select]));
         assert_eq!(params, BTreeSet::from([key]));
 

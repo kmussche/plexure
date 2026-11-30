@@ -543,8 +543,8 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         enter(page, canvas, "frame.rows", "3")
         expect_output(canvas, "frame", "3 rows × 1 columns")
         # The toggle is below the graph, which the table's tab then covers.
-        click(page, canvas, "upstream")
-        expect(canvas).to_have_attribute("data-upstream", "true")
+        click(page, canvas, "highlight")
+        expect(canvas).to_have_attribute("data-highlighting", "true")
         click_at(page, canvas, "data-table-buttons", "frame")
         expect(canvas).to_have_attribute("data-tables", re.compile(r'\["2"\]'))
         toggle_setting(page, canvas, "change-reload")
@@ -554,8 +554,7 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
         canvas = canvas_of(page, url)
         expect(canvas).to_have_attribute("data-file", "state.py")
         expect(canvas).to_have_attribute("data-on-change", "reload")
-        expect(canvas).to_have_attribute("data-upstream", "true")
-        expect(canvas).to_have_attribute("data-downstream", "false")
+        expect(canvas).to_have_attribute("data-highlighting", "true")
         # The value is entered again, the table open again. A new server imports
         # Polars first, which takes a while on a busy machine.
         expect_output(canvas, "frame", "3 rows × 1 columns", timeout=30_000)

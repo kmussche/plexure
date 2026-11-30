@@ -61,7 +61,7 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
 
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     // Below the tables, which scroll above it.
-    crate::highlight_bar(app, ui, "outputs");
+    crate::highlight_bar::show(app, ui, "outputs");
     // With what the bar just changed.
     let highlight = app.current_highlight();
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {

@@ -179,8 +179,8 @@ The UI computes live: fill in parameters in the input table (Enter or leaving th
 and every node whose parameters have values runs. Only `float`, `int`, `bool` and `str`
 can be entered (and enums, flags and literals chosen), and those plus data frames, images,
 plots and structured values shown. Click a parameter or node, by name or in the graph, to
-select it; **Highlight upstream** and **Highlight downstream** also show what it depends on
-and what depends on it. Drag boxes to rearrange the graph.
+select it; **Highlight related** (💡) also shows what it depends on and what depends on it,
+following the types of edges chosen in its settings (⚙). Drag boxes to rearrange the graph.
 
 The UI is a set of dockable tabs: the graph and whatever you open from the outputs in the
 middle, inputs and outputs on the right, running computations below and the file browser

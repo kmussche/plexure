@@ -1317,8 +1317,7 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise, for the browser tests (only if the
     /// page's address asks for it, see [`wants_mirror`]):
-    /// `data-nodes`, `data-error`, `data-offline`, `data-on-change`, `data-pyodide`, `data-upstream`,
-    /// `data-downstream`,
+    /// `data-nodes`, `data-error`, `data-offline`, `data-on-change`, `data-pyodide`, `data-highlighting`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
     /// `data-reload-enabled`, `data-reload-highlighted`, the output
@@ -1326,7 +1325,7 @@ mod web {
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
     /// while the reload settings are open, `data-change-ignore-pos`, `-highlight-pos`
     /// and `-reload-pos`, and `data-pyodide-off-pos`, `-one-pos` and `-two-pos`) /
-    /// `data-upstream-pos` (`x,y`)
+    /// `data-highlight-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
     /// entries of an open dropdown as `data-choices` (JSON, `label: option` to
     /// `[x, y]`). For data
@@ -1467,11 +1466,9 @@ mod web {
             set("data-offline", Some(app.offline().to_string()));
             let on_change = serde_json::to_value(app.on_change()).ok();
             set("data-on-change", on_change.and_then(|c| c.as_str().map(str::to_owned)));
-            let (upstream, downstream) = app.highlighting();
-            set("data-upstream", Some(upstream.to_string()));
+            set("data-highlighting", Some(app.highlighting().to_string()));
             set("data-dark", app.dark().map(|d| d.to_string()));
             set("data-dark-pos", Some(pos(bar.dark)));
-            set("data-downstream", Some(downstream.to_string()));
             set("data-outputs", serde_json::to_string(&outputs).ok());
             set("data-inputs", serde_json::to_string(&inputs).ok());
             set("data-reload-pos", Some(pos(bar.reload)));
@@ -1486,8 +1483,8 @@ mod web {
             let mode = serde_json::to_value(app.pyodide_mode()).ok();
             set("data-pyodide", mode.and_then(|m| m.as_str().map(str::to_owned)));
             let toggles = app.highlight_button_rects();
-            let upstream_pos = toggles.iter().find(|(name, _)| name == "graph upstream");
-            set("data-upstream-pos", upstream_pos.map(|&(_, rect)| pos(rect)));
+            let highlight_pos = toggles.iter().find(|(name, _)| name == "graph highlight");
+            set("data-highlight-pos", highlight_pos.map(|&(_, rect)| pos(rect)));
             let enabled = app.on_change() != OnChange::Reload;
             set("data-reload-enabled", Some(enabled.to_string()));
             set("data-reload-highlighted", Some(app.reload_needed().to_string()));

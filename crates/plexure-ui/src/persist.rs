@@ -12,7 +12,7 @@ use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
-use crate::{OnChange, BoxIdentity, PlexureApp, Selection};
+use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key, SavedSelection, Selected};
@@ -55,9 +55,8 @@ struct Global {
     on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide: PyodideMode,
-    upstream: bool,
-    downstream: bool,
-    definitions: bool,
+    highlighting: bool,
+    highlight: HighlightSettings,
     hide_parameter_nodes: bool,
     /// What the log panel shows.
     log: LogFilter,
@@ -183,9 +182,8 @@ impl PlexureApp {
             if self.snapshot.pyodide.is_none() {
                 self.pyodide_mode = global.pyodide;
             }
-            self.upstream = global.upstream;
-            self.downstream = global.downstream;
-            self.definitions = global.definitions;
+            self.highlighting = global.highlighting;
+            self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
             self.log.filter = global.log;
             self.recent_roots = global.recent_roots;
@@ -293,9 +291,8 @@ impl PlexureApp {
         let global = Global {
             on_change: self.on_change,
             pyodide: self.pyodide_mode,
-            upstream: self.upstream,
-            downstream: self.downstream,
-            definitions: self.definitions,
+            highlighting: self.highlighting,
+            highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
             log: self.log.filter.clone(),
             recent_roots: self.recent_roots.clone(),

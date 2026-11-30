@@ -1,7 +1,7 @@
 //! Walking the graph: the one traversal, and what it is asked.
 
 use crate::graph::Query;
-use super::{Binding, Edge, EdgeKind, Followed, Graph, NodeId, ParamKey, Vertex};
+use super::{Binding, Edge, EdgeGroup, EdgeKind, Followed, Graph, NodeId, ParamKey, Vertex};
 use std::collections::BTreeSet;
 
 /// Which way edges are walked.
@@ -11,6 +11,13 @@ pub enum Direction {
     Upstream,
     /// Along them: to what is made with it.
     Downstream,
+}
+
+/// What [`Graph::related`] is asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamOrNode {
+    Parameter(ParamKey),
+    Node(NodeId),
 }
 
 /// The vertices reached from `starts` in one step or more over the edges `edges`
@@ -124,54 +131,74 @@ impl Graph {
             .collect()
     }
 
-    /// The nodes and parameters `start` depends on, also through the nodes which
-    /// define parameters; for highlighting (see [`Followed`]). `start` is not
-    /// part of it.
-    pub fn upstream_through_definitions(
+    /// What `start` is made of ([`Direction::Upstream`]) or what is made with it
+    /// ([`Direction::Downstream`]), over edges of the types in `chosen`; for
+    /// highlighting (see [`Followed`]). `start` is not part of it.
+    ///
+    /// An implicit parameter is part of its node: it is related to it as by
+    /// [`EdgeGroup::Parameter`].
+    pub fn related(
         &self,
-        start: NodeId,
+        start: ParamOrNode,
+        direction: Direction,
+        chosen: &BTreeSet<EdgeGroup>,
     ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
-        let first = self.incoming(Vertex::Node(start));
-        let first = first.filter(|e| e.kind.highlighted() == Followed::AtTheEnd);
-        let first: BTreeSet<Vertex> = first.map(|e| e.from).collect();
-        let starts = first.iter().copied().chain([Vertex::Node(start)]);
-        let mut found = self.reach(starts, Direction::Upstream, |kind| {
-            kind.highlighted() == Followed::Always
-        });
-        found.extend(first);
-        let found = nodes(&found);
-        // Those of the inputs, also implicit ones.
-        let params = found
+        let arguments = chosen.contains(&EdgeGroup::Parameter);
+        let follows = |kind: EdgeKind, how| chosen.contains(&kind.group()) && kind.highlighted() == how;
+        // Where to walk from, and what is found before doing so.
+        let (start_vertex, mut found) = match start {
+            ParamOrNode::Node(node) => (Some(Vertex::Node(node)), BTreeSet::new()),
+            ParamOrNode::Parameter(ParamKey::Explicit { parameter }) => {
+                (Some(Vertex::Parameter(parameter)), BTreeSet::new())
+            }
+            // Nothing is upstream of an implicit parameter.
+            ParamOrNode::Parameter(ParamKey::Implicit { node, .. }) => {
+                let down = direction == Direction::Downstream && arguments;
+                let node = down.then_some(Vertex::Node(node));
+                (None, node.into_iter().collect())
+            }
+        };
+        let mut starts: BTreeSet<Vertex> = found.iter().copied().chain(start_vertex).collect();
+        if direction == Direction::Upstream {
+            let first = starts.iter().flat_map(|&v| self.incoming(v));
+            let first = first.filter(|e| follows(e.kind, Followed::AtTheEnd));
+            let first: Vec<Vertex> = first.map(|e| e.from).collect();
+            starts.extend(first.iter().copied());
+            found.extend(first);
+        }
+        found.extend(self.reach(starts.iter().copied(), direction, |kind| {
+            follows(kind, Followed::Always)
+        }));
+        if direction == Direction::Downstream {
+            // Those at the end, which nothing else depends on for that.
+            let last: Vec<Vertex> = starts
+                .iter()
+                .chain(&found)
+                .flat_map(|&v| self.outgoing(v))
+                .filter(|e| follows(e.kind, Followed::AtTheEnd))
+                .map(|e| e.to)
+                .collect();
+            found.extend(last);
+        }
+        let reached = nodes(&found);
+        let mut params: BTreeSet<ParamKey> = found
             .iter()
-            .copied()
-            .chain([start])
-            .filter_map(|id| self.node(id))
-            .flat_map(|n| (0..n.inputs.len()).filter_map(|i| self.input_parameter(n.id, i)))
+            .filter_map(|v| v.parameter())
+            .map(|parameter| ParamKey::Explicit { parameter })
             .collect();
-        (found, params)
-    }
-
-    /// The nodes and parameters depending on the nodes in `start`, also through
-    /// the nodes which define parameters; for highlighting (see [`Followed`]).
-    pub fn downstream_through_definitions(
-        &self,
-        start: impl IntoIterator<Item = NodeId>,
-    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
-        let starts: Vec<Vertex> = start.into_iter().map(Vertex::Node).collect();
-        let found = self.reach(starts.iter().copied(), Direction::Downstream, |kind| {
-            kind.highlighted() == Followed::Always
-        });
-        // Those at the end, which nothing else depends on for that.
-        let last = starts
-            .iter()
-            .chain(&found)
-            .flat_map(|&vertex| self.outgoing(vertex))
-            .filter(|e| e.kind.highlighted() == Followed::AtTheEnd)
-            .filter_map(|e| e.to.node());
-        let mut reached = nodes(&found);
-        reached.extend(last);
-        let params = found.iter().filter_map(|v| v.parameter());
-        let params = params.map(|parameter| ParamKey::Explicit { parameter });
-        (reached, params.collect())
+        // The implicit ones of what something is made of are upstream of it.
+        if direction == Direction::Upstream && arguments {
+            let own = start_vertex.and_then(Vertex::node);
+            let all = reached.iter().copied().chain(own);
+            for node in all.filter_map(|id| self.node(id)) {
+                let implicit = node.inputs.iter().enumerate();
+                let implicit = implicit.filter(|(_, input)| input.binding == Binding::Implicit);
+                params.extend(implicit.map(|(input, _)| ParamKey::Implicit {
+                    node: node.id,
+                    input,
+                }));
+            }
+        }
+        (reached, params)
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use plexure_core::GraphBuilder;
+use plexure_core::{EdgeGroup, GraphBuilder};
 use crate::icons;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -1019,8 +1019,21 @@ fn clicking_names_selects_only_that_and_clicking_again_clears() {
     assert_eq!(harness.state().highlight(), Highlight::default());
 }
 
+/// Opens the highlight settings, clicks `label` in them and closes them.
+fn choose_highlight(harness: &mut Harness<'static, PlexureApp>, label: &str) {
+    toggle(harness, "Highlight settings");
+    // The tables have headings of the same names.
+    harness
+        .query_all_by_label(label)
+        .find(|n| matches!(n.accesskit_node().role(), Role::CheckBox | Role::RadioButton))
+        .unwrap()
+        .click();
+    steps(harness);
+    toggle(harness, "Highlight settings");
+}
+
 #[test]
-fn upstream_and_downstream_are_highlighted_when_toggled_on() {
+fn what_is_related_is_highlighted_when_toggled_on() {
     use Relation::{Downstream, Selected, Upstream};
     let (_, mut harness) = connected(sample());
     let y = ParamKey::Implicit {
@@ -1028,12 +1041,11 @@ fn upstream_and_downstream_are_highlighted_when_toggled_on() {
         input: 1,
     };
     click_name(&mut harness, "answer");
-    toggle(&mut harness, "Highlight downstream");
     assert_eq!(
         harness.state().highlight(),
         highlighted(&[], &[(1, Selected)])
     );
-    toggle(&mut harness, "Highlight upstream");
+    toggle(&mut harness, "Highlight related");
     assert_eq!(
         harness.state().highlight(),
         highlighted(&[], &[(0, Upstream), (1, Selected)])
@@ -1057,7 +1069,31 @@ fn upstream_and_downstream_are_highlighted_when_toggled_on() {
         highlighted(&[(SCALE, Selected)], &[(2, Downstream)])
     );
 
-    toggle(&mut harness, "Highlight downstream");
+    // Only one way.
+    choose_highlight(&mut harness, "Upstream");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[(SCALE, Selected)], &[])
+    );
+    click_name(&mut harness, "compute");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Selected)])
+    );
+    choose_highlight(&mut harness, "Downstream");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Selected), (1, Downstream)])
+    );
+
+    // Only the chosen types of edges.
+    choose_highlight(&mut harness, "Data");
+    assert_eq!(
+        harness.state().highlight(),
+        highlighted(&[], &[(0, Selected)])
+    );
+    click_name(&mut harness, "scale");
+    choose_highlight(&mut harness, "Parameters");
     assert_eq!(
         harness.state().highlight(),
         highlighted(&[(SCALE, Selected)], &[])
@@ -1077,7 +1113,7 @@ fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
     // Kept from frame to frame.
     steps(&mut harness);
     assert!(std::rc::Rc::ptr_eq(&selected, &drawn(&harness)));
-    toggle(&mut harness, "Highlight downstream");
+    toggle(&mut harness, "Highlight related");
     assert_eq!(drawn(&harness).nodes.len(), 2);
 
     // Nodes of a new graph may depend on each other differently.
@@ -1098,12 +1134,12 @@ fn the_view_of_the_graph_is_reset_below_it() {
     steps(&mut harness);
     assert_ne!(harness.state().graph_to_screen(), initial);
 
-    // Next to the highlight toggles of the graph, and only there.
+    // Next to the highlight buttons of the graph, and only there.
     let button = harness.get_by_label("Reset view");
     let rects: BTreeMap<String, Rect> =
         harness.state().highlight_button_rects().iter().cloned().collect();
-    assert!(button.rect().left() > rects["graph downstream"].right());
-    assert_eq!(button.rect().center().y, rects["graph downstream"].center().y);
+    assert!(button.rect().left() > rects["graph settings"].right());
+    assert_eq!(button.rect().center().y, rects["graph settings"].center().y);
     button.click();
     steps(&mut harness);
     assert_eq!(harness.state().graph_to_screen(), initial);
@@ -1117,21 +1153,21 @@ fn the_graph_and_the_tables_have_linked_highlight_toggles() {
         harness.state().highlight_button_rects().iter().cloned().collect();
     let live = tab_rect(&harness, "Inputs & Outputs");
     // One bar in each of the two panels, at their bottom.
-    for toggle in ["upstream", "downstream"] {
-        assert!(rects[&format!("graph {toggle}")].right() < live.left());
-        let outputs = rects[&format!("outputs {toggle}")];
+    for button in ["highlight", "settings"] {
+        assert!(rects[&format!("graph {button}")].right() < live.left());
+        let outputs = rects[&format!("outputs {button}")];
         assert!(outputs.left() >= live.left() && outputs.bottom() > 650.0, "{outputs:?}");
     }
     for (index, expected) in [(0, true), (1, false)] {
         harness
-            .query_all_by_label("Highlight upstream")
+            .query_all_by_label("Highlight related")
             .nth(index)
             .unwrap()
             .click();
         steps(&mut harness);
-        assert_eq!(harness.state().highlighting(), (expected, false));
+        assert_eq!(harness.state().highlighting(), expected);
         let pressed = harness
-            .query_all_by_label("Highlight upstream")
+            .query_all_by_label("Highlight related")
             .map(|t| t.accesskit_node().toggled())
             .collect::<Vec<_>>();
         assert_eq!(pressed.len(), 2);
@@ -3201,12 +3237,13 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     for label in [
         "Highlight the Reload button",
         "Two workers: one spare",
-        "Highlight upstream",
-        "Highlight downstream",
+        "Highlight related",
     ] {
         harness.query_all_by_label(label).next().unwrap().click();
         steps(&mut harness);
     }
+    choose_highlight(&mut harness, "Downstream");
+    choose_highlight(&mut harness, "Overlays");
     mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));
     let app = harness.state_mut();
     app.moved.insert(node_identity(&sample(), 0), egui::pos2(-40.0, 300.0));
@@ -3230,7 +3267,9 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
         mock.0.borrow().restores[0].pyodide,
         Some(PyodideMode::Two)
     );
-    assert_eq!(app.highlighting(), (true, true));
+    assert!(app.highlighting());
+    assert_eq!(app.highlight_settings().directions, Directions::Downstream);
+    assert!(app.highlight_settings().edges.contains(&EdgeGroup::Overlay));
     assert_eq!(app.highlight(), before);
     assert_eq!(app.layout().nodes[0].min, egui::pos2(-40.0, 300.0));
     assert_eq!(app.graph_to_screen(), view);
@@ -4216,11 +4255,11 @@ fn a_defined_parameter_waits_for_its_node() {
 }
 
 #[test]
-fn highlighting_goes_through_definitions_when_asked() {
+fn highlighting_follows_definitions_when_chosen() {
     use Relation::{Selected, Upstream};
     let (_, mut harness) = connected(limited());
     click_name(&mut harness, "select");
-    toggle(&mut harness, "Highlight upstream");
+    toggle(&mut harness, "Highlight related");
     let bounds = ParamKey::Explicit {
         parameter: ParamId(2),
     };
@@ -4228,7 +4267,7 @@ fn highlighting_goes_through_definitions_when_asked() {
         harness.state().highlight(),
         highlighted(&[(bounds, Upstream)], &[(2, Selected)])
     );
-    toggle(&mut harness, "Highlight through parameter definitions");
+    choose_highlight(&mut harness, "Parameter definitions");
     let explicit = |i| ParamKey::Explicit {
         parameter: ParamId(i),
     };

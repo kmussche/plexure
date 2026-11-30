@@ -17,6 +17,7 @@ mod file_view;
 mod folder_dialog;
 mod graph_view;
 mod highlight;
+mod highlight_bar;
 mod icons;
 mod image_view;
 mod plot_view;
@@ -37,8 +38,7 @@ use dock::{Docking, PANELS, Tab};
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
-use highlight::{DOWNSTREAM_COLOR, UPSTREAM_COLOR, tint};
-pub use highlight::{Highlight, Relation, Selection};
+pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selection};
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
@@ -260,8 +260,8 @@ struct Request {
     figure: bool,
 }
 
-/// The selection, and which of the highlight toggles are on.
-type HighlightKey = (Option<Selection>, bool, bool, bool);
+/// The selection, and what is highlighted besides it.
+type HighlightKey = (Option<Selection>, Option<HighlightSettings>);
 
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (bool, String, String);
@@ -282,14 +282,12 @@ pub struct PlexureApp {
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
     selection: Option<Selection>,
-    /// What is highlighted, and for which selection and toggles it was found.
+    /// What is highlighted, and for which selection and settings it was found.
     highlighted: Option<(HighlightKey, Rc<Highlight>)>,
-    /// Whether to also highlight what the selection depends on.
-    upstream: bool,
-    /// Whether to also highlight what depends on the selection.
-    downstream: bool,
-    /// Whether the two also go through the nodes defining parameters.
-    definitions: bool,
+    /// Whether to also highlight what is related to the selection.
+    highlighting: bool,
+    /// What that includes.
+    highlight_settings: HighlightSettings,
     backend: Option<Box<dyn Backend>>,
     /// As of the last frame, see [`Backend::offline`].
     offline: bool,
@@ -346,7 +344,7 @@ pub struct PlexureApp {
     help: Option<help::Window>,
     /// Where the tabs were drawn, by title.
     tab_rects: Vec<(String, Rect)>,
-    /// Where the highlight toggles were drawn, as `panel upstream`.
+    /// Where the highlight buttons were drawn, as `panel highlight`.
     highlight_buttons: Vec<(String, Rect)>,
     /// Where the controls in the bars of plot tabs were drawn, by their label.
     setting_rects: Vec<(String, Rect)>,
@@ -372,9 +370,8 @@ impl Default for PlexureApp {
             drafts: HashMap::new(),
             selection: None,
             highlighted: None,
-            upstream: false,
-            downstream: false,
-            definitions: false,
+            highlighting: false,
+            highlight_settings: HighlightSettings::default(),
             backend: None,
             offline: false,
             on_change: OnChange::default(),
@@ -638,35 +635,30 @@ impl PlexureApp {
         stats.map_or_else(Vec::new, |s| status::breakdown(s, web))
     }
 
-    /// Whether upstream and downstream highlighting are on.
-    pub fn highlighting(&self) -> (bool, bool) {
-        (self.upstream, self.downstream)
+    /// Whether what is related to the selection is highlighted too.
+    pub fn highlighting(&self) -> bool {
+        self.highlighting
     }
 
-    /// Whether highlighting also goes through the nodes defining parameters.
-    pub fn highlighting_definitions(&self) -> bool {
-        self.definitions
+    /// What highlighting includes when it is on.
+    pub fn highlight_settings(&self) -> &HighlightSettings {
+        &self.highlight_settings
     }
 
     pub fn highlight(&self) -> Highlight {
-        Highlight::of(
-            &self.snapshot.graph,
-            self.selection,
-            self.upstream,
-            self.downstream,
-            self.definitions,
-        )
+        let (selection, settings) = self.highlight_key();
+        Highlight::of(&self.snapshot.graph, selection, settings.as_ref())
+    }
+
+    fn highlight_key(&self) -> HighlightKey {
+        let settings = self.highlighting.then(|| self.highlight_settings.clone());
+        (self.selection, settings)
     }
 
     /// [`Self::highlight`], only found again when something else is asked: with
     /// many nodes it is too much work for every frame. A new graph forgets it.
     fn current_highlight(&mut self) -> Rc<Highlight> {
-        let key = (
-            self.selection,
-            self.upstream,
-            self.downstream,
-            self.definitions,
-        );
+        let key = self.highlight_key();
         match &self.highlighted {
             Some((found_for, highlight)) if *found_for == key => highlight.clone(),
             _ => {
@@ -727,8 +719,8 @@ impl PlexureApp {
             .collect()
     }
 
-    /// Where the highlight toggles were drawn last frame: `graph upstream`,
-    /// `graph downstream`, `graph definitions` and the same for `outputs`.
+    /// Where the highlight buttons were drawn last frame: `graph highlight`,
+    /// `graph settings` and the same for `outputs`.
     pub fn highlight_button_rects(&self) -> &[(String, Rect)] {
         &self.highlight_buttons
     }
@@ -1263,7 +1255,7 @@ impl PlexureApp {
     }
 
     fn show_graph_tab(&mut self, ui: &mut Ui) {
-        highlight_bar(self, ui, "graph");
+        highlight_bar::show(self, ui, "graph");
         if !self.snapshot.graph.is_empty() {
             self.show_graph(ui);
         } else if self.snapshot.loading {
@@ -1430,94 +1422,6 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("updating {label}"))
     });
-}
-
-/// A bar at the bottom of a panel with the buttons which also highlight what is
-/// related to the selection. `place` names the panel; all bars share their state.
-pub(crate) fn highlight_bar(app: &mut PlexureApp, ui: &mut Ui, place: &'static str) {
-    egui::Panel::bottom(("highlight-bar", place))
-        .resizable(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 2)))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let upstream = relation_toggle(
-                    ui,
-                    &mut app.upstream,
-                    icons::UPSTREAM,
-                    "Highlight upstream",
-                    UPSTREAM_COLOR,
-                    "also highlight what the selection depends on",
-                );
-                let downstream = relation_toggle(
-                    ui,
-                    &mut app.downstream,
-                    icons::DOWNSTREAM,
-                    "Highlight downstream",
-                    DOWNSTREAM_COLOR,
-                    "also highlight what depends on the selection",
-                );
-                let definitions = relation_toggle(
-                    ui,
-                    &mut app.definitions,
-                    icons::DEFINITIONS,
-                    "Highlight through parameter definitions",
-                    graph_view::PARAM_COLOR,
-                    "also follow the edges from nodes to the parameters they define",
-                );
-                app.highlight_buttons.extend([
-                    (format!("{place} upstream"), upstream),
-                    (format!("{place} downstream"), downstream),
-                    (format!("{place} definitions"), definitions),
-                ]);
-                // Panning and zooming are only of the graph.
-                if place == "graph" {
-                    ui.separator();
-                    reset_view_button(app, ui);
-                }
-            });
-        });
-}
-
-/// Shows every box of the graph again.
-fn reset_view_button(app: &mut PlexureApp, ui: &mut Ui) {
-    let response = ui.button(icons::RESET_VIEW);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset view")
-    });
-    if response
-        .on_hover_text("Reset view: show the whole graph")
-        .clicked()
-    {
-        app.scene_rect = Rect::ZERO;
-        ui.ctx().request_repaint();
-    }
-}
-
-/// An icon button which stays pressed, in the color of what it highlights.
-fn relation_toggle(
-    ui: &mut Ui,
-    on: &mut bool,
-    icon: &str,
-    name: &str,
-    color: egui::Color32,
-    hint: &str,
-) -> Rect {
-    let mut button = egui::Button::new(egui::RichText::new(icon).color(color)).selected(*on);
-    // The fill alone is hard to see.
-    if *on {
-        button = button.fill(tint(color)).stroke(egui::Stroke::new(1.5, color));
-    }
-    let response = ui.add(button);
-    let selected = *on;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
-    });
-    let rect = response.rect;
-    if response.on_hover_text(format!("{name}: {hint}")).clicked() {
-        *on = !*on;
-        ui.ctx().request_repaint();
-    }
-    rect
 }
 
 impl eframe::App for PlexureApp {

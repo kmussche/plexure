@@ -1,8 +1,9 @@
 //! What is selected, and what is highlighted because of that.
 
 use egui::Color32;
-use plexure_core::{Graph, NodeId, ParamKey};
-use std::collections::BTreeMap;
+use plexure_core::{Direction, EdgeGroup, Graph, NodeId, ParamKey, ParamOrNode};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Color of what the selection depends on.
 pub(crate) const UPSTREAM_COLOR: Color32 = Color32::from_rgb(0x3a, 0xa8, 0x6b);
@@ -50,61 +51,70 @@ pub struct Highlight {
     pub nodes: BTreeMap<NodeId, Relation>,
 }
 
+/// Which of what is related to the selection is highlighted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Directions {
+    /// What the selection depends on.
+    Upstream,
+    /// What depends on the selection.
+    Downstream,
+    #[default]
+    Both,
+}
+
+/// What highlighting includes, when it is on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighlightSettings {
+    pub directions: Directions,
+    /// The types of edges which are followed.
+    pub edges: BTreeSet<EdgeGroup>,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        Self {
+            directions: Directions::default(),
+            edges: BTreeSet::from([EdgeGroup::Data, EdgeGroup::Parameter]),
+        }
+    }
+}
+
 impl Highlight {
+    /// The selection, and with `settings` also what is related to it.
     pub(crate) fn of(
         graph: &Graph,
         selection: Option<Selection>,
-        upstream: bool,
-        downstream: bool,
-        // Also through the nodes which define parameters.
-        definitions: bool,
+        settings: Option<&HighlightSettings>,
     ) -> Self {
         let mut highlight = Self::default();
-        let (params, nodes) = (&mut highlight.params, &mut highlight.nodes);
-        match selection {
-            None => {}
-            Some(Selection::Parameter(key)) => {
-                params.insert(key, Relation::Selected);
-                let source = graph.parameter_source(key).filter(|_| definitions);
-                // Else nothing is upstream of a parameter.
-                if upstream && let Some(source) = source {
-                    let (found, of) = graph.upstream_through_definitions(source);
-                    nodes.extend(found.into_iter().map(|n| (n, Relation::Upstream)));
-                    nodes.insert(source, Relation::Upstream);
-                    params.extend(of.into_iter().map(|p| (p, Relation::Upstream)));
-                }
-                if downstream {
-                    let found = graph.downstream_set(key);
-                    if definitions {
-                        let (more, of) = graph.downstream_through_definitions(found.clone());
-                        nodes.extend(more.into_iter().map(|n| (n, Relation::Downstream)));
-                        params.extend(of.into_iter().map(|p| (p, Relation::Downstream)));
-                    }
-                    nodes.extend(found.into_iter().map(|n| (n, Relation::Downstream)));
-                }
-            }
-            Some(Selection::Node(node)) => {
-                nodes.insert(node, Relation::Selected);
-                if upstream {
-                    let (found, of) = if definitions {
-                        graph.upstream_through_definitions(node)
-                    } else {
-                        (graph.upstream_nodes(node), graph.parameter_set(node).clone())
-                    };
-                    params.extend(of.into_iter().map(|p| (p, Relation::Upstream)));
-                    nodes.extend(found.into_iter().map(|n| (n, Relation::Upstream)));
-                }
-                if downstream {
-                    let (found, of) = if definitions {
-                        graph.downstream_through_definitions([node])
-                    } else {
-                        (graph.downstream_nodes(node), Default::default())
-                    };
-                    params.extend(of.into_iter().map(|p| (p, Relation::Downstream)));
-                    nodes.extend(found.into_iter().map(|n| (n, Relation::Downstream)));
-                }
+        let Some(selection) = selection else {
+            return highlight;
+        };
+        let start = match selection {
+            Selection::Parameter(key) => ParamOrNode::Parameter(key),
+            Selection::Node(node) => ParamOrNode::Node(node),
+        };
+        if let Some(settings) = settings {
+            let (up, down) = match settings.directions {
+                Directions::Upstream => (true, false),
+                Directions::Downstream => (false, true),
+                Directions::Both => (true, true),
+            };
+            let ways = [
+                (up, Direction::Upstream, Relation::Upstream),
+                (down, Direction::Downstream, Relation::Downstream),
+            ];
+            for (_, direction, relation) in ways.into_iter().filter(|way| way.0) {
+                let (nodes, params) = graph.related(start, direction, &settings.edges);
+                highlight.nodes.extend(nodes.into_iter().map(|n| (n, relation)));
+                highlight.params.extend(params.into_iter().map(|p| (p, relation)));
             }
         }
+        match selection {
+            Selection::Parameter(key) => highlight.params.insert(key, Relation::Selected),
+            Selection::Node(node) => highlight.nodes.insert(node, Relation::Selected),
+        };
         highlight
     }
 }
