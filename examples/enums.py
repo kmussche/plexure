@@ -39,7 +39,7 @@ def describe(
     style: Style = Style.BOLD, case: Literal["lower", "upper"] = "lower"
 ) -> str:
     "Any number of flags can be ticked; a Literal is like an enum"
-    names = [flag.name for flag in style] or ["plain"]
+    names = [str(flag.name) for flag in style] or ["plain"]
     text = " and ".join(names)
     return text.upper() if case == "upper" else text.lower()
 

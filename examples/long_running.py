@@ -92,7 +92,7 @@ def search(
         number += 1
         if number % 100 == 0:
             time.sleep(0.1)
-        set_progress(number)
+        set_progress(number, None)  # how far there is to go is unknown
     return number
 
 

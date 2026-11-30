@@ -132,7 +132,8 @@ def typical(experiments: pl.DataFrame, quantile: float = 0.5) -> float:
     time.sleep(1)
     if experiments.is_empty():
         return 0.0
-    return experiments["result"].quantile(quantile)
+    # Not None: there are rows.
+    return experiments["result"].quantile(quantile)  # pyright: ignore[reportReturnType]
 
 
 @node(cache=True)

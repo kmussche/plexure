@@ -71,7 +71,7 @@ def widgets() -> Figure:
     amplitude.on_changed(draw)
     reset.on_clicked(lambda _: (frequency.reset(), amplitude.reset()))
     # Widgets stop working once nothing refers to them any more.
-    figure.widgets = frequency, amplitude, reset
+    figure.widgets = frequency, amplitude, reset  # pyright: ignore[reportAttributeAccessIssue]
     return figure
 
 
@@ -97,7 +97,9 @@ def picking(points: int = 60) -> Figure:
 
     def click(event):
         picked_one, _ = scatter.contains(event)
-        if event.inaxes is not axes or picked_one or figure.canvas.toolbar.mode:
+        toolbar = figure.canvas.toolbar
+        # Not while panning or zooming.
+        if event.inaxes is not axes or picked_one or (toolbar and toolbar.mode):
             return
         x.append(event.xdata)
         y.append(event.ydata)
@@ -122,18 +124,19 @@ def animation(speed: float = 1.0) -> Figure:
         line.set_ydata(np.sin(x - speed * frame / 10))
         return (line,)
 
-    # Kept with the figure: an animation nothing refers to stops.
-    figure.animation = FuncAnimation(
+    running = FuncAnimation(
         figure, step, interval=25, blit=True, cache_frame_data=False
     )
+    # Kept with the figure: an animation nothing refers to stops.
+    figure.animation = running  # pyright: ignore[reportAttributeAccessIssue]
     paused = []
 
     def toggle(_):
         paused[:] = [] if paused else [True]
         if paused:
-            figure.animation.pause()
+            running.pause()
         else:
-            figure.animation.resume()
+            running.resume()
 
     figure.canvas.mpl_connect("button_press_event", toggle)
     return figure
@@ -151,7 +154,7 @@ def in_the_browser(harmonics: int = 3) -> Figure:
     shift.on_changed(
         lambda value: axes.lines[0].set_xdata(x + value) or figure.canvas.draw_idle()
     )
-    figure.shift = shift
+    figure.shift = shift  # pyright: ignore[reportAttributeAccessIssue]
     return figure
 
 
