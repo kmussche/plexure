@@ -320,7 +320,9 @@ Python which runs the files, `$PLEXURE_PYTHON`) has plexure built for Pyodide an
   downloaded otherwise.
 - `plexure pyodide fetch --show-urls` prints the links, to download them oneself;
   `plexure pyodide fetch --from DIRECTORY` then takes them from there. Downloaded files
-  have to have the pinned hashes. Those of a directory may be of other versions: of
+  have to have the pinned hashes. Packages may be left out of a directory
+  (with a warning, and out of the lock file; scripts importing them fail in the browser), but
+  not the runtime; downloads are all or nothing. Those of a directory may be of other versions: of
   Pyodide (read from `pyodide.asm.mjs`) or of packages (from the wheel's name; one wheel
   per package). They are taken, with a warning if the version is not semver compatible
   (older, or the first non-zero number differs), if a wheel is built for another ABI, or if

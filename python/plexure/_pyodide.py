@@ -89,7 +89,8 @@ def install(
 
 def install_supplied(pins: dict[str, Any], source: Path, directory: Path) -> list[str]:
     """Writes the files the user put into ``source``, which may be of other versions
-    than the pinned ones. Returns the warnings about those which are not compatible.
+    than the pinned ones. Packages may be left out. Returns the warnings about what
+    is missing or not compatible.
 
     A file said to be of the pinned version has to have its content, as it is
     damaged otherwise."""
@@ -111,7 +112,12 @@ def install_supplied(pins: dict[str, Any], source: Path, directory: Path) -> lis
         name, pinned_file = package["name"], package["file"]
         path = source / pinned_file
         if not path.is_file():
-            path = _other_wheel(source, name, pinned_file)
+            other = _other_wheel(source, name, pinned_file)
+            if other is None:
+                warnings.append(f"{name} is missing: scripts cannot import it")
+                del lock["packages"][name]
+                continue
+            path = other
         content = path.read_bytes()
         entry = lock["packages"][name]
         version = path.name.split("-")[1]
@@ -165,18 +171,19 @@ def _platform(wheel: str) -> str:
     return wheel.removesuffix(".whl").split("-")[-1]
 
 
-def _other_wheel(source: Path, name: str, pinned_file: str) -> Path:
-    """The one wheel of the package ``name`` in ``source``."""
+def _other_wheel(source: Path, name: str, pinned_file: str) -> Path | None:
+    """The one wheel of the package ``name`` in ``source``, if there is one."""
 
     found = [
         path
         for path in source.glob("*.whl")
         if _normalized(path.name.split("-")[0]) == _normalized(name)
     ]
-    if len(found) != 1:
-        problem = "several wheels" if found else "no wheel"
-        raise ValueError(f"{source} has {problem} of {name} (pinned: {pinned_file})")
-    return found[0]
+    if len(found) > 1:
+        raise ValueError(
+            f"{source} has several wheels of {name} (pinned: {pinned_file})"
+        )
+    return found[0] if found else None
 
 
 def _normalized(name: str) -> str:

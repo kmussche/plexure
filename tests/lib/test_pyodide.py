@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -115,6 +116,30 @@ def test_takes_another_pyodide(dist, downloaded, capsys, version, warned):
     warning = f"warning: Pyodide {version} instead of 314.0.8\n"
     assert (warning in capsys.readouterr().err) == warned
     check_fetched(dist)
+
+
+def test_packages_may_be_left_out(dist, downloaded, capsys):
+    (downloaded / NUMPY).unlink()
+    _pyodide.main(["fetch", "--from", str(downloaded)])
+    assert "warning: numpy is missing" in capsys.readouterr().err
+    check_files = _pyodide.locate()[1]
+    assert check_files is not None
+    lock = json.loads((Path(check_files) / "pyodide-lock.json").read_text())
+    assert lock["packages"] == {}
+
+
+def test_the_runtime_may_not_be_left_out(dist, downloaded):
+    (downloaded / "pyodide.asm.mjs").unlink()
+    with pytest.raises(SystemExit, match="pyodide.asm.mjs"):
+        _pyodide.main(["fetch", "--from", str(downloaded)])
+    assert _pyodide.locate() == (None, None)
+
+
+def test_downloads_are_all_or_nothing(dist, downloaded):
+    (downloaded / NUMPY).unlink()
+    with pytest.raises(SystemExit, match="error"):
+        _pyodide.main(["fetch", "--url", downloaded.as_uri()])
+    assert _pyodide.locate() == (None, None)
 
 
 def test_prints_the_links(dist, capsys, monkeypatch):
