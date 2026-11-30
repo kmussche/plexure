@@ -169,7 +169,8 @@ See `examples/interactive.py` and `examples/plots.py`; matplotlib comes with
 `plexure[plot]`, plotnine with `plexure[plotnine]`.
 
 For AI coding agents, `plexure agent setup claude` (or `pi`) installs the documentation as
-a skill of the project in the current directory.
+a skill of the project in the current directory; after upgrading, `plexure agent update`
+writes the project's skills again.
 
 Known problem with the nix packages (`nix run`, `nix develop`): a script that imports Polars
 before numpy crashes Python (nixpkgs' Polars and numpy clash, without plexure too). Import

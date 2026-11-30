@@ -1054,6 +1054,45 @@ fn agent_setup_installs_the_documentation_as_a_skill() {
 }
 
 #[test]
+fn agent_update_writes_the_skills_of_a_project_again() {
+    let dir = tempdir();
+    let agent = |args: &[&str]| {
+        let mut command = Command::cargo_bin("plexure").unwrap();
+        command.current_dir(&dir).arg("agent").args(args);
+        command.output().unwrap()
+    };
+    let claude = dir.join(".claude/skills/plexure/SKILL.md");
+    let pi = dir.join(".pi/skills/plexure/SKILL.md");
+
+    let out = agent(&["update"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no plexure skills"));
+    assert!(!claude.exists() && !pi.exists());
+
+    assert!(agent(&["setup", "claude"]).status.success());
+    let current = std::fs::read_to_string(&claude).unwrap();
+    // As an older version of plexure may have written it.
+    std::fs::write(&claude, current.replace(plexure_ui::GUIDE, "old")).unwrap();
+    let out = agent(&["update"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("updated "));
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), current);
+    assert!(!pi.exists());
+
+    std::fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    std::fs::write(&pi, "mine").unwrap();
+    let out = agent(&["update"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--force"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("already up to date"));
+    assert_eq!(std::fs::read_to_string(&pi).unwrap(), "mine");
+    let out = agent(&["update", "--force", "--dir", dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&pi).unwrap(), current);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn what_is_logged_is_kept_until_cleared() {
     let session = session(&script(
         "

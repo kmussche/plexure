@@ -67,6 +67,9 @@ async fn main() -> ExitCode {
         } => agent::install(agent.into(), &dir, plexure_ui::GUIDE, force).map(|installed| {
             println!("{installed}");
         }),
+        Command::Agent {
+            command: AgentCommand::Update { dir, force },
+        } => update_skills(&dir, force),
         Command::Pyodide { command } => pyodide(&command),
         Command::Start { .. }
         | Command::Set { .. }
@@ -280,6 +283,29 @@ fn on_node(act: Act, action: NodeCommand) -> Result<u8, String> {
         output,
     } = act;
     client::act(&target, action, node, wait.timeout, output.json)
+}
+
+/// `plexure agent update`: reports every skill, and fails if one could not be written.
+fn update_skills(dir: &std::path::Path, force: bool) -> Result<(), String> {
+    let results = agent::update(dir, plexure_ui::GUIDE, force)?;
+    if results.is_empty() {
+        println!(
+            "no plexure skills in {}; install one with `plexure agent setup claude|pi`",
+            dir.display()
+        );
+    }
+    let mut failed = Vec::new();
+    for result in results {
+        match result {
+            Ok(installed) => println!("{installed}"),
+            Err(e) => failed.push(e),
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\nerror: "))
+    }
 }
 
 /// Runs `plexure._pyodide`, which has said what failed.

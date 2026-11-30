@@ -16,6 +16,9 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// Every supported agent.
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Pi];
+
     /// Where the skill goes, relative to the project directory.
     pub fn skill_path(self) -> &'static str {
         match self {
@@ -40,7 +43,7 @@ pub fn skill(guide: &str) -> String {
          `plexure web`, and to run such computations yourself or join the session the user \
          has open (`plexure sessions`).\n\
          ---\n\n\
-         {MARKER} (version {version}); run it again to update. -->\n\n\
+         {MARKER} (version {version}); run `plexure agent update` to update. -->\n\n\
          {guide}",
         version = crate::version(),
     )
@@ -106,6 +109,24 @@ pub fn install(
     })
 }
 
+/// Writes the skills of the project directory `project` again: those of the agents
+/// which have one there, saying for each what [`install`] did. None is added.
+pub fn update(
+    project: &Path,
+    guide: &str,
+    force: bool,
+) -> Result<Vec<Result<Installed, String>>, String> {
+    if !project.is_dir() {
+        return Err(format!("{} is not a directory", project.display()));
+    }
+    Ok(Agent::ALL
+        .into_iter()
+        // What cannot be looked at is left to `install` to report.
+        .filter(|agent| project.join(agent.skill_path()).try_exists().unwrap_or(true))
+        .map(|agent| install(agent, project, guide, force))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +154,34 @@ mod tests {
             let updated = install(agent, &dir, "# two\n", false).unwrap();
             assert_eq!(updated, Installed::Updated(path));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn updates_the_skills_which_are_there() {
+        let dir = project("update");
+        let [claude, pi] = Agent::ALL.map(|agent| dir.join(agent.skill_path()));
+        assert_eq!(update(&dir, "# one\n", false), Ok(vec![]));
+        assert!(!claude.exists() && !pi.exists());
+
+        install(Agent::Pi, &dir, "# one\n", false).unwrap();
+        let updated = update(&dir, "# two\n", false).unwrap();
+        assert_eq!(updated, [Ok(Installed::Updated(pi.clone()))]);
+        assert!(!claude.exists());
+
+        // A file others wrote does not keep the other skills from being updated.
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        fs::write(&claude, "mine").unwrap();
+        let updated = update(&dir, "# three\n", false).unwrap();
+        assert!(updated[0].is_err());
+        assert_eq!(updated[1], Ok(Installed::Updated(pi.clone())));
+        assert_eq!(fs::read_to_string(&claude).unwrap(), "mine");
+        let forced = update(&dir, "# three\n", true).unwrap();
+        assert_eq!(
+            forced,
+            [Ok(Installed::Updated(claude)), Ok(Installed::Unchanged(pi))]
+        );
+        assert!(update(&dir.join("none"), "g", false).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

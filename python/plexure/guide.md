@@ -18,8 +18,10 @@ are there.
 - `plexure docs` prints this text.
 - `plexure agent setup claude` (or `pi`) installs it as a skill for that AI coding agent
   in the current project (`--dir DIRECTORY` for another one), as
-  `.claude/skills/plexure/SKILL.md` or `.pi/skills/plexure/SKILL.md`. Run it again after
-  upgrading; `--force` replaces a file plexure did not write.
+  `.claude/skills/plexure/SKILL.md` or `.pi/skills/plexure/SKILL.md`. `--force` replaces
+  a file plexure did not write.
+- `plexure agent update` writes the skills the project already has again, for all agents:
+  run it after upgrading.
 - Plexure imports your file with `$PLEXURE_PYTHON` (default `python3`), which must be
   able to `import plexure`: activate your virtual environment first.
 - From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.

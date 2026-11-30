@@ -408,6 +408,16 @@ pub enum AgentCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Write the skills a project has again, for every agent, e.g. after upgrading
+    /// plexure.
+    Update {
+        /// The project directory.
+        #[arg(long, value_name = "DIRECTORY", default_value = ".")]
+        dir: PathBuf,
+        /// Replace skill files that plexure did not write.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// [`Agent`], as an argument.

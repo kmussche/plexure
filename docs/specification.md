@@ -127,6 +127,11 @@ Running it again updates the file after an upgrade of plexure, and says whether 
 changed. A file there that plexure did not write is left alone, with an error, unless
 `--force` is given.
 
+`plexure agent update` writes the skills of a project again, those of every agent which
+has one there, and adds none. It takes `--dir` and `--force` as `setup` does and says for
+each skill what changed; one which cannot be written does not keep the others from being
+updated, and makes the command fail. Without any skill it says so.
+
 ## Command line
 Graphs can be computed with from the command line, mainly for AI agents. The commands
 talk to a process which holds a session: the native UI, the web server, or a headless
