@@ -211,10 +211,13 @@ pub struct BrowserSources {
     /// It and the modules it imported from its directory, by their paths relative
     /// to that directory.
     pub files: BTreeMap<String, String>,
-    /// Where the Pyodide distribution of the `plexure-pyodide` package is, if that
-    /// is installed.
+    /// Where the Pyodide files of the plexure wheel are, if it has them and
+    /// Pyodide has been fetched.
     #[serde(default)]
     pub pyodide: Option<String>,
+    /// Where the fetched files of Pyodide are, unless `pyodide` has them too.
+    #[serde(default)]
+    pub pyodide_files: Option<String>,
 }
 
 /// Received from the worker.

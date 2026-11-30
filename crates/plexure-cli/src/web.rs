@@ -176,11 +176,7 @@ async fn pyodide(
 ) -> Response {
     // The distribution has no subdirectories.
     let plain = !name.starts_with('.') && !name.contains(['/', '\\']);
-    let Some(path) = session
-        .pyodide_dist()
-        .filter(|_| plain)
-        .map(|dir| dir.join(&name))
-    else {
+    let Some(path) = plain.then(|| session.pyodide_file(&name)).flatten() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let found = tokio::task::spawn_blocking(move || {

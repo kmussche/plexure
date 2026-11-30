@@ -35,6 +35,11 @@ pkgs.runCommand "wheel-check"
     auditwheel show "$wheel"
     pip install --no-index --no-deps --no-build-isolation --target $TMPDIR/site "$wheel"
     test -f $TMPDIR/site/plexure/py.typed
+    # For browser nodes: what gets Pyodide, but not Pyodide.
+    test -f $TMPDIR/site/plexure/pyodide_dist/pyodide.json
+    test -f $TMPDIR/site/plexure/pyodide_dist/plexure.json
+    test -f $TMPDIR/site/plexure/pyodide_dist/*.whl
+    test ! -e $TMPDIR/site/plexure/pyodide_dist/pyodide.asm.wasm
     grep -q egui_dock $TMPDIR/site/plexure/THIRD_PARTY_LICENSES.txt
     grep -q 'The Hack font' $TMPDIR/site/plexure/THIRD_PARTY_LICENSES.txt
     grep -q 'The Pyodide logo' $TMPDIR/site/plexure/THIRD_PARTY_LICENSES.txt

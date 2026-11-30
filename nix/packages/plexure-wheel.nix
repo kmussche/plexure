@@ -24,6 +24,7 @@ let
   vendorDir = craneLib.vendorCargoDeps { inherit src; };
   webDist = import ./plexure-web.nix { inherit inputs pkgs; };
   licenses = import ./plexure-licenses.nix { inherit inputs pkgs; };
+  pyodide = import ../pyodide.nix { inherit inputs pkgs; };
 in
 pkgs.stdenv.mkDerivation {
   pname = "plexure-wheel";
@@ -63,6 +64,9 @@ pkgs.stdenv.mkDerivation {
     # The notices of what the executable and the module include.
     cp ${licenses} python/plexure/THIRD_PARTY_LICENSES.txt
 
+    # For nodes run in the browser.
+    cp -r ${pyodide.bundled} python/plexure/pyodide_dist
+    chmod -R u+w python/plexure/pyodide_dist
     maturin build --release --locked --offline --zig \
       --target x86_64-unknown-linux-gnu \
       --compatibility manylinux_2_28 \

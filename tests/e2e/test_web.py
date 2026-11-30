@@ -887,8 +887,8 @@ def test_says_when_pyodide_is_not_installed(page: Page, serve_script, monkeypatc
     expect_output(
         canvas,
         "greet",
-        "cannot compute in the browser: Pyodide is not installed: install "
-        "`plexure[pyodide]` for the Python running your files, or set PLEXURE_PYODIDE",
+        "cannot compute in the browser: Pyodide is not there: run "
+        "`plexure pyodide fetch`, or set PLEXURE_PYODIDE",
     )
 
 

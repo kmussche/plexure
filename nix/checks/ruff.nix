@@ -5,8 +5,7 @@ pkgs.runCommand "ruff" { nativeBuildInputs = [ pkgs.ruff ]; } ''
   # makes `plexure` a first-party import.
   cp ${../../pyproject.toml} pyproject.toml
   cp -r ${../../examples} examples
-  cp -r ${../../pyodide} pyodide
-  cp -r ${../../python} python
+    cp -r ${../../python} python
   cp -r ${../../scripts} scripts
   cp -r ${../../tests} tests
   ruff check --no-cache .

@@ -27,10 +27,9 @@ jobs:
           PLEXURE_COMMIT: ${{ github.sha }}
         run: |
           nix build -L --impure .#plexure-wheel -o dist
-          nix build -L --impure .#plexure-pyodide-wheel -o dist-pyodide
       - name: upload
         env:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_OWNER: ${{ github.repository_owner }}
           FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist-pyodide dist
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist

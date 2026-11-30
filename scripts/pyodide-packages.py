@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Writes ``nix/pyodide.json``: the version of Pyodide and the packages of it which
-``plexure-pyodide`` bundles, with their hashes.
+plexure uses, with their hashes. The plexure wheel has it, for
+``plexure pyodide fetch``.
 
 Run with a new version to update; the Emscripten of ``nix/emscripten.nix`` has to
 be the one of that version too (``PYODIDE_EMSCRIPTEN_VERSION``).
 """
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -13,6 +15,14 @@ import tarfile
 from pathlib import Path
 
 # What plexure can show or send to the browser; their dependencies are added.
+# The files of Pyodide itself, in its core tarball.
+RUNTIME = [
+    "pyodide.mjs",
+    "pyodide.asm.mjs",
+    "pyodide.asm.wasm",
+    "python_stdlib.zip",
+    "pyodide-lock.json",
+]
 ROOTS = ["matplotlib", "numpy", "pillow", "polars", "pydantic"]
 
 
@@ -25,6 +35,15 @@ def main() -> None:
     path, sha256 = prefetch(url)
     with tarfile.open(path) as archive:
         lock = json.load(archive.extractfile("pyodide/pyodide-lock.json"))  # pyright: ignore[reportArgumentType]
+        runtime = [
+            {
+                "file": name,
+                "sha256": hashlib.sha256(
+                    archive.extractfile(f"pyodide/{name}").read()  # pyright: ignore[reportOptionalMemberAccess]
+                ).hexdigest(),
+            }
+            for name in RUNTIME
+        ]
     packages = {}
     todo = list(ROOTS)
     while todo:
@@ -36,6 +55,7 @@ def main() -> None:
     out = {
         "version": version,
         "core": {"url": url, "sha256": sha256},
+        "runtime": runtime,
         "packages": [
             {
                 "name": name,

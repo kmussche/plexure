@@ -34,8 +34,7 @@ are there.
   anyone who can reach the server can run any Python file of its machine.
 
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifffile),
-`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`,
-`plexure[pyodide]` (running nodes in the browser).
+`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`.
 
 ## Decorators
 
@@ -572,7 +571,21 @@ def detail(which: int) -> str:
 
 With `@node(browser=True)` the web UI computes the node in the browser, with Pyodide:
 for quick filtering and plotting of what the server computed. The native UI ignores it.
-Install `plexure[pyodide]`; it works offline.
+Get Pyodide, which plexure does not distribute, once (the nix package includes it):
+
+```sh
+plexure pyodide fetch    # from Pyodide's distribution on jsDelivr
+```
+
+It is checked against pinned hashes and kept in `~/.cache/plexure/pyodide`
+(`$XDG_CACHE_HOME`); after that no internet access is needed. This does not use the
+index settings of pip or uv: choose a mirror with `--url` or `PLEXURE_PYODIDE_URL`. To
+download yourself (such as on another machine), `plexure pyodide urls` prints the links;
+put the files into one directory and run `plexure pyodide fetch --from DIRECTORY`. There
+you may use other versions of Pyodide or its packages: you are warned about those which
+are not semver compatible with the pinned ones (or built for another ABI), but they are
+taken. They may not work. Fetch
+again after upgrading plexure. Restart or press "Reload" after fetching.
 
 ```python
 from plexure import bind, node

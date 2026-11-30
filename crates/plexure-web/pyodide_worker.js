@@ -42,7 +42,7 @@ async function boot(version) {
   const manifest = await (await get("plexure.json")).json();
   if (manifest.version !== version) {
     throw new Error(
-      `plexure-pyodide ${manifest.version} does not match plexure ${version}`,
+      `plexure ${manifest.version} for Pyodide does not match plexure ${version}`,
     );
   }
   const { loadPyodide } = await import(new URL("pyodide.mjs", base).href);

@@ -2,7 +2,7 @@ use clap::Parser;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
 use plexure_cli::source::Source;
-use plexure_cli::{AgentCommand, Cli, Command, ui, web};
+use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -20,6 +20,7 @@ async fn main() -> ExitCode {
         } => agent::install(agent.into(), &dir, plexure_ui::GUIDE, force).map(|installed| {
             println!("{installed}");
         }),
+        Command::Pyodide { command } => pyodide(&command),
         Command::Ui {
             script,
             root,
@@ -69,5 +70,20 @@ async fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Runs `plexure._pyodide`, which has said what failed.
+fn pyodide(command: &PyodideCommand) -> Result<(), String> {
+    let python = Source::new(None).python();
+    let status = std::process::Command::new(&python)
+        .args(["-m", "plexure._pyodide"])
+        .args(command.args())
+        .status()
+        .map_err(|e| format!("cannot run {python}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("getting Pyodide failed".into())
     }
 }

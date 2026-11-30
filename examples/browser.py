@@ -1,5 +1,5 @@
 """Nodes computed in the browser by the web UI: the server prepares the data, and
-filtering and plotting it happen where it is looked at. Needs `plexure[pyodide]`
+filtering and plotting it happen where it is looked at. Needs `plexure pyodide fetch` (except with the nix package)
 (the nix package has it); the native UI runs all nodes itself.
 
 Run `python examples/browser.py` to serve it in the web UI.

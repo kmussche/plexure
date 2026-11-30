@@ -34,34 +34,6 @@ let
       inherit (package) file;
     }
   ) pins.packages;
-in
-{
-  inherit
-    pins
-    emscripten
-    pythonVersion
-    platformVersion
-    ;
-  # The runtime and the packages scripts may use there, without plexure.
-  base = pkgs.runCommand "pyodide-base-${pins.version}" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    mkdir -p $out core
-    tar -xjf ${core} -C core
-    for file in pyodide.mjs pyodide.asm.mjs pyodide.asm.wasm python_stdlib.zip; do
-      cp core/pyodide/$file $out/
-    done
-    ${lib.concatMapStringsSep "\n" (p: "cp ${p} $out/${p.file}") packages}
-    python3 - core/pyodide/pyodide-lock.json $out ${./pyodide.json} <<'PY'
-    import json, sys
-    lock_path, out, pins = sys.argv[1:]
-    lock = json.load(open(lock_path))
-    # Only what is here, so that Pyodide does not look for more.
-    names = {package["name"] for package in json.load(open(pins))["packages"]}
-    lock["packages"] = {k: v for k, v in lock["packages"].items() if k in names}
-    assert len(lock["packages"]) == len(names)
-    json.dump(lock, open(f"{out}/pyodide-lock.json", "w"))
-    PY
-  '';
-
   wheel = pkgs.stdenv.mkDerivation {
     pname = "plexure-emscripten-wheel";
     inherit (common) version;
@@ -100,4 +72,33 @@ in
       cp dist/*.whl $out/
     '';
   };
+in
+{
+  inherit
+    pins
+    emscripten
+    pythonVersion
+    platformVersion
+    ;
+  # The runtime and the packages scripts may use there, without plexure. Assembled
+  # as `plexure pyodide fetch` does, which checks the hashes of `pyodide.json`.
+  base = pkgs.runCommand "pyodide-base-${pins.version}" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    mkdir core files
+    tar -xjf ${core} -C core
+    cp core/pyodide/{${lib.concatMapStringsSep "," (f: f.file) pins.runtime}} files/
+    ${lib.concatMapStringsSep "\n" (p: "cp ${p} files/${p.file}") packages}
+    python3 ${../python/plexure/_pyodide.py} assemble ${./pyodide.json} files $out
+  '';
+
+  inherit wheel;
+
+  # What the plexure wheel has for browser nodes: plexure for Pyodide, and the pins
+  # by which `plexure pyodide fetch` gets Pyodide itself.
+  bundled = pkgs.runCommand "plexure-pyodide-bundled-${common.version}" { } ''
+    mkdir -p $out
+    cp ${wheel}/*.whl $out/
+    cp ${./pyodide.json} $out/pyodide.json
+    printf '{"version": "%s", "wheel": "%s"}\n' ${common.version} \
+      "$(basename ${wheel}/*.whl)" > $out/plexure.json
+  '';
 }

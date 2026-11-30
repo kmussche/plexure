@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import plexure
-from plexure import _codec, _logging, _setter, _shapes, _store
+from plexure import _codec, _logging, _pyodide, _setter, _shapes, _store
 from plexure._plexure import node_annotations, node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -1137,20 +1137,13 @@ def _local_sources(script: Path) -> dict:
     return files
 
 
-def _pyodide_dist() -> str | None:
-    """Where the Pyodide distribution of ``plexure-pyodide`` is, if installed."""
-    try:
-        import plexure_pyodide  # pyright: ignore[reportMissingImports]
-    except ImportError:
-        return None
-    return str(plexure_pyodide.DIST)
-
-
 def _browser_sources(script: Path) -> dict:
+    pyodide, pyodide_files = _pyodide.locate()
     return {
         "script": script.name,
         "files": _local_sources(script),
-        "pyodide": _pyodide_dist(),
+        "pyodide": pyodide,
+        "pyodide_files": pyodide_files,
     }
 
 

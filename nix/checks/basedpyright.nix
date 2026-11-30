@@ -29,13 +29,12 @@ pkgs.runCommand "basedpyright"
     # of plexure is not needed: it has stubs.
     cp ${../../pyproject.toml} pyproject.toml
     cp -r ${../../examples} examples
-    cp -r ${../../pyodide} pyodide
-    cp -r ${../../python} python
+        cp -r ${../../python} python
     cp -r ${../../scripts} scripts
     cp -r ${../../tests} tests
     chmod u+w .
     python3 scripts/guide-code.py guide
     basedpyright --warnings --pythonpath ${python}/bin/python3 \
-      examples pyodide python scripts tests guide
+      examples python scripts tests guide
     touch $out
   ''

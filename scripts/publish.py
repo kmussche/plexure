@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGES = ("plexure-pyodide", "plexure")
+PACKAGES = ("plexure",)
 KEEP_DEV = 5
 DEV = re.compile(r"(\d+)\.(\d+)\.(\d+)\.dev(\d+)")
 
@@ -61,12 +61,6 @@ def set_dev_version():
         rf'^(name = "plexure-[a-z]+"\nversion = )"{old}"$',
         rf'\g<1>"{version}"',
         members,
-    )
-    replace(
-        "pyproject.toml",
-        rf'"plexure-pyodide=={old}"',
-        f'"plexure-pyodide=={base}.dev{number}"',
-        1,
     )
     print(version)
 
@@ -128,8 +122,6 @@ def outdated(all_versions):
 
 def upload(directories):
     files = [file for d in directories for file in sorted(Path(d).iterdir())]
-    # In the order of PACKAGES, so that what plexure pins is there before it.
-    files.sort(key=lambda file: PACKAGES.index(project(file.name)[0]))
     repository = (
         f"{os.environ['FORGEJO_URL']}/api/packages/{os.environ['FORGEJO_OWNER']}/pypi"
     )

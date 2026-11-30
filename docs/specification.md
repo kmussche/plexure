@@ -311,11 +311,25 @@ def selected(frame: pl.DataFrame, low: float = 0.0) -> pl.DataFrame:
 Only browser nodes can be bound to browser nodes; binding another node to one is an error
 when the file is imported. Browser nodes can be bound to any node and parameter.
 
-**Installing.** Pyodide is not part of the plexure wheel but of `plexure-pyodide`, of the
-same version, installed by `plexure[pyodide]` for the Python that runs the files
-(`$PLEXURE_PYTHON`). The nix package includes it. `PLEXURE_PYODIDE=DIRECTORY` uses another
-copy of its distribution. Everything is served by `plexure web`, so no internet access is
-needed. Without it, browser nodes fail saying what to install; the others work.
+**Installing.** Pyodide is not distributed with plexure. The plexure wheel (that of the
+Python which runs the files, `$PLEXURE_PYTHON`) has plexure built for Pyodide and
+`pyodide.json`, which pins the files of Pyodide and of its packages by their SHA-256.
+- `plexure pyodide fetch` downloads them from Pyodide's distribution on jsDelivr, or from
+  `--url`/`PLEXURE_PYODIDE_URL` (the index settings of pip and uv do not apply), checks
+  them and keeps them in `$XDG_CACHE_HOME/plexure/pyodide` (`~/.cache/…`). Nothing is
+  downloaded otherwise.
+- `plexure pyodide urls` prints the links, to download them oneself;
+  `plexure pyodide fetch --from DIRECTORY` then takes them from there. Downloaded files
+  have to have the pinned hashes. Those of a directory may be of other versions: of
+  Pyodide (read from `pyodide.asm.mjs`) or of packages (from the wheel's name; one wheel
+  per package). They are taken, with a warning if the version is not semver compatible
+  (older, or the first non-zero number differs), if a wheel is built for another ABI, or if
+  a dependency is missing. A file said to be of the pinned version has to have its hash.
+
+The nix package includes the whole distribution, assembled when it is built.
+`PLEXURE_PYODIDE=DIRECTORY` uses another copy of a whole distribution. Everything is served
+by `plexure web`, so browsers need no internet access. Without Pyodide, browser nodes fail
+saying what to do; the others work.
 
 **Whether the browser computes.** The reload settings of the web UI choose, for browser
 nodes:

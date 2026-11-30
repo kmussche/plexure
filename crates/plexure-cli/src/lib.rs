@@ -30,6 +30,12 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
+    /// Get Pyodide, which browser nodes need and plexure does not distribute. Runs
+    /// `$PLEXURE_PYTHON`.
+    Pyodide {
+        #[command(subcommand)]
+        command: PyodideCommand,
+    },
     /// Open the native desktop UI.
     Ui {
         /// Python file defining the nodes, imported and run with `$PLEXURE_PYTHON`
@@ -79,6 +85,46 @@ pub enum Command {
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PyodideCommand {
+    /// Download the files of Pyodide (or take them from a directory), check their
+    /// hashes and keep them in the user's cache.
+    Fetch {
+        /// A directory the files listed by `urls` were downloaded into, instead of
+        /// downloading them.
+        #[arg(long, value_name = "DIRECTORY", conflicts_with = "url")]
+        from: Option<PathBuf>,
+        /// Where to download from, such as a mirror (default:
+        /// `$PLEXURE_PYODIDE_URL`, else Pyodide's own on jsDelivr).
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Print the links of the files, to download them yourself.
+    Urls {
+        /// As for `fetch`.
+        #[arg(long)]
+        url: Option<String>,
+    },
+}
+
+impl PyodideCommand {
+    /// The arguments of `python -m plexure._pyodide`.
+    pub fn args(&self) -> Vec<std::ffi::OsString> {
+        let (name, from, url) = match self {
+            Self::Fetch { from, url } => ("fetch", from.as_ref(), url),
+            Self::Urls { url } => ("urls", None, url),
+        };
+        let mut args = vec![name.into()];
+        if let Some(from) = from {
+            args.extend(["--from".into(), from.into()]);
+        }
+        if let Some(url) = url {
+            args.extend(["--url".into(), url.into()]);
+        }
+        args
+    }
 }
 
 #[derive(Debug, Subcommand)]

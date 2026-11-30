@@ -417,6 +417,13 @@ pub struct Session {
     gpu: Gpu,
 }
 
+/// `$PLEXURE_PYODIDE`, a directory with the whole Pyodide distribution.
+fn env_dist() -> Option<PathBuf> {
+    std::env::var_os("PLEXURE_PYODIDE")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
 impl Session {
     /// Starts loading `source`.
     pub fn new(source: Source) -> Self {
@@ -961,13 +968,14 @@ impl Session {
         let sources = match &state.shown.browser {
             None => Err("there are no browser nodes".into()),
             Some(_) if self.dist(&state).is_none() => {
-                Err("Pyodide is not installed: install `plexure[pyodide]` for the \
-                     Python running your files, or set PLEXURE_PYODIDE"
+                Err("Pyodide is not there: run `plexure pyodide fetch`, or set \
+                     PLEXURE_PYODIDE"
                     .into())
             }
             Some(sources) => Ok(BrowserSources {
                 // A path of this machine, which browsers have no use for.
                 pyodide: None,
+                pyodide_files: None,
                 ..(**sources).clone()
             }),
         };
@@ -978,20 +986,26 @@ impl Session {
         }
     }
 
-    /// The directory of the Pyodide distribution: `$PLEXURE_PYODIDE`, or that of
-    /// the `plexure-pyodide` package the worker found.
-    pub fn pyodide_dist(&self) -> Option<PathBuf> {
-        self.dist(&self.lock())
+    /// The file of the Pyodide distribution with this name, from `$PLEXURE_PYODIDE`,
+    /// or from what the wheel of the worker's plexure has and what was fetched for it.
+    pub fn pyodide_file(&self, name: &str) -> Option<PathBuf> {
+        let state = self.lock();
+        let dist = self.dist(&state)?;
+        let own = dist.join(name);
+        let fetched = state.shown.browser.as_ref()?.pyodide_files.as_ref();
+        match fetched {
+            Some(files) if env_dist().is_none() && !own.exists() => {
+                Some(PathBuf::from(files).join(name))
+            }
+            _ => Some(own),
+        }
     }
 
     fn dist(&self, state: &State) -> Option<PathBuf> {
-        std::env::var_os("PLEXURE_PYODIDE")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                let browser = state.shown.browser.as_ref()?;
-                browser.pyodide.as_ref().map(PathBuf::from)
-            })
+        env_dist().or_else(|| {
+            let browser = state.shown.browser.as_ref()?;
+            browser.pyodide.as_ref().map(PathBuf::from)
+        })
     }
 
     fn ask(&self, query: Query) {
