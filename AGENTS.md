@@ -52,7 +52,7 @@ Plexure structures Python code as a **parameterized compute graph** (see `crates
 ## Tech Stack
 - **Language**: Rust (toolchain pinned in `nix/cranelib.nix`), plus Python for tests.
 - **Python bindings**: PyO3 + maturin (abi3, Python >= 3.11).
-- **UI**: egui/eframe (glow renderer), native and wasm.
+- **UI**: egui/eframe, native and wasm. Use the glow renderer for the time being, but keep plexure as compatible with both wgpu and glow as possible, so that we can switch: draw through egui, and avoid code specific to one renderer.
 - **Build & Environment**: Nix (Flakes) with [Blueprint](https://github.com/numtide/blueprint) and [Crane](https://github.com/ipetkov/crane).
 - **Formatting**: `treefmt` (unified via `nix fmt` and `jj fix`).
 - **VCS**: Jujutsu (`jj`).
