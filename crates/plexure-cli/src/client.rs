@@ -38,11 +38,17 @@ pub struct Target {
 
 /// Sends one command and reads the answer, which is waited for `timeout` (`None`
 /// is as long as it takes).
-fn ask(path: &Path, command: Command, timeout: Option<Duration>) -> std::io::Result<Answer> {
+fn ask(
+    path: &Path,
+    file: Option<String>,
+    command: Command,
+    timeout: Option<Duration>,
+) -> std::io::Result<Answer> {
     let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(timeout)?;
     let envelope = Envelope {
         build: COMMIT.into(),
+        file,
         command,
     };
     let mut line = serde_json::to_string(&envelope).expect("serializable");
@@ -66,7 +72,7 @@ pub fn sessions() -> Result<Vec<Info>, String> {
             if path.extension()? != "sock" {
                 return None;
             }
-            match ask(&path, Command::Hello, Some(HELLO_TIMEOUT)) {
+            match ask(&path, None, Command::Hello, Some(HELLO_TIMEOUT)) {
                 Ok(Answer::Info(info)) => Some(info),
                 Ok(_) => None,
                 Err(e) => {
@@ -85,6 +91,8 @@ pub fn sessions() -> Result<Vec<Info>, String> {
 fn describe(info: &Info) -> String {
     let kind = match info.kind {
         SessionKind::Headless => "headless",
+        SessionKind::Ui => "ui",
+        SessionKind::Web => "web",
     };
     let file = info.file.as_deref().unwrap_or("no file");
     format!("{}  {kind}  {file}", info.id)
@@ -133,6 +141,10 @@ fn find(target: &Target) -> Result<Info, String> {
             (all.iter().filter(below).cloned().collect(), none)
         }
     };
+    // A UI which shows the file goes before a session in the background.
+    if matching.iter().any(|s| s.kind != SessionKind::Headless) {
+        matching.retain(|s| s.kind != SessionKind::Headless);
+    }
     match matching.len() {
         0 => Err(none),
         1 => Ok(matching.remove(0)),
@@ -143,8 +155,12 @@ fn find(target: &Target) -> Result<Info, String> {
     }
 }
 
-/// A headless session runs with the interpreter it was started with.
+/// A headless session runs with the interpreter it was started with. A UI has its
+/// own, which is not for the command line to say.
 fn same_python(info: &Info) -> Result<(), String> {
+    if info.kind != SessionKind::Headless {
+        return Ok(());
+    }
     let python = crate::source::Source::new(None).python();
     let venv = std::env::var("VIRTUAL_ENV").ok();
     if info.python == python && info.venv == venv {
@@ -165,7 +181,7 @@ fn same_python(info: &Info) -> Result<(), String> {
 fn report_of(info: &Info, command: Command) -> Result<Report, String> {
     let path = socket(&runtime_dir()?, info.id);
     // The session itself limits how long it waits.
-    match ask(&path, command, None) {
+    match ask(&path, info.file.clone(), command, None) {
         Ok(Answer::Report(report)) => Ok(report),
         Ok(Answer::Error(error)) => Err(error),
         Ok(other) => Err(format!("unexpected answer: {other:?}")),
@@ -219,7 +235,7 @@ pub fn start(options: &Start, json: bool) -> Result<u8, String> {
     let info = match sessions()?.into_iter().find(|s| shows(s, &wanted)) {
         Some(info) => {
             same_python(&info)?;
-            eprintln!("session {} of this file is there already", info.id);
+            eprintln!("this file is there already, in {}", describe(&info));
             info
         }
         None => spawn(options)?,
@@ -270,7 +286,8 @@ fn spawn(options: &Start) -> Result<Info, String> {
     let path = socket(&dir, id);
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Ok(Answer::Info(info)) = ask(&path, Command::Hello, Some(HELLO_TIMEOUT)) {
+        let hello = ask(&path, None, Command::Hello, Some(HELLO_TIMEOUT));
+        if let Ok(Answer::Info(info)) = hello {
             return Ok(info);
         }
         let exited = child.try_wait().map_err(failed)?.is_some();
@@ -297,9 +314,7 @@ pub fn assignment(text: &str) -> Result<Assignment, String> {
 /// Sends `command`, which is answered with a report, to the session of `target`.
 fn on_session(target: &Target, command: Command) -> Result<Report, String> {
     let info = find(target)?;
-    if info.kind == SessionKind::Headless {
-        same_python(&info)?;
-    }
+    same_python(&info)?;
     report_of(&info, command)
 }
 
@@ -364,11 +379,21 @@ pub fn list(json: bool) -> Result<u8, String> {
 
 /// Ends the headless session of `target`, or with `all` every one.
 pub fn stop(target: &Target, all: bool) -> Result<u8, String> {
-    let chosen = if all { sessions()? } else { vec![find(target)?] };
-    for info in chosen.iter().filter(|s| s.kind == SessionKind::Headless) {
+    let chosen = if all {
+        let mut all = sessions()?;
+        all.retain(|s| s.kind == SessionKind::Headless);
+        all
+    } else {
+        vec![find(target)?]
+    };
+    for info in chosen {
         let path = socket(&runtime_dir()?, info.id);
-        ask(&path, Command::Stop, Some(HELLO_TIMEOUT))
-            .map_err(|e| format!("cannot stop session {}: {e}", info.id))?;
+        match ask(&path, None, Command::Stop, Some(HELLO_TIMEOUT)) {
+            Ok(Answer::Stopped) => {}
+            Ok(Answer::Error(error)) => return Err(error),
+            Ok(other) => return Err(format!("unexpected answer: {other:?}")),
+            Err(e) => return Err(format!("cannot stop session {}: {e}", info.id)),
+        }
         if let Some(log) = &info.log {
             let _ = std::fs::remove_file(log);
         }

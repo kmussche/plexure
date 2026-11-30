@@ -73,6 +73,12 @@ plexure stop
   nodes are like.
 - The session imports with the `$PLEXURE_PYTHON` and virtual environment it was started
   with. What nodes print goes to the file `start` names.
+- A UI (`plexure ui` or `web`) takes the same commands: when one shows the file, they
+  are for it, and `start` starts nothing. What you set shows up there. A command never
+  switches the file a UI shows, `stop` never closes one, and a changed file is
+  loaded by the next command whatever its reload settings say. A web server without a
+  browser holds nodes with parameters until one has opened the page or you `set` a
+  value; its `browser=True` nodes are computed in browsers, so not available here.
 - Confirming `@node(confirm=True)` calls is not possible from the command line yet.
 
 ## Decorators

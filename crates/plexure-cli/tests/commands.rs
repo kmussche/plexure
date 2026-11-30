@@ -34,6 +34,17 @@ def echo(w: str, times: int = 1) -> str:
     return w * times
 ";
 
+/// What lets the worker find the module `build-py` put into the source tree, if
+/// there is one.
+fn python_path() -> Option<(&'static str, std::ffi::OsString)> {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
+    tree.join("plexure/_plexure.abi3.so").exists().then(|| {
+        let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+        let paths = std::iter::once(tree).chain(std::env::split_paths(&inherited));
+        ("PYTHONPATH", std::env::join_paths(paths).unwrap())
+    })
+}
+
 /// A directory with a model, whose sessions are stopped when it is dropped.
 struct Project {
     dir: PathBuf,
@@ -64,13 +75,7 @@ impl Project {
             .current_dir(&self.dir)
             .env("PLEXURE_RUNTIME_DIR", self.dir.join("run"))
             .timeout(Duration::from_secs(60));
-        // The module `build-py` put into the source tree, if there is one.
-        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
-        if tree.join("plexure/_plexure.abi3.so").exists() {
-            let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
-            let paths = std::iter::once(tree).chain(std::env::split_paths(&inherited));
-            command.env("PYTHONPATH", std::env::join_paths(paths).unwrap());
-        }
+        command.envs(python_path());
         command
     }
 
@@ -189,4 +194,46 @@ fn an_idle_session_ends() {
         assert!(Instant::now() < deadline, "it did not end");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// A process which is killed when dropped.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn commands_go_to_the_session_of_a_web_server() {
+    let project = Project::new();
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_plexure"));
+    server
+        .args(["web", "--port", "0", "model.py"])
+        .current_dir(&project.dir)
+        .env("PLEXURE_RUNTIME_DIR", project.dir.join("run"))
+        .envs(python_path())
+        .stdout(std::process::Stdio::null());
+    let _server = Running(server.spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !project.run(&["sessions"]).1.contains("web") {
+        assert!(Instant::now() < deadline, "no session of the server");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // No browser has said what to restore yet.
+    assert!(project.ok(&["status"]).contains("wait for the UI to restore"));
+    // Nothing to wait for until then.
+    assert!(project.ok(&["wait"]).contains("wait for the UI to restore"));
+    let started = project.run(&["start", "model.py"]);
+    assert!(started.2.contains("there already, in"), "{started:?}");
+    project.ok(&["set", "scale=2"]);
+    assert_eq!(project.ok(&["show", "total"]), "6.0\n");
+    // Not ended from here.
+    let (code, _, stderr) = project.run(&["stop"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("not stopped from the command line"), "{stderr}");
+    project.ok(&["stop", "--all"]);
+    assert_eq!(project.sockets(), 1);
 }

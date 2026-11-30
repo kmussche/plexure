@@ -1,8 +1,10 @@
 //! The native egui app.
 
+use crate::control;
 use crate::session::Session;
 use crate::source::Source;
 use eframe::egui::Context;
+use plexure_core::command::SessionKind;
 use plexure_core::{
     AnnotateRequest, Edit,
     DirQuery, DocQuery, FileDoc, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
@@ -356,6 +358,7 @@ pub fn run(source: Source) -> eframe::Result {
     let session = Session::awaiting_restore(source);
     let closing = session.clone();
     close_on_interrupt(session.clone());
+    let commands = control::attach(session.clone(), SessionKind::Ui);
     // The app keeps it up to date; this is what the window opens with.
     options.viewport = options
         .viewport
@@ -392,6 +395,7 @@ pub fn run(source: Source) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )?;
+    drop(commands);
     // Gives nodes which can be told to stop the time to.
     closing.close();
     Ok(())

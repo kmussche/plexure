@@ -47,6 +47,10 @@ pub enum Command {
 pub struct Envelope {
     /// The [`crate::COMMIT`] of the sender.
     pub build: String,
+    /// The file ([`Info::file`]) the command is about: a UI may meanwhile show
+    /// another one, which it is then not done to.
+    #[serde(default)]
+    pub file: Option<String>,
     pub command: Command,
 }
 
@@ -56,6 +60,10 @@ pub struct Envelope {
 pub enum SessionKind {
     /// A background process of its own, which `plexure start` made.
     Headless,
+    /// The native UI.
+    Ui,
+    /// The web server.
+    Web,
 }
 
 /// Which session answers.
@@ -177,6 +185,10 @@ pub struct Report {
     /// loaded before.
     pub error: Option<String>,
     pub loading: bool,
+    /// Whether a UI still has to say what to restore, which nodes with parameters
+    /// wait for.
+    #[serde(default)]
+    pub awaiting_restore: bool,
     /// Of the node asked about, or all of them.
     pub nodes: Vec<NodeReport>,
     pub params: Vec<ParamReport>,
@@ -330,6 +342,10 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         Some(NodeState::UpstreamFailed { node }) => Status::UpstreamFailed {
             node: name_of(*node),
         },
+        // Held back until a UI has restored its state: not coming by itself.
+        Some(NodeState::Pending) if snapshot.awaiting_restore => Status::Waiting {
+            missing: Vec::new(),
+        },
         Some(NodeState::Pending) => Status::Pending,
         Some(NodeState::Running { run }) => {
             let run = snapshot.running.iter().find(|r| r.id == *run);
@@ -403,6 +419,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         file,
         error: snapshot.error.clone(),
         loading: snapshot.loading,
+        awaiting_restore: snapshot.awaiting_restore,
         nodes,
         params,
     }
@@ -429,6 +446,9 @@ fn shortened(text: &str, limit: usize) -> String {
 fn one_line(text: &str) -> String {
     shortened(&text.split_whitespace().collect::<Vec<_>>().join(" "), SHORT)
 }
+
+const RESTORING: &str = "nodes with parameters wait for the UI to restore what it stored: open \
+                         the web page, or set a parameter\n";
 
 /// A line about a status.
 fn summary(status: &Status) -> String {
@@ -491,6 +511,9 @@ pub fn render(report: &Report) -> String {
     if report.loading {
         let _ = writeln!(text, "still loading");
     }
+    if report.awaiting_restore {
+        text += RESTORING;
+    }
     if !report.params.is_empty() {
         text += "parameters:\n";
         for param in &report.params {
@@ -549,6 +572,9 @@ pub fn render_result(report: &Report, full: bool) -> String {
             let mut shown = format!("{}: {}\n", node.name, summary(&node.status));
             for param in &report.params {
                 let _ = writeln!(shown, "{}", parameter_line(param));
+            }
+            if report.awaiting_restore {
+                shown += RESTORING;
             }
             shown
         }

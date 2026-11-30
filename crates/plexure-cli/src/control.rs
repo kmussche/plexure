@@ -3,7 +3,7 @@
 
 use crate::session::Session;
 use plexure_core::{COMMIT, NodeId, NodeState, Snapshot};
-use plexure_core::command::{self, Answer, Command, Envelope, Info, Report, SessionKind};
+use plexure_core::command::{self, Answer, Command, Envelope, Info, SessionKind};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -58,14 +58,28 @@ struct Served {
     socket: PathBuf,
 }
 
+/// The file `session` shows, as [`Info::file`] names it.
+pub fn shown_file(session: &Session) -> Option<String> {
+    let file = session.file()?;
+    Some(file.canonicalize().unwrap_or(file).display().to_string())
+}
+
+/// Fails if `session` no longer shows `expected`.
+fn still_shows(session: &Session, expected: Option<&str>) -> Result<(), String> {
+    match expected {
+        Some(file) if shown_file(session).as_deref() != Some(file) => {
+            Err(format!("the session no longer shows {file}"))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Served {
     fn info(&self) -> Info {
-        let file = self.session.file();
-        let file = file.map(|f| f.canonicalize().unwrap_or(f).display().to_string());
         Info {
             id: std::process::id(),
             kind: self.kind,
-            file,
+            file: shown_file(&self.session),
             build: COMMIT.into(),
             python: self.session.python(),
             venv: std::env::var("VIRTUAL_ENV").ok(),
@@ -80,6 +94,33 @@ impl Served {
         std::process::exit(0);
     }
 
+    /// The answer to a command, and whether the process is to end after it.
+    fn respond(&self, envelope: Envelope) -> (Answer, bool) {
+        let Envelope {
+            build,
+            file,
+            command,
+        } = envelope;
+        let refused = |why: &str| (Answer::Error(why.into()), false);
+        match command {
+            Command::Hello => (Answer::Info(self.info()), false),
+            // A UI is closed by who uses it.
+            Command::Stop if self.kind != SessionKind::Headless => {
+                refused("a UI is not stopped from the command line")
+            }
+            Command::Stop => (Answer::Stopped, true),
+            _ if build != COMMIT => {
+                refused("the session is of another build of plexure: restart it")
+            }
+            command => {
+                let file = file.as_deref();
+                let answer = still_shows(&self.session, file)
+                    .and_then(|()| answer(&self.session, file, command));
+                (answer.unwrap_or_else(Answer::Error), false)
+            }
+        }
+    }
+
     fn connection(&self, stream: UnixStream) -> std::io::Result<()> {
         let mut line = String::new();
         BufReader::new(&stream).read_line(&mut line)?;
@@ -88,21 +129,7 @@ impl Served {
             return Ok(());
         }
         let (answer, stop) = match serde_json::from_str::<Envelope>(&line) {
-            Ok(Envelope { command: Command::Stop, .. }) => (Answer::Stopped, true),
-            Ok(Envelope { command: Command::Hello, .. }) => (Answer::Info(self.info()), false),
-            Ok(Envelope { build, .. }) if build != COMMIT => (
-                Answer::Error(
-                    "the session is of another build of plexure: stop it and start it again".into(),
-                ),
-                false,
-            ),
-            Ok(Envelope { command, .. }) => {
-                let answer = match answer(&self.session, command) {
-                    Ok(report) => Answer::Report(report),
-                    Err(error) => Answer::Error(error),
-                };
-                (answer, false)
-            }
+            Ok(envelope) => self.respond(envelope),
             Err(e) => (Answer::Error(format!("not a command: {e}")), false),
         };
         let mut text = serde_json::to_string(&answer).expect("serializable");
@@ -113,6 +140,79 @@ impl Served {
         }
         sent
     }
+
+    /// Answers whoever connects.
+    fn accept(self: Arc<Self>, listener: UnixListener) -> Result<(), String> {
+        for stream in listener.incoming() {
+            let stream = stream.map_err(|e| e.to_string())?;
+            let served = self.clone();
+            std::thread::spawn(move || {
+                let count = |change: isize| {
+                    let mut busy = served.busy.lock().unwrap_or_else(|e| e.into_inner());
+                    busy.0 = busy.0.saturating_add_signed(change);
+                    busy.1 = Instant::now();
+                };
+                count(1);
+                if let Err(e) = served.connection(stream) {
+                    eprintln!("error: answering a command: {e}");
+                }
+                count(-1);
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Makes the socket of this process.
+fn bind(
+    session: Session,
+    kind: SessionKind,
+    log: Option<PathBuf>,
+) -> Result<(Arc<Served>, UnixListener), String> {
+    let path = socket(&runtime_dir()?, std::process::id());
+    // Of an earlier process which had this id.
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)
+        .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
+    let served = Arc::new(Served {
+        session,
+        kind,
+        log,
+        busy: Mutex::new((0, Instant::now())),
+        socket: path,
+    });
+    Ok((served, listener))
+}
+
+/// The socket of a UI, which is removed when this is dropped.
+pub struct Attached {
+    socket: PathBuf,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Lets the command line talk to the session of a UI, on a thread of its own.
+/// A UI works without, so failing is only warned of.
+pub fn attach(session: Session, kind: SessionKind) -> Option<Attached> {
+    match bind(session, kind, None) {
+        Ok((served, listener)) => {
+            let socket = served.socket.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = served.accept(listener) {
+                    eprintln!("error: answering commands: {e}");
+                }
+            });
+            Some(Attached { socket })
+        }
+        Err(e) => {
+            eprintln!("warning: the command line cannot talk to this session: {e}");
+            None
+        }
+    }
 }
 
 fn seconds(wait: f64) -> Duration {
@@ -122,7 +222,7 @@ fn seconds(wait: f64) -> Duration {
 }
 
 /// Does what a command asks.
-fn answer(session: &Session, command: Command) -> Result<Report, String> {
+fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Answer, String> {
     let name = |session: &Session| {
         let file = session.file();
         file.map(|f| f.display().to_string())
@@ -149,7 +249,7 @@ fn answer(session: &Session, command: Command) -> Result<Report, String> {
     // Nothing is asked of an outdated graph, but how it is.
     let outdated = loaded.error.is_some() || loaded.loading;
     if outdated {
-        return Ok(command::report(&loaded, name(session), None));
+        return Ok(Answer::Report(command::report(&loaded, name(session), None)));
     }
     let node = match &command {
         Command::Show { node, .. } => Some(node),
@@ -160,6 +260,7 @@ fn answer(session: &Session, command: Command) -> Result<Report, String> {
         .map(|name| Ok::<_, String>((name, command::resolve_node(&loaded.graph, name)?)))
         .transpose()?;
     if let Command::Set { changes, .. } = &command {
+        still_shows(session, file)?;
         session.assign(changes)?;
     }
     if let Some((name, _)) = node {
@@ -169,6 +270,10 @@ fn answer(session: &Session, command: Command) -> Result<Report, String> {
     // All of what the node asked about needs has to settle, not only itself.
     let settled = |s: &Snapshot| {
         let needed = node.map(|node| command::required(&s.graph, node));
+        // Held back until a UI has restored its state.
+        if s.awaiting_restore && s.running.is_empty() {
+            return !s.loading;
+        }
         !s.loading
             && s.nodes.iter().enumerate().all(|(id, state)| {
                 needed.as_ref().is_some_and(|n| !n.contains(&NodeId(id)))
@@ -180,30 +285,16 @@ fn answer(session: &Session, command: Command) -> Result<Report, String> {
         _ => left(),
     };
     let snapshot = session.wait_for(left, settled);
-    Ok(command::report(&snapshot, name(session), node))
+    // Another file may be shown by now.
+    still_shows(session, file)?;
+    Ok(Answer::Report(command::report(&snapshot, name(session), node)))
 }
 
-/// Answers the command line about `session` on the socket of this process, until
-/// it is told to stop, or with `idle` has had nothing to do for that long.
-/// Does not return but for an error.
-pub fn serve(
-    session: Session,
-    kind: SessionKind,
-    log: Option<PathBuf>,
-    idle: Option<Duration>,
-) -> Result<(), String> {
-    let path = socket(&runtime_dir()?, std::process::id());
-    // Of an earlier process which had this id.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)
-        .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-    let served = Arc::new(Served {
-        session,
-        kind,
-        log,
-        busy: Mutex::new((0, Instant::now())),
-        socket: path,
-    });
+/// Answers the command line about the headless `session` on the socket of this
+/// process, until it is told to stop, or with `idle` has had nothing to do for that
+/// long. Does not return but for an error.
+pub fn serve(session: Session, log: Option<PathBuf>, idle: Option<Duration>) -> Result<(), String> {
+    let (served, listener) = bind(session, SessionKind::Headless, log)?;
     if let Some(idle) = idle {
         let served = served.clone();
         std::thread::spawn(move || {
@@ -221,21 +312,5 @@ pub fn serve(
             }
         });
     }
-    for stream in listener.incoming() {
-        let stream = stream.map_err(|e| e.to_string())?;
-        let served = served.clone();
-        std::thread::spawn(move || {
-            let count = |change: isize| {
-                let mut busy = served.busy.lock().unwrap_or_else(|e| e.into_inner());
-                busy.0 = busy.0.saturating_add_signed(change);
-                busy.1 = Instant::now();
-            };
-            count(1);
-            if let Err(e) = served.connection(stream) {
-                eprintln!("error: answering a command: {e}");
-            }
-            count(-1);
-        });
-    }
-    Ok(())
+    served.accept(listener)
 }

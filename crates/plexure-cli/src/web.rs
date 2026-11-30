@@ -1,6 +1,8 @@
 //! Static file server for the embedded web bundle.
 
+use crate::control;
 use crate::session::{RootAccess, Session};
+use plexure_core::command::SessionKind;
 use axum::extract::{Query, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
@@ -673,6 +675,7 @@ pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
     let closing = session.clone();
     let listener = TcpListener::bind(addr).await?;
     println!("Serving plexure on http://{}", listener.local_addr()?);
+    let commands = control::attach(session.clone(), SessionKind::Web);
     axum::serve(listener, router(session.clone()))
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
@@ -681,6 +684,7 @@ pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
             session.end_subscriptions();
         })
         .await?;
+    drop(commands);
     // Gives nodes which can be told to stop the time to, unless asked again.
     let closed = tokio::task::spawn_blocking(move || closing.close());
     tokio::select! {

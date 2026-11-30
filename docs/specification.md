@@ -128,7 +128,9 @@ changed. A file there that plexure did not write is left alone, with an error, u
 `--force` is given.
 
 ## Command line
-Graphs can be computed with from the command line, mainly for AI agents: `plexure start
+Graphs can be computed with from the command line, mainly for AI agents. The commands
+talk to a process which holds a session: the native UI, the web server, or a headless
+one. `plexure start
 FILE` makes a **headless session** in a background process, which keeps its Python
 worker, parameter values and results between commands. It computes `browser` nodes
 itself, like the native UI, restores nothing and keeps no state after it ends.
@@ -167,8 +169,26 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
   `$XDG_STATE_HOME/plexure/run`. Only the user can enter the directory: whoever can
   connect can run code.
 
+### Sessions of a UI
+`plexure ui` and `plexure web` (also from `plexure.show()`) take commands about the file
+they show, so that a user can open it and an agent join in. For such a file the commands
+go to the UI rather than to a headless session, and `start` starts nothing.
+
+- What a command does shows up in the UI like what another browser tab does. Parameters
+  set by both are as set last.
+- A command is only for the file shown. It never changes which one that is, and fails if
+  it was changed meanwhile.
+- A changed file is loaded by the next command, whatever "When the file changes" says.
+- `stop` never closes a UI, and a UI does not end for being idle.
+- While a UI has yet to restore its state (a web server no browser has opened), nodes
+  with parameters wait for it, and the commands say so. `set` ends that wait.
+- `browser` nodes of a web server are computed in browsers, so commands have no result of
+  them; the native UI computes them itself.
+- Whoever can use the socket (the user's own processes) can run nodes of a UI. If the
+  socket cannot be made, the UI warns and works without.
+
 Not there yet: confirming, cancelling, recomputing, clearing, logs, runs, history and
-annotations, and attaching to a session of the native or web UI.
+annotations.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges

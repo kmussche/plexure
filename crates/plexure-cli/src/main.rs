@@ -1,7 +1,7 @@
 use clap::Parser;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
-use plexure_core::command::{Assignment, SessionKind};
+use plexure_core::command::Assignment;
 use std::time::Duration;
 use plexure_cli::source::Source;
 use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
@@ -45,7 +45,7 @@ async fn main() -> ExitCode {
             let idle = (idle_timeout > 0.0)
                 .then(|| Duration::try_from_secs_f64(idle_timeout * 60.0).ok())
                 .flatten();
-            control::serve(Session::new(source), SessionKind::Headless, log, idle)
+            control::serve(Session::new(source), log, idle)
         }
         Command::Docs => {
             // Not `print!`, which panics when e.g. `head` stops reading.
