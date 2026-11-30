@@ -6,6 +6,7 @@
 //! [`resolve_node`] say what a name stands for, and a [`Report`] is a snapshot
 //! with the names put back.
 
+use crate::annotations;
 use crate::engine::NodeState;
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::history::{Outcome, RunRecord};
@@ -43,6 +44,14 @@ pub enum Command {
     Wait { node: Option<String>, wait: f64 },
     /// Import the file again.
     Reload { wait: f64 },
+    /// Do something with a node, then wait.
+    Act {
+        action: NodeCommand,
+        node: String,
+        wait: f64,
+    },
+    /// What the user drew on the images of a node.
+    Annotations { node: String },
     /// Part of the result of a node which has one: rows of a data frame, an
     /// image, or the children of a value.
     Content(ContentQuery),
@@ -57,6 +66,20 @@ pub enum Command {
     Runs { tail: usize },
     /// End the session.
     Stop,
+}
+
+/// What [`Command::Act`] does with a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeCommand {
+    /// Confirm the call it waits for, its own or that of a node upstream.
+    Confirm,
+    /// Ask its run to stop.
+    Cancel,
+    /// Compute it and what depends on it again.
+    Recompute,
+    /// Run it after all, once it was cancelled.
+    Resume,
 }
 
 /// What [`Command::Content`] asks for.
@@ -75,6 +98,28 @@ pub struct ContentQuery {
     pub descending: bool,
     /// Which image of a batch.
     pub index: u64,
+    /// Not of the current result, but all stored results of a `persist` node.
+    pub stored: bool,
+}
+
+/// The annotations of one kind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerReport {
+    pub name: String,
+    /// The names of what they have besides their shapes.
+    pub fields: Vec<String>,
+    pub items: Vec<annotations::Item>,
+}
+
+/// What the user drew on the images of a node, for the current parameter values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationsReport {
+    pub node: String,
+    /// The parameter values they are for.
+    pub at: Option<String>,
+    /// Why there can be none now.
+    pub problem: Option<String>,
+    pub layers: Vec<LayerReport>,
 }
 
 /// The answer to a [`ContentQuery`].
@@ -182,6 +227,7 @@ pub enum Answer {
     Info(Info),
     Report(Report),
     Content(Content),
+    Annotations(AnnotationsReport),
     Logs(Vec<LogRecord>),
     Runs {
         running: Vec<RunningReport>,
@@ -578,7 +624,9 @@ fn summary(status: &Status) -> String {
             format!("running for {elapsed_secs:.0} s{progress}")
         }
         Status::Cancelled { node } => format!("cancelled: `{node}` was stopped"),
-        Status::Blocked { node } => format!("`{node}` has to be confirmed"),
+        Status::Blocked { node } => {
+            format!("`{node}` has to be confirmed (`plexure confirm {node}`)")
+        }
         Status::Idle => "idle (lazy: `plexure show` computes it)".into(),
         Status::Browser => "computed in the browser, so not available here".into(),
     }
@@ -653,7 +701,7 @@ fn cell(text: &str, full: bool) -> String {
 }
 
 /// The columns of a data frame lined up.
-fn render_table(table: &TableRows, full: bool) -> String {
+pub fn render_table(table: &TableRows, full: bool) -> String {
     let header = table
         .columns
         .iter()
@@ -780,6 +828,60 @@ fn describe_values(params: &[crate::history::RunParam]) -> String {
         })
         .collect();
     described.join(", ")
+}
+
+/// The annotations of a node, those of `snapshot`.
+pub fn annotations_report(snapshot: &Snapshot, node: &str) -> Result<AnnotationsReport, String> {
+    let id = resolve_node(&snapshot.graph, node)?;
+    let layers = snapshot
+        .graph
+        .node(id)
+        .and_then(|n| n.annotate.as_ref())
+        .ok_or_else(|| format!("`{node}` cannot be annotated"))?;
+    let current = snapshot.annotations.get(&id);
+    let layers = layers
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| LayerReport {
+            name: layer.name.clone(),
+            fields: layer.fields.iter().map(|f| f.name.clone()).collect(),
+            items: current
+                .and_then(|c| c.layers.get(index))
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect();
+    Ok(AnnotationsReport {
+        node: node.to_owned(),
+        at: current.and_then(|c| c.at.clone()),
+        problem: current.and_then(|c| c.problem.clone()),
+        layers,
+    })
+}
+
+/// A line per annotation, below the name of its kind.
+pub fn render_annotations(report: &AnnotationsReport) -> String {
+    let mut text = String::new();
+    if let Some(problem) = &report.problem {
+        let _ = writeln!(text, "{problem}");
+    }
+    for layer in &report.layers {
+        let _ = writeln!(text, "{}: {}", layer.name, layer.items.len());
+        for item in &layer.items {
+            let shape = serde_json::to_string(&item.shape).expect("serializable");
+            let _ = write!(text, " ");
+            if let Some(index) = item.index {
+                let _ = write!(text, " image {index}:");
+            }
+            let _ = write!(text, " {shape}");
+            for (name, value) in layer.fields.iter().zip(&item.values) {
+                let _ = write!(text, " {name}={value:?}");
+            }
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// The runs, those underway last.

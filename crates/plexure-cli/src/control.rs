@@ -3,12 +3,12 @@
 
 use crate::session::Session;
 use plexure_core::command::{
-    self, Answer, Command, Content, ContentQuery, Envelope, Info, RunningReport, SessionKind,
-    TableRows, ValuePart,
+    self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, RunningReport,
+    SessionKind, TableRows, ValuePart,
 };
 use plexure_core::table::MAX_PAGE;
 use plexure_core::{
-    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, Snapshot, Sort, ValueQuery,
+    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, Snapshot, Sort, TableInfo, ValueQuery,
 };
 use std::sync::mpsc::channel;
 use std::io::{BufRead, BufReader, Write};
@@ -243,17 +243,27 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         _ => {}
     }
     // The file may have been edited since.
-    if !matches!(command, Command::Reload { .. }) {
+    // Loading anew would interrupt what is to be cancelled.
+    let keeps = matches!(
+        command,
+        Command::Reload { .. }
+            | Command::Act {
+                action: NodeCommand::Cancel,
+                ..
+            }
+    );
+    if !keeps {
         session.reload_if_changed();
     }
     let wait = match command {
         Command::Set { wait, .. }
         | Command::Show { wait, .. }
         | Command::Wait { wait, .. }
+        | Command::Act { wait, .. }
         | Command::Reload { wait } => seconds(wait),
         // Only for the file to be imported.
         Command::Status => STATUS_LOAD_WAIT,
-        Command::Content(_) => ANSWER_WAIT,
+        Command::Content(_) | Command::Annotations { .. } => ANSWER_WAIT,
         Command::Hello | Command::Stop | Command::Logs { .. } | Command::Runs { .. } => {
             Duration::ZERO
         }
@@ -268,6 +278,9 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     let outdated = loaded.error.is_some() || loaded.loading;
     if outdated {
         return Ok(Answer::Report(command::report(&loaded, name(session), None)));
+    }
+    if let Command::Annotations { node } = &command {
+        return command::annotations_report(&loaded, node).map(Answer::Annotations);
     }
     if let Command::Content(query) = &command {
         return content(session, &loaded, query).map(Answer::Content);
@@ -288,6 +301,18 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         session.want(name);
     }
     let node = node.map(|(_, id)| id);
+    if let Command::Act {
+        action,
+        node: name,
+        ..
+    } = &command
+    {
+        still_shows(session, file)?;
+        session.act(*action, name)?;
+        if matches!(action, NodeCommand::Confirm | NodeCommand::Recompute) {
+            session.want(name);
+        }
+    }
     // All of what the node asked about needs has to settle, not only itself.
     let settled = |s: &Snapshot| {
         let needed = node.map(|node| command::required(&s.graph, node));
@@ -357,6 +382,9 @@ fn answered<T: Send + 'static>(ask: impl FnOnce(Box<dyn FnOnce(T) + Send>)) -> R
 /// Part of the current result of a node.
 fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Result<Content, String> {
     let node = command::resolve_node(&snapshot.graph, &query.node)?;
+    if query.stored {
+        return stored(session, snapshot, node, query);
+    }
     let Some(NodeState::Done { run, output, .. }) = snapshot.nodes.get(node.0) else {
         return Err(format!("`{}` has no result", query.node));
     };
@@ -384,32 +412,7 @@ fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Resu
         }
     }
     if let Some(table) = table {
-        let sort = match &query.sort {
-            None => None,
-            Some(name) => {
-                let column = table.columns.iter().position(|c| c.name == *name);
-                Some(Sort {
-                    column: column.ok_or_else(|| format!("there is no column `{name}`"))?,
-                    descending: query.descending,
-                })
-            }
-        };
-        let page = PageQuery {
-            run,
-            path,
-            stored: None,
-            sort,
-            offset: query.offset,
-            limit: query.rows.min(MAX_PAGE),
-            mark: None,
-        };
-        let rows = answered(|reply| session.page(page, reply))?.rows?;
-        return Ok(Content::Table(TableRows {
-            columns: table.columns.to_vec(),
-            offset: query.offset,
-            total: table.rows,
-            rows,
-        }));
+        return rows(session, &table, query, run, path, None);
     }
     let info = *image.ok_or("there is nothing to show")?;
     let batch = info.batch.unwrap_or(1);
@@ -429,6 +432,61 @@ fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Resu
         index: query.index,
         content,
     })
+}
+
+/// The rows a query asks for of the data frame `table`.
+fn rows(
+    session: &Session,
+    table: &TableInfo,
+    query: &ContentQuery,
+    run: u64,
+    path: Vec<u64>,
+    stored: Option<NodeId>,
+) -> Result<Content, String> {
+    let sort = match &query.sort {
+        None => None,
+        Some(name) => {
+            let column = table.columns.iter().position(|c| c.name == *name);
+            Some(Sort {
+                column: column.ok_or_else(|| format!("there is no column `{name}`"))?,
+                descending: query.descending,
+            })
+        }
+    };
+    let page = PageQuery {
+        run,
+        path,
+        stored,
+        sort,
+        offset: query.offset,
+        limit: query.rows.min(MAX_PAGE),
+        mark: None,
+    };
+    let rows = answered(|reply| session.page(page, reply))?.rows?;
+    Ok(Content::Table(TableRows {
+        columns: table.columns.to_vec(),
+        offset: query.offset,
+        total: table.rows,
+        rows,
+    }))
+}
+
+/// Rows of the stored results of a node.
+fn stored(
+    session: &Session,
+    snapshot: &Snapshot,
+    node: NodeId,
+    query: &ContentQuery,
+) -> Result<Content, String> {
+    let Some(table) = snapshot.storing.tables.get(&node) else {
+        let why = snapshot.storing.disabled.get(&node);
+        return Err(match why {
+            Some(why) => format!("`{}` has no history: {why}", query.node),
+            None => format!("`{}` has no history: it is not a `persist` node", query.node),
+        });
+    };
+    let info = table.info.clone()?;
+    rows(session, &info, query, table.revision, Vec::new(), Some(node))
 }
 
 /// Answers the command line about the headless `session` on the socket of this

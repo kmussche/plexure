@@ -4,7 +4,7 @@
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
-use plexure_core::command::{self, Assignment};
+use plexure_core::command::{self, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
@@ -839,6 +839,50 @@ impl Session {
         let result = changes.map(|changes| state.shown.engine.set_parameters(changes));
         self.inner.publish(&mut state);
         result
+    }
+
+    /// Does something with a node of the graph shown, as a UI does, saying why
+    /// it cannot be.
+    pub fn act(&self, action: NodeCommand, name: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let engine = &state.shown.engine;
+        let node = command::resolve_node(engine.graph(), name)?;
+        let states = engine.node_states();
+        match action {
+            NodeCommand::Confirm => {
+                let Some(NodeState::Blocked { run, .. }) = states.get(node.0) else {
+                    return Err(format!("`{name}` does not wait to be confirmed"));
+                };
+                let run = *run;
+                state.shown.engine.confirm(run);
+            }
+            NodeCommand::Cancel => {
+                let run = engine
+                    .active()
+                    .find(|a| a.node == node && !a.stale)
+                    .map(|a| a.run)
+                    .ok_or_else(|| format!("`{name}` is not running"))?;
+                if !engine.is_cancellable(run) {
+                    return Err(format!(
+                        "`{name}` cannot be told to stop: it has no input bound to `cancel()`"
+                    ));
+                }
+                state.shown.engine.cancel(run);
+            }
+            NodeCommand::Recompute => {
+                state.release();
+                state.shown.engine.recompute(node);
+            }
+            NodeCommand::Resume => {
+                let cancelled = NodeState::Cancelled { node };
+                if states.get(node.0) != Some(&cancelled) {
+                    return Err(format!("`{name}` was not cancelled"));
+                }
+                state.shown.engine.resume(node);
+            }
+        }
+        self.inner.publish(&mut state);
+        Ok(())
     }
 
     /// Has the lazy node `name` computed, as a UI showing it does; the command

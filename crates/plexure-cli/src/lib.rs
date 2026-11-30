@@ -132,6 +132,58 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Confirm the call of a `confirm=True` node which a node waits for. Ask the
+    /// user first: it is there for them to decide.
+    Confirm {
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Ask the run of a node to stop.
+    Cancel {
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Compute a node and what depends on it again.
+    Recompute {
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Run a node which was cancelled after all.
+    Resume {
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Print the stored results of a `persist` node.
+    History {
+        node: String,
+        /// The most rows.
+        #[arg(long, default_value_t = 20)]
+        rows: u32,
+        /// The first row.
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// The column to sort by.
+        #[arg(long, value_name = "COLUMN")]
+        sort: Option<String>,
+        /// Sort from the largest down.
+        #[arg(long, requires = "sort")]
+        desc: bool,
+        /// Do not shorten long values.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Print what the user drew on the images of a node, for the current values.
+    Annotations {
+        node: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Print what Python's `logging` recorded.
     Logs {
         /// Only of this node.
@@ -243,6 +295,18 @@ pub enum Command {
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
     },
+}
+
+/// What the commands doing something with a node take.
+#[derive(Debug, clap::Args)]
+pub struct Act {
+    pub node: String,
+    #[command(flatten)]
+    pub target: Target,
+    #[command(flatten)]
+    pub wait: Timeout,
+    #[command(flatten)]
+    pub output: Output,
 }
 
 /// A level of Python's `logging`.

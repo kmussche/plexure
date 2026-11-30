@@ -143,6 +143,12 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `wait [NODE]` | Waits and prints the status. |
 | `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
 | `runs [--tail N]` | Prints the latest runs which ended and those underway. |
+| `confirm NODE` | Confirms the call the node waits for, its own or upstream. The user should decide this, also when an agent types it. |
+| `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
+| `resume NODE` | Runs a cancelled node after all. |
+| `recompute NODE` | As in the UI. |
+| `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
+| `annotations NODE` | Prints the annotations of its images for the current parameter values. Read only. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings, return type and state, with the parameters a waiting one misses. |
 | `reload` | Imports the file again. |
 | `sessions` | Lists the sessions: id, kind and file. |
@@ -196,7 +202,8 @@ go to the UI rather than to a headless session, and `start` starts nothing.
 - Whoever can use the socket (the user's own processes) can run nodes of a UI. If the
   socket cannot be made, the UI warns and works without.
 
-Not there yet: confirming, cancelling, recomputing, clearing, history and annotations.
+Not possible from the command line: clearing stored results, changing annotations,
+selecting rows and plot events.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges

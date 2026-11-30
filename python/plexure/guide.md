@@ -77,7 +77,7 @@ plexure stop
   current directory, else name it with `--script FILE` or `--session ID`. `stop --all`
   ends every one.
 - Exit codes: 0 done, 1 an error (also a file which fails to import), 2 wrong
-  arguments, 3 a node failed or was cancelled, 4 `show` has no result (a parameter is
+  arguments, 3 a node (for `set` and `wait`: any) failed or was cancelled, 4 `show` has no result (a parameter is
   unset, or the node has to be confirmed), 5 still underway. `status` is 0 whatever the
   nodes are like.
 - The session imports with the `$PLEXURE_PYTHON` and virtual environment it was started
@@ -88,7 +88,13 @@ plexure stop
   loaded by the next command whatever its reload settings say. A web server without a
   browser holds nodes with parameters until one has opened the page or you `set` a
   value; its `browser=True` nodes are computed in browsers, so not available here.
-- Confirming `@node(confirm=True)` calls is not possible from the command line yet.
+- `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
+  waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
+- `cancel NODE` asks its run to stop (it needs `cancel()`), `resume NODE` runs it again,
+  `recompute NODE` computes it and what depends on it anew.
+- `history NODE` prints the stored results of a `persist` node, with the options of
+  `show` for data frames. `annotations NODE` prints what the user drew on its images,
+  for the current values; they cannot be changed from the command line.
 
 ## Decorators
 

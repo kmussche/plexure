@@ -1,10 +1,10 @@
 use clap::Parser;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
-use plexure_core::command::{Assignment, ContentQuery};
+use plexure_core::command::{Assignment, ContentQuery, NodeCommand};
 use std::time::Duration;
 use plexure_cli::source::Source;
-use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
+use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -18,6 +18,12 @@ async fn main() -> ExitCode {
         | Command::Show { .. }
         | Command::Wait { .. }
         | Command::Logs { .. }
+        | Command::Confirm { .. }
+        | Command::Cancel { .. }
+        | Command::Recompute { .. }
+        | Command::Resume { .. }
+        | Command::History { .. }
+        | Command::Annotations { .. }
         | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
@@ -65,6 +71,12 @@ async fn main() -> ExitCode {
         | Command::Show { .. }
         | Command::Wait { .. }
         | Command::Logs { .. }
+        | Command::Confirm { .. }
+        | Command::Cancel { .. }
+        | Command::Recompute { .. }
+        | Command::Resume { .. }
+        | Command::History { .. }
+        | Command::Annotations { .. }
         | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
@@ -176,6 +188,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                     sort,
                     descending: desc,
                     index,
+                    stored: false,
                 },
                 tree,
                 full,
@@ -184,6 +197,36 @@ fn on_session(command: Command) -> Result<u8, String> {
             };
             client::show(&target, &options, output.json)
         }
+        Command::Confirm { act } => on_node(act, NodeCommand::Confirm),
+        Command::Cancel { act } => on_node(act, NodeCommand::Cancel),
+        Command::Recompute { act } => on_node(act, NodeCommand::Recompute),
+        Command::Resume { act } => on_node(act, NodeCommand::Resume),
+        Command::History {
+            node,
+            rows,
+            offset,
+            sort,
+            desc,
+            full,
+            target,
+            output,
+        } => {
+            let query = ContentQuery {
+                node,
+                offset,
+                rows,
+                sort,
+                descending: desc,
+                stored: true,
+                ..ContentQuery::default()
+            };
+            client::history(&target, query, full, output.json)
+        }
+        Command::Annotations {
+            node,
+            target,
+            output,
+        } => client::annotations(&target, node, output.json),
         Command::Logs {
             node,
             level,
@@ -217,6 +260,16 @@ fn on_session(command: Command) -> Result<u8, String> {
         | Command::Ui { .. }
         | Command::Web { .. } => unreachable!("does not talk to a session"),
     }
+}
+
+fn on_node(act: Act, action: NodeCommand) -> Result<u8, String> {
+    let Act {
+        node,
+        target,
+        wait,
+        output,
+    } = act;
+    client::act(&target, action, node, wait.timeout, output.json)
 }
 
 /// Runs `plexure._pyodide`, which has said what failed.

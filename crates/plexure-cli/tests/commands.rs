@@ -301,3 +301,78 @@ fn data_frames_images_values_logs_and_runs_are_shown() {
     let left = std::fs::read_dir(project.dir.join("run")).unwrap().count();
     assert_eq!(left, 0);
 }
+
+const ACTIONS: &str = "
+import time
+import numpy
+from plexure import Rectangle, bind, cancel, image, node
+
+@node(confirm=True)
+def costly(x: int = 2) -> int:
+    return x * 10
+
+@node()
+@bind(v=costly)
+def after(v: int) -> int:
+    return v + 1
+
+@node()
+@bind(stop=cancel())
+def endless(stop: object, seconds: float) -> str:
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if stop():
+            break
+        time.sleep(0.01)
+    return 'over'
+
+@node()
+def stubborn(pause: float) -> float:
+    time.sleep(pause)
+    return pause
+
+@node(persist=True, version='1')
+def kept(n: int) -> int:
+    return n * n
+
+@node()
+@image('HxW', annotate=Rectangle)
+def drawn_on() -> numpy.ndarray:
+    return numpy.zeros((4, 5))
+";
+
+#[test]
+fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
+    let project = Project::new();
+    project.write(ACTIONS);
+    let database = project.dir.join("results.sqlite");
+    let started = project.ok(&["start", "model.py", "--database", database.to_str().unwrap()]);
+    assert!(started.contains("`plexure confirm costly`"), "{started}");
+
+    assert_eq!(project.run(&["show", "after"]).0, 4);
+    project.ok(&["confirm", "after"]);
+    assert_eq!(project.ok(&["show", "after"]), "21\n");
+    assert!(project.run(&["confirm", "after"]).2.contains("does not wait"));
+    // Computed again, so to be confirmed again.
+    assert!(project.ok(&["recompute", "costly"]).contains("has to be confirmed"));
+
+    assert!(project.run(&["cancel", "endless"]).2.contains("is not running"));
+    project.run(&["set", "endless.seconds=30", "--timeout", "0.1"]);
+    project.ok(&["cancel", "endless"]);
+    assert_eq!(project.run(&["show", "endless"]).0, 3);
+    project.run(&["set", "stubborn.pause=2", "--timeout", "0.1"]);
+    assert!(project.run(&["cancel", "stubborn"]).2.contains("cannot be told to stop"));
+    // It runs again, until the timeout.
+    assert_eq!(project.run(&["resume", "endless", "--timeout", "0.1"]).0, 5);
+    project.ok(&["cancel", "endless"]);
+
+    // Of all nodes, one of which stays cancelled.
+    assert_eq!(project.run(&["set", "kept.n=3"]).0, 3);
+    assert_eq!(project.run(&["set", "kept.n=4"]).0, 3);
+    let history = project.ok(&["history", "kept", "--sort", "n", "--desc"]);
+    assert!(history.contains("of 2 (") && history.contains("16"), "{history}");
+    assert!(project.run(&["history", "after"]).2.contains("not a `persist` node"));
+
+    assert_eq!(project.ok(&["annotations", "drawn_on"]), "Rectangle: 0\n");
+    assert!(project.run(&["annotations", "after"]).2.contains("cannot be annotated"));
+}

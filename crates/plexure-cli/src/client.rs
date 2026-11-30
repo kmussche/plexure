@@ -4,8 +4,8 @@
 use crate::control::{runtime_dir, socket};
 use plexure_core::COMMIT;
 use plexure_core::command::{
-    self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, Report, SessionKind,
-    Shown, Status,
+    self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, NodeCommand, Report,
+    SessionKind, Shown, Status,
 };
 use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
@@ -476,6 +476,42 @@ fn answer_of(target: &Target, command: Command) -> Result<Answer, String> {
         Ok(answer) => Ok(answer),
         Err(e) => Err(format!("cannot ask session {}: {e}", info.id)),
     }
+}
+
+pub fn act(
+    target: &Target,
+    action: NodeCommand,
+    node: String,
+    wait: f64,
+    json: bool,
+) -> Result<u8, String> {
+    let report = on_session(target, Command::Act { action, node, wait })?;
+    let code = conclude(&report, json, command::render);
+    // Having been cancelled is what was asked for.
+    Ok(match action {
+        NodeCommand::Cancel if code == FAILED => 0,
+        _ => code,
+    })
+}
+
+pub fn history(target: &Target, query: ContentQuery, full: bool, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Content(query))? {
+        Answer::Content(Content::Table(table)) if json => print_json(&table),
+        Answer::Content(Content::Table(table)) => {
+            print(&command::render_table(&table, full));
+        }
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn annotations(target: &Target, node: String, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Annotations { node })? {
+        Answer::Annotations(report) if json => print_json(&report),
+        Answer::Annotations(report) => print(&command::render_annotations(&report)),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
 }
 
 pub fn logs(
