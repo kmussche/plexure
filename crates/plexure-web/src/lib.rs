@@ -85,9 +85,10 @@ mod web {
         }
     }
 
-    /// Seconds before opening the stream of events again after the browser gave up
-    /// on it (as it does on an answer which is not one).
-    const REOPEN_AFTER: f64 = 2.0;
+    /// Seconds before opening the stream of events again after losing it: the first
+    /// time, and at most, as it doubles for every attempt in vain.
+    const REOPEN_AFTER: f64 = 0.5;
+    const REOPEN_AFTER_MOST: f64 = 4.0;
 
     /// Seconds since some moment in the past.
     fn seconds() -> f64 {
@@ -106,6 +107,9 @@ mod web {
     const RELOADED_FOR: &str = "plexure-reloaded-for";
 
     thread_local! {
+        /// A request did not reach the server, which [`ServerBackend`] has not
+        /// noted yet.
+        static LOST: Cell<bool> = const { Cell::new(false) };
         /// The page is being reloaded.
         static RELOADING: Cell<bool> = const { Cell::new(false) };
         /// Set if the page does not match the server and reloading did not help.
@@ -148,6 +152,18 @@ mod web {
         reloading
     }
 
+    /// Whether the server cannot be reached: nothing is to be asked of it, and a
+    /// failure to is not worth telling.
+    fn gone(server: &Server) -> bool {
+        LOST.get() || server.borrow().offline()
+    }
+
+    /// [`describe`] for a request which did not get an answer.
+    fn lost(error: JsValue) -> String {
+        LOST.set(true);
+        describe(error)
+    }
+
     fn describe(error: JsValue) -> String {
         format!("cannot reach the plexure server: {error:?}")
     }
@@ -171,11 +187,15 @@ mod web {
         let window = web_sys::window().ok_or("no window")?;
         let response = JsFuture::from(window.fetch_with_str_and_init(path, &init))
             .await
-            .map_err(describe)?
+            .map_err(lost)?
             .dyn_into::<Response>()
             .map_err(describe)?;
         if check_commit(&response) {
             return Err("the plexure server was replaced, reloading the page".into());
+        }
+        // What a proxy answers while the server is down.
+        if matches!(response.status(), 502..=504) {
+            LOST.set(true);
         }
         if !response.ok() {
             return Err(format!(
@@ -192,7 +212,7 @@ mod web {
         let response = fetch_response(path, body, post).await?;
         let text = JsFuture::from(response.text().map_err(describe)?)
             .await
-            .map_err(describe)?;
+            .map_err(lost)?;
         Ok(text.as_string().unwrap_or_default())
     }
 
@@ -202,7 +222,7 @@ mod web {
         let response = fetch_response(path, Some(body), true).await?;
         let buffer = JsFuture::from(response.array_buffer().map_err(describe)?)
             .await
-            .map_err(describe)?;
+            .map_err(lost)?;
         let bytes = Uint8Array::new(&buffer);
         let short = || format!("the answer of `{path}` is cut short");
         let mut length = [0; 4];
@@ -257,6 +277,17 @@ mod web {
         Data(u64, u64, Result<DataReply, String>),
         /// The sources for the worker of a generation.
         Bundle(u64, Result<Bundle, String>),
+        /// The server could not be reached for this.
+        Unanswered(Wanted),
+    }
+
+    /// What the [`Browser`] asks the server.
+    #[derive(Clone, Copy)]
+    enum Wanted {
+        /// The sources for the worker of a generation.
+        Bundle(u64),
+        /// The data of a run, for that worker.
+        Data(u64, u64),
     }
 
     type Arrivals = Rc<RefCell<Vec<Arrival>>>;
@@ -383,11 +414,14 @@ mod web {
         /// What a worker was last given.
         bundle: Option<Bundle>,
         arrivals: Arrivals,
+        /// To be asked once the server can be reached.
+        deferred: Vec<Wanted>,
     }
 
     impl Browser {
-        /// Deals with what arrived and does what is to be done.
-        fn update(&mut self, ctx: &Context) {
+        /// Deals with what arrived and does what is to be done; what needs the
+        /// server waits while it is `offline`.
+        fn update(&mut self, ctx: &Context, offline: bool) {
             let arrivals = std::mem::take(&mut *self.arrivals.borrow_mut());
             for arrival in arrivals {
                 match arrival {
@@ -399,6 +433,7 @@ mod web {
                         self.follower.fetched(generation, run, reply);
                     }
                     Arrival::Bundle(generation, bundle) => self.start(generation, bundle),
+                    Arrival::Unanswered(wanted) => self.deferred.push(wanted),
                 }
             }
             for action in self.follower.take_actions(ctx.input(|i| i.time)) {
@@ -409,7 +444,7 @@ mod web {
                             Ok(worker) => {
                                 worker.generation.set(generation);
                                 self.workers.insert(generation, worker);
-                                self.fetch_bundle(generation, ctx);
+                                self.deferred.push(Wanted::Bundle(generation));
                             }
                             Err(error) => self.follower.event(generation, Err(error), 0.0),
                         }
@@ -435,16 +470,40 @@ mod web {
                         }
                     }
                     Action::Fetch { generation, run } => {
-                        let (to, ctx) = (self.arrivals.clone(), ctx.clone());
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let body = serde_json::to_string(&ExportQuery { run })
-                                .expect("serializable");
-                            let reply = fetch_json("/data", Some(body), true).await;
-                            arrive(&to, &ctx, Arrival::Data(generation, run, reply));
-                        });
+                        self.deferred.push(Wanted::Data(generation, run));
                     }
                 }
             }
+            if !offline {
+                for wanted in std::mem::take(&mut self.deferred) {
+                    self.ask(wanted, ctx);
+                }
+            }
+        }
+
+        fn ask(&self, wanted: Wanted, ctx: &Context) {
+            let (to, ctx) = (self.arrivals.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let arrival = match wanted {
+                    Wanted::Bundle(generation) => {
+                        let bundle = fetch_json("/browser", None, false).await;
+                        Arrival::Bundle(generation, bundle)
+                    }
+                    Wanted::Data(generation, run) => {
+                        let body = serde_json::to_string(&ExportQuery { run })
+                            .expect("serializable");
+                        let reply = fetch_json("/data", Some(body), true).await;
+                        Arrival::Data(generation, run, reply)
+                    }
+                };
+                // Asked again later, rather than failing.
+                let arrival = if LOST.get() {
+                    Arrival::Unanswered(wanted)
+                } else {
+                    arrival
+                };
+                arrive(&to, &ctx, arrival);
+            });
         }
 
         fn prepare(&mut self, ctx: &Context) {
@@ -456,14 +515,6 @@ mod web {
             self.spare = PyWorker::new(&self.arrivals, ctx)
                 .and_then(|spare| spare.load("prepare", bundle).map(|()| spare))
                 .ok();
-        }
-
-        fn fetch_bundle(&self, generation: u64, ctx: &Context) {
-            let (to, ctx) = (self.arrivals.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let bundle = fetch_json("/browser", None, false).await;
-                arrive(&to, &ctx, Arrival::Bundle(generation, bundle));
-            });
         }
 
         fn start(&mut self, generation: u64, bundle: Result<Bundle, String>) {
@@ -501,6 +552,8 @@ mod web {
         _listeners: [Closure<dyn FnMut(MessageEvent)>; 4],
         _on_open: Closure<dyn FnMut()>,
         _on_error: Closure<dyn FnMut()>,
+        /// The stream broke: it is to be opened anew.
+        failed: Rc<Cell<bool>>,
     }
 
     impl Drop for Events {
@@ -574,19 +627,19 @@ mod web {
                 on_commit.as_ref().unchecked_ref(),
             )?;
 
-            let (to, context) = (server.clone(), ctx.clone());
+            // Online again is only what the snapshot following says.
+            let context = ctx.clone();
             let opened = opened.clone();
             let on_open = Closure::new(move || {
                 opened.set(true);
-                to.borrow_mut().reached();
                 context.request_repaint();
             });
             source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
-            let (to, context) = (server.clone(), ctx.clone());
+            let failed = Rc::new(Cell::new(false));
+            let (broken, context) = (failed.clone(), ctx.clone());
             let on_error = Closure::new(move || {
-                to.borrow_mut()
-                    .fail("cannot reach the plexure server".into());
+                broken.set(true);
                 context.request_repaint();
             });
             source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
@@ -596,6 +649,7 @@ mod web {
                 _listeners: [on_snapshot, on_commit, on_log, on_runs],
                 _on_open: on_open,
                 _on_error: on_error,
+                failed,
             })
         }
     }
@@ -617,8 +671,10 @@ mod web {
         client: Option<u64>,
         /// What is in view, and the graph that is of.
         demand: Option<(u64, BTreeSet<String>)>,
-        /// When to open the events again.
+        /// When to open the events; `None` right away.
         reopen_at: Option<f64>,
+        /// How often they were opened again without hearing from the server.
+        attempts: i32,
         /// A check for changes of the file is underway.
         checking: Rc<Cell<bool>>,
         /// Looks for changes of the file, unless they are ignored.
@@ -663,7 +719,7 @@ mod web {
     /// Posts to `/check` or `/changes`, unless such a check is underway. What it
     /// finds is told by the events, which draw a frame.
     fn check(path: &'static str, checking: &Rc<Cell<bool>>, server: &Server, ctx: &Context) {
-        if checking.replace(true) {
+        if gone(server) || checking.replace(true) {
             return;
         }
         let (checking, server, ctx) = (checking.clone(), server.clone(), ctx.clone());
@@ -673,15 +729,19 @@ mod web {
             if let Err(error) = outcome
                 && !RELOADING.get()
             {
-                server.borrow_mut().fail(error);
+                if !gone(&server) {
+                    server.borrow_mut().fail(error);
+                }
                 ctx.request_repaint();
             }
         });
     }
 
     /// Posts `query` and puts the answer, or what `failed` makes of an error, into
-    /// `answers`.
+    /// `answers`. Nothing is asked of or said about a server which cannot be
+    /// reached: the app asks again once it can.
     fn query<Q, A>(
+        server: &Server,
         ctx: &Context,
         path: &'static str,
         query: Q,
@@ -691,14 +751,21 @@ mod web {
         Q: serde::Serialize + Clone + 'static,
         A: serde::de::DeserializeOwned + 'static,
     {
-        let ctx = ctx.clone();
+        if gone(server) {
+            return;
+        }
+        let (server, ctx) = (server.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let body = serde_json::to_string(&query).expect("serializable");
             let query = query.clone();
             let answer = fetch_text(path, Some(body), true)
                 .await
-                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-                .unwrap_or_else(|error| failed(query, error));
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
+            if answer.is_err() && gone(&server) {
+                ctx.request_repaint();
+                return;
+            }
+            let answer = answer.unwrap_or_else(|error| failed(query, error));
             answers.borrow_mut().push(answer);
             ctx.request_repaint();
         });
@@ -707,6 +774,9 @@ mod web {
     impl ServerBackend {
         /// Posts to `path`, which answers with a snapshot.
         fn request(&mut self, path: &'static str, body: Option<String>, ctx: &Context) {
+            if gone(&self.server) {
+                return;
+            }
             let (server, ctx) = (self.server.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let outcome = fetch(path, body, true).await;
@@ -716,6 +786,8 @@ mod web {
                 }
                 match outcome {
                     Ok(snapshot) => server.borrow_mut().receive(snapshot, seconds()),
+                    // Said by being offline.
+                    Err(_) if gone(&server) => {}
                     Err(error) => server.borrow_mut().fail(error),
                 }
                 ctx.request_repaint();
@@ -753,22 +825,27 @@ mod web {
             self.request(path, Some(body), ctx);
         }
 
-        /// Opens the stream of events, again if need be.
+        /// Opens the stream of events, again if need be. A broken one means that
+        /// the server cannot be reached, as does a request without an answer: the
+        /// stream is then all that is tried, less and less often.
         fn listen(&mut self, ctx: &Context) {
-            let closed = |e: &Events| e.source.ready_state() == EventSource::CLOSED;
-            if self.events.as_ref().is_some_and(|e| !closed(e)) {
+            let now = seconds();
+            let broken = self.events.as_ref().is_some_and(|e| {
+                e.failed.get() || e.source.ready_state() == EventSource::CLOSED
+            });
+            if LOST.replace(false) || broken {
+                self.server.borrow_mut().disconnect();
+                // Closed, so that the browser does not retry on its own.
+                self.events = None;
+                self.retry_later(now);
+            }
+            if !self.server.borrow().offline() {
+                self.attempts = 0;
+            }
+            if self.events.is_some() {
                 return;
             }
-            let now = seconds();
-            let at = *self.reopen_at.get_or_insert_with(|| {
-                // The first time right away.
-                if self.events.is_some() {
-                    now + REOPEN_AFTER
-                } else {
-                    now
-                }
-            });
-            if now < at {
+            if let Some(at) = self.reopen_at.filter(|&at| now < at) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
                 return;
             }
@@ -778,19 +855,29 @@ mod web {
                 Ok(events) => self.events = Some(events),
                 Err(error) => {
                     web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
-                    self.reopen_at = Some(now + REOPEN_AFTER);
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(REOPEN_AFTER));
+                    self.server.borrow_mut().disconnect();
+                    self.retry_later(now);
+                    ctx.request_repaint();
                 }
             }
         }
-    }
 
-    impl ServerBackend {
+        fn retry_later(&mut self, now: f64) {
+            if self.reopen_at.is_none() {
+                let delay = REOPEN_AFTER * 2.0_f64.powi(self.attempts);
+                self.reopen_at = Some(now + delay.min(REOPEN_AFTER_MOST));
+                self.attempts = self.attempts.saturating_add(1).min(8);
+            }
+        }
     }
 
     impl Backend for ServerBackend {
         fn computes_in_browser(&self) -> bool {
             true
+        }
+
+        fn offline(&self) -> bool {
+            self.server.borrow().offline()
         }
 
         fn set_pyodide(&mut self, ctx: &Context, mode: PyodideMode) {
@@ -803,6 +890,12 @@ mod web {
         }
 
         fn watch(&mut self, ctx: &Context, on_change: OnChange) {
+            // Nothing to ask: looked for again as soon as there is.
+            let on_change = if self.offline() {
+                OnChange::Ignore
+            } else {
+                on_change
+            };
             let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
             if watched == on_change {
                 return;
@@ -925,7 +1018,7 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            query(ctx, "/table", q, self.pages.clone(), |query, error| Page {
+            query(&self.server, ctx, "/table", q, self.pages.clone(), |query, error| Page {
                 query,
                 rows: Err(error),
                 marked: None,
@@ -940,9 +1033,17 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            let (images, ctx) = (self.images.clone(), ctx.clone());
+            if gone(&self.server) {
+                return;
+            }
+            let (server, images, ctx) = (self.server.clone(), self.images.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_image(&q).await.unwrap_or_else(|error| ImageData {
+                let answer = fetch_image(&q).await;
+                if answer.is_err() && gone(&server) {
+                    ctx.request_repaint();
+                    return;
+                }
+                let answer = answer.unwrap_or_else(|error| ImageData {
                     query: q,
                     content: Err(error),
                 });
@@ -955,15 +1056,22 @@ mod web {
             if is_browser_run(q.run) {
                 self.browser.follower.interact(q);
                 // Sent right away: waiting for the next frame would cost one.
-                self.browser.update(ctx);
+                let offline = self.offline();
+                self.browser.update(ctx, offline);
                 ctx.request_repaint();
                 return;
             }
-            let (frames, ctx) = (self.frames.clone(), ctx.clone());
+            if gone(&self.server) {
+                return;
+            }
+            let (server, frames, ctx) = (self.server.clone(), self.frames.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_frame(&q)
-                    .await
-                    .unwrap_or_else(|error| FrameData::new(&q, Err(error)));
+                let answer = fetch_frame(&q).await;
+                if answer.is_err() && gone(&server) {
+                    ctx.request_repaint();
+                    return;
+                }
+                let answer = answer.unwrap_or_else(|error| FrameData::new(&q, Err(error)));
                 frames.borrow_mut().push(answer);
                 ctx.request_repaint();
             });
@@ -982,7 +1090,7 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            query(ctx, "/value", q, self.values.clone(), |query, error| ValueData {
+            query(&self.server, ctx, "/value", q, self.values.clone(), |query, error| ValueData {
                 query,
                 page: Err(error),
             });
@@ -1022,11 +1130,14 @@ mod web {
                     Some((file, memory(self.browser.workers.get(&generation))?))
                 })
                 .collect();
+            let offline = gone(&self.server);
             wasm_bindgen_futures::spawn_local(async move {
                 // Failures show as the server's part being unknown.
-                let server = fetch_text("/stats", None, false)
-                    .await
-                    .ok()
+                let answer = match offline {
+                    true => None,
+                    false => fetch_text("/stats", None, false).await.ok(),
+                };
+                let server = answer
                     .and_then(|t| serde_json::from_str::<Stats>(&t).ok())
                     .unwrap_or_default();
                 let mut sessions = server.sessions.clone();
@@ -1063,7 +1174,7 @@ mod web {
         }
 
         fn list_dir(&mut self, ctx: &Context, q: DirQuery) {
-            query(ctx, "/files", q, self.listings.clone(), |query, error| Listing {
+            query(&self.server, ctx, "/files", q, self.listings.clone(), |query, error| Listing {
                 query,
                 entries: Err(error),
             });
@@ -1074,7 +1185,7 @@ mod web {
         }
 
         fn request_file_doc(&mut self, ctx: &Context, q: DocQuery) {
-            query(ctx, "/doc", q, self.file_docs.clone(), |query, _| FileDoc {
+            query(&self.server, ctx, "/doc", q, self.file_docs.clone(), |query, _| FileDoc {
                 query,
                 doc: None,
             });
@@ -1085,7 +1196,7 @@ mod web {
         }
 
         fn search_files(&mut self, ctx: &Context, q: SearchQuery) {
-            query(ctx, "/search", q, self.searches.clone(), |query, error| Search {
+            query(&self.server, ctx, "/search", q, self.searches.clone(), |query, error| Search {
                 query,
                 found: Err(error),
             });
@@ -1108,7 +1219,7 @@ mod web {
         }
 
         fn list_folders(&mut self, ctx: &Context, q: FolderQuery) {
-            query(ctx, "/folders", q, self.folders.clone(), |query, error| Folders {
+            query(&self.server, ctx, "/folders", q, self.folders.clone(), |query, error| Folders {
                 path: query.path.clone(),
                 query,
                 parent: None,
@@ -1136,6 +1247,9 @@ mod web {
 
         fn clear_logs(&mut self, ctx: &Context) {
             self.browser.follower.clear_logs();
+            if gone(&self.server) {
+                return;
+            }
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(error) = fetch_text("/logs/clear", None, true).await {
@@ -1159,6 +1273,9 @@ mod web {
 
         fn clear_runs(&mut self, ctx: &Context) {
             self.browser.follower.clear_runs();
+            if gone(&self.server) {
+                return;
+            }
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(error) = fetch_text("/runs/clear", None, true).await {
@@ -1183,7 +1300,8 @@ mod web {
                     self.browser.follower.follow(snapshot, now);
                 }
             }
-            self.browser.update(ctx);
+            let offline = self.offline();
+            self.browser.update(ctx, offline);
             let follower = &mut self.browser.follower;
             follower.take_changed().then(|| {
                 let mut snapshot = follower.snapshot(now);
@@ -1199,7 +1317,7 @@ mod web {
     /// Wraps the app to mirror what it shows into `data-*` attributes of the canvas,
     /// which a canvas does not expose otherwise, for the browser tests (only if the
     /// page's address asks for it, see [`wants_mirror`]):
-    /// `data-nodes`, `data-error`, `data-on-change`, `data-pyodide`, `data-upstream`,
+    /// `data-nodes`, `data-error`, `data-offline`, `data-on-change`, `data-pyodide`, `data-upstream`,
     /// `data-downstream`,
     /// `data-dark`, the "Dark mode" button as `data-dark-pos`, the lines of the
     /// memory tooltip as `data-memory`,
@@ -1346,6 +1464,7 @@ mod web {
             set("data-memory", Some(app.memory_lines().join("\n")));
             set("data-nodes", Some(app.snapshot().graph.nodes().len().to_string()));
             set("data-error", app.error().map(str::to_owned));
+            set("data-offline", Some(app.offline().to_string()));
             let on_change = serde_json::to_value(app.on_change()).ok();
             set("data-on-change", on_change.and_then(|c| c.as_str().map(str::to_owned)));
             let (upstream, downstream) = app.highlighting();

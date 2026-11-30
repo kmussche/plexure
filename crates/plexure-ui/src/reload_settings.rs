@@ -26,6 +26,8 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         return;
     };
     let connected = app.backend.is_some();
+    // The session's to choose, unlike what a changed file does.
+    let reachable = app.connected();
     // Only where browser nodes are computed in the browser.
     let browser = app.backend.as_ref().is_some_and(|b| b.computes_in_browser());
     let mut open = true;
@@ -55,9 +57,11 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                     (PyodideMode::One, "One worker in the browser"),
                     (PyodideMode::Two, "Two workers: one spare"),
                 ];
-                for (rect, (mode, text)) in app.toolbar.pyodide.iter_mut().zip(choices) {
-                    *rect = ui.radio_value(&mut app.pyodide_mode, mode, text).rect;
-                }
+                ui.add_enabled_ui(reachable, |ui| {
+                    for (rect, (mode, text)) in app.toolbar.pyodide.iter_mut().zip(choices) {
+                        *rect = ui.radio_value(&mut app.pyodide_mode, mode, text).rect;
+                    }
+                });
                 ui.weak(
                     "For all browser tabs. A spare makes reloading quick, for a few \
                      hundred MB more memory in each tab.",

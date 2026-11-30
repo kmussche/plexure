@@ -129,6 +129,8 @@ struct MockState {
     pyodide: Option<PyodideMode>,
     /// Whether it is a web UI.
     in_browser: bool,
+    /// As [`Backend::offline`].
+    offline: bool,
     /// Not yet handed to the app.
     logs: Vec<LogUpdate>,
     /// The directories there are.
@@ -237,6 +239,9 @@ impl Mock {
 }
 
 impl Backend for Mock {
+    fn offline(&self) -> bool {
+        self.0.borrow().offline
+    }
     fn computes_in_browser(&self) -> bool {
         self.0.borrow().in_browser
     }
@@ -4424,4 +4429,69 @@ fn lazy_nodes_are_computed_for_their_tabs_or_on_request() {
     harness.get_by_label("compute number").click();
     steps(&mut harness);
     mock.run_of(1);
+}
+
+fn set_offline(mock: &Mock, harness: &mut Harness<'static, PlexureApp>, offline: bool) {
+    mock.0.borrow_mut().offline = offline;
+    steps(harness);
+}
+
+#[test]
+fn what_needs_the_server_is_disabled_while_it_is_offline() {
+    let (mock, mut harness) = connected(sample());
+    steps(&mut harness);
+    assert!(!has(&harness, "OFFLINE"));
+    let needing = ["Reload", "value of scale"];
+    for label in needing {
+        assert!(!disabled(&harness, label), "{label}");
+    }
+
+    set_offline(&mock, &mut harness, true);
+    harness.get_by_label_contains("OFFLINE");
+    for label in needing {
+        assert!(disabled(&harness, label), "{label}");
+    }
+    // What the page can do by itself.
+    assert!(!disabled(&harness, "Dark mode"));
+    assert!(!disabled(&harness, "Reset view"));
+
+    set_offline(&mock, &mut harness, false);
+    assert!(!has(&harness, "OFFLINE"));
+    for label in needing {
+        assert!(!disabled(&harness, label), "{label}");
+    }
+}
+
+#[test]
+fn an_offline_table_keeps_its_rows_and_is_fetched_anew_afterwards() {
+    let (mock, mut harness) = with_table();
+    let queries = || mock.0.borrow().queries.len();
+    assert_eq!(queries(), 1);
+
+    set_offline(&mock, &mut harness, true);
+    harness.get_by_label("c0 r0");
+    assert!(disabled(&harness, "sort by b"));
+    // Nothing is asked, also for rows which are not there.
+    let bar = harness.get_by_label("scroll table of frame").rect();
+    harness.drag_at(bar.center_top() + egui::vec2(0.0, 2.0));
+    harness.step();
+    harness.hover_at(bar.center_bottom());
+    harness.step();
+    harness.drop_at(bar.center_bottom());
+    steps(&mut harness);
+    assert_eq!(queries(), 1);
+
+    set_offline(&mock, &mut harness, false);
+    assert_eq!(queries(), 2);
+    assert!(!disabled(&harness, "sort by b"));
+}
+
+#[test]
+fn rows_cannot_be_selected_offline() {
+    let (mock, mut harness) = with_selectable_table();
+    set_offline(&mock, &mut harness, true);
+    harness.get_by_label("c0 r2");
+    assert!(harness.query_by_label("row 3 of frame").is_none());
+    set_offline(&mock, &mut harness, false);
+    harness.get_by_label("row 3 of frame");
 }

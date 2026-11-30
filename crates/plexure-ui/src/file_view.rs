@@ -18,6 +18,8 @@ const MAX_MATCHES: usize = 200;
 
 #[derive(Debug, Default)]
 pub(crate) struct FileBrowser {
+    /// The session cannot be asked anything, as of this frame.
+    offline: bool,
     pub open: bool,
     /// Whether it shows the files with nodes rather than the tree.
     pub modules: bool,
@@ -49,7 +51,7 @@ impl FileBrowser {
     }
 
     /// Forgets what was listed and found, to ask anew.
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         self.dirs.clear();
         self.found = None;
         self.docs.clear();
@@ -184,20 +186,24 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     let can_change_root = app.snapshot.can_change_root;
     let mut change_root = false;
     let sessions = sessions(app);
+    let offline = app.offline;
     let browser = &mut app.files;
+    browser.offline = offline;
     let mut actions = Actions::default();
     ui.horizontal(|ui| {
-        let refresh = ui.button("🔃 Refresh");
+        // It forgets what there is, to ask again.
+        let refresh = ui.add_enabled(!offline, egui::Button::new("🔃 Refresh"));
         refresh.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "Refresh")
+            egui::WidgetInfo::labeled(egui::Role::Button, !offline, "Refresh")
         });
         if refresh.clicked() {
             browser.refresh();
         }
         if can_change_root {
-            let change = ui.button("📂").on_hover_text("Change the root folder");
+            let change = ui.add_enabled(!offline, egui::Button::new("📂"));
+            let change = change.on_hover_text("Change the root folder");
             change.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "Change root folder")
+                egui::WidgetInfo::labeled(egui::Role::Button, !offline, "Change root folder")
             });
             change_root = change.clicked();
         }
@@ -213,7 +219,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         if modules.clicked() && !browser.modules {
             browser.modules = true;
             // Files may have changed since the last time.
-            browser.found = None;
+            if !offline {
+                browser.found = None;
+            }
         }
     });
     let submitted = filter_field(browser, ui);
@@ -233,7 +241,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
                 ui.weak("Running outside this folder");
             }
             ui.horizontal(|ui| {
-                if shutdown_button(ui, file, memory).clicked() {
+                let button = ui.add_enabled_ui(!offline, |ui| shutdown_button(ui, file, memory));
+                if button.inner.clicked() {
                     actions.shutdown = Some(file.clone());
                 }
                 let selected = current.as_deref() == Some(file);
@@ -250,6 +259,10 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
 
     for (response, path, doc) in std::mem::take(&mut actions.documented) {
         help::tooltip(app, &response, &path, None, &doc);
+    }
+    // Nothing of what follows can be asked without the session.
+    if offline {
+        return;
     }
     if let Some(file) = actions.doc
         && let Some(backend) = &mut app.backend
@@ -296,6 +309,10 @@ fn directory(
     actions: &mut Actions,
 ) {
     let entries = match browser.dirs.get(path) {
+        None | Some(None) if browser.offline => {
+            ui.weak("offline");
+            return;
+        }
         None => {
             actions.list.push(path.to_owned());
             spinner(ui);
@@ -373,7 +390,8 @@ fn filter_field(browser: &mut FileBrowser, ui: &mut Ui) -> bool {
             browser.filter.clear();
         }
         // Files may have changed since the last time they were searched.
-        if was_empty && !browser.filter.trim().is_empty() && !browser.modules {
+        let asks = !browser.offline && !browser.modules;
+        if was_empty && !browser.filter.trim().is_empty() && asks {
             browser.found = None;
         }
         response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
@@ -394,6 +412,10 @@ fn file_list(
     let nodes_only = browser.modules;
     let found = match &browser.found {
         Some((query, found)) if query.nodes_only == nodes_only => match found {
+            None if browser.offline => {
+                ui.weak("offline");
+                return;
+            }
             None => {
                 spinner(ui);
                 return;
@@ -404,6 +426,10 @@ fn file_list(
             }
             Some(Ok(found)) => found.clone(),
         },
+        _ if browser.offline => {
+            ui.weak("offline");
+            return;
+        }
         _ => {
             browser.request += 1;
             actions.search = Some(SearchQuery {
@@ -504,11 +530,15 @@ fn file_row(
     let selected = current == Some(path.as_str());
     let response = ui
         .horizontal(|ui| {
-            let response = ui.selectable_label(selected, text);
+            let button = egui::Button::selectable(selected, text);
+            let response = ui.add_enabled(!browser.offline, button);
             if let Some(memory) = sessions.get(&path) {
                 let right = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(right, |ui| {
-                    if shutdown_button(ui, &path, memory).clicked() {
+                    let button = ui.add_enabled_ui(!browser.offline, |ui| {
+                        shutdown_button(ui, &path, memory)
+                    });
+                    if button.inner.clicked() {
                         actions.shutdown = Some(path.clone());
                     }
                 });
@@ -517,7 +547,8 @@ fn file_row(
         })
         .inner;
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open {path}"))
+        let enabled = !browser.offline;
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("open {path}"))
     });
     browser.rows.push((path.clone(), response.rect));
     if response.contains_pointer() {

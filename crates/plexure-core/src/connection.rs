@@ -9,7 +9,9 @@ pub struct Connection {
     /// The latest snapshot of the server, and when it arrived.
     latest: Snapshot,
     arrived: f64,
-    /// Why the server cannot be reached.
+    /// The server cannot be reached, until it says something again.
+    offline: bool,
+    /// What went wrong asking it, though it can be reached.
     trouble: Option<String>,
     /// Something wrong with this server, however well it can be reached.
     warning: Option<String>,
@@ -21,8 +23,8 @@ impl Connection {
     /// Takes in a snapshot of the server, arriving at `now` seconds. An older one of
     /// the same session is ignored.
     pub fn receive(&mut self, snapshot: Snapshot, now: f64) {
-        let reconnected = self.trouble.take().is_some();
-        self.changed |= reconnected;
+        self.offline = false;
+        self.changed |= self.trouble.take().is_some();
         let same = snapshot.session == self.latest.session;
         // Everything changing a snapshot gives it another revision (except for the
         // time that runs took, which is counted on from when it arrived).
@@ -34,17 +36,23 @@ impl Connection {
         self.changed = true;
     }
 
-    /// The server cannot be reached; what there was stays, with `error` on top.
+    /// The server cannot be reached. What there was stays, and is not an error to
+    /// show: see [`Self::offline`].
+    pub fn disconnect(&mut self) {
+        self.offline = true;
+    }
+
+    /// Whether the server could not be reached since it last said something.
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    /// Asking the server failed; what there was stays, with `error` on top.
     pub fn fail(&mut self, error: String) {
         if self.trouble.as_ref() != Some(&error) {
             self.trouble = Some(error);
             self.changed = true;
         }
-    }
-
-    /// The server can be reached.
-    pub fn reached(&mut self) {
-        self.changed |= self.trouble.take().is_some();
     }
 
     /// Says what is wrong with the server, if anything.
@@ -125,11 +133,8 @@ mod tests {
         assert_eq!(error(&mut connection), shown("gone"));
         connection.fail("gone".into());
         assert_eq!(error(&mut connection), None);
-        // Answering with nothing new is enough, as is being reached.
+        // Answering with nothing new is enough.
         connection.receive(failing(), 0.0);
-        assert_eq!(error(&mut connection), shown("boom"));
-        connection.fail("gone".into());
-        connection.reached();
         assert_eq!(error(&mut connection), shown("boom"));
 
         // A warning is less than the server's error, and more than trouble.
@@ -139,6 +144,21 @@ mod tests {
         assert_eq!(error(&mut connection), shown("mismatch"));
         connection.receive(snapshot(1, 2), 0.0);
         assert_eq!(error(&mut connection), shown("mismatch"));
+    }
+
+    #[test]
+    fn a_server_which_cannot_be_reached_is_offline_until_it_says_something() {
+        let mut connection = Connection::default();
+        connection.receive(snapshot(1, 1), 0.0);
+        connection.take(0.0);
+        assert!(!connection.offline());
+        connection.disconnect();
+        assert!(connection.offline());
+        // That is no error, and there is nothing new to show.
+        assert!(connection.take(0.0).is_none());
+        // Also what was shown before is enough.
+        connection.receive(snapshot(1, 1), 0.0);
+        assert!(!connection.offline());
     }
 
     #[test]

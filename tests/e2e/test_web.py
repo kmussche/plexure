@@ -719,9 +719,13 @@ def test_changes_made_elsewhere_are_shown_and_a_lost_server_found_again(
         page.request.post(f"{url}/reload")
         expect(canvas).to_have_attribute("data-nodes", "2")
 
-    expect(canvas).to_have_attribute("data-error", re.compile("cannot reach"))
+    expect(canvas).to_have_attribute("data-offline", "true")
+    # Said by that alone: what was there stays, without an error.
+    expect(canvas).not_to_have_attribute("data-error", re.compile("."))
+    expect(canvas).to_have_attribute("data-nodes", "2")
     script.write_text(nodebook("one", "two", "three"))
     with serve(script, port=port):
+        expect(canvas).to_have_attribute("data-offline", "false")
         expect(canvas).to_have_attribute("data-nodes", "3")
         expect(canvas).not_to_have_attribute("data-error", re.compile("."))
 

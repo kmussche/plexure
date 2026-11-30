@@ -43,7 +43,7 @@ pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
-    Edit,
+    Edit, is_browser_run,
     DirQuery, DocQuery, FileDoc, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
@@ -102,6 +102,12 @@ pub const WATCH_INTERVAL: f64 = 0.25;
 /// How a frontend connects the app to a session. Everything happens
 /// asynchronously: outcomes arrive as snapshots from [`Backend::poll`].
 pub trait Backend {
+    /// Whether the session cannot be reached. The app then asks nothing which needs
+    /// it (but still what is for runs of the browser, see
+    /// [`plexure_core::is_browser_run`]) and disables what would. Asked every frame.
+    fn offline(&self) -> bool {
+        false
+    }
     /// Loads the file again, unconditionally.
     fn reload(&mut self, ctx: &Context);
     /// Says what a changed file is to do, called every frame. Unless it is
@@ -285,6 +291,8 @@ pub struct PlexureApp {
     /// Whether the two also go through the nodes defining parameters.
     definitions: bool,
     backend: Option<Box<dyn Backend>>,
+    /// As of the last frame, see [`Backend::offline`].
+    offline: bool,
     on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide_mode: PyodideMode,
@@ -368,6 +376,7 @@ impl Default for PlexureApp {
             downstream: false,
             definitions: false,
             backend: None,
+            offline: false,
             on_change: OnChange::default(),
             pyodide_mode: PyodideMode::default(),
             told_pyodide: None,
@@ -556,6 +565,57 @@ impl PlexureApp {
         self.snapshot.error.as_deref()
     }
 
+    /// Whether the session cannot be reached.
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    /// Whether the session can be told and asked things.
+    fn connected(&self) -> bool {
+        self.backend.is_some() && !self.offline
+    }
+
+    /// Whether something can be asked of the run, or done with it: also without the
+    /// session if the browser computed it.
+    fn reaches(&self, run: u64) -> bool {
+        self.backend.is_some() && (!self.offline || is_browser_run(run))
+    }
+
+    /// Whether a node can be told to compute: browser nodes also without the
+    /// session, where the browser computes them.
+    fn can_compute(&self, id: NodeId) -> bool {
+        let here = || {
+            let backend = self.backend.as_ref();
+            backend.is_some_and(|b| b.computes_in_browser())
+                && self.pyodide_mode != PyodideMode::Off
+                && self.snapshot.graph.node(id).is_some_and(|n| n.browser)
+        };
+        self.connected() || here()
+    }
+
+    /// The session can no longer be reached: what was asked will not be answered.
+    fn disconnected(&mut self) {
+        self.tables.values_mut().for_each(|v| v.stop_waiting());
+        self.images.values_mut().for_each(|v| v.stop_waiting());
+        self.values.forget_unanswered();
+        self.folder_dialog = None;
+        self.confirm_clear = None;
+    }
+
+    /// The session can be reached again. It may be another one, as after a restart
+    /// of the server, which numbers its runs like the one before: everything
+    /// fetched is asked for anew, and the session told what it was told before.
+    fn reconnected(&mut self) {
+        self.tables.values_mut().for_each(|v| v.unload());
+        self.images.values_mut().for_each(|v| v.unload());
+        self.trees.values_mut().for_each(|v| v.run = None);
+        self.values.clear();
+        self.files.refresh();
+        self.demanded = None;
+        self.told_theme = None;
+        self.told_pyodide = None;
+    }
+
     /// What is done when the file changes.
     pub fn on_change(&self) -> OnChange {
         self.on_change
@@ -727,6 +787,10 @@ impl PlexureApp {
     }
 
     fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
+        // Such as of a field left because it was disabled.
+        if self.offline {
+            return;
+        }
         // Shown right away; the next snapshot has the authoritative value.
         if let Some(param) = self.snapshot.params.iter_mut().find(|p| p.key == key) {
             param.state.text = text.clone();
@@ -796,6 +860,7 @@ impl PlexureApp {
         let images = backend.poll_images(ctx);
         let frames = backend.poll_frames(ctx);
         let snapshot = backend.poll(ctx);
+        let offline = backend.offline();
         // After polling, which may hear of more from a browser's worker.
         for update in backend.poll_logs(ctx) {
             self.log.records.receive(update);
@@ -804,6 +869,16 @@ impl PlexureApp {
             self.runs.receive(update);
         }
         let new_snapshot = snapshot.is_some();
+        if offline != self.offline {
+            self.offline = offline;
+            if offline {
+                self.disconnected();
+            } else {
+                self.reconnected();
+            }
+            // What was drawn before may be of the other state.
+            ctx.request_repaint();
+        }
         if let Some(snapshot) = snapshot {
             self.received = now;
             self.apply(snapshot);
@@ -1030,9 +1105,11 @@ impl PlexureApp {
 
     /// Asks for the parts of structured results that were missing while drawing.
     fn request_values(&mut self, ctx: &Context) {
-        let wanted = self.values.take_wanted();
-        if let Some(backend) = &mut self.backend {
-            for query in wanted {
+        for query in self.values.take_wanted() {
+            if !self.reaches(query.run) {
+                // To be wanted again.
+                self.values.forget(&query);
+            } else if let Some(backend) = &mut self.backend {
                 backend.request_value(ctx, query);
             }
         }
@@ -1057,6 +1134,10 @@ impl PlexureApp {
             ui.heading(APP_TITLE).on_hover_text(DEFINITION);
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
+            // Early, so that a narrow window does not cut it off.
+            if self.offline {
+                offline_badge(ui);
+            }
             ui.separator();
             if let Some(file) = &self.snapshot.file {
                 // Bounded, so that a long path does not push the buttons away.
@@ -1082,7 +1163,7 @@ impl PlexureApp {
                 ui.ctx().request_repaint();
             }
             ui.separator();
-            let can_reload = self.backend.is_some() && self.on_change != OnChange::Reload;
+            let can_reload = self.connected() && self.on_change != OnChange::Reload;
             let mut button = egui::Button::new("⟳ Reload");
             let needed = self.reload_needed();
             if needed {
@@ -1286,6 +1367,22 @@ enum Awaited {
 /// That by node name, for what is drawn without the app at hand.
 type NodeOverlays = std::sync::Arc<BTreeMap<String, Awaited>>;
 const OVERLAYS: &str = "plexure-overlays";
+
+/// Says in the toolbar that the server cannot be reached.
+fn offline_badge(ui: &mut Ui) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(0xc6, 0x28, 0x28))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            let text = egui::RichText::new("⚠ OFFLINE")
+                .strong()
+                .color(egui::Color32::WHITE);
+            ui.label(text).on_hover_text(
+                "The server cannot be reached; trying again. What needs it is disabled.",
+            );
+        });
+}
 
 /// A spinner on top of what is shown, while it is computed again.
 pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {

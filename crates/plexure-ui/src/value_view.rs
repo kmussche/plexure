@@ -105,6 +105,15 @@ impl Values {
         self.cache.retain(|query, _| runs.contains(&query.run));
     }
 
+    /// So that it is asked for again when next wanted.
+    pub fn forget(&mut self, query: &ValueQuery) {
+        self.cache.remove(query);
+    }
+
+    pub fn forget_unanswered(&mut self) {
+        self.cache.retain(|_, answer| answer.is_some());
+    }
+
     pub fn clear(&mut self) {
         self.cache.clear();
     }
@@ -329,6 +338,8 @@ struct Tree<'a> {
     /// Where the rows start, to measure their widths.
     left: f32,
     shown: ShownValue,
+    /// What is missing cannot be fetched.
+    offline: bool,
 }
 
 impl Tree<'_> {
@@ -342,7 +353,9 @@ impl Tree<'_> {
 
     /// For an answer that is not there.
     fn missing(&self, ui: &mut Ui) {
-        if self.stale {
+        if self.offline {
+            ui.weak("offline");
+        } else if self.stale {
             ui.weak("…");
         } else {
             spinner(ui);
@@ -402,7 +415,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
     match (drawn, id) {
         (Some((run, stale)), _) => {
             let area = ui.available_rect_before_wrap();
+            let offline = !app.reaches(run);
             let mut tree = Tree {
+                offline,
                 file: app.snapshot.graph_file.clone(),
                 node: name,
                 run,

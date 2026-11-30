@@ -286,6 +286,14 @@ impl ImageView {
         }
     }
 
+    /// What was asked for will not be answered.
+    pub(crate) fn stop_waiting(&mut self) {
+        self.pending = None;
+        for overlay in self.overlays.values_mut() {
+            overlay.pending = None;
+        }
+    }
+
     pub(crate) fn shown(&self) -> Option<&ShownImage> {
         self.shown.as_ref()
     }
@@ -387,10 +395,16 @@ fn contents(
     let Some(info) = info.or(view.loaded.as_ref().map(|l| &l.info)).cloned() else {
         return;
     };
+    // Whether another picture of it can be had.
+    let fetches = match &current {
+        Some((run, _)) => app.reaches(*run),
+        None => app.connected(),
+    };
+    let connected = app.connected();
     let count = info.batch.unwrap_or(1);
     view.index = view.index.min(count.saturating_sub(1));
     if info.batch.is_some() {
-        batch_controls(ui, node, view, count);
+        ui.add_enabled_ui(fetches, |ui| batch_controls(ui, node, view, count));
     }
     view.figure = info.figure;
     let defaults = default_settings(app, &target.node);
@@ -437,7 +451,13 @@ fn contents(
     let mut switched = false;
     ui.horizontal_wrapped(|ui| {
         if info.figure {
-            switched = plot_controls(app, ui, node, view, defaults);
+            if fetches {
+                switched = plot_controls(app, ui, node, view, defaults);
+            } else {
+                ui.add_enabled_ui(false, |ui| {
+                    ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults));
+                });
+            }
             ui.separator();
         }
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
@@ -460,6 +480,8 @@ fn contents(
         }
         if view.pending.is_some() || view.next.is_some() {
             spinner(ui);
+        } else if !fetches && view.loaded.is_none() {
+            ui.weak("offline");
         }
     });
     // Interactive from the next frame on.
@@ -470,8 +492,10 @@ fn contents(
         if let Some(problem) = &annotations.problem {
             problems.push(format!("annotations: {problem}"));
         } else {
-            ui.horizontal_wrapped(|ui| {
-                view.annotator.toolbar(ui, node, layers, annotations)
+            ui.add_enabled_ui(connected, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    view.annotator.toolbar(ui, node, layers, annotations)
+                });
             });
         }
     }
@@ -494,7 +518,8 @@ fn contents(
         };
         let fields_of = |layer: usize| layers.get(layer).map_or(&[][..], |l| &l.fields);
         let number = view.annotator.layer;
-        for layer in (0..layers.len()).filter(|&l| l != number) {
+        // Without the session they can only be looked at, all of them.
+        for layer in (0..layers.len()).filter(|&l| l != number || !connected) {
             let fields = fields_of(layer);
             others.extend(of_image(layer).map(|i| annotation_view::drawn(i, fields)));
         }
@@ -507,7 +532,7 @@ fn contents(
             size: egui::vec2(width as f32, height as f32),
             fields: fields_of(number).to_vec(),
         };
-        Some((layer, counts, layers.clone()))
+        connected.then(|| (layer, counts, layers.clone()))
     });
     if let Some((layer, counts, layers)) = &editing {
         egui::Panel::right(egui::Id::unique(("annotations", node)))
@@ -518,7 +543,9 @@ fn contents(
     }
     let editing = editing.map(|(layer, ..)| layer);
     let area = ui.available_size().max(Vec2::splat(32.0));
-    if let Some((run, info)) = &current {
+    if let Some((run, info)) = &current
+        && fetches
+    {
         let plot = info
             .figure
             .then(|| render(settings, area, ui.ctx().pixels_per_point()))
@@ -545,7 +572,7 @@ fn contents(
         }
         Some(_) => canvas(ui, node, view, editing.as_ref(), &others, updating),
         None => {
-            ui.weak("loading…");
+            ui.weak(if fetches { "loading…" } else { "offline" });
             ui.allocate_space(ui.available_size());
         }
     }
@@ -607,7 +634,8 @@ fn fetch_overlays(
         let there = overlay.got.as_ref().is_some_and(|(q, _)| *q == query);
         // One at a time while stepping through a batch.
         let busy = overlay.pending.as_ref().is_some_and(|p| p.run == run);
-        if !there && !busy && let Some(backend) = &mut app.backend {
+        let fetches = app.reaches(run);
+        if !there && !busy && fetches && let Some(backend) = &mut app.backend {
             overlay.pending = Some(query.clone());
             backend.request_image(ctx, query);
         }
@@ -808,8 +836,17 @@ fn interactive(
     let mut live = view.live.take().unwrap_or_default();
     let shown_at = ui.available_rect_before_wrap();
     let mut switched = false;
-    let (query, area, plot) = live.show(ui, node, run, &target.path, |ui| {
-        switched = plot_controls(app, ui, node, view, defaults);
+    let offline = !run.map_or_else(|| app.connected(), |run| app.reaches(run));
+    // Without a way to the figure it is only a picture, as while computed again.
+    let reached = run.filter(|_| !offline);
+    let (query, area, plot) = live.show(ui, node, reached, offline, &target.path, |ui| {
+        if offline {
+            ui.add_enabled_ui(false, |ui| {
+                ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults));
+            });
+        } else {
+            switched = plot_controls(app, ui, node, view, defaults);
+        }
     });
     if switched {
         return;

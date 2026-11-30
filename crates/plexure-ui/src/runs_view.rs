@@ -45,7 +45,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             ui.end_row();
             // First, as they are for the user to act on.
             for &(node, run) in &blocked {
-                if blocked_row(app, ui, node) {
+                if blocked_row(app, ui, node, run) {
                     confirm = Some(run);
                 }
             }
@@ -97,10 +97,10 @@ fn name_cell(ui: &mut Ui, name: &str, state: &str) {
 }
 
 /// A call waiting to be confirmed; whether it was.
-fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId) -> bool {
+fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId, run: u64) -> bool {
     let name = node_name(app, node);
     name_cell(ui, name, "blocked");
-    let enabled = app.backend.is_some();
+    let enabled = app.reaches(run);
     let button = ui.add_enabled(enabled, egui::Button::new("Confirm").small());
     button.widget_info(|| {
         let label = format!("confirm running {name}");
@@ -149,7 +149,7 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
         if run.cancelling {
             ui.weak("cancelling…");
         } else if run.cancellable {
-            let enabled = app.backend.is_some();
+            let enabled = app.reaches(run.id);
             let button = ui.add_enabled(enabled, egui::Button::new("Cancel").small());
             button.widget_info(|| {
                 let label = format!("cancel running {name}");

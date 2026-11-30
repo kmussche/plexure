@@ -919,6 +919,9 @@ def answer(question: float) -> float:
   table show what it depends on and what depends on it, with 🔗 also through the nodes
   which define parameters. Drag boxes to rearrange the graph.
 - The top right shows the memory used (hover for the parts) and the framerate.
+- When the web UI cannot reach its server, as while that restarts, the toolbar says
+  "OFFLINE" and what needs the server is disabled; what the page already shows can still be
+  looked at. It reconnects by itself.
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
 - Values, node positions, the layout, open tabs and plot settings are remembered per

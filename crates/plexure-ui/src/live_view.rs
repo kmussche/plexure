@@ -91,7 +91,7 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
     }
     let changed = app.snapshot.params.iter().any(|p| p.state.entered)
         || !app.snapshot.selected.is_empty();
-    let enabled = changed && app.backend.is_some();
+    let enabled = changed && app.connected();
     let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
     let button = ui.add_enabled(enabled, button);
     button.widget_info(|| {
@@ -218,7 +218,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .filter(|_| param.pending)
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
-                let response = ui.add_enabled_ui(waiting.is_none(), |ui| match supported {
+                let enabled = waiting.is_none() && !app.offline;
+                let response = ui.add_enabled_ui(enabled, |ui| match supported {
                     None => {
                         ui.weak(format!("unsupported data type: {ty}"));
                     }
@@ -722,7 +723,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     );
     let clicked = menu_entry(
         ui,
-        computable && app.backend.is_some(),
+        computable && app.can_compute(id),
         egui::Button::new(format!("{} Recompute", icons::RECOMPUTE)),
         &label,
         "Recompute: this node and what depends on it, without using stored results",
@@ -746,7 +747,8 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let text = format!("{} Show stored results", icons::STORED);
     let button = egui::Button::new(text).selected(open);
     let hint = "Show the results in the database as a table";
-    if menu_entry(ui, true, button, &label, hint) {
+    // Closing it needs no session.
+    if menu_entry(ui, open || app.connected(), button, &label, hint) {
         app.requests.push(Request {
             tab: Tab::Table(target),
             figure: false,
@@ -763,7 +765,7 @@ fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     };
     let clicked = menu_entry(
         ui,
-        app.backend.is_some(),
+        app.connected(),
         egui::Button::new(format!("{} Clear stored results", icons::CLEAR)),
         &label,
         "Clear: remove the stored results of this node and what depends on it",
@@ -898,7 +900,7 @@ fn cancel_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let Some((run, cancelling)) = current_run(app, id).map(|r| (r.id, r.cancelling)) else {
         return;
     };
-    let enabled = !cancelling && app.backend.is_some();
+    let enabled = !cancelling && app.reaches(run);
     let button = ui.add_enabled(enabled, egui::Button::new(icons::CANCEL));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     let button = button.on_disabled_hover_text("Cancelling…");
@@ -931,7 +933,7 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
     if let Some(&NodeState::Blocked { node, run }) = app.snapshot.nodes.get(id.0)
         && node == id
     {
-        let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::CONFIRM));
+        let button = ui.add_enabled(app.reaches(run), egui::Button::new(icons::CONFIRM));
         button.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("confirm {name}"))
         });
@@ -1002,7 +1004,7 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
             if !matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Idle)) {
                 return;
             }
-            let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::RUN));
+            let button = ui.add_enabled(app.can_compute(id), egui::Button::new(icons::RUN));
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, format!("compute {name}"))
             });
@@ -1018,7 +1020,7 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
 
 /// Runs a node the user stopped after all.
 fn run_again_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
-    let button = ui.add_enabled(app.backend.is_some(), egui::Button::new(icons::RUN));
+    let button = ui.add_enabled(app.can_compute(id), egui::Button::new(icons::RUN));
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("run {name} again"))
     });

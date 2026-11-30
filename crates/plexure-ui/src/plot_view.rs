@@ -159,12 +159,13 @@ impl Live {
     }
 
     /// The toolbar, which starts with what `first` adds, and the plot. `run` is that of the result shown, `None` while it
-    /// is computed again. Returns the request to send, and where the plot is.
+    /// is computed again or cannot be reached, `offline`. Returns the request to send, and where the plot is.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         node: &str,
         run: Option<u64>,
+        offline: bool,
         path: &Path,
         first: impl FnOnce(&mut Ui),
     ) -> (Option<InteractQuery>, Rect, ShownPlot) {
@@ -172,7 +173,11 @@ impl Live {
             self.follow(run);
         }
         let now = ui.input(|i| i.time);
-        self.toolbar(ui, node, now, first);
+        // What was asked for will not be answered.
+        if offline {
+            self.awaiting = None;
+        }
+        self.toolbar(ui, node, now, offline, first);
         if let Some(error) = self.error.clone() {
             ui.horizontal_top(|ui| {
                 let dismiss = ui.small_button("✖").on_hover_text("Dismiss");
@@ -249,10 +254,20 @@ impl Live {
         (query, area, shown)
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, node: &str, now: f64, first: impl FnOnce(&mut Ui)) {
+    fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        node: &str,
+        now: f64,
+        offline: bool,
+        first: impl FnOnce(&mut Ui),
+    ) {
         ui.horizontal(|ui| {
             first(ui);
             ui.separator();
+            if offline {
+                ui.disable();
+            }
             let (mode, back, forward) = (self.frame.mode, self.frame.back, self.frame.forward);
             for (name, icon, hint, event, enabled, chosen) in [
                 (
@@ -301,6 +316,7 @@ impl Live {
                     .on_hover_text(hint);
                 button.widget_info(|| {
                     let label = format!("{name} {node}");
+                    let enabled = enabled && !offline;
                     egui::WidgetInfo::selected(egui::Role::Button, enabled, chosen, label)
                 });
                 if button.clicked() {

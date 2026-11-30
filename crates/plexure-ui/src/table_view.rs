@@ -96,6 +96,11 @@ impl TableView {
         self.pending = None;
     }
 
+    /// What was asked for will not be answered.
+    pub(crate) fn stop_waiting(&mut self) {
+        self.pending = None;
+    }
+
     pub(crate) fn shown(&self) -> Option<&ShownTable> {
         self.shown.as_ref()
     }
@@ -273,6 +278,13 @@ fn contents(
         (None, Some((run, info))) => (*run, info.clone(), view.sort_of(info)),
         (None, None) => return,
     };
+    // Stored results are always the session's to answer.
+    let fetches = match target.stored {
+        true => app.connected(),
+        false => app.reaches(run),
+    };
+    // Selecting sets parameters, whatever computed the result.
+    let connected = app.connected();
     let selection = selection(app, target, &info);
     let selectable = selection.is_some();
     let mark = selection.flatten();
@@ -285,11 +297,12 @@ fn contents(
         ));
         columns_menu(ui, view, &info);
         if selectable {
-            let button = ui.add_enabled(mark.is_some(), egui::Button::new("✖"));
+            let enabled = mark.is_some() && connected;
+            let button = ui.add_enabled(enabled, egui::Button::new("✖"));
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
-                    mark.is_some(),
+                    enabled,
                     format!("unselect row of {node}"),
                 )
             });
@@ -300,6 +313,8 @@ fn contents(
         }
         if view.pending.is_some() {
             spinner(ui);
+        } else if !fetches && view.page.is_none() {
+            ui.weak("offline");
         }
     });
     let columns: Vec<usize> = (0..info.columns.len())
@@ -331,7 +346,9 @@ fn contents(
 
     let first = view.top.round() as u64;
     let end = (first + in_view).min(info.rows);
-    if let Some((run, info)) = &current {
+    if let Some((run, info)) = &current
+        && fetches
+    {
         // The new result may have fewer rows than the one still shown.
         let first = first.min(info.rows.saturating_sub(in_view));
         let end = (first + in_view).min(info.rows);
@@ -361,7 +378,8 @@ fn contents(
         sort,
         updating,
         // What is being computed anew is not to be selected in.
-        selectable: selectable && !updating,
+        selectable: selectable && !updating && connected,
+        sortable: fetches,
         mark: mark.as_ref(),
     };
     grid(&mut child, node, view, &drawn, &columns, first..end);
@@ -382,6 +400,8 @@ struct Drawn<'a> {
     updating: bool,
     /// Clicking a row selects it.
     selectable: bool,
+    /// Other rows can be fetched.
+    sortable: bool,
     /// The selected row.
     mark: Option<&'a Mark>,
 }
@@ -531,6 +551,7 @@ fn grid(
         sort,
         updating,
         selectable,
+        sortable,
         mark,
     } = drawn;
     let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
@@ -647,7 +668,7 @@ fn grid(
                         .horizontal(|ui| {
                             // Leaves room for the arrow.
                             ui.set_max_width(ui.available_width() - 14.0);
-                            let button = ui.add(name);
+                            let button = ui.add_enabled(sortable, name);
                             if let Some(descending) = order {
                                 sort_arrow(ui, descending);
                             }
@@ -655,7 +676,7 @@ fn grid(
                         })
                         .inner;
                     button.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
+                        egui::WidgetInfo::labeled(egui::Role::Button, sortable, &label)
                     });
                     shown.headers.push((info.name.clone(), button.rect));
                     if button.on_hover_text("Sort").clicked() {

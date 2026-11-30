@@ -633,8 +633,7 @@ recomputes everything (but for results in the database). A file that fails to im
 In the web UI all browser tabs share one session: they see the same inputs and results
 (but compute browser nodes each for themselves). The server tells each tab of changes as
 they happen (server-sent events, `GET /events`), so a tab where nothing happens asks
-nothing but the memory used. A tab which cannot reach the server says so and keeps
-trying. Each tab keeps a connection open for this, and over plain HTTP browsers open only
+nothing but the memory used (see also "Offline"). Each tab keeps a connection open for this, and over plain HTTP browsers open only
 about six to one server: with that many tabs of it, they stop responding.
 The web UI runs your code on request; it only listens on localhost unless `--host` says
 otherwise, in which case anyone who can reach it can trigger computations and run any
@@ -646,6 +645,24 @@ which has it from an earlier visit only downloads it again if it changed.
 A web page and the server it talks to must be built from the same commit. A page left open
 while the server is replaced by another build reloads itself completely. If it still does
 not match after that, it keeps working but shows an error, instead of reloading again.
+
+### Offline
+A web page which cannot reach its server, as while that restarts, shows a red "⚠ OFFLINE"
+in the toolbar. It then only tries to connect again, less and less often (at most 4 seconds
+apart), and asks nothing else.
+
+What needs the server is disabled: the parameters and "Reset", "⟳ Reload", the choice for
+browser nodes, computing, confirming and cancelling, selecting rows, drawing annotations,
+choosing files and roots, ending sessions, and showing or clearing stored results.
+
+What the page already has stays usable: the graph (panning, zooming, moving boxes,
+selecting, highlighting), the layout of the tabs, the theme, the documentation, logs and
+runs, and the rows, images and values which are shown (hiding columns, zooming images).
+Fetching others, sorting a table, stepping through a batch or using an interactive plot
+needs the server. Results computed in the browser can still be viewed that way, and browser
+nodes computed again (as far as their inputs and Pyodide are already there).
+
+Once the server answers again, everything shown is fetched anew.
 
 ## Keeping state
 After a restart everything is as it was left, except that values are computed again.
