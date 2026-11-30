@@ -39,7 +39,7 @@ class Timer(TimerBase):
             self.fired = now
             if self.single_shot:
                 self.running = False
-            self._on_timer()
+            self._on_timer()  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def running(figure) -> list[Timer]:

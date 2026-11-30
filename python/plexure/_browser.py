@@ -29,7 +29,7 @@ class BrowserWorker(Worker):
             self.post(json.dumps(event))
             return
         # As an array of JavaScript, which is passed on without copying it again.
-        from pyodide.ffi import to_js
+        from pyodide.ffi import to_js  # pyright: ignore[reportMissingImports]
 
         self.post(json.dumps(event), to_js(data))
 

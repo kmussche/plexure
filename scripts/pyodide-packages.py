@@ -24,7 +24,7 @@ def main() -> None:
     )
     path, sha256 = prefetch(url)
     with tarfile.open(path) as archive:
-        lock = json.load(archive.extractfile("pyodide/pyodide-lock.json"))
+        lock = json.load(archive.extractfile("pyodide/pyodide-lock.json"))  # pyright: ignore[reportArgumentType]
     packages = {}
     todo = list(ROOTS)
     while todo:

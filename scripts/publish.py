@@ -102,7 +102,7 @@ def uploaded(name, version):
         if error.code == 404:
             return set()
         raise
-    return {file["name"] for file in files}
+    return {file["name"] for file in files}  # pyright: ignore[reportOptionalIterable]
 
 
 def versions(name):
@@ -122,7 +122,7 @@ def versions(name):
 def outdated(all_versions):
     """The dev snapshots beyond the newest `KEEP_DEV`."""
     dev = [version for version in all_versions if DEV.fullmatch(version)]
-    dev.sort(key=lambda v: tuple(map(int, DEV.fullmatch(v).groups())), reverse=True)
+    dev.sort(key=lambda v: tuple(map(int, DEV.fullmatch(v).groups())), reverse=True)  # pyright: ignore[reportOptionalMemberAccess]
     return dev[KEEP_DEV:]
 
 

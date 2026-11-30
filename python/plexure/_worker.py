@@ -25,7 +25,7 @@ import tokenize
 import traceback
 import typing
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import plexure
 from plexure import _codec, _logging, _setter, _shapes, _store
@@ -128,7 +128,7 @@ def _annotations(data: dict, form: str, layer: tuple | None):
     return nested
 
 
-def _field(value: object, choices: tuple | None, multiple: bool) -> object:
+def _field(value: Any, choices: tuple | None, multiple: bool) -> Any:
     """The value of a field of an annotation model."""
     if choices is None:
         # Floats which are not finite are text.
@@ -151,29 +151,29 @@ def _enum_text(value: enum.Enum) -> str:
     return f"{cls}({value.value!r})" if name is None else f"{cls}.{name}"
 
 
-def _str(value: object) -> str:
+def _str(value: Any) -> str:
     return _enum_text(value) if isinstance(value, enum.Enum) else str(value)
 
 
-def _text(value: object) -> str:
+def _text(value: Any) -> str:
     text = _clean(_str(value))
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
 
 
-def _is_dataframe(value: object) -> bool:
+def _is_dataframe(value: Any) -> bool:
     # Polars is optional: without it having been imported there are no data frames.
     polars = sys.modules.get("polars")
     return polars is not None and isinstance(value, polars.DataFrame)
 
 
-def _cell(value: object) -> str | None:
+def _cell(value: Any) -> str | None:
     if value is None:
         return None
     text = _clean(str(value))
     return text if len(text) <= MAX_CELL else text[:MAX_CELL] + "…"
 
 
-def _selected(value: object) -> object:
+def _selected(value: Any) -> Any:
     """A cell of a selected row as it is sent: ``CellValue``."""
     if value is None or isinstance(value, bool):
         return value
@@ -285,7 +285,7 @@ class Table:
         return [list(row) for row in zip(*columns)]
 
 
-def _is_pil_image(value: object) -> bool:
+def _is_pil_image(value: Any) -> bool:
     # Like polars, PIL is optional.
     pil = sys.modules.get("PIL.Image")
     return pil is not None and isinstance(value, pil.Image)
@@ -328,17 +328,17 @@ def _ggplot_class() -> type | None:
     return None if plotnine is None else plotnine.ggplot
 
 
-def _is_figure(value: object) -> bool:
+def _is_figure(value: Any) -> bool:
     cls = _figure_class()
     return cls is not None and isinstance(value, cls)
 
 
-def _is_ggplot(value: object) -> bool:
+def _is_ggplot(value: Any) -> bool:
     cls = _ggplot_class()
     return cls is not None and isinstance(value, cls)
 
 
-def _is_plot(value: object) -> bool:
+def _is_plot(value: Any) -> bool:
     return _is_figure(value) or _is_ggplot(value)
 
 
@@ -390,9 +390,9 @@ class Theme:
 
     def __init__(self) -> None:
         # While dark: what the matplotlib settings it changes were.
-        self.light: dict | None = None
+        self.light: Any = None
         # While dark: what plotnine's default theme was, in a tuple.
-        self.light_p9: tuple | None = None
+        self.light_p9: Any = None
 
     def apply(self, dark: bool) -> None:
         # Both are optional: nothing to do until they are imported.
@@ -515,9 +515,9 @@ class ArrayImages:
     (on the CPU, without gradient) and jax.
     """
 
-    overlays = None
+    overlays: Any = None
 
-    def __init__(self, value: object, spec: dict) -> None:
+    def __init__(self, value: Any, spec: dict) -> None:
         import numpy
 
         values = numpy.asarray(value)
@@ -552,7 +552,7 @@ class ArrayImages:
         little = numpy.dtype(sent).newbyteorder("<")
         values = numpy.array(values, dtype=little, order="C", copy=True)
         self.values = values.reshape((batch or 1, height, width, channels))
-        self.dtype = sent
+        self.dtype: Any = sent
         self.info = {
             "dims": dims,
             "batch": batch,
@@ -577,7 +577,7 @@ class PilImage:
     """A PIL image a node returned, or the drawing of a figure. Needs nothing but
     PIL itself."""
 
-    overlays = None
+    overlays: Any = None
 
     # By mode: data type, channels and the values shown as black and white (None
     # for the limits of the data type).
@@ -629,18 +629,19 @@ class PilImage:
     def pixels(self, index: int) -> dict:
         if index != 0:
             raise IndexError(f"there is no image {index}")
-        pixels = _pixels(self.dtype, *self.size, self.channels, self.data)
+        width, height = self.size
+        pixels = _pixels(self.dtype, width, height, self.channels, self.data)
         return _with_shapes(pixels, self.overlays(index) if self.overlays else [])
 
 
-def _is_plexure_image(value: object) -> bool:
+def _is_plexure_image(value: Any) -> bool:
     return isinstance(value, plexure.Image)
 
 
-def _images(value: object, spec: dict | None) -> "ArrayImages | PilImage":
+def _images(value: Any, spec: dict | None) -> "ArrayImages | PilImage":
     """What shows an array, PIL image or ``plexure.Image``, with the overlays of
     the last."""
-    overlays = None
+    overlays: Any = None
     if _is_plexure_image(value):
         # Now, so that later changes do not show up and mistakes are told.
         overlays = _shapes.shapes_of(value.overlays)
@@ -663,14 +664,15 @@ class FigureImage(PilImage):
     """The drawing of a matplotlib figure or plotnine plot a node returned, which
     can be drawn again in other ways."""
 
-    def __init__(self, value: object) -> None:
+    def __init__(self, value: Any) -> None:
         with PLOT_LOCK:
             if _is_ggplot(value):
                 figure = _draw_ggplot(value, None)
             else:
                 figure = value
             try:
-                _check_size(*(int(n * FIGURE_SCALE) for n in figure.bbox.size), 4, 1)
+                width, height = (int(n * FIGURE_SCALE) for n in figure.bbox.size)
+                _check_size(width, height, 4, 1)
                 drawing = _png(figure, figure.dpi * FIGURE_SCALE)
             finally:
                 _close(figure)
@@ -752,7 +754,7 @@ def _image_text(info: dict) -> str:
     return f"{what} · {info['width']} × {info['height']} pixels"
 
 
-def _mismatch(value: object, annotation: str) -> bool:
+def _mismatch(value: Any, annotation: str) -> bool:
     """Whether ``value`` is not what a (supported) return annotation promises."""
     if annotation == "float":
         return isinstance(value, bool) or not isinstance(value, (float, int))
@@ -775,7 +777,7 @@ def _mismatch(value: object, annotation: str) -> bool:
     return False
 
 
-def _stored(value: object, annotation: str) -> str | None:
+def _stored(value: Any, annotation: str) -> str | None:
     """A result as a database takes it (see ``plexure-core/src/database.rs``): of
     exactly the annotated type, which it matches. ``None`` if that cannot be."""
     try:
@@ -819,7 +821,7 @@ def _model_class() -> type | None:
     return None if pydantic is None else pydantic.BaseModel
 
 
-def _is_model(value: object) -> bool:
+def _is_model(value: Any) -> bool:
     model = _model_class()
     return model is not None and isinstance(value, model)
 
@@ -850,7 +852,7 @@ class Struct:
     """A snapshot of a value with children: the result as it was, so that in-place
     changes downstream do not show up."""
 
-    def __init__(self, value: object) -> None:
+    def __init__(self, value: Any) -> None:
         self.ty = type(value).__qualname__
         self.original = value
         # ``None``: the keys are the indices.
@@ -904,7 +906,7 @@ class Struct:
 class Picture:
     """An image inside a structured result, or why it cannot be shown."""
 
-    def __init__(self, value: object, spec: dict | None) -> None:
+    def __init__(self, value: Any, spec: dict | None) -> None:
         self.ty = type(value).__qualname__
         self.images = self.error = None
         try:
@@ -917,26 +919,26 @@ class Picture:
             self.text = _short(_text(value))
 
 
-def _is_structured(value: object) -> bool:
+def _is_structured(value: Any) -> bool:
     # Enums can be tuples, but are single values.
     if isinstance(value, enum.Enum):
         return False
     return isinstance(value, (dict, list, tuple)) or _is_model(value)
 
 
-def _is_array(value: object) -> bool:
+def _is_array(value: Any) -> bool:
     # Anything like a numpy array, but not a scalar of one.
     return hasattr(value, "__array__") and bool(getattr(value, "shape", ()))
 
 
-def _snapshot(result: object, spec: dict | None):
+def _snapshot(result: Any, spec: dict | None):
     """The tree of a structured result. Shared and recursive values stay so."""
     root = Struct(result)
     structs = {id(result): root}
     others: dict = {}
     todo = [(root, 0)]
 
-    def wrap(value: object, depth: int):
+    def wrap(value: Any, depth: int):
         if type(value) in ATOMS:
             return value
         if _is_structured(value) and depth < MAX_DEPTH:
@@ -996,7 +998,7 @@ def _short(text: str, limit: int = 1000) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _leaf_text(value: object) -> str:
+def _leaf_text(value: Any) -> str:
     try:
         # Quoted, to tell strings apart from other values.
         quoted = isinstance(value, (str, bytes)) and not isinstance(value, enum.Enum)
@@ -1006,7 +1008,7 @@ def _leaf_text(value: object) -> str:
     return _short(_clean(text))
 
 
-def _preview(value: object, depth: int = 0) -> str:
+def _preview(value: Any, depth: int = 0) -> str:
     """A short one line rendering of a tree, like ``repr``."""
     if isinstance(value, Table):
         return f"DataFrame({value.frame.height} × {value.frame.width})"
@@ -1040,7 +1042,7 @@ def _preview(value: object, depth: int = 0) -> str:
     return f"[{body}]"
 
 
-def _item(value: object, key: str = "", field: bool = False) -> dict:
+def _item(value: Any, key: str = "", field: bool = False) -> dict:
     item = {"key": key, "field": field}
     if isinstance(value, Struct):
         return item | {
@@ -1063,7 +1065,7 @@ def _item(value: object, key: str = "", field: bool = False) -> dict:
     return item | {"ty": type(value).__qualname__, "text": _leaf_text(value)}
 
 
-def _follow(value: object, path: list) -> object:
+def _follow(value: Any, path: list) -> Any:
     for index in path:
         if not isinstance(value, Struct) or index >= len(value.values):
             raise LookupError("there is no such value")
@@ -1071,7 +1073,7 @@ def _follow(value: object, path: list) -> object:
     return value
 
 
-def _return_annotation(function) -> object:
+def _return_annotation(function) -> Any:
     """The evaluated return annotation, or ``None`` if it cannot be (any more): it
     could when the node was defined, but the script may have deleted what it
     names since."""
@@ -1100,7 +1102,7 @@ def _return_check(annotation: object):
     return None
 
 
-def _combine(values: list, indices: list, multiple: bool) -> object:
+def _combine(values: list, indices: list, multiple: bool) -> Any:
     """The argument for what was chosen from ``values``."""
     if not multiple:
         return values[indices[0]]
@@ -1138,7 +1140,7 @@ def _local_sources(script: Path) -> dict:
 def _pyodide_dist() -> str | None:
     """Where the Pyodide distribution of ``plexure-pyodide`` is, if installed."""
     try:
-        import plexure_pyodide
+        import plexure_pyodide  # pyright: ignore[reportMissingImports]
     except ImportError:
         return None
     return str(plexure_pyodide.DIST)
@@ -1169,7 +1171,7 @@ class Canceller:
         return self.requested
 
 
-def _amount(name: str, value: object) -> float:
+def _amount(name: str, value: Any) -> float:
     kind = type(value)
     if isinstance(value, bool) or not (
         hasattr(kind, "__float__") or hasattr(kind, "__index__")
@@ -1241,7 +1243,7 @@ class Worker:
     def __init__(self, out) -> None:
         self.out = out
         self.lock = threading.Lock()
-        self.results: dict[int, object] = {}
+        self.results: dict[int, Any] = {}
         self.tables: dict[int, Table] = {}
         self.images: dict[int, ArrayImages | PilImage] = {}
         self.trees: dict[int, Struct] = {}
@@ -1362,7 +1364,7 @@ class Worker:
     def load_object(self, run: int, node: int, stored: dict, data: str | None) -> None:
         _logging.node.name = self.names[node]
         try:
-            about = self.objects[node]
+            about: Any = self.objects[node]
             result = _store.read(stored, about, data)
             kind = about["stored_as"]
             matches = {
@@ -1553,7 +1555,7 @@ class Worker:
             return
         self.report(run, result, output, table, images, tree)
 
-    def describe(self, node: int, result: object) -> tuple:
+    def describe(self, node: int, result: Any) -> tuple:
         """What is said about a result of ``node``, and what its views show."""
         if node in self.defines:
             return self.describe_parameter(node, result), None, None, None
@@ -1610,7 +1612,7 @@ class Worker:
             output["figures"] = True
         return output, table, images, tree
 
-    def describe_parameter(self, node: int, result: object) -> dict:
+    def describe_parameter(self, node: int, result: Any) -> dict:
         """What is said about the ``Parameter`` a node returned."""
         if not isinstance(result, plexure.Parameter):
             raise TypeError(
@@ -1621,7 +1623,7 @@ class Worker:
             "text": _text(result),
             "ty": "Parameter",
             "mismatch": False,
-            "parameter": json.loads(result._returned(self.returns[node])),
+            "parameter": json.loads(result._returned(self.returns[node])),  # pyright: ignore[reportAttributeAccessIssue]
         }
 
     def report(self, run, result, output, table, images, tree) -> None:
@@ -1635,7 +1637,7 @@ class Worker:
             self.trees[run] = tree
         self.send({"event": "done", "run": run, "output": output})
 
-    def mismatch(self, node: int, result: object) -> bool:
+    def mismatch(self, node: int, result: Any) -> bool:
         check = self.checks[node]
         if check is not None:
             return not check(result)
@@ -1648,7 +1650,7 @@ class Worker:
         self.trees.pop(run, None)
         self.unimported.pop(run, None)
 
-    def find(self, query: dict, direct: dict, kind: type) -> object:
+    def find(self, query: dict, direct: dict, kind: type) -> Any:
         """What a query for a table or image is about: the result of its run, or
         with a path, something inside it."""
         run, path = query["run"], query.get("path")

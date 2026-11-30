@@ -1280,7 +1280,7 @@ def test_nodes_and_parameters_are_documented():
     assert g["parameters"][0]["limits"] == {"description": "How **many**:\n\n- one"}
     assert "limits" not in g["parameters"][1]
     returned = undocumented()
-    assert json.loads(returned._returned("Parameter[int]")) == {
+    assert json.loads(returned._returned("Parameter[int]")) == {  # pyright: ignore[reportAttributeAccessIssue]
         "description": "Returned"
     }
     with pytest.raises(TypeError):

@@ -547,7 +547,7 @@ sample = Parameter[int]("sample")
 def squares(choose: SetValue[int], count: int = 20) -> Figure:
     figure, axes = plt.subplots()
     axes.scatter(range(count), [n * n for n in range(count)], picker=True)
-    figure.canvas.mpl_connect("pick_event", lambda event: choose(int(event.ind[0])))
+    figure.canvas.mpl_connect("pick_event", lambda event: choose(int(event.ind[0])))  # pyright: ignore[reportAttributeAccessIssue]
     return figure
 
 @node()
@@ -673,7 +673,7 @@ def table(rows: int = 1000) -> pl.DataFrame:
 @node()
 @bind(frame=table)
 def summary(frame: pl.DataFrame) -> Summary:
-    return Summary(frame["n"].mean(), frame["square"].max())
+    return Summary(frame["n"].mean(), frame["square"].max())  # pyright: ignore[reportArgumentType]
 
 @node()
 @bind(frame=table)
@@ -760,7 +760,8 @@ def wave() -> Figure:
         figure.canvas.draw_idle()
 
     frequency.on_changed(draw)
-    figure.frequency = frequency  # keep widgets and animations referred to
+    # Keep widgets and animations referred to.
+    figure.frequency = frequency  # pyright: ignore[reportAttributeAccessIssue]
     return figure
 ```
 

@@ -12,6 +12,7 @@ import importlib
 import io
 import json
 import sys
+from typing import Any
 
 # The most bytes one result may encode to.
 MAX_BYTES = 256 * 1024 * 1024
@@ -36,7 +37,7 @@ class _Encoder:
     def many(self, values) -> list:
         return [self.encode(value) for value in values]
 
-    def encode(self, value: object) -> object:
+    def encode(self, value: Any) -> Any:
         cls = type(value)
         if value is None or cls in (bool, int, float):
             self.add(8)
@@ -68,7 +69,7 @@ class _Encoder:
     # Like in the worker, these libraries are optional: without them having been
     # imported there are no values of them.
 
-    def model(self, value: object) -> dict | None:
+    def model(self, value: Any) -> dict | None:
         pydantic = sys.modules.get("pydantic")
         if pydantic is None or not isinstance(value, pydantic.BaseModel):
             return None
@@ -81,7 +82,7 @@ class _Encoder:
             "set": sorted(value.model_fields_set),
         }
 
-    def numpy(self, value: object) -> dict | None:
+    def numpy(self, value: Any) -> dict | None:
         numpy = sys.modules.get("numpy")
         if numpy is None:
             return None
@@ -98,7 +99,7 @@ class _Encoder:
         data = base64.b64encode(buffer.getvalue()).decode("ascii")
         return {"t": "scalar" if scalar else "array", "v": data}
 
-    def polars(self, value: object) -> dict | None:
+    def polars(self, value: Any) -> dict | None:
         polars = sys.modules.get("polars")
         if polars is None or not isinstance(value, polars.DataFrame):
             return None
@@ -107,7 +108,7 @@ class _Encoder:
         value.write_ipc(buffer, compat_level=polars.CompatLevel.oldest())
         return {"t": "frame", "v": self.blob(buffer.getvalue())}
 
-    def pil(self, value: object) -> dict | None:
+    def pil(self, value: Any) -> dict | None:
         image = sys.modules.get("PIL.Image")
         if image is None or not isinstance(value, image.Image):
             return None
@@ -134,7 +135,7 @@ def _reference(cls: type) -> list:
     return [cls.__module__, cls.__qualname__]
 
 
-def _class(reference: list) -> type:
+def _class(reference: list) -> Any:
     module, name = reference
     found = sys.modules.get(module) or importlib.import_module(module)
     for part in name.split("."):
@@ -142,7 +143,7 @@ def _class(reference: list) -> type:
     return found
 
 
-def encode(value: object) -> str:
+def encode(value: Any) -> str:
     """``value`` as text; fails for what cannot be sent."""
     try:
         return json.dumps(_Encoder().encode(value))
@@ -153,12 +154,12 @@ def encode(value: object) -> str:
         ) from None
 
 
-def decode(data: str) -> object:
+def decode(data: str) -> Any:
     """What :func:`encode` encoded."""
     return _decode(json.loads(data))
 
 
-def _decode(data: object) -> object:
+def _decode(data: Any) -> Any:
     if isinstance(data, list):
         return [_decode(item) for item in data]
     if not isinstance(data, dict):

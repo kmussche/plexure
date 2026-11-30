@@ -6,6 +6,7 @@ import contextlib
 import operator
 import sys
 import threading
+from typing import Any
 
 # What was set by the events being handled on this thread, by parameter.
 _LOCAL = threading.local()
@@ -22,7 +23,7 @@ def handling(calls: dict):
         _LOCAL.calls = None
 
 
-def _plain(value: object) -> object:
+def _plain(value: Any) -> Any:
     # Such as what indexing an array gives.
     numpy = sys.modules.get("numpy")
     if numpy is not None and isinstance(value, numpy.generic):
@@ -39,13 +40,13 @@ class Setter:
     ) -> None:
         self.parameter = parameter
         self.ty = ty
-        self.choices = choices
-        self.values = values
+        self.choices: Any = choices
+        self.values: Any = values
 
     def __repr__(self) -> str:
         return f"<setter of a {self.ty} parameter>"
 
-    def __call__(self, value: object) -> None:
+    def __call__(self, value: Any) -> None:
         calls = getattr(_LOCAL, "calls", None)
         if calls is None:
             raise RuntimeError(
@@ -54,7 +55,7 @@ class Setter:
             )
         calls[self.parameter] = self.entered(value)
 
-    def entered(self, value: object) -> object:
+    def entered(self, value: Any) -> Any:
         """``value`` as it is sent (``CellValue``)."""
         value = _plain(value)
         if value is None:
@@ -86,7 +87,7 @@ class Setter:
         number = float(value)
         return number if number - number == 0 else repr(number)
 
-    def chosen(self, value: object) -> str:
+    def chosen(self, value: Any) -> str:
         """The name of a choice, or of flags those of its members."""
         names, values = self.choices["options"], self.values
         wrong = TypeError(f"{value!r} is not a value of {self.ty}")

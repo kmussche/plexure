@@ -21,6 +21,7 @@ import secrets
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 # The largest value kept in the database itself; a larger one goes into a file.
 MAX_INLINE = 64 << 20
@@ -61,7 +62,7 @@ class Unstorable(Exception):
     """Why a value cannot be stored."""
 
 
-def _name(value: object) -> str:
+def _name(value: Any) -> str:
     cls = type(value)
     name = cls.__qualname__
     return name if cls.__module__ == "builtins" else f"{cls.__module__}.{name}"
@@ -71,21 +72,21 @@ def _name(value: object) -> str:
 # imported there are no values of them.
 
 
-def _numpy():
+def _numpy() -> Any:
     return sys.modules.get("numpy")
 
 
-def _is_array(value: object) -> bool:
+def _is_array(value: Any) -> bool:
     numpy = _numpy()
     return numpy is not None and isinstance(value, numpy.ndarray)
 
 
-def _is_frame(value: object) -> bool:
+def _is_frame(value: Any) -> bool:
     polars = sys.modules.get("polars")
     return polars is not None and isinstance(value, polars.DataFrame)
 
 
-def _is_picture(value: object) -> bool:
+def _is_picture(value: Any) -> bool:
     image = sys.modules.get("PIL.Image")
     return image is not None and isinstance(value, image.Image)
 
@@ -98,7 +99,7 @@ def _model_class():
 # Each of these returns the extension of the file for a value, and what writes it.
 
 
-def _frame(value: object):
+def _frame(value: Any):
     # Not subclasses, which would not come back as what they are.
     if type(value) is not sys.modules["polars"].DataFrame:
         raise Unstorable(f"a {_name(value)} cannot be stored")
@@ -213,7 +214,7 @@ def _picture(value, compress: bool):
     return "tiff", write
 
 
-def _find(reference: list) -> object:
+def _find(reference: list) -> Any:
     """The class ``[module, qualified name]`` refers to, in a module which has
     been imported."""
     module, name = reference
@@ -258,7 +259,7 @@ class _Encoder:
         self.files.append((name, write))
         return {TAG: kind, "file": self.prefix + name}
 
-    def encode(self, value: object, depth: int = 0) -> object:
+    def encode(self, value: Any, depth: int = 0) -> Any:
         """``value``, inside ``depth`` levels of JSON."""
         cls = type(value)
         if value is None or cls is bool or cls is str:
@@ -307,7 +308,7 @@ class _Encoder:
         numpy.save(buffer, array, allow_pickle=False)
         return {TAG: "scalar", "v": base64.b64encode(buffer.getvalue()).decode()}
 
-    def container(self, value: object, depth: int) -> object:
+    def container(self, value: Any, depth: int) -> Any:
         cls = type(value)
         model = _model_class()
         named = isinstance(value, tuple) and hasattr(cls, "_fields")
@@ -326,11 +327,12 @@ class _Encoder:
             if cls is dict:
                 if all(type(key) is str for key in value) and TAG not in value:
                     return {
-                        key: self.encode(item, depth + 1) for key, item in value.items()
+                        key: self.encode(item, depth + 1)
+                        for key, item in value.items()  # pyright: ignore[reportAttributeAccessIssue]
                     }
                 pairs = [
                     [self.encode(key, depth + 3), self.encode(item, depth + 3)]
-                    for key, item in value.items()
+                    for key, item in value.items()  # pyright: ignore[reportAttributeAccessIssue]
                 ]
                 return {TAG: "dict", "v": pairs}
             if cls is list:
@@ -396,7 +398,7 @@ def _write_directory(folder: Path, identifier: str, files: list) -> None:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
-def _json(encoded: object) -> bytes:
+def _json(encoded: Any) -> bytes:
     try:
         text = json.dumps(encoded, ensure_ascii=False, allow_nan=False)
         return text.encode("utf-8")
@@ -404,7 +406,7 @@ def _json(encoded: object) -> bytes:
         raise Unstorable("text with lone surrogates cannot be stored") from None
 
 
-def _write_structured(value: object, node: dict, target: dict) -> dict:
+def _write_structured(value: Any, node: dict, target: dict) -> dict:
     mode, spec = node["persist_mode"], node["image"]
     compress = mode == "compress"
     folder = Path(target["data"]) / target["folder"]
@@ -431,7 +433,7 @@ def _write_structured(value: object, node: dict, target: dict) -> dict:
     return {"file": f"{target['folder']}/{name}"}
 
 
-def _write(value: object, node: dict, target: dict) -> dict:
+def _write(value: Any, node: dict, target: dict) -> dict:
     kind, mode = node["stored_as"], node["persist_mode"]
     if kind == "structured":
         return _write_structured(value, node, target)
@@ -459,7 +461,7 @@ def _write(value: object, node: dict, target: dict) -> dict:
     return {"file": f"{target['folder']}/{name}"}
 
 
-def write(value: object, node: dict, target: dict) -> dict:
+def write(value: Any, node: dict, target: dict) -> dict:
     """Writes the result of a node, of which ``node`` says what it is stored as
     (``stored_as``), how (``persist_mode``) and its ``@image``, if it has one; with
     ``target``, the data storage and the folder in it. Returns what the database
@@ -484,13 +486,13 @@ def _inside(base: Path | None, name: str) -> Path:
     return base / path
 
 
-def _read_npy(source) -> object:
+def _read_npy(source) -> Any:
     import numpy
 
     return numpy.load(source, allow_pickle=False)
 
 
-def _read_array(path: Path) -> object:
+def _read_array(path: Path) -> Any:
     if path.suffix == ".npy":
         return _read_npy(path)
     if path.suffix == ".npz":
@@ -500,7 +502,7 @@ def _read_array(path: Path) -> object:
     import tifffile
 
     with tifffile.TiffFile(path) as file:
-        about = file.shaped_metadata[0]["plexure"]
+        about = file.shaped_metadata[0]["plexure"]  # pyright: ignore[reportOptionalSubscript]
         data = file.asarray()
     shape, order = about["shape"], about["order"]
     data = data.reshape([shape[axis] for axis in order])
@@ -508,14 +510,14 @@ def _read_array(path: Path) -> object:
     return numpy.array(data, dtype=numpy.dtype(about["dtype"]), order="C")
 
 
-def _read_frame(path: Path) -> object:
+def _read_frame(path: Path) -> Any:
     import polars
 
     # From memory: a path would be taken as a pattern.
     return polars.read_parquet(io.BytesIO(path.read_bytes()))
 
 
-def _read_picture(path: Path) -> object:
+def _read_picture(path: Path) -> Any:
     from PIL import Image, TiffImagePlugin
 
     # Not ``Image.open``, which refuses very large images.
@@ -542,7 +544,7 @@ def _subclass(reference: list, base: type) -> type:
     return cls
 
 
-def _decode(data: object, base: Path | None) -> object:
+def _decode(data: Any, base: Path | None) -> Any:
     def decode(item):
         return _decode(item, base)
 
@@ -588,7 +590,7 @@ def _decode(data: object, base: Path | None) -> object:
     raise ValueError(f"unknown kind of value: {kind}")
 
 
-def read(stored: dict, node: dict, data: str | None) -> object:
+def read(stored: dict, node: dict, data: str | None) -> Any:
     """What :func:`write` returned ``stored`` for; ``data`` is the data
     storage."""
     base = None if data is None else Path(data)

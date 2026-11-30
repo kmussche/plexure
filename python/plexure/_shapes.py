@@ -3,11 +3,12 @@ of the first pixel, ``x`` goes right and ``y`` down."""
 
 import dataclasses
 import math
+from typing import Any
 
 from ._plexure import _is_color
 
 
-def _number(name: str, value: object) -> float:
+def _number(name: str, value: Any) -> float:
     # Also the scalars of numpy and torch; not text.
     if isinstance(value, (str, bytes, bytearray, bool)):
         raise TypeError(f"{name} must be a number, not {type(value).__name__}")
@@ -22,7 +23,7 @@ def _number(name: str, value: object) -> float:
     return number
 
 
-def _check_text(label: object, color: object) -> None:
+def _check_text(label: Any, color: Any) -> None:
     for name, value in [("label", label), ("color", color)]:
         if value is not None and not isinstance(value, str):
             raise TypeError(f"{name} must be a str or None, not {type(value).__name__}")
@@ -93,7 +94,7 @@ class Polygon:
 _SHAPES = (Rectangle, Point, Polygon)
 
 
-def _shape(value: object) -> dict:
+def _shape(value: Any) -> dict:
     """``value`` as it is sent to be drawn: a shape, or an annotation model with
     one."""
     if not isinstance(value, _SHAPES):
@@ -110,7 +111,7 @@ def _shape(value: object) -> dict:
     raise TypeError(f"{type(value).__name__} is not a shape that can be drawn")
 
 
-def shapes_of(value: object):
+def shapes_of(value: Any):
     """What to draw for ``value``: a function from the index of an image in its
     batch to shapes, as they are sent. ``value`` is ``None``, a shape, a list of
     them for all images, or a list per image of such lists."""

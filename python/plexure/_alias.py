@@ -10,4 +10,4 @@ class ParameterAlias(types.GenericAlias):
     def __call__(self, *args, **kwargs):
         if len(self.__args__) != 1:
             raise TypeError(f"{self} must have one type: Parameter[T]")
-        return self.__origin__._of(self.__args__[0], *args, **kwargs)
+        return self.__origin__._of(self.__args__[0], *args, **kwargs)  # pyright: ignore[reportAttributeAccessIssue]

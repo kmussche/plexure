@@ -84,8 +84,8 @@ class Capture:
             if enabled(logger, record.levelno) or not self.own(record.pathname):
                 call_handlers(logger, record)
 
-        logging.Logger.isEnabledFor = is_enabled_for
-        logging.Logger.callHandlers = handle
+        logging.Logger.isEnabledFor = is_enabled_for  # pyright: ignore[reportAttributeAccessIssue]
+        logging.Logger.callHandlers = handle  # pyright: ignore[reportAttributeAccessIssue]
 
     def record(self, record: logging.LogRecord) -> None:
         if os.getpid() != self.pid:

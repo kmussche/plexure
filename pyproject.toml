@@ -47,9 +47,27 @@ exclude = [ "*.md" ]
 "python/plexure/*" = [ "BLE001" ]
 
 [tool.basedpyright]
+include = [ "examples", "pyodide", "python", "scripts", "tests" ]
 extraPaths = [ "python" ]
 # Without this, having a configuration turns on basedpyright's strictest defaults.
 typeCheckingMode = "standard"
+# The compiled module only has stubs until `build-py` has run.
+reportMissingModuleSource = false
+
+# Tests pass wrong arguments on purpose, to see them refused, annotate nodes with
+# local variables and take for granted that pipes and elements are there.
+[[tool.basedpyright.executionEnvironments]]
+root = "tests"
+extraPaths = [ "python", "tests/lib" ]
+reportArgumentType = false
+reportAssignmentType = false
+reportCallIssue = false
+reportInvalidTypeArguments = false
+reportInvalidTypeForm = false
+reportOptionalMemberAccess = false
+reportOptionalSubscript = false
+reportOperatorIssue = false
+reportReturnType = false
 
 [tool.maturin]
 manifest-path = "crates/plexure-py/Cargo.toml"

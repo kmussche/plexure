@@ -1,10 +1,14 @@
-# The examples have no type errors or warnings, as an editor would show them.
+# The Python code, and that of the user guide, has no type errors or warnings, as
+# an editor would show them.
 { pkgs, ... }:
 let
-  # What the examples import, besides plexure.
+  # What the code imports, besides plexure.
   python = pkgs.python3.withPackages (ps: [
+    ps.pytest
+    ps.pytest-playwright
     ps.polars
     ps.numpy
+    ps.pandas
     ps.pillow
     ps.tifffile
     ps.pydantic
@@ -12,12 +16,26 @@ let
     ps.plotnine
   ]);
 in
-pkgs.runCommand "basedpyright" { nativeBuildInputs = [ pkgs.basedpyright ]; } ''
-  export HOME=$TMPDIR
-  # The configuration, and plexure's sources and stubs (the module is not needed).
-  cp ${../../pyproject.toml} pyproject.toml
-  cp -r ${../../python} python
-  cp -r ${../../examples} examples
-  basedpyright --warnings --pythonpath ${python}/bin/python3 examples
-  touch $out
-''
+pkgs.runCommand "basedpyright"
+  {
+    nativeBuildInputs = [
+      pkgs.basedpyright
+      python
+    ];
+  }
+  ''
+    export HOME=$TMPDIR
+    # The configuration, and the directories with Python code. The compiled module
+    # of plexure is not needed: it has stubs.
+    cp ${../../pyproject.toml} pyproject.toml
+    cp -r ${../../examples} examples
+    cp -r ${../../pyodide} pyodide
+    cp -r ${../../python} python
+    cp -r ${../../scripts} scripts
+    cp -r ${../../tests} tests
+    chmod u+w .
+    python3 scripts/guide-code.py guide
+    basedpyright --warnings --pythonpath ${python}/bin/python3 \
+      examples pyodide python scripts tests guide
+    touch $out
+  ''

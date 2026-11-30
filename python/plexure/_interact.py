@@ -6,9 +6,13 @@ The figure is the one the node returned, so that its callbacks and widgets work.
 Importing this imports matplotlib.
 """
 
+# Events are made and the toolbar is followed with what matplotlib keeps private.
+# pyright: reportAttributeAccessIssue=false
+
 import contextlib
 import time
 import traceback
+from typing import Any
 
 from matplotlib.backend_bases import (
     KeyEvent,
@@ -33,7 +37,7 @@ class Toolbar(NavigationToolbar2):
 
     message = ""
 
-    def set_message(self, message) -> None:
+    def set_message(self, message) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
         self.message = message
 
     def draw_rubberband(self, event, x0, y0, x1, y1) -> None:
@@ -74,7 +78,7 @@ class Interaction:
         self.dpi = figure.dpi
         self.inches = tuple(figure.get_size_inches())
         # Width, height and percent of the dpi it was last drawn at.
-        self.size = None
+        self.size: Any = None
         # Whether a mouse button is held.
         self.held = set()
         # When scrolling last happened, while nothing else was done since.
@@ -94,7 +98,7 @@ class Interaction:
                 function(*args)
             except Exception as error:
                 # Without the frame of this function.
-                tb = error.__traceback__.tb_next
+                tb = error.__traceback__ and error.__traceback__.tb_next
                 text = traceback.format_exception(type(error), error, tb)
                 errors.append("".join(text).strip())
                 traceback.print_exception(type(error), error, tb)
@@ -141,7 +145,7 @@ class Interaction:
             if canvas.changed or query.get("full"):
                 if getattr(canvas, "renderer", None) is None:
                     attempt(self.draw)
-                buffer = canvas.buffer_rgba()
+                buffer: Any = canvas.buffer_rgba()
                 height, width = buffer.shape[0], buffer.shape[1]
                 data = bytes(buffer)
                 canvas.changed = False
@@ -266,7 +270,7 @@ class Interaction:
         canvas = self.canvas
         own = _own_scrolling(self.figure)
         button = "up" if step > 0 else "down"
-        event = MouseEvent("scroll_event", canvas, x, y, button, step=step)
+        event = MouseEvent("scroll_event", canvas, x, y, button, step=step)  # pyright: ignore[reportArgumentType]
         event._process()
         axes = event.inaxes
         # With a key held, matplotlib 3.11 and later zoom themselves.
