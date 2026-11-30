@@ -122,7 +122,7 @@ def setter(target: Node[..., Any] | Parameter[Any]) -> Setter:
     """A function which sets ``target``, an explicit parameter or a node returning
     one, for the callbacks of a plot: ``@bind(choose=setter(sample))``.
 
-    The input gets a ``Callable[[T | None], None]``; ``None`` unsets. It only works
+    The input gets a ``plexure.SetValue[T]``; ``None`` unsets. It only works
     while a user's event is handled, such as a pick or a click, and sets a value
     as if it were typed. ``target`` must not be upstream of the node.
     """
@@ -134,7 +134,7 @@ def progress() -> Progress:
     """A function with which a node says how far it is, for a progress bar and an
     estimate of the time left: ``@bind(set_progress=progress())``.
 
-    The input gets a ``Callable[[float, float | None], None]``, called as
+    The input gets a ``plexure.SetProgress``, called as
     ``set_progress(n, total)``: ``n`` is the amount done so far, and ``total``
     (optional) the amount there is to do. It may be called often and from any
     thread.
@@ -146,7 +146,7 @@ class Cancel:
 def cancel() -> Cancel:
     """A function telling whether a node is to stop: ``@bind(stop=cancel())``.
 
-    The input gets a ``Callable[[], bool]``, which returns ``True`` once the user
+    The input gets a ``plexure.ShouldStop``, which returns ``True`` once the user
     cancelled the run, or its inputs changed. The node should then return or raise
     soon; whatever it does is discarded.
     """

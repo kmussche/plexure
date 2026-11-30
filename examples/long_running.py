@@ -23,17 +23,16 @@ It needs nothing besides plexure.
 
 import sys
 import time
-from collections.abc import Callable
 
 import plexure
-from plexure import bind, cancel, node, progress
+from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
 
 
 @node()
 @bind(set_progress=progress(), stop=cancel())
 def train(
-    set_progress: Callable[[float, float | None], None],
-    stop: Callable[[], bool],
+    set_progress: SetProgress,
+    stop: ShouldStop,
     epochs: int = 100,
     seconds_per_epoch: float = 0.1,
 ) -> float:
@@ -82,8 +81,8 @@ def score(loss: float) -> float:
 @node()
 @bind(set_progress=progress(), stop=cancel())
 def search(
-    set_progress: Callable[[float, float | None], None],
-    stop: Callable[[], bool],
+    set_progress: SetProgress,
+    stop: ShouldStop,
     target: int = 3_000_000,
 ) -> int:
     """The first number whose square is at least `target`, found the slow way."""
@@ -92,7 +91,7 @@ def search(
         number += 1
         if number % 100 == 0:
             time.sleep(0.1)
-        set_progress(number, None)  # how far there is to go is unknown
+        set_progress(number)  # how far there is to go is unknown
     return number
 
 

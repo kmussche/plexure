@@ -531,21 +531,20 @@ def experiment(r: float, steps: int = 100) -> float:
 
 ### setter(parameter): plots and your own callbacks
 
-`@bind(choose=setter(parameter))` gives the input a function which sets the parameter.
+`@bind(choose=setter(parameter))` gives the input a function which sets the parameter
+(annotate it `plexure.SetValue[type]`).
 Call it from callbacks of an interactive plot: picking, mouse and key events, widgets.
 
 ```python
-from collections.abc import Callable
-
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
-from plexure import Parameter, bind, node, setter
+from plexure import Parameter, SetValue, bind, node, setter
 
 sample = Parameter[int]("sample")
 
 @node()
 @bind(choose=setter(sample))
-def squares(choose: Callable[[int | None], None], count: int = 20) -> Figure:
+def squares(choose: SetValue[int], count: int = 20) -> Figure:
     figure, axes = plt.subplots()
     axes.scatter(range(count), [n * n for n in range(count)], picker=True)
     figure.canvas.mpl_connect("pick_event", lambda event: choose(int(event.ind[0])))
@@ -781,12 +780,11 @@ def wave() -> Figure:
 
 ```python
 import time
-from collections.abc import Callable
-from plexure import bind, cancel, node, progress
+from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
 
 @node()
 @bind(set_progress=progress(), stop=cancel())
-def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
+def total(set_progress: SetProgress, stop: ShouldStop, count: int = 20) -> int:
     result = 0
     for i in range(count):
         if stop():
@@ -797,10 +795,10 @@ def total(set_progress: Callable, stop: Callable, count: int = 20) -> int:
     return result
 ```
 
-- `@bind(name=progress())` gives the input a function `(n, total=None)`: `n` is the amount
+- `@bind(name=progress())` gives the input a function `(n, total=None)` (`SetProgress`): `n` is the amount
   done so far, `total` the amount to do, if known. Call it as often as you like, from any
   thread. The UI shows a progress bar and the estimated time left.
-- `@bind(name=cancel())` gives the input a function returning `True` once the run is to
+- `@bind(name=cancel())` gives the input a function (`ShouldStop`) returning `True` once the run is to
   stop: the user pressed "Cancel" in Runs or ⏹ in its row, its inputs changed, or the file is reloaded
   or closed. Check it regularly and then return or raise: **whatever the node does after
   it got `True` is discarded**, also from the cache and database.

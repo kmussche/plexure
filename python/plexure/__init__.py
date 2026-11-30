@@ -3,7 +3,9 @@
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to all
 stored results of one, with :func:`query`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
-computations report :func:`progress` and be told to :func:`cancel`, show arrays
+computations report :func:`progress` and be told to :func:`cancel` (the inputs of
+these are annotated :class:`SetValue`, :class:`SetProgress` and
+:class:`ShouldStop`), show arrays
 with :func:`image`, have the user draw on them and use what was drawn with
 :func:`annotations`, and choose how plots are drawn with :func:`plot`, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
@@ -37,6 +39,7 @@ from ._plexure import (
     version,
 )
 from ._shapes import Point, Polygon, Rectangle
+from ._types import SetProgress, SetValue, ShouldStop
 
 __version__ = version()
 __all__ = [
@@ -46,6 +49,9 @@ __all__ = [
     "Point",
     "Polygon",
     "Rectangle",
+    "SetProgress",
+    "SetValue",
+    "ShouldStop",
     "__version__",
     "add",
     "annotations",

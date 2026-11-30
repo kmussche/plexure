@@ -718,11 +718,11 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 ## Long-running computations
 A node opts in to what follows by binding inputs to functions plexure makes for each run:
 ```python
-from plexure import bind, cancel, node, progress
+from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
 
 @node()
 @bind(set_progress=progress(), stop=cancel())
-def train(set_progress: Callable, stop: Callable, epochs: int) -> float:
+def train(set_progress: SetProgress, stop: ShouldStop, epochs: int) -> float:
     for epoch in range(epochs):
         if stop():
             raise RuntimeError("cancelled")
@@ -733,6 +733,10 @@ def train(set_progress: Callable, stop: Callable, epochs: int) -> float:
 Such inputs are no parameters and no data dependencies, whatever their names and
 annotations. Adding them does not change which stored results a `persist` node finds. The graph
 view labels them "progress" and "cancel".
+
+For type checkers, `plexure` has types for the functions nodes are given: `SetProgress`
+for `progress()` (a protocol, so that `total` may be left out), `ShouldStop` for
+`cancel()` and `SetValue[T]` for `setter()`. Annotating with them is optional.
 
 ### Progress
 `progress()` gives the input a function `(n, total=None)`: `n` is the amount done so far
@@ -1575,11 +1579,10 @@ from (data frames), and with a `setter` for everything else (such as matplotlib 
 Tables of stored results can be selected in without either.
 
 ```python
-from typing import Callable
 import matplotlib.pyplot as plt
 import polars as pl
 from matplotlib.figure import Figure
-from plexure import Parameter, bind, node, select, setter
+from plexure import Parameter, SetValue, bind, node, select, setter
 
 sample = Parameter[int]("sample")
 
@@ -1589,7 +1592,7 @@ def overview() -> pl.DataFrame: ...
 
 @node()
 @bind(frame=overview, choose=setter(sample))
-def scatter(frame: pl.DataFrame, choose: Callable[[int | None], None]) -> Figure:
+def scatter(frame: pl.DataFrame, choose: SetValue[int]) -> Figure:
     fig, ax = plt.subplots()
     ax.scatter(frame["x"], frame["y"], picker=True)
     fig.canvas.mpl_connect("pick_event", lambda e: choose(frame["id"][int(e.ind[0])]))

@@ -33,7 +33,6 @@ It needs matplotlib and Polars.
 """
 
 import sys
-from collections.abc import Callable
 
 import matplotlib.pyplot as plt
 
@@ -43,7 +42,7 @@ import polars as pl
 from matplotlib.figure import Figure
 
 import plexure
-from plexure import Parameter, bind, node, select, setter
+from plexure import Parameter, SetValue, bind, node, select, setter
 
 city = Parameter[str]("city")
 country = Parameter[str]("country")
@@ -93,8 +92,8 @@ def detail(frame: pl.DataFrame, name: str, code: str) -> str:
 @bind(frame=cities, choose_city=setter(city), choose_country=setter(country))
 def chart(
     frame: pl.DataFrame,
-    choose_city: Callable[[str | None], None],
-    choose_country: Callable[[str | None], None],
+    choose_city: SetValue[str],
+    choose_country: SetValue[str],
 ) -> Figure:
     "Click a point"
     figure, axes = plt.subplots()
