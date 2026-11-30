@@ -15,7 +15,9 @@ mod web {
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
-    use plexure_ui::{Backend, LogUpdate, OnChange, RunUpdate, PlexureApp, Store, window_title};
+    use plexure_ui::{
+        Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, Store, WATCH_INTERVAL, window_title,
+    };
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
@@ -619,6 +621,8 @@ mod web {
         reopen_at: Option<f64>,
         /// A check for changes of the file is underway.
         checking: Rc<Cell<bool>>,
+        /// Looks for changes of the file, unless they are ignored.
+        watcher: Option<Watcher>,
         /// Page answers not yet handed to the app.
         pages: Rc<RefCell<Vec<Page>>>,
         /// Image answers not yet handed to the app.
@@ -637,6 +641,42 @@ mod web {
         folders: Rc<RefCell<Vec<Folders>>>,
         /// The server's latest answer about memory, not yet handed to the app.
         stats: Rc<RefCell<Option<Stats>>>,
+        /// The server answered about memory before.
+        stats_answered: Rc<Cell<bool>>,
+    }
+
+    /// A timer of the browser which looks for changes of the file, until dropped.
+    struct Watcher {
+        on_change: OnChange,
+        timer: i32,
+        _tick: Closure<dyn FnMut()>,
+    }
+
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            if let Some(window) = web_sys::window() {
+                window.clear_interval_with_handle(self.timer);
+            }
+        }
+    }
+
+    /// Posts to `/check` or `/changes`, unless such a check is underway. What it
+    /// finds is told by the events, which draw a frame.
+    fn check(path: &'static str, checking: &Rc<Cell<bool>>, server: &Server, ctx: &Context) {
+        if checking.replace(true) {
+            return;
+        }
+        let (checking, server, ctx) = (checking.clone(), server.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let outcome = fetch_text(path, None, true).await;
+            checking.set(false);
+            if let Err(error) = outcome
+                && !RELOADING.get()
+            {
+                server.borrow_mut().fail(error);
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Posts `query` and puts the answer, or what `failed` makes of an error, into
@@ -746,24 +786,6 @@ mod web {
     }
 
     impl ServerBackend {
-        /// Posts to `/check` or `/changes`, unless such a check is underway.
-        fn check(&self, path: &'static str, ctx: &Context) {
-            if self.checking.replace(true) {
-                return;
-            }
-            let (checking, server, ctx) = (self.checking.clone(), self.server.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let outcome = fetch_text(path, None, true).await;
-                checking.set(false);
-                // What it found is told by the events.
-                if let Err(error) = outcome
-                    && !RELOADING.get()
-                {
-                    server.borrow_mut().fail(error);
-                    ctx.request_repaint();
-                }
-            });
-        }
     }
 
     impl Backend for ServerBackend {
@@ -780,12 +802,36 @@ mod web {
             self.request("/reload", None, ctx);
         }
 
-        fn reload_if_changed(&mut self, ctx: &Context) {
-            self.check("/check", ctx);
-        }
-
-        fn check_changes(&mut self, ctx: &Context) {
-            self.check("/changes", ctx);
+        fn watch(&mut self, ctx: &Context, on_change: OnChange) {
+            let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
+            if watched == on_change {
+                return;
+            }
+            self.watcher = None;
+            let path = match on_change {
+                OnChange::Ignore => return,
+                OnChange::Highlight => "/changes",
+                OnChange::Reload => "/check",
+            };
+            let (checking, server) = (self.checking.clone(), self.server.clone());
+            let context = ctx.clone();
+            let tick = Closure::<dyn FnMut()>::new(move || {
+                check(path, &checking, &server, &context);
+            });
+            let millis = (WATCH_INTERVAL * 1000.0) as i32;
+            let timer = web_sys::window().and_then(|window| {
+                let function = tick.as_ref().unchecked_ref();
+                window
+                    .set_interval_with_callback_and_timeout_and_arguments_0(function, millis)
+                    .ok()
+            });
+            // The first time right away.
+            check(path, &self.checking, &self.server, ctx);
+            self.watcher = timer.map(|timer| Watcher {
+                on_change,
+                timer,
+                _tick: tick,
+            });
         }
 
         fn restore(&mut self, ctx: &Context, restore: Restore) {
@@ -955,6 +1001,7 @@ mod web {
 
         fn request_stats(&mut self, ctx: &Context) {
             let (stats, ctx) = (self.stats.clone(), ctx.clone());
+            let answered = self.stats_answered.clone();
             let memory = |worker: Option<&PyWorker>| {
                 let worker = worker.filter(|w| !w.failed.get())?;
                 worker.memory.get()
@@ -993,7 +1040,11 @@ mod web {
                     pyodide_spare,
                     ..server
                 });
-                ctx.request_repaint();
+                // Later ones wait for the next frame, one is due every second: asking
+                // for more would keep the UI from idling at that.
+                if !answered.replace(true) {
+                    ctx.request_repaint();
+                }
             });
         }
 

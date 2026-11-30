@@ -104,14 +104,12 @@ pub const WATCH_INTERVAL: f64 = 0.25;
 pub trait Backend {
     /// Loads the file again, unconditionally.
     fn reload(&mut self, ctx: &Context);
-    /// Loads the file again if it changed since the last load. Called repeatedly
-    /// (every [`WATCH_INTERVAL`]) with [`OnChange::Reload`], so it must be cheap when
-    /// nothing changed.
-    fn reload_if_changed(&mut self, ctx: &Context);
-    /// Finds out whether the file changed since the last load, for
-    /// [`Snapshot::changed`]. Called like [`Backend::reload_if_changed`], with
-    /// [`OnChange::Highlight`].
-    fn check_changes(&mut self, ctx: &Context);
+    /// Says what a changed file is to do, called every frame. Unless it is
+    /// [`OnChange::Ignore`], the backend looks every [`WATCH_INTERVAL`] on a timer of
+    /// its own, as frames for that would keep the UI from idling: with
+    /// [`OnChange::Reload`] it loads a changed file again, with
+    /// [`OnChange::Highlight`] it finds out for [`Snapshot::changed`].
+    fn watch(&mut self, ctx: &Context, on_change: OnChange);
     /// Tells a session that awaits it (see [`Snapshot::awaiting_restore`]) what to
     /// restore from an earlier one.
     fn restore(&mut self, ctx: &Context, restore: Restore);
@@ -293,8 +291,6 @@ pub struct PlexureApp {
     /// What the session was told about that, until it says otherwise.
     told_pyodide: Option<PyodideMode>,
     reload_settings: Option<reload_settings::ReloadSettings>,
-    /// Egui time of the last check for changes.
-    last_check: f64,
     toolbar: ToolbarRects,
     /// The window title last asked for.
     title: String,
@@ -376,7 +372,6 @@ impl Default for PlexureApp {
             pyodide_mode: PyodideMode::default(),
             told_pyodide: None,
             reload_settings: None,
-            last_check: f64::NEG_INFINITY,
             toolbar: ToolbarRects::default(),
             title: String::new(),
             input_rects: Vec::new(),
@@ -773,17 +768,7 @@ impl PlexureApp {
             backend.set_pyodide(ctx, mode);
         }
         let now = ctx.input(|i| i.time);
-        if self.on_change != OnChange::Ignore {
-            if now - self.last_check >= WATCH_INTERVAL {
-                self.last_check = now;
-                if self.on_change == OnChange::Reload {
-                    backend.reload_if_changed(ctx);
-                } else {
-                    backend.check_changes(ctx);
-                }
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(WATCH_INTERVAL));
-        }
+        backend.watch(ctx, self.on_change);
         for value in backend.poll_values(ctx) {
             self.values.receive(value);
         }

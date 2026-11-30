@@ -10,14 +10,47 @@ use plexure_core::{
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
-use plexure_ui::{Backend, LogUpdate, RunUpdate, PlexureApp, Window};
+use plexure_ui::{
+    Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window,
+};
 use std::collections::BTreeSet;
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+/// Looks for changes of the file on a thread of its own, until dropped.
+struct Watcher {
+    on_change: OnChange,
+    _stop: Sender<()>,
+}
+
+impl Watcher {
+    fn start(session: Session, on_change: OnChange) -> Self {
+        let (stop, stopped) = channel::<()>();
+        std::thread::spawn(move || {
+            let interval = Duration::from_secs_f64(WATCH_INTERVAL);
+            loop {
+                if on_change == OnChange::Reload {
+                    session.reload_if_changed();
+                } else {
+                    session.check_changes();
+                }
+                if stopped.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
+                    break;
+                }
+            }
+        });
+        Self {
+            on_change,
+            _stop: stop,
+        }
+    }
+}
 
 /// The UI's view of a local [`Session`].
 struct LocalBackend {
     session: Session,
+    watcher: Option<Watcher>,
     /// Revision of the latest snapshot handed to the app.
     seen: u64,
     /// Of the graph in it.
@@ -49,12 +82,12 @@ impl Backend for LocalBackend {
         self.session.reload();
     }
 
-    fn reload_if_changed(&mut self, _: &Context) {
-        self.session.reload_if_changed();
-    }
-
-    fn check_changes(&mut self, _: &Context) {
-        self.session.check_changes();
+    fn watch(&mut self, _: &Context, on_change: OnChange) {
+        let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
+        if watched != on_change {
+            self.watcher = (on_change != OnChange::Ignore)
+                .then(|| Watcher::start(self.session.clone(), on_change));
+        }
     }
 
     fn restore(&mut self, _: &Context, restore: Restore) {
@@ -338,6 +371,7 @@ pub fn run(source: Source) -> eframe::Result {
             let graph_version = snapshot.graph_version;
             let mut app = PlexureApp::from_snapshot(snapshot).with_backend(LocalBackend {
                 session,
+                watcher: None,
                 seen,
                 graph_version,
                 pages: channel(),

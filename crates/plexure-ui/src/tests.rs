@@ -84,6 +84,8 @@ struct MockState {
     awaiting_restore: bool,
     /// As [`Snapshot::changed`].
     file_changed: bool,
+    /// What the backend was last told a changed file is to do.
+    watching: OnChange,
     restores: Vec<Restore>,
     /// As in snapshots.
     dark: Option<bool>,
@@ -538,11 +540,12 @@ impl Backend for Mock {
     fn reload(&mut self, _: &Context) {
         self.0.borrow_mut().calls.push("reload".into());
     }
-    fn reload_if_changed(&mut self, _: &Context) {
-        self.0.borrow_mut().calls.push("check".into());
-    }
-    fn check_changes(&mut self, _: &Context) {
-        self.0.borrow_mut().calls.push("changes".into());
+    fn watch(&mut self, _: &Context, on_change: OnChange) {
+        let mut state = self.0.borrow_mut();
+        if state.watching != on_change {
+            state.watching = on_change;
+            state.calls.push(format!("watch {on_change:?}"));
+        }
     }
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.update(|s| {
@@ -1326,8 +1329,7 @@ fn watching_checks_for_changes_and_disables_reload() {
     harness.get_by_label("Reload automatically").click();
     harness.run_steps(20);
     assert_eq!(harness.state().on_change(), OnChange::Reload);
-    assert!(mock.calls().iter().all(|c| c == "check"));
-    assert!(!mock.calls().is_empty());
+    assert_eq!(mock.calls(), ["watch Reload"]);
     assert!(harness.get_by_label("Reload").accesskit_node().is_disabled());
 }
 
@@ -1337,8 +1339,7 @@ fn a_change_can_highlight_the_reload_button_instead() {
     open_reload_settings(&mut harness);
     harness.get_by_label("Highlight the Reload button").click();
     harness.run_steps(20);
-    assert!(!mock.calls().is_empty());
-    assert!(mock.calls().iter().all(|c| c == "changes"));
+    assert_eq!(mock.calls(), ["watch Highlight"]);
     assert!(!harness.state().reload_needed());
 
     mock.update(|s| s.file_changed = true);
@@ -1354,6 +1355,18 @@ fn a_change_can_highlight_the_reload_button_instead() {
     harness.get_by_label("Do nothing").click();
     harness.run_steps(4);
     assert!(!harness.state().reload_needed());
+}
+
+#[test]
+fn watching_does_not_keep_the_ui_from_idling() {
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
+    open_reload_settings(&mut harness);
+    harness.get_by_label("Highlight the Reload button").click();
+    harness.run_steps(40);
+    assert_eq!(mock.calls(), ["watch Highlight"]);
+    let output = &harness.output().viewport_output[&egui::ViewportId::ROOT];
+    let delay = output.repaint_delay;
+    assert!(delay > std::time::Duration::from_millis(500), "{delay:?}");
 }
 
 #[test]
