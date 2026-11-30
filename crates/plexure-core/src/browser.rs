@@ -202,13 +202,18 @@ pub struct Follower {
     demand: BTreeSet<String>,
 }
 
+/// Whether the browser nodes are computed by the server.
+fn left_to_server(snapshot: &Snapshot) -> bool {
+    snapshot.computes_browser_nodes || snapshot.pyodide == Some(PyodideMode::Off)
+}
+
 const GONE: &str = "this result is no longer available";
 
 impl Follower {
     /// Takes in what the server says, at `now` seconds.
     pub fn follow(&mut self, snapshot: Snapshot, now: f64) {
         let mode = snapshot.pyodide.unwrap_or_default();
-        let off = mode == PyodideMode::Off;
+        let off = left_to_server(&snapshot);
         let key = (snapshot.session, snapshot.graph_version, off);
         let newer = snapshot.revision != self.server.revision;
         self.server = snapshot;
@@ -341,7 +346,7 @@ impl Follower {
     /// Turns to another graph: of another file, or loaded anew.
     fn switch(&mut self, same_session: bool) {
         self.drop_queries();
-        let off = self.server.pyodide == Some(PyodideMode::Off);
+        let off = left_to_server(&self.server);
         let mut history = VecDeque::new();
         let mut kept_logs = false;
         let mut runs = VecDeque::new();
@@ -1189,6 +1194,17 @@ mod tests {
         assert!(follower.take_actions(0.0).is_empty());
         follower.event(2, Ok(loaded()), 0.0);
         assert_eq!(summary(follower.take_actions(0.0)), ["prepare"]);
+    }
+
+    #[test]
+    fn there_is_no_worker_where_the_server_computes_whatever_is_chosen() {
+        let mut server = Server::new();
+        let mut follower = Follower::default();
+        let mut snapshot = server.snapshot();
+        snapshot.pyodide = Some(PyodideMode::Two);
+        snapshot.computes_browser_nodes = true;
+        follower.follow(snapshot, 0.0);
+        assert!(follower.take_actions(0.0).is_empty());
     }
 
     #[test]

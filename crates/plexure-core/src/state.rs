@@ -209,6 +209,10 @@ pub struct Snapshot {
     /// [`PyodideMode::default`].
     #[serde(default)]
     pub pyodide: Option<PyodideMode>,
+    /// The session computes browser nodes itself, whatever [`Self::pyodide`]
+    /// says: a web UI attached to a session which is not of a web server.
+    #[serde(default)]
+    pub computes_browser_nodes: bool,
     /// All parameters of the graph.
     pub params: Vec<Param>,
     /// The state of every node, indexed like the graph.

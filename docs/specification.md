@@ -202,6 +202,21 @@ go to the UI rather than to a headless session, and `start` starts nothing.
 - Whoever can use the socket (the user's own processes) can run nodes of a UI. If the
   socket cannot be made, the UI warns and works without.
 
+### Serving the web UI of a session
+`plexure web --attach [FILE]` has the process holding a session (headless or native UI)
+serve the web UI too and prints its address; of a web server, or when it already does,
+that one. The session is the one of `FILE`, `--session ID`, or chosen as for the other
+commands. `--host` (default 127.0.0.1) and `--port` (default 8080) are as for `web`.
+
+- All UIs of the session share the worker, parameter values, results and the file shown.
+- The session computes `browser` nodes itself, also for browser tabs, which offer no
+  choice about it.
+- The root can be changed through this server only from this machine and when listening
+  there.
+- It serves until the process ends. A headless session a browser is connected to does not
+  end for being idle.
+- What a web UI keeps (see "Keeping state") is not restored into a headless session.
+
 Not possible from the command line: clearing stored results, changing annotations,
 selecting rows and plot events.
 

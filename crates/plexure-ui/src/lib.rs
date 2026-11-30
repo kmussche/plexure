@@ -585,6 +585,7 @@ impl PlexureApp {
             let backend = self.backend.as_ref();
             backend.is_some_and(|b| b.computes_in_browser())
                 && self.pyodide_mode != PyodideMode::Off
+                && !self.snapshot.computes_browser_nodes
                 && self.snapshot.graph.node(id).is_some_and(|n| n.browser)
         };
         self.connected() || here()
@@ -807,6 +808,7 @@ impl PlexureApp {
         });
         let mode = self.pyodide_mode;
         let tell_mode = !self.snapshot.awaiting_restore
+            && !self.snapshot.computes_browser_nodes
             && self.snapshot.pyodide.unwrap_or_default() != mode
             && self.told_pyodide != Some(mode);
         let Some(backend) = &mut self.backend else {

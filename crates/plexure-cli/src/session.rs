@@ -900,6 +900,11 @@ impl Session {
         self.inner.publish(&mut state);
     }
 
+    /// Whether a UI of a web server is there.
+    pub fn watched(&self) -> bool {
+        !self.lock().connected.is_empty()
+    }
+
     /// The file shown, or being loaded to be.
     pub fn file(&self) -> Option<PathBuf> {
         self.lock().source.file()
@@ -1231,6 +1236,7 @@ impl Session {
             awaiting_restore: state.awaiting_restore,
             dark: state.dark,
             pyodide: state.pyodide,
+            computes_browser_nodes: state.place != Place::Server,
             params: shown.engine.params(),
             selected: shown.engine.selected().to_vec(),
             annotations: shown.engine.annotation_views(),

@@ -294,6 +294,14 @@ pub enum Command {
         /// database).
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
+        /// Have a session which is there (of the commands, or of the native UI)
+        /// serve the web UI too, and print where: that of `SCRIPT`, else of
+        /// `--session`, else the only one of a file below the current directory.
+        #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage"])]
+        attach: bool,
+        /// With `--attach`: the session with this id.
+        #[arg(long, value_name = "ID", requires = "attach", conflicts_with = "script")]
+        session: Option<u32>,
     },
 }
 

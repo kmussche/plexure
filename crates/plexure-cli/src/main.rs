@@ -4,6 +4,7 @@ use plexure_core::agent;
 use plexure_core::command::{Assignment, ContentQuery, NodeCommand};
 use std::time::Duration;
 use plexure_cli::source::Source;
+use plexure_cli::client::Target;
 use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -28,7 +29,8 @@ async fn main() -> ExitCode {
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
-        | Command::Stop { .. }) => {
+        | Command::Stop { .. }
+        | Command::Web { attach: true, .. }) => {
             return match on_session(command) {
                 Ok(code) => ExitCode::from(code),
                 Err(e) => {
@@ -103,6 +105,8 @@ async fn main() -> ExitCode {
             allow_root_change,
             database,
             data_storage,
+            attach: _,
+            session: _,
         } => {
             let source = Source::new(script).with_root(root).with_database(database)
                 .with_data_storage(data_storage);
@@ -253,12 +257,18 @@ fn on_session(command: Command) -> Result<u8, String> {
             output,
         } => client::reload(&target, wait.timeout, output.json),
         Command::Stop { all, target } => client::stop(&target, all),
+        Command::Web {
+            host,
+            port,
+            script,
+            session,
+            ..
+        } => client::web_attach(&Target { script, session }, host, port),
         Command::Docs
         | Command::Agent { .. }
         | Command::Pyodide { .. }
         | Command::Serve { .. }
-        | Command::Ui { .. }
-        | Command::Web { .. } => unreachable!("does not talk to a session"),
+        | Command::Ui { .. } => unreachable!("does not talk to a session"),
     }
 }
 

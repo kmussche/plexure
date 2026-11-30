@@ -358,7 +358,7 @@ pub fn run(source: Source) -> eframe::Result {
     let session = Session::awaiting_restore(source);
     let closing = session.clone();
     close_on_interrupt(session.clone());
-    let commands = control::attach(session.clone(), SessionKind::Ui);
+    let commands = control::attach(session.clone(), SessionKind::Ui, None);
     // The app keeps it up to date; this is what the window opens with.
     options.viewport = options
         .viewport

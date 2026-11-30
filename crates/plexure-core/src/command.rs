@@ -18,6 +18,7 @@ use crate::state::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::net::IpAddr;
 
 /// One parameter to give a value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,8 @@ pub enum Command {
         node: String,
         wait: f64,
     },
+    /// Serve the web UI of the session too.
+    Serve { host: IpAddr, port: u16 },
     /// What the user drew on the images of a node.
     Annotations { node: String },
     /// Part of the result of a node which has one: rows of a data frame, an
@@ -228,6 +231,8 @@ pub enum Answer {
     Report(Report),
     Content(Content),
     Annotations(AnnotationsReport),
+    /// Where the web UI of the session is.
+    Serving { url: String },
     Logs(Vec<LogRecord>),
     Runs {
         running: Vec<RunningReport>,

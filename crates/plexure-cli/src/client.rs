@@ -9,6 +9,7 @@ use plexure_core::command::{
 };
 use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
+use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -509,6 +510,15 @@ pub fn annotations(target: &Target, node: String, json: bool) -> Result<u8, Stri
     match answer_of(target, Command::Annotations { node })? {
         Answer::Annotations(report) if json => print_json(&report),
         Answer::Annotations(report) => print(&command::render_annotations(&report)),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+/// Has the session of `target` serve its web UI.
+pub fn web_attach(target: &Target, host: IpAddr, port: u16) -> Result<u8, String> {
+    match answer_of(target, Command::Serve { host, port })? {
+        Answer::Serving { url } => print(&format!("{url}\n")),
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)

@@ -376,3 +376,34 @@ fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     assert_eq!(project.ok(&["annotations", "drawn_on"]), "Rectangle: 0\n");
     assert!(project.run(&["annotations", "after"]).2.contains("cannot be annotated"));
 }
+
+/// What a server answers a `GET` with.
+fn get(url: &str, path: &str) -> String {
+    use std::io::{Read, Write};
+    let address = url.trim().strip_prefix("http://").unwrap();
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn a_headless_session_serves_the_web_ui_too() {
+    let project = Project::new();
+    project.ok(&["start", "model.py"]);
+    let url = project.ok(&["web", "--attach", "--port", "0"]);
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    // Once is enough.
+    assert_eq!(project.ok(&["web", "--attach", "model.py"]), url);
+
+    project.ok(&["set", "scale=7"]);
+    let state = get(&url, "/state.json");
+    assert!(state.contains("\"computes_browser_nodes\":true"), "{state}");
+    assert!(state.contains("\"text\":\"7\""), "{state}");
+    project.ok(&["stop"]);
+}

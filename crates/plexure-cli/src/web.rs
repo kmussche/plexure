@@ -3,7 +3,7 @@
 use crate::control;
 use crate::session::{RootAccess, Session};
 use plexure_core::command::SessionKind;
-use axum::extract::{Query, Path, State};
+use axum::extract::{Extension, Query, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -247,13 +247,17 @@ fn is_local_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Who may change the root through this server, if not as the session says.
+#[derive(Clone, Copy)]
+struct Access(Option<RootAccess>);
+
 /// Why a request with these headers may not choose the root, if it may not.
-fn refusal(session: &Session, headers: &HeaderMap) -> Option<&'static str> {
+fn refusal(session: &Session, access: Access, headers: &HeaderMap) -> Option<&'static str> {
     let local = || {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
         host.is_some_and(is_local_host)
     };
-    match session.root_access() {
+    match access.0.unwrap_or_else(|| session.root_access()) {
         RootAccess::Anyone => None,
         RootAccess::Local if local() => None,
         RootAccess::Local => Some(
@@ -266,10 +270,11 @@ fn refusal(session: &Session, headers: &HeaderMap) -> Option<&'static str> {
 
 async fn folders(
     State(session): State<Session>,
+    Extension(access): Extension<Access>,
     headers: HeaderMap,
     Json(query): Json<FolderQuery>,
 ) -> Json<Folders> {
-    Json(match refusal(&session, &headers) {
+    Json(match refusal(&session, access, &headers) {
         None => session.folders(query),
         Some(why) => Folders {
             path: query.path.clone(),
@@ -282,10 +287,11 @@ async fn folders(
 
 async fn root(
     State(session): State<Session>,
+    Extension(access): Extension<Access>,
     headers: HeaderMap,
     Json(body): Json<ChangeRoot>,
 ) -> Response {
-    if let Some(why) = refusal(&session, &headers) {
+    if let Some(why) = refusal(&session, access, &headers) {
         return (StatusCode::FORBIDDEN, why).into_response();
     }
     // One which cannot be used changes nothing, as the snapshot says.
@@ -463,6 +469,10 @@ async fn add_headers(mut response: Response) -> Response {
 /// `GET /browser` has the sources to import, `POST /data` the result of a run to
 /// compute with, and `GET /pyodide/FILE` the files of Pyodide.
 pub fn router(session: Session) -> Router {
+    routes(session, Access(None))
+}
+
+fn routes(session: Session, access: Access) -> Router {
     Router::new()
         .route(
             "/state.json",
@@ -665,17 +675,49 @@ pub fn router(session: Session) -> Router {
         .route("/image", post(image))
         .route("/interact", post(interact))
         .route("/value", post(value))
+        .layer(Extension(access))
         .with_state(session)
         .fallback(serve_asset)
         .layer(map_response(add_headers))
+}
+
+/// Serves the web UI of a session which something else holds, on a thread of its
+/// own, for as long as the process runs. The root can be changed only from this
+/// machine when listening there, as that of a session of a UI is not for others to.
+pub fn serve_also(session: Session, addr: SocketAddr) -> Result<SocketAddr, String> {
+    let failed = |e: std::io::Error| format!("cannot listen on {addr}: {e}");
+    let listener = std::net::TcpListener::bind(addr).map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let bound = listener.local_addr().map_err(failed)?;
+    let access = if addr.ip().is_loopback() {
+        RootAccess::Local
+    } else {
+        RootAccess::Nobody
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(failed)?;
+    std::thread::spawn(move || {
+        let served = runtime.block_on(async move {
+            let listener = TcpListener::from_std(listener)?;
+            axum::serve(listener, routes(session, Access(Some(access)))).await
+        });
+        if let Err(e) = served {
+            eprintln!("error: serving the web UI: {e}");
+        }
+    });
+    Ok(bound)
 }
 
 /// Serves the web UI of `session` on `addr` until Ctrl-C.
 pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
     let closing = session.clone();
     let listener = TcpListener::bind(addr).await?;
-    println!("Serving plexure on http://{}", listener.local_addr()?);
-    let commands = control::attach(session.clone(), SessionKind::Web);
+    let url = format!("http://{}", listener.local_addr()?);
+    println!("Serving plexure on {url}");
+    let commands = control::attach(session.clone(), SessionKind::Web, Some(url));
     axum::serve(listener, router(session.clone()))
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;

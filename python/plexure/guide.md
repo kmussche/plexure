@@ -88,6 +88,12 @@ plexure stop
   loaded by the next command whatever its reload settings say. A web server without a
   browser holds nodes with parameters until one has opened the page or you `set` a
   value; its `browser=True` nodes are computed in browsers, so not available here.
+- `plexure web --attach` has a session which is there serve the web UI as well, and
+  prints its address (`--port`, 8080; `--host`): watch an agent's session in a browser,
+  or the native UI and a browser on the same results. Name the session with `--script`
+  as `web --attach FILE`, or with `--session`. Both show one file, so choosing another
+  in either does so for both. `browser=True` nodes are then computed by the session, not
+  in the browser, and the server ends with the session.
 - `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
   waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
 - `cancel NODE` asks its run to stop (it needs `cancel()`), `resume NODE` runs it again,

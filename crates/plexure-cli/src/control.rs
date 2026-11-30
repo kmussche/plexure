@@ -2,6 +2,8 @@
 //! which [`plexure_core::command`] goes.
 
 use crate::session::Session;
+use crate::web;
+use std::net::SocketAddr;
 use plexure_core::command::{
     self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, RunningReport,
     SessionKind, TableRows, ValuePart,
@@ -65,6 +67,8 @@ struct Served {
     /// How many commands are being answered, and when one last was.
     busy: Mutex<(usize, Instant)>,
     socket: PathBuf,
+    /// Where the web UI of the session is, if it is served.
+    url: Mutex<Option<String>>,
 }
 
 /// The file `session` shows, as [`Info::file`] names it.
@@ -121,6 +125,11 @@ impl Served {
             _ if build != COMMIT => {
                 refused("the session is of another build of plexure: restart it")
             }
+            Command::Serve { host, port } => {
+                let answer = still_shows(&self.session, file.as_deref())
+                    .and_then(|()| self.serve_web(SocketAddr::new(host, port)));
+                (answer.unwrap_or_else(Answer::Error), false)
+            }
             command => {
                 let file = file.as_deref();
                 let answer = still_shows(&self.session, file)
@@ -128,6 +137,18 @@ impl Served {
                 (answer.unwrap_or_else(Answer::Error), false)
             }
         }
+    }
+
+    /// Serves the web UI, unless it is already.
+    fn serve_web(&self, addr: SocketAddr) -> Result<Answer, String> {
+        let mut url = self.url.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(url) = url.clone() {
+            return Ok(Answer::Serving { url });
+        }
+        let bound = web::serve_also(self.session.clone(), addr)?;
+        let served = format!("http://{bound}");
+        *url = Some(served.clone());
+        Ok(Answer::Serving { url: served })
     }
 
     fn connection(&self, stream: UnixStream) -> std::io::Result<()> {
@@ -177,6 +198,7 @@ fn bind(
     session: Session,
     kind: SessionKind,
     log: Option<PathBuf>,
+    url: Option<String>,
 ) -> Result<(Arc<Served>, UnixListener), String> {
     let path = socket(&runtime_dir()?, std::process::id());
     // Of an earlier process which had this id.
@@ -189,6 +211,7 @@ fn bind(
         log,
         busy: Mutex::new((0, Instant::now())),
         socket: path,
+        url: Mutex::new(url),
     });
     Ok((served, listener))
 }
@@ -206,8 +229,8 @@ impl Drop for Attached {
 
 /// Lets the command line talk to the session of a UI, on a thread of its own.
 /// A UI works without, so failing is only warned of.
-pub fn attach(session: Session, kind: SessionKind) -> Option<Attached> {
-    match bind(session, kind, None) {
+pub fn attach(session: Session, kind: SessionKind, url: Option<String>) -> Option<Attached> {
+    match bind(session, kind, None, url) {
         Ok((served, listener)) => {
             let socket = served.socket.clone();
             std::thread::spawn(move || {
@@ -264,9 +287,11 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         // Only for the file to be imported.
         Command::Status => STATUS_LOAD_WAIT,
         Command::Content(_) | Command::Annotations { .. } => ANSWER_WAIT,
-        Command::Hello | Command::Stop | Command::Logs { .. } | Command::Runs { .. } => {
-            Duration::ZERO
-        }
+        Command::Hello
+        | Command::Stop
+        | Command::Serve { .. }
+        | Command::Logs { .. }
+        | Command::Runs { .. } => Duration::ZERO,
     };
     let deadline = Instant::now() + wait;
     let left = || deadline.saturating_duration_since(Instant::now());
@@ -493,15 +518,15 @@ fn stored(
 /// process, until it is told to stop, or with `idle` has had nothing to do for that
 /// long. Does not return but for an error.
 pub fn serve(session: Session, log: Option<PathBuf>, idle: Option<Duration>) -> Result<(), String> {
-    let (served, listener) = bind(session, SessionKind::Headless, log)?;
+    let (served, listener) = bind(session, SessionKind::Headless, log, None)?;
     if let Some(idle) = idle {
         let served = served.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(IDLE_CHECK.min(idle));
                 let mut busy = served.busy.lock().unwrap_or_else(|e| e.into_inner());
-                // Runs are something to do.
-                if !served.session.snapshot().running.is_empty() {
+                // Runs are something to do, and so is a browser showing it.
+                if !served.session.snapshot().running.is_empty() || served.session.watched() {
                     busy.1 = Instant::now();
                 }
                 if busy.0 == 0 && busy.1.elapsed() >= idle {
