@@ -6,7 +6,7 @@
 use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::{Binding, Graph, NodeId, ParamId, ParamKey};
+use crate::graph::{Binding, EdgeKind, Graph, NodeId, ParamId, ParamKey};
 use crate::progress::Tracker;
 use crate::annotations;
 use crate::cache::DataSource;
@@ -456,16 +456,25 @@ impl Engine {
             needed[id.0] = !node.lazy
                 || self.demanded.contains(&node.name)
                 || self.wanted.contains(&id)
-                // Drawn on something in view.
-                || self.graph.overlay_edges().any(|(from, to)| {
-                    from == id && self.demanded.contains(&self.graph.nodes[to.0].name)
-                })
                 || self.graph.edges().any(|edge| {
-                    !edge.query
-                        && !edge.annotations
-                        && edge.from == id
-                        && needed[edge.to.0]
-                        && !self.settled(edge.to)
+                    let Some((from, to)) = edge.nodes() else {
+                        return false;
+                    };
+                    from == id
+                        && match edge.kind {
+                            EdgeKind::Data => needed[to.0] && !self.settled(to),
+                            // Drawn on something in view.
+                            EdgeKind::Overlay => {
+                                self.demanded.contains(&self.graph.nodes[to.0].name)
+                            }
+                            // Neither waits for it.
+                            EdgeKind::Query | EdgeKind::Annotations { .. } => false,
+                            // Not between nodes.
+                            EdgeKind::Argument
+                            | EdgeKind::Definition
+                            | EdgeKind::Setter
+                            | EdgeKind::Select => false,
+                        }
                 });
         }
         needed

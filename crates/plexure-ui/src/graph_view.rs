@@ -6,7 +6,7 @@ use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::{Binding, Graph, Node, ParamKey};
+use plexure_core::{Binding, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 
@@ -125,66 +125,50 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
     }
 
     // Edges first, so the boxes cover their ends.
-    for node in &graph.nodes {
-        let rect = layout.nodes[node.id.0];
-        for (i, input) in node.inputs.iter().enumerate() {
-            let row = row_rect(rect, node.doc_summary().is_some(), i);
-            let to = Pos2::new(row.left(), row.center().y);
-            match input.binding {
-                Binding::Node { node } => {
-                    let from = layout.nodes[node.0];
-                    let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-                    curve(ui, port, to, edge_stroke);
-                }
-                // Dashed: not the result of the node, but all that is stored.
-                Binding::Query { node } | Binding::Annotations { node, .. } => {
-                    let from = layout.nodes[node.0];
-                    let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-                    dashed_curve(ui, port, to, edge_stroke);
-                }
-                Binding::Parameter { parameter } => {
-                    let p = layout.parameters[parameter.0];
-                    curve(ui, out_port(p, p.center().y), to, param_stroke);
-                }
-                // Drawn from the node, below.
-                Binding::Setter { .. }
-                | Binding::Progress
-                | Binding::Cancel
-                | Binding::Implicit => {}
+    // Where the edges from a node start, and those to it which no input has end.
+    let header = |node: NodeId| {
+        let rect = layout.nodes[node.0];
+        rect.top() + HEADER_HEIGHT / 2.0
+    };
+    for edge in graph.edges() {
+        let from = match edge.from {
+            Vertex::Node(node) => out_port(layout.nodes[node.0], header(node)),
+            Vertex::Parameter(parameter) => {
+                let p = layout.parameters[parameter.0];
+                out_port(p, p.center().y)
             }
-        }
-    }
-
-    // From each overlay node into the header of the node it is drawn on.
-    for (from, to) in graph.overlay_edges() {
-        let from = layout.nodes[from.0];
-        let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-        let to = layout.nodes[to.0];
-        let target = Pos2::new(to.left(), to.top() + HEADER_HEIGHT / 2.0);
-        curve(ui, port, target, edge_stroke);
-    }
-
-    // From the node which says what a parameter is like.
-    for parameter in &graph.parameters {
-        if let Some(source) = parameter.source {
-            let from = layout.nodes[source.0];
-            let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-            let p = layout.parameters[parameter.id.0];
-            curve(ui, port, Pos2::new(p.left(), p.center().y), param_stroke);
-        }
-    }
-
-    // Dotted: from a node to what it sets.
-    for node in &graph.nodes {
-        let from = layout.nodes[node.id.0];
-        let port = out_port(from, from.top() + HEADER_HEIGHT / 2.0);
-        for parameter in graph.set_by(node.id) {
-            let p = layout.parameters[parameter.0];
-            let to = Pos2::new(p.left(), p.center().y);
-            let points = bezier(port, to, param_stroke).flatten(Some(0.5));
-            ui.painter()
-                .extend(egui::Shape::dashed_line(&points, param_stroke, 2.0, 4.0));
-            ui.painter().circle_filled(to, 3.5, param_stroke.color);
+        };
+        let to = match edge.to {
+            Vertex::Node(node) => {
+                let rect = layout.nodes[node.0];
+                match edge.input {
+                    Some(input) => {
+                        let doc = graph.nodes[node.0].doc_summary().is_some();
+                        let row = row_rect(rect, doc, input);
+                        Pos2::new(row.left(), row.center().y)
+                    }
+                    None => Pos2::new(rect.left(), header(node)),
+                }
+            }
+            Vertex::Parameter(parameter) => {
+                let p = layout.parameters[parameter.0];
+                Pos2::new(p.left(), p.center().y)
+            }
+        };
+        match edge.kind {
+            EdgeKind::Data | EdgeKind::Overlay => curve(ui, from, to, edge_stroke),
+            // Dashed: not the result of the node, but all that is stored.
+            EdgeKind::Query | EdgeKind::Annotations { .. } => {
+                dashed_curve(ui, from, to, edge_stroke)
+            }
+            EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
+            // Dotted: from a node to what it sets.
+            EdgeKind::Setter | EdgeKind::Select => {
+                let points = bezier(from, to, param_stroke).flatten(Some(0.5));
+                ui.painter()
+                    .extend(egui::Shape::dashed_line(&points, param_stroke, 2.0, 4.0));
+                ui.painter().circle_filled(to, 3.5, param_stroke.color);
+            }
         }
     }
 

@@ -1,0 +1,191 @@
+//! Every relation of a [`Graph`], as the edges between its nodes and explicit
+//! parameters.
+//!
+//! The graph stores them where they belong ([`Input::binding`], [`Node::overlays`],
+//! [`Node::select`], [`Parameter::source`]); [`Graph::edges`] is the one place
+//! which reads all of that. What each [`EdgeKind`] means is said by its methods
+//! and nowhere else, so that a new kind has to answer them.
+//!
+//! Every edge, of any kind, puts what it comes from before what it goes to: in
+//! the order of computing, in the layout, and for cycles.
+//!
+//! [`Input::binding`]: super::Input::binding
+//! [`Node::overlays`]: super::Node::overlays
+//! [`Node::select`]: super::Node::select
+//! [`Parameter::source`]: super::Parameter::source
+
+use super::{Binding, Graph, Node, NodeId, ParamId};
+
+/// What an edge connects: the boxes of the graph view. Implicit parameters are
+/// part of their node, so no edge leads to or from one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Vertex {
+    Node(NodeId),
+    Parameter(ParamId),
+}
+
+impl Vertex {
+    pub fn node(self) -> Option<NodeId> {
+        match self {
+            Self::Node(node) => Some(node),
+            Self::Parameter(_) => None,
+        }
+    }
+
+    pub fn parameter(self) -> Option<ParamId> {
+        match self {
+            Self::Parameter(parameter) => Some(parameter),
+            Self::Node(_) => None,
+        }
+    }
+}
+
+/// How two vertices are related.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeKind {
+    /// An input gets the result of a node ([`Binding::Node`]).
+    Data,
+    /// An input gets what the database has of a node ([`Binding::Query`]).
+    Query,
+    /// An input gets the annotations of a node ([`Binding::Annotations`]).
+    Annotations { layer: usize, all: bool },
+    /// An input gets the value of a parameter ([`Binding::Parameter`]).
+    Argument,
+    /// A node is drawn on the images of another one.
+    Overlay,
+    /// A node says what a parameter is like.
+    Definition,
+    /// An input gets a function setting a parameter ([`Binding::Setter`]).
+    Setter,
+    /// Selecting in the results of a node sets a parameter.
+    Select,
+}
+
+/// Which of the parameters of what an edge comes from affect the result of the
+/// node it goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Passes {
+    /// All which affect the node it comes from.
+    All,
+    /// Those the annotations of the node it comes from are kept by.
+    AnnotationKey,
+    /// The parameter it comes from.
+    Itself,
+    Nothing,
+}
+
+impl EdgeKind {
+    /// Whether it is a data dependency: the node it goes to waits for the result
+    /// of the one it comes from, and gets it.
+    pub fn carries_result(self) -> bool {
+        match self {
+            Self::Data => true,
+            Self::Query
+            | Self::Annotations { .. }
+            | Self::Argument
+            | Self::Overlay
+            | Self::Definition
+            | Self::Setter
+            | Self::Select => false,
+        }
+    }
+
+    pub fn passes(self) -> Passes {
+        match self {
+            Self::Data => Passes::All,
+            Self::Annotations { all: false, .. } => Passes::AnnotationKey,
+            Self::Argument => Passes::Itself,
+            // All annotations, for whatever values.
+            Self::Annotations { all: true, .. }
+            | Self::Query
+            | Self::Overlay
+            | Self::Definition
+            | Self::Setter
+            | Self::Select => Passes::Nothing,
+        }
+    }
+}
+
+/// One relation of the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub from: Vertex,
+    pub to: Vertex,
+    pub kind: EdgeKind,
+    /// The input of the node which declares it, if an input does: of `from` for
+    /// [`EdgeKind::Setter`], else of `to`.
+    pub input: Option<usize>,
+}
+
+impl Edge {
+    /// The nodes at its ends, if it connects two.
+    pub fn nodes(&self) -> Option<(NodeId, NodeId)> {
+        self.from.node().zip(self.to.node())
+    }
+}
+
+impl Binding {
+    /// The edge it is as input `input` of `node`, if it is one.
+    pub fn edge(self, node: NodeId, input: usize) -> Option<Edge> {
+        let this = Vertex::Node(node);
+        let (from, to, kind) = match self {
+            Self::Node { node } => (Vertex::Node(node), this, EdgeKind::Data),
+            Self::Query { node } => (Vertex::Node(node), this, EdgeKind::Query),
+            Self::Annotations { node, layer, all } => {
+                let kind = EdgeKind::Annotations { layer, all };
+                (Vertex::Node(node), this, kind)
+            }
+            Self::Parameter { parameter } => {
+                (Vertex::Parameter(parameter), this, EdgeKind::Argument)
+            }
+            Self::Setter { parameter } => (this, Vertex::Parameter(parameter), EdgeKind::Setter),
+            Self::Progress | Self::Cancel | Self::Implicit => return None,
+        };
+        Some(Edge {
+            from,
+            to,
+            kind,
+            input: Some(input),
+        })
+    }
+}
+
+impl Node {
+    /// The edges it declares.
+    pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        let this = Vertex::Node(self.id);
+        let edge = |from, to, kind| Edge {
+            from,
+            to,
+            kind,
+            input: None,
+        };
+        let inputs = self.inputs.iter().enumerate();
+        let bound = inputs.filter_map(|(i, input)| input.binding.edge(self.id, i));
+        let overlays = self
+            .overlays
+            .iter()
+            .map(move |&from| edge(Vertex::Node(from), this, EdgeKind::Overlay));
+        let select = self
+            .select
+            .iter()
+            .map(move |s| edge(this, Vertex::Parameter(s.parameter), EdgeKind::Select));
+        bound.chain(overlays).chain(select)
+    }
+}
+
+impl Graph {
+    /// All relations: what the nodes declare, then what defines parameters.
+    pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        let declared = self.nodes.iter().flat_map(Node::edges);
+        let defined = self.parameters.iter().filter_map(|p| {
+            Some(Edge {
+                from: Vertex::Node(p.source?),
+                to: Vertex::Parameter(p.id),
+                kind: EdgeKind::Definition,
+                input: None,
+            })
+        });
+        declared.chain(defined)
+    }
+}

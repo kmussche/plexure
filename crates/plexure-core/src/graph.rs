@@ -8,6 +8,10 @@
 //! The graph only describes structure (names, docs, type annotations as text); it
 //! does not know how to run anything.
 
+mod edges;
+
+pub use edges::{Edge, EdgeKind, Passes, Vertex};
+
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, Limits, ValueType};
@@ -403,19 +407,6 @@ impl fmt::Display for GraphError {
 }
 
 impl std::error::Error for GraphError {}
-
-/// A node using another one: its result, or what the database has of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Edge {
-    pub from: NodeId,
-    pub to: NodeId,
-    /// Index into the `to` node's inputs.
-    pub input: usize,
-    /// It is a [`Binding::Query`].
-    pub query: bool,
-    /// It is a [`Binding::Annotations`].
-    pub annotations: bool,
-}
 
 /// A parameterized compute graph.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -899,37 +890,6 @@ impl Graph {
         self.topological_order().map(|_| ())
     }
 
-    /// All uses of a node by another one.
-    pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
-        self.nodes.iter().flat_map(|n| {
-            n.inputs
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, input)| {
-                    let (from, query, annotations) = match input.binding {
-                        Binding::Node { node } => (node, false, false),
-                        Binding::Query { node } => (node, true, false),
-                        Binding::Annotations { node, .. } => (node, false, true),
-                        _ => return None,
-                    };
-                    Some(Edge {
-                        from,
-                        to: n.id,
-                        input: i,
-                        query,
-                        annotations,
-                    })
-                })
-        })
-    }
-
-    /// From each overlay node to the node whose images it is drawn on.
-    pub fn overlay_edges(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
-        self.nodes
-            .iter()
-            .flat_map(|n| n.overlays.iter().map(move |&from| (from, n.id)))
-    }
-
     /// The `(node, input index)` pairs that are implicit parameters.
     pub fn implicit_parameters(&self) -> impl Iterator<Item = (NodeId, usize)> + '_ {
         self.nodes.iter().flat_map(|n| {
@@ -1010,13 +970,24 @@ impl Graph {
         while let Some(id) = todo.pop() {
             let Some(n) = self.node(id) else { continue };
             for (i, input) in n.inputs.iter().enumerate() {
-                match input.binding {
-                    Binding::Node { node } if seen.insert(node) => todo.push(node),
-                    Binding::Node { .. } => {}
-                    Binding::Annotations { node, all: false, .. } => {
-                        params.extend(self.annotation_key(node));
+                let Some(edge) = input.binding.edge(id, i) else {
+                    // An implicit one, if it is a parameter at all.
+                    params.extend(self.input_parameter(id, i));
+                    continue;
+                };
+                match (edge.kind.passes(), edge.from) {
+                    (Passes::All, Vertex::Node(from)) => {
+                        if seen.insert(from) {
+                            todo.push(from);
+                        }
                     }
-                    _ => params.extend(self.input_parameter(id, i)),
+                    (Passes::AnnotationKey, Vertex::Node(from)) => {
+                        params.extend(self.annotation_key(from));
+                    }
+                    (Passes::Itself, Vertex::Parameter(parameter)) => {
+                        params.insert(ParamKey::Explicit { parameter });
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1044,7 +1015,9 @@ impl Graph {
         for id in self.topological_order().unwrap_or_default() {
             let inputs = &self.nodes[id.0].inputs;
             found[id.0] = inputs.iter().enumerate().any(|(i, input)| {
-                matches!(input.binding, Binding::Node { node } if found[node.0]) || direct(id, i)
+                let carried = input.binding.edge(id, i).filter(|e| e.kind.carries_result());
+                let from = carried.and_then(|e| e.from.node());
+                from.is_some_and(|from| found[from.0]) || direct(id, i)
             });
         }
         let ids = self.nodes.iter().map(|n| n.id);
@@ -1057,11 +1030,11 @@ impl Graph {
         let mut todo = vec![node];
         while let Some(id) = todo.pop() {
             let Some(n) = self.node(id) else { continue };
-            for input in &n.inputs {
-                if let Binding::Node { node } = input.binding
-                    && nodes.insert(node)
+            for edge in n.edges().filter(|e| e.kind.carries_result()) {
+                if let Some((from, _)) = edge.nodes()
+                    && nodes.insert(from)
                 {
-                    todo.push(node);
+                    todo.push(from);
                 }
             }
         }
@@ -1085,7 +1058,8 @@ impl Graph {
 
     /// All nodes some node queries.
     pub fn queried(&self) -> BTreeSet<NodeId> {
-        self.edges().filter(|e| e.query).map(|e| e.from).collect()
+        let queries = self.edges().filter(|e| e.kind == EdgeKind::Query);
+        queries.filter_map(|e| e.from.node()).collect()
     }
 
     /// The nodes computed from the database results of `node`: those which query
@@ -1140,8 +1114,8 @@ impl Graph {
         // Those which show one of them, which nothing else depends on for that.
         let mut showing = BTreeSet::new();
         while let Some(id) = todo.pop() {
-            let shown_by = self.overlay_edges().filter(|&(from, _)| from == id);
-            showing.extend(shown_by.map(|(_, to)| to));
+            let shown_by = self.nodes.iter().filter(|n| n.overlays.contains(&id));
+            showing.extend(shown_by.map(|n| n.id));
             let mut next = self.downstream_nodes(id);
             if let Some(key) = self.defined_parameter(id) {
                 params.insert(key);
@@ -1153,36 +1127,38 @@ impl Graph {
         (nodes, params)
     }
 
-    /// Nodes ordered so that every node comes after the nodes it depends on,
-    /// also on those defining its parameters and those setting them.
+    /// Nodes ordered so that every node comes after those it has an edge from,
+    /// also through parameters.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
-        let mut pending: Vec<usize> = vec![0; self.nodes.len()];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        let defined = self.nodes.iter().flat_map(|n| {
-            let sources = n.inputs.iter().filter_map(|i| self.defining(i.binding));
-            sources.map(move |from| (from, n.id))
-        });
-        let set = self.nodes.iter().flat_map(|n| {
-            let used = n.inputs.iter().filter_map(|i| match i.binding {
-                Binding::Parameter { parameter } => Some(parameter),
-                _ => None,
-            });
-            used.flat_map(|p| self.setting(p))
-                .map(move |from| (from, n.id))
-        });
-        let edges = self.edges().map(|e| (e.from, e.to));
-        let overlaid = self.overlay_edges();
-        for (from, to) in edges.chain(overlaid).chain(defined).chain(set) {
-            if from.0 >= self.nodes.len() {
-                return Err(GraphError::UnknownNode(from));
-            }
-            pending[to.0] += 1;
-            dependents[from.0].push(to.0);
+        let order = self.vertex_order()?;
+        Ok(order.into_iter().filter_map(Vertex::node).collect())
+    }
+
+    /// All vertices, each after those it has an edge from.
+    fn vertex_order(&self) -> Result<Vec<Vertex>, GraphError> {
+        let nodes = self.nodes.len();
+        let count = nodes + self.parameters.len();
+        let index = |vertex| match vertex {
+            Vertex::Node(node) if node.0 < nodes => Ok(node.0),
+            Vertex::Node(node) => Err(GraphError::UnknownNode(node)),
+            Vertex::Parameter(p) if p.0 < self.parameters.len() => Ok(nodes + p.0),
+            Vertex::Parameter(p) => Err(GraphError::UnknownParameter(p)),
+        };
+        let vertex = |i: usize| match i.checked_sub(nodes) {
+            Some(p) => Vertex::Parameter(ParamId(p)),
+            None => Vertex::Node(NodeId(i)),
+        };
+        let mut pending: Vec<usize> = vec![0; count];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for edge in self.edges() {
+            let (from, to) = (index(edge.from)?, index(edge.to)?);
+            pending[to] += 1;
+            dependents[from].push(to);
         }
-        let mut ready: Vec<usize> = (0..self.nodes.len()).filter(|&i| pending[i] == 0).collect();
-        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut ready: Vec<usize> = (0..count).filter(|&i| pending[i] == 0).collect();
+        let mut order = Vec::with_capacity(count);
         while let Some(i) = ready.pop() {
-            order.push(NodeId(i));
+            order.push(vertex(i));
             for &d in &dependents[i] {
                 pending[d] -= 1;
                 if pending[d] == 0 {
@@ -1190,38 +1166,27 @@ impl Graph {
                 }
             }
         }
-        if order.len() == self.nodes.len() {
+        if order.len() == count {
             Ok(order)
         } else {
             Err(GraphError::Cycle)
         }
     }
 
-    /// The layer of every node (indexed by node id): 0 for nodes that depend on
-    /// nothing, otherwise one more than the deepest node dependency. Nodes bound to
-    /// an explicit parameter come after its column (see
-    /// [`Self::parameter_layer`]).
+    /// The layer of every node (indexed by node id): 0 for nodes with no edge to
+    /// them, otherwise one more than the deepest of what they have one from.
+    /// Implicit parameters are in their node, explicit ones have a column of
+    /// their own (see [`Self::parameter_layer`]).
     /// Fails if the graph has a cycle.
     pub fn layers(&self) -> Result<Vec<usize>, GraphError> {
         let mut layers = vec![0; self.nodes.len()];
         for id in self.topological_order()? {
-            let node = &self.nodes[id.0];
-            layers[id.0] = node
-                .inputs
-                .iter()
-                .map(|input| match input.binding {
-                    Binding::Node { node }
-                    | Binding::Query { node }
-                    | Binding::Annotations { node, .. } => layers[node.0] + 1,
-                    Binding::Parameter { parameter } => {
-                        self.parameter_layer(parameter, &layers) + 1
-                    }
-                    Binding::Setter { .. }
-                    | Binding::Progress
-                    | Binding::Cancel
-                    | Binding::Implicit => 0,
+            let incoming = self.nodes[id.0].edges().filter(|e| e.to == Vertex::Node(id));
+            layers[id.0] = incoming
+                .map(|edge| match edge.from {
+                    Vertex::Node(from) => layers[from.0] + 1,
+                    Vertex::Parameter(p) => self.parameter_layer(p, &layers) + 1,
                 })
-                .chain(node.overlays.iter().map(|from| layers[from.0] + 1))
                 .max()
                 .unwrap_or(0);
         }
@@ -1371,11 +1336,64 @@ mod tests {
     fn builds_and_validates() {
         let g = sample();
         g.validate().unwrap();
-        assert_eq!(g.edges().count(), 2);
+        let between_nodes: Vec<_> = g.edges().filter_map(|e| e.nodes()).collect();
+        assert_eq!(between_nodes, [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]);
+        // The other two: the parameter `p` as `bar` and `baz` get it.
+        assert_eq!(g.edges().count(), 4);
         assert_eq!(
             g.implicit_parameters().collect::<Vec<_>>(),
             vec![(NodeId(4), 0)]
         );
+    }
+
+    #[test]
+    fn edges_are_all_relations() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", None, vec![], "int").unwrap();
+        let p = g.add_parameter("int", None);
+        let q = g.add_parameter("int", None);
+        g.set_parameter_source(p, a);
+        let layer = 0;
+        let b = g
+            .add_node(
+                "b",
+                None,
+                vec![
+                    input("data", Binding::Node { node: a }),
+                    input("query", Binding::Query { node: a }),
+                    input("drawn", Binding::Annotations { node: a, layer, all: true }),
+                    input("p", Binding::Parameter { parameter: p }),
+                    input("set", Binding::Setter { parameter: q }),
+                    input("own", Binding::Implicit),
+                    input("progress", Binding::Progress),
+                    input("stop", Binding::Cancel),
+                ],
+                "int",
+            )
+            .unwrap();
+        g.set_overlays(b, vec![a]).unwrap();
+        let column = "x".into();
+        g.set_select(b, vec![Selector { column, parameter: q }]).unwrap();
+
+        let (a, b) = (Vertex::Node(a), Vertex::Node(b));
+        let (p, q) = (Vertex::Parameter(p), Vertex::Parameter(q));
+        let found: Vec<_> = g.edges().map(|e| (e.from, e.to, e.kind, e.input)).collect();
+        let annotations = EdgeKind::Annotations { layer, all: true };
+        assert_eq!(
+            found,
+            [
+                (a, b, EdgeKind::Data, Some(0)),
+                (a, b, EdgeKind::Query, Some(1)),
+                (a, b, annotations, Some(2)),
+                (p, b, EdgeKind::Argument, Some(3)),
+                (b, q, EdgeKind::Setter, Some(4)),
+                (a, b, EdgeKind::Overlay, None),
+                (b, q, EdgeKind::Select, None),
+                (a, p, EdgeKind::Definition, None),
+            ]
+        );
+        assert_eq!(g.layers().unwrap(), [0, 2]);
+        assert_eq!(g.parameter_layer(ParamId(1), &g.layers().unwrap()), 3);
     }
 
     #[test]

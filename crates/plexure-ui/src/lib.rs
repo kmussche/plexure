@@ -1188,7 +1188,7 @@ impl PlexureApp {
     fn summary(&self) -> String {
         let graph = &self.snapshot.graph;
         let nodes = graph.nodes.len();
-        let edges = graph.edges().count() + graph.overlay_edges().count();
+        let edges = graph.edges().filter(|e| e.nodes().is_some()).count();
         let explicit = graph.parameters.len();
         let implicit = graph.implicit_parameters().count();
         format!(
