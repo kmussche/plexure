@@ -89,7 +89,7 @@ impl Highlight {
                     let (found, of) = if definitions {
                         graph.upstream_through_definitions(node)
                     } else {
-                        (graph.upstream_nodes(node), graph.parameter_set(node))
+                        (graph.upstream_nodes(node), graph.parameter_set(node).clone())
                     };
                     params.extend(of.into_iter().map(|p| (p, Relation::Upstream)));
                     nodes.extend(found.into_iter().map(|n| (n, Relation::Upstream)));

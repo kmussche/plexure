@@ -113,8 +113,8 @@ fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId) -> bool {
     let graph = &app.snapshot.graph;
     let values: Vec<RunParam> = graph
         .parameter_set(node)
-        .into_iter()
-        .map(|key| RunParam {
+        .iter()
+        .map(|&key| RunParam {
             name: graph.parameter_label(key),
             value: app
                 .snapshot

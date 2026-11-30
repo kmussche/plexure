@@ -88,7 +88,8 @@ impl Key {
     ) -> Option<Self> {
         graph
             .parameter_set(node)
-            .into_iter()
+            .iter()
+            .copied()
             .filter_map(|param| Some((param, graph.parameter_kind(param)?)))
             .map(|(param, kind)| Some((param, Value::of(kind, &text(param)?)?)))
             .collect::<Option<_>>()

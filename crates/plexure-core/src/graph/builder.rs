@@ -1,11 +1,12 @@
 //! Putting a [`Graph`] together, and what makes one valid.
 
 use super::{
-    Binding, EdgeKind, Graph, GraphError, Input, Node, NodeId, ParamId, ParamKey, Parameter,
+    Binding, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
     Vertex,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// A graph being put together, or one received and not checked yet: nothing is
 /// guaranteed about it. [`Self::build`] makes it a [`Graph`].
@@ -91,13 +92,17 @@ impl GraphBuilder {
         node.doc = doc;
         let id = node.id;
         check_earlier(&node)?;
-        let mut graph = Graph {
-            nodes: self.nodes.clone(),
-            parameters: self.parameters.clone(),
+        self.nodes.push(node);
+        // Not indexed: only to look up what the node refers to.
+        let graph = Graph {
+            nodes: self.nodes.as_slice().into(),
+            parameters: self.parameters.as_slice().into(),
+            index: Default::default(),
         };
-        graph.nodes.push(node);
-        graph.check_references(&graph.nodes[id.0])?;
-        self.nodes = graph.nodes;
+        if let Err(error) = graph.check_references(&graph.nodes[id.0]) {
+            self.nodes.pop();
+            return Err(error);
+        }
         Ok(id)
     }
 
@@ -105,11 +110,12 @@ impl GraphBuilder {
     /// names are unique per node, browser nodes are only used by browser nodes,
     /// no node sets what is upstream of it, and the graph is acyclic.
     pub fn build(self) -> Result<Graph, GraphError> {
-        let graph = Graph {
-            nodes: self.nodes,
-            parameters: self.parameters,
+        let mut graph = Graph {
+            nodes: self.nodes.into(),
+            parameters: self.parameters.into(),
+            index: Default::default(),
         };
-        graph.validate()?;
+        graph.index = Arc::new(graph.validate()?);
         Ok(graph)
     }
 
@@ -140,13 +146,14 @@ impl Graph {
     /// A builder which starts with what the graph has.
     pub fn to_builder(&self) -> GraphBuilder {
         GraphBuilder {
-            nodes: self.nodes.clone(),
-            parameters: self.parameters.clone(),
+            nodes: self.nodes.to_vec(),
+            parameters: self.parameters.to_vec(),
         }
     }
 
     /// See [`GraphBuilder::build`], the only way to a graph which has any nodes.
-    fn validate(&self) -> Result<(), GraphError> {
+    /// Returns what follows from the graph, if it is valid.
+    fn validate(&self) -> Result<Index, GraphError> {
         for (i, p) in self.parameters.iter().enumerate() {
             if p.id.0 != i {
                 return Err(GraphError::BadId(format!("parameter {i}")));
@@ -166,12 +173,14 @@ impl Graph {
             self.check_references(node)?;
             self.check_browser(node)?;
         }
+        let mut index = Index::new(&self.nodes, &self.parameters);
         // The latest first: when one is added, it is the one to blame.
         for node in self.nodes.iter().rev() {
-            self.check_targets(node)?;
+            check_targets(&index, node, &self.parameters)?;
         }
         // Setting a parameter upstream of a node would be a cycle too.
-        self.topological_order().map(|_| ())
+        index.sort(self)?;
+        Ok(index)
     }
 
     /// That what `node` refers to exists, and its input names are unique.
@@ -253,30 +262,29 @@ impl Graph {
         }
         Ok(())
     }
+}
 
-    /// That no parameter `node` sets is upstream of it, counting all edges, those
-    /// of setting among them.
-    fn check_targets(&self, node: &Node) -> Result<(), GraphError> {
-        let set = self.set_by(node.id);
-        if set.is_empty() {
-            return Ok(());
-        }
-        let edges: Vec<_> = self.edges().collect();
-        let mut seen = HashSet::new();
-        let mut todo = vec![Vertex::Node(node.id)];
-        while let Some(vertex) = todo.pop() {
-            for edge in edges.iter().filter(|e| e.to == vertex) {
-                if seen.insert(edge.from) {
-                    todo.push(edge.from);
-                }
+/// That no parameter `node` sets is upstream of it, counting all edges, those of
+/// setting among them.
+fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result<(), GraphError> {
+    let set: Vec<ParamId> = node.edges().filter_map(|e| e.to.parameter()).collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    let mut seen = HashSet::new();
+    let mut todo = vec![Vertex::Node(node.id)];
+    while let Some(vertex) = todo.pop() {
+        for edge in index.incoming(vertex) {
+            if seen.insert(edge.from) {
+                todo.push(edge.from);
             }
         }
-        match set.into_iter().find(|&p| seen.contains(&Vertex::Parameter(p))) {
-            Some(parameter) => Err(GraphError::SelectUpstream {
-                node: node.name.clone(),
-                parameter: self.parameters[parameter.0].display_name(),
-            }),
-            None => Ok(()),
-        }
+    }
+    match set.into_iter().find(|&p| seen.contains(&Vertex::Parameter(p))) {
+        Some(parameter) => Err(GraphError::SelectUpstream {
+            node: node.name.clone(),
+            parameter: parameters[parameter.0].display_name(),
+        }),
+        None => Ok(()),
     }
 }

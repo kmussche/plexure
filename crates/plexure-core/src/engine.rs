@@ -6,7 +6,7 @@
 use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::{Binding, EdgeKind, Graph, NodeId, ParamId, ParamKey};
+use crate::graph::{Binding, EdgeKind, Graph, NodeId, ParamId, ParamKey, Vertex};
 use crate::progress::Tracker;
 use crate::annotations;
 use crate::cache::DataSource;
@@ -456,12 +456,8 @@ impl Engine {
             needed[id.0] = !node.lazy
                 || self.demanded.contains(&node.name)
                 || self.wanted.contains(&id)
-                || self.graph.edges().any(|edge| {
-                    let Some((from, to)) = edge.nodes() else {
-                        return false;
-                    };
-                    from == id
-                        && match edge.kind {
+                || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
+                    edge.nodes().is_some_and(|(_, to)| match edge.kind {
                             EdgeKind::Data => needed[to.0] && !self.settled(to),
                             // Drawn on something in view.
                             EdgeKind::Overlay => {
@@ -474,7 +470,7 @@ impl Engine {
                             | EdgeKind::Definition
                             | EdgeKind::Setter
                             | EdgeKind::Select => false,
-                        }
+                    })
                 });
         }
         needed
@@ -1713,13 +1709,12 @@ impl Engine {
     /// Brings every node that is not running or finished up to date, starting runs
     /// for those that are ready.
     fn schedule(&mut self) {
-        let Ok(order) = self.graph.topological_order() else {
-            return;
-        };
+        let graph = self.graph.clone();
+        let order = graph.topological_order();
         // What is stored needs nothing upstream, which decides what lazy nodes
         // are needed.
         if self.graph.has_lazy() {
-            for &id in &order {
+            for &id in order {
                 if !self.owns(id) || self.is_settled(id) {
                     continue;
                 }
@@ -1731,8 +1726,8 @@ impl Engine {
                 }
             }
         }
-        let needed = self.needed(&order);
-        for id in order {
+        let needed = self.needed(order);
+        for &id in order {
             if !self.owns(id) {
                 if self.place == Place::Server {
                     self.nodes[id.0] = NodeState::Browser;
@@ -1833,8 +1828,8 @@ impl Engine {
     /// What the parameters upstream of `node` are.
     pub fn run_params(&self, node: NodeId) -> Vec<RunParam> {
         let keys = self.graph.parameter_set(node);
-        keys.into_iter()
-            .map(|key| RunParam {
+        keys.iter()
+            .map(|&key| RunParam {
                 name: self.graph.parameter_label(key),
                 value: self.params.get(&key).and_then(|state| state.text.clone()),
             })

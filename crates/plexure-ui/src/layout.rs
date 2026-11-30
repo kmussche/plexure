@@ -29,9 +29,7 @@ pub fn node_height(has_doc: bool, inputs: usize) -> f32 {
 
 impl Layout {
     pub fn new(graph: &Graph) -> Self {
-        let layers = graph
-            .layers()
-            .unwrap_or_else(|_| vec![0; graph.nodes().len()]);
+        let layers = graph.layers();
         // Parameters a node defines or sets are in a column after it.
         let columns: Vec<usize> = graph
             .parameters()

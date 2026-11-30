@@ -2,8 +2,8 @@
 //! parameters.
 //!
 //! The graph stores them where they belong ([`Input::binding`], [`Node::overlays`],
-//! [`Node::select`], [`Parameter::source`]); [`Graph::edges`] is the one place
-//! which reads all of that. What each [`EdgeKind`] means is said by its methods
+//! [`Node::select`], [`Parameter::source`]); [`Graph::edges`] has them all, found in
+//! one place which gives all of that. What each [`EdgeKind`] means is said by its methods
 //! and nowhere else, so that a new kind has to answer them.
 //!
 //! Every edge, of any kind, puts what it comes from before what it goes to: in
@@ -14,7 +14,7 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
-use super::{Binding, Graph, Node, NodeId, ParamId};
+use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
 /// part of their node, so no edge leads to or from one.
@@ -197,18 +197,36 @@ impl Node {
     }
 }
 
+/// All relations: what the nodes declare, then what defines parameters.
+pub(super) fn declared<'a>(
+    nodes: &'a [Node],
+    parameters: &'a [Parameter],
+) -> impl Iterator<Item = Edge> + 'a {
+    let declared = nodes.iter().flat_map(Node::edges);
+    let defined = parameters.iter().filter_map(|p| {
+        Some(Edge {
+            from: Vertex::Node(p.source?),
+            to: Vertex::Parameter(p.id),
+            kind: EdgeKind::Definition,
+            input: None,
+        })
+    });
+    declared.chain(defined)
+}
+
 impl Graph {
-    /// All relations: what the nodes declare, then what defines parameters.
+    /// All relations, see [`declared`].
     pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
-        let declared = self.nodes.iter().flat_map(Node::edges);
-        let defined = self.parameters.iter().filter_map(|p| {
-            Some(Edge {
-                from: Vertex::Node(p.source?),
-                to: Vertex::Parameter(p.id),
-                kind: EdgeKind::Definition,
-                input: None,
-            })
-        });
-        declared.chain(defined)
+        self.index.edges().iter().copied()
+    }
+
+    /// The edges to `vertex`.
+    pub fn incoming(&self, vertex: Vertex) -> impl Iterator<Item = Edge> + '_ {
+        self.index.incoming(vertex)
+    }
+
+    /// The edges from `vertex`.
+    pub fn outgoing(&self, vertex: Vertex) -> impl Iterator<Item = Edge> + '_ {
+        self.index.outgoing(vertex)
     }
 }

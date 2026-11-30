@@ -13,6 +13,7 @@
 
 mod builder;
 mod edges;
+mod index;
 
 pub use builder::GraphBuilder;
 pub use edges::{Edge, EdgeKind, Followed, Passes, Vertex};
@@ -21,8 +22,10 @@ use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
+use index::Index;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// Identifies a node; equal to its index in [`Graph::nodes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -460,11 +463,21 @@ impl fmt::Display for GraphError {
 impl std::error::Error for GraphError {}
 
 /// A parameterized compute graph, which is valid: see [`GraphBuilder::build`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// It does not change, so cloning it is cheap.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(try_from = "GraphBuilder")]
 pub struct Graph {
-    nodes: Vec<Node>,
-    parameters: Vec<Parameter>,
+    nodes: Arc<[Node]>,
+    parameters: Arc<[Parameter]>,
+    #[serde(skip)]
+    index: Arc<Index>,
+}
+
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        // The rest follows from these.
+        self.nodes == other.nodes && self.parameters == other.parameters
+    }
 }
 
 impl Graph {
@@ -495,7 +508,7 @@ impl Graph {
         let given = self.node(node).and_then(|n| n.annotate.as_ref()?.key.as_ref());
         match given {
             Some(key) => key.iter().copied().collect(),
-            None => self.parameter_set(node),
+            None => self.parameter_set(node).clone(),
         }
     }
 
@@ -535,21 +548,17 @@ impl Graph {
 
     /// The nodes which set `parameter`, with `select` or a setter.
     pub fn setting(&self, parameter: ParamId) -> impl Iterator<Item = NodeId> + '_ {
-        let sets = move |n: &&Node| self.set_by(n.id).contains(&parameter);
-        self.nodes.iter().filter(sets).map(|n| n.id)
+        let sets = |e: &Edge| matches!(e.kind, EdgeKind::Setter | EdgeKind::Select);
+        let incoming = self.incoming(Vertex::Parameter(parameter)).filter(sets);
+        let nodes: BTreeSet<NodeId> = incoming.filter_map(|e| e.from.node()).collect();
+        nodes.into_iter()
     }
 
     /// The parameters `node` sets.
     pub fn set_by(&self, node: NodeId) -> BTreeSet<ParamId> {
-        let Some(node) = self.node(node) else {
-            return BTreeSet::new();
-        };
-        let setters = node.inputs.iter().filter_map(|i| match i.binding {
-            Binding::Setter { parameter } => Some(parameter),
-            _ => None,
-        });
-        let selectors = node.select.iter().map(|s| s.parameter);
-        selectors.chain(setters).collect()
+        let sets = |e: &Edge| matches!(e.kind, EdgeKind::Setter | EdgeKind::Select);
+        let outgoing = self.outgoing(Vertex::Node(node)).filter(sets);
+        outgoing.filter_map(|e| e.to.parameter()).collect()
     }
 
     pub fn has_browser_nodes(&self) -> bool {
@@ -563,7 +572,7 @@ impl Graph {
         let sources = |graph: &Graph| graph.parameters.iter().map(|p| p.source).collect::<Vec<_>>();
         sources(self) == sources(other)
             && self.nodes.len() == other.nodes.len()
-            && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
+            && self.nodes.iter().zip(other.nodes.iter()).all(|(a, b)| {
                 a.name == b.name
                     && a.select == b.select
                     && a.overlays == b.overlays
@@ -586,9 +595,10 @@ impl Graph {
 
     /// The parameter `node` says what is like, if it does.
     pub fn defined_parameter(&self, node: NodeId) -> Option<ParamKey> {
-        let found = self.parameters.iter().find(|p| p.source == Some(node))?;
+        let mut outgoing = self.outgoing(Vertex::Node(node));
+        let found = outgoing.find(|e| e.kind == EdgeKind::Definition)?;
         Some(ParamKey::Explicit {
-            parameter: found.id,
+            parameter: found.to.parameter()?,
         })
     }
 
@@ -671,64 +681,36 @@ impl Graph {
 
     /// The inputs fed by a parameter.
     pub fn parameter_inputs(&self, key: ParamKey) -> impl Iterator<Item = (NodeId, usize)> + '_ {
-        self.nodes.iter().flat_map(move |n| {
-            (0..n.inputs.len())
-                .filter(move |&i| self.input_parameter(n.id, i) == Some(key))
-                .map(move |i| (n.id, i))
-        })
+        let (explicit, implicit) = match key {
+            ParamKey::Explicit { parameter } => (Some(parameter), None),
+            ParamKey::Implicit { node, input } => {
+                let own = (self.input_parameter(node, input) == Some(key)).then_some((node, input));
+                (None, own)
+            }
+        };
+        let used = explicit.into_iter().flat_map(|p| self.outgoing(Vertex::Parameter(p)));
+        let used = used.filter(|e| e.kind == EdgeKind::Argument);
+        let used = used.filter_map(|e| Some((e.to.node()?, e.input?)));
+        used.chain(implicit)
     }
 
     /// The parameters that affect the result of `node`.
-    pub fn parameter_set(&self, node: NodeId) -> BTreeSet<ParamKey> {
-        let mut params = BTreeSet::new();
-        let mut seen = HashSet::new();
-        let mut todo = vec![node];
-        while let Some(id) = todo.pop() {
-            let Some(n) = self.node(id) else { continue };
-            for (i, input) in n.inputs.iter().enumerate() {
-                let Some(edge) = input.binding.edge(id, i) else {
-                    // An implicit one, if it is a parameter at all.
-                    params.extend(self.input_parameter(id, i));
-                    continue;
-                };
-                match (edge.kind.passes(), edge.from) {
-                    (Passes::All, Vertex::Node(from)) => {
-                        if seen.insert(from) {
-                            todo.push(from);
-                        }
-                    }
-                    (Passes::AnnotationKey, Vertex::Node(from)) => {
-                        params.extend(self.annotation_key(from));
-                    }
-                    (Passes::Itself, Vertex::Parameter(parameter)) => {
-                        params.insert(ParamKey::Explicit { parameter });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        params
+    pub fn parameter_set(&self, node: NodeId) -> &BTreeSet<ParamKey> {
+        static NONE: BTreeSet<ParamKey> = BTreeSet::new();
+        self.index.parameter_sets.get(node.0).unwrap_or(&NONE)
     }
 
     /// The nodes affected by a parameter.
     pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
-        self.affected(|n, i| {
-            let annotated = match self.nodes[n.0].inputs[i].binding {
-                Binding::Annotations { node, all: false, .. } => {
-                    self.annotation_key(node).contains(&key)
-                }
-                _ => false,
-            };
-            annotated || self.input_parameter(n, i) == Some(key)
-        })
+        let ids = self.nodes.iter().map(|n| n.id);
+        ids.filter(|&id| self.parameter_set(id).contains(&key)).collect()
     }
 
     /// The nodes with an input for which `direct` holds, and everything that
     /// depends on them. In one pass, as a UI asks while drawing.
     fn affected(&self, direct: impl Fn(NodeId, usize) -> bool) -> BTreeSet<NodeId> {
         let mut found = vec![false; self.nodes.len()];
-        // A graph with a cycle is never shown.
-        for id in self.topological_order().unwrap_or_default() {
+        for &id in self.topological_order() {
             let inputs = &self.nodes[id.0].inputs;
             found[id.0] = inputs.iter().enumerate().any(|(i, input)| {
                 let carried = input.binding.edge(id, i).filter(|e| e.kind.carries_result());
@@ -861,59 +843,18 @@ impl Graph {
 
     /// Nodes ordered so that every node comes after those it has an edge from,
     /// also through parameters.
-    pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
-        let order = self.vertex_order()?;
-        Ok(order.into_iter().filter_map(Vertex::node).collect())
-    }
-
-    /// All vertices, each after those it has an edge from.
-    fn vertex_order(&self) -> Result<Vec<Vertex>, GraphError> {
-        let nodes = self.nodes.len();
-        let count = nodes + self.parameters.len();
-        let index = |vertex| match vertex {
-            Vertex::Node(node) if node.0 < nodes => Ok(node.0),
-            Vertex::Node(node) => Err(GraphError::UnknownNode(node)),
-            Vertex::Parameter(p) if p.0 < self.parameters.len() => Ok(nodes + p.0),
-            Vertex::Parameter(p) => Err(GraphError::UnknownParameter(p)),
-        };
-        let vertex = |i: usize| match i.checked_sub(nodes) {
-            Some(p) => Vertex::Parameter(ParamId(p)),
-            None => Vertex::Node(NodeId(i)),
-        };
-        let mut pending: Vec<usize> = vec![0; count];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
-        for edge in self.edges() {
-            let (from, to) = (index(edge.from)?, index(edge.to)?);
-            pending[to] += 1;
-            dependents[from].push(to);
-        }
-        let mut ready: Vec<usize> = (0..count).filter(|&i| pending[i] == 0).collect();
-        let mut order = Vec::with_capacity(count);
-        while let Some(i) = ready.pop() {
-            order.push(vertex(i));
-            for &d in &dependents[i] {
-                pending[d] -= 1;
-                if pending[d] == 0 {
-                    ready.push(d);
-                }
-            }
-        }
-        if order.len() == count {
-            Ok(order)
-        } else {
-            Err(GraphError::Cycle)
-        }
+    pub fn topological_order(&self) -> &[NodeId] {
+        &self.index.order
     }
 
     /// The layer of every node (indexed by node id): 0 for nodes with no edge to
     /// them, otherwise one more than the deepest of what they have one from.
     /// Implicit parameters are in their node, explicit ones have a column of
     /// their own (see [`Self::parameter_layer`]).
-    /// Fails if the graph has a cycle.
-    pub fn layers(&self) -> Result<Vec<usize>, GraphError> {
+    pub fn layers(&self) -> Vec<usize> {
         let mut layers = vec![0; self.nodes.len()];
-        for id in self.topological_order()? {
-            let incoming = self.nodes[id.0].edges().filter(|e| e.to == Vertex::Node(id));
+        for &id in self.topological_order() {
+            let incoming = self.incoming(Vertex::Node(id));
             layers[id.0] = incoming
                 .map(|edge| match edge.from {
                     Vertex::Node(from) => layers[from.0] + 1,
@@ -922,7 +863,7 @@ impl Graph {
                 .max()
                 .unwrap_or(0);
         }
-        Ok(layers)
+        layers
     }
 
     /// The column of an explicit parameter, given those of the nodes: the first,
@@ -985,8 +926,8 @@ mod tests {
         assert!(refused(&both));
         let graph = graph.build().unwrap();
         // The parameter comes after what sets it, and so does what uses it.
-        assert_eq!(graph.layers().unwrap(), [3, 1]);
-        assert_eq!(graph.topological_order().unwrap(), [b, a]);
+        assert_eq!(graph.layers(), [3, 1]);
+        assert_eq!(graph.topological_order(), [b, a]);
         assert_eq!(graph.parameter_set(b).len(), 1);
     }
 
@@ -1034,7 +975,7 @@ mod tests {
         assert!(g.query_set(experiment).is_empty());
         assert_eq!(g.queried(), BTreeSet::from([experiment]));
         assert_eq!(g.query_dependents(experiment), BTreeSet::from([summary, report]));
-        assert_eq!(g.layers().unwrap(), [0, 1, 2]);
+        assert_eq!(g.layers(), [0, 1, 2]);
         assert_eq!(g.input_parameter(summary, 0), None);
         assert_eq!(g.parameter_keys().len(), 1);
         let mut browser = g.to_builder();
@@ -1185,13 +1126,13 @@ mod tests {
                 (a, p, EdgeKind::Definition, None),
             ]
         );
-        assert_eq!(g.layers().unwrap(), [0, 2]);
-        assert_eq!(g.parameter_layer(ParamId(1), &g.layers().unwrap()), 3);
+        assert_eq!(g.layers(), [0, 2]);
+        assert_eq!(g.parameter_layer(ParamId(1), &g.layers()), 3);
     }
 
     #[test]
     fn layers_follow_dependencies() {
-        assert_eq!(sample().layers().unwrap(), vec![0, 1, 1, 2, 0]);
+        assert_eq!(sample().layers(), vec![0, 1, 1, 2, 0]);
     }
 
     #[test]
@@ -1206,7 +1147,7 @@ mod tests {
         };
         assert_eq!(g.parameter_keys(), vec![p, x]);
         assert_eq!(g.parameter_label(x), "foo.x");
-        assert_eq!(g.parameter_set(NodeId(3)), BTreeSet::from([p]));
+        assert_eq!(*g.parameter_set(NodeId(3)), BTreeSet::from([p]));
         assert!(g.parameter_set(NodeId(1)).is_empty());
         assert_eq!(g.downstream_set(p), BTreeSet::from([NodeId(2), NodeId(3)]));
         assert_eq!(g.downstream_set(x), BTreeSet::from([NodeId(4)]));
@@ -1398,10 +1339,10 @@ mod tests {
         let key = ParamKey::Explicit { parameter: p };
 
         // No data dependency: only for the order and the layout.
-        assert_eq!(g.parameter_set(select), BTreeSet::from([key]));
+        assert_eq!(*g.parameter_set(select), BTreeSet::from([key]));
         assert!(g.upstream_nodes(select).is_empty());
         assert!(g.downstream_nodes(load) == BTreeSet::from([bounds]));
-        assert_eq!(g.layers().unwrap(), [0, 1, 3]);
+        assert_eq!(g.layers(), [0, 1, 3]);
         let (nodes, params) = g.upstream_through_definitions(select);
         assert_eq!(nodes, BTreeSet::from([load, bounds]));
         assert_eq!(params.len(), 2);

@@ -477,7 +477,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         return Err(format!("two queried nodes are named `{name}`"));
     }
     let params = graph.parameter_set(id);
-    for &key in &params {
+    for &key in params {
         if let ParamKey::Explicit { parameter } = key
             && graph.parameter(parameter).is_some_and(|p| p.name.is_none())
         {
