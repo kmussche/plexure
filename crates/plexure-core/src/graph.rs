@@ -14,16 +14,18 @@
 mod builder;
 mod edges;
 mod index;
+mod traverse;
 
 pub use builder::GraphBuilder;
 pub use edges::{Edge, EdgeKind, Followed, Passes, Vertex};
+pub use traverse::Direction;
 
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use index::Index;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -512,27 +514,6 @@ impl Graph {
         }
     }
 
-    /// The annotations `node` is computed from, as `(node, layer, all)`: those
-    /// it is bound to, or a node upstream of it is.
-    pub fn annotation_set(&self, node: NodeId) -> BTreeSet<(NodeId, usize, bool)> {
-        let mut nodes = self.upstream_nodes(node);
-        nodes.insert(node);
-        let inputs = nodes.iter().filter_map(|&n| self.node(n));
-        inputs
-            .flat_map(|n| &n.inputs)
-            .filter_map(|input| match input.binding {
-                Binding::Annotations { node, layer, all } => Some((node, layer, all)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The nodes computed from `binding`, an [`Binding::Annotations`]: those
-    /// bound to it, and everything depending on them.
-    pub fn annotation_dependents(&self, binding: Binding) -> BTreeSet<NodeId> {
-        self.affected(|id, i| self.nodes[id.0].inputs[i].binding == binding)
-    }
-
     pub fn has_lazy(&self) -> bool {
         self.nodes.iter().any(|n| n.lazy)
     }
@@ -706,139 +687,10 @@ impl Graph {
         ids.filter(|&id| self.parameter_set(id).contains(&key)).collect()
     }
 
-    /// The nodes with an input for which `direct` holds, and everything that
-    /// depends on them. In one pass, as a UI asks while drawing.
-    fn affected(&self, direct: impl Fn(NodeId, usize) -> bool) -> BTreeSet<NodeId> {
-        let mut found = vec![false; self.nodes.len()];
-        for &id in self.topological_order() {
-            let inputs = &self.nodes[id.0].inputs;
-            found[id.0] = inputs.iter().enumerate().any(|(i, input)| {
-                let carried = input.binding.edge(id, i).filter(|e| e.kind.carries_result());
-                let from = carried.and_then(|e| e.from.node());
-                from.is_some_and(|from| found[from.0]) || direct(id, i)
-            });
-        }
-        let ids = self.nodes.iter().map(|n| n.id);
-        ids.filter(|id| found[id.0]).collect()
-    }
-
-    /// The nodes that `node` depends on, directly or indirectly.
-    pub fn upstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let mut nodes = BTreeSet::new();
-        let mut todo = vec![node];
-        while let Some(id) = todo.pop() {
-            let Some(n) = self.node(id) else { continue };
-            for edge in n.edges().filter(|e| e.kind.carries_result()) {
-                if let Some((from, _)) = edge.nodes()
-                    && nodes.insert(from)
-                {
-                    todo.push(from);
-                }
-            }
-        }
-        nodes
-    }
-
-    /// The nodes whose database results `node` is computed from: those it
-    /// queries, or a node upstream of it does.
-    pub fn query_set(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let mut nodes = self.upstream_nodes(node);
-        nodes.insert(node);
-        let inputs = nodes.iter().filter_map(|&n| self.node(n));
-        inputs
-            .flat_map(|n| &n.inputs)
-            .filter_map(|input| match input.binding {
-                Binding::Query { node } => Some(node),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// All nodes some node queries.
     pub fn queried(&self) -> BTreeSet<NodeId> {
         let queries = self.edges().filter(|e| e.kind == EdgeKind::Query);
         queries.filter_map(|e| e.from.node()).collect()
-    }
-
-    /// The nodes computed from the database results of `node`: those which query
-    /// it, and everything depending on them.
-    pub fn query_dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let queried = Binding::Query { node };
-        self.affected(|id, i| self.nodes[id.0].inputs[i].binding == queried)
-    }
-
-    /// The nodes that depend on `node`, directly or indirectly.
-    pub fn downstream_nodes(&self, node: NodeId) -> BTreeSet<NodeId> {
-        self.affected(|id, i| {
-            matches!(self.nodes[id.0].inputs[i].binding, Binding::Node { node: from } if from == node)
-        })
-    }
-
-    /// The nodes and parameters `start` depends on, also through the nodes which
-    /// define parameters; for highlighting (see [`Followed`]). `start` is not
-    /// part of it.
-    pub fn upstream_through_definitions(
-        &self,
-        start: NodeId,
-    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
-        let edges: Vec<Edge> = self.edges().collect();
-        let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
-        let mut seen = HashSet::new();
-        let mut todo = vec![Vertex::Node(start)];
-        for edge in edges.iter().filter(|e| e.to == Vertex::Node(start)) {
-            if edge.kind.highlighted() == Followed::AtTheEnd {
-                todo.push(edge.from);
-                nodes.extend(edge.from.node());
-            }
-        }
-        while let Some(vertex) = todo.pop() {
-            if let Some(n) = vertex.node().and_then(|id| self.node(id)) {
-                let own = (0..n.inputs.len()).filter_map(|i| self.input_parameter(n.id, i));
-                params.extend(own);
-            }
-            for edge in edges.iter().filter(|e| e.to == vertex) {
-                if edge.kind.highlighted() == Followed::Always && seen.insert(edge.from) {
-                    todo.push(edge.from);
-                    nodes.extend(edge.from.node());
-                }
-            }
-        }
-        (nodes, params)
-    }
-
-    /// The nodes and parameters depending on the nodes in `start`, also through
-    /// the nodes which define parameters; for highlighting (see [`Followed`]).
-    pub fn downstream_through_definitions(
-        &self,
-        start: impl IntoIterator<Item = NodeId>,
-    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
-        let edges: Vec<Edge> = self.edges().collect();
-        let (mut nodes, mut params) = (BTreeSet::new(), BTreeSet::new());
-        let mut seen = HashSet::new();
-        let mut todo: Vec<Vertex> = start.into_iter().map(Vertex::Node).collect();
-        // Those at the end, which nothing else depends on for that.
-        let mut last = BTreeSet::new();
-        while let Some(vertex) = todo.pop() {
-            for edge in edges.iter().filter(|e| e.from == vertex) {
-                match edge.kind.highlighted() {
-                    Followed::Always if seen.insert(edge.to) => {
-                        todo.push(edge.to);
-                        match edge.to {
-                            Vertex::Node(node) => {
-                                nodes.insert(node);
-                            }
-                            Vertex::Parameter(parameter) => {
-                                params.insert(ParamKey::Explicit { parameter });
-                            }
-                        }
-                    }
-                    Followed::AtTheEnd => last.extend(edge.to.node()),
-                    Followed::Always | Followed::Never => {}
-                }
-            }
-        }
-        nodes.extend(last);
-        (nodes, params)
     }
 
     /// Nodes ordered so that every node comes after those it has an edge from,

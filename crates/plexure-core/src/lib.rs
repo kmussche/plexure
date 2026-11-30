@@ -44,7 +44,7 @@ pub use doc::{DocQuery, FileDoc};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
 pub use search::{Found, Search, SearchQuery};
 pub use graph::{
-    Binding, PersistMode, DefaultValue, Edge, EdgeKind, Followed, Passes, Vertex, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
+    Binding, PersistMode, DefaultValue, Edge, EdgeKind, Followed, Passes, Vertex, Direction, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter, ResultKind, Selector, Storage, ViewKind,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};

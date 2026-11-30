@@ -1,7 +1,8 @@
 //! Putting a [`Graph`] together, and what makes one valid.
 
+use super::traverse::reach;
 use super::{
-    Binding, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
+    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
     Vertex,
 };
 use serde::{Deserialize, Serialize};
@@ -271,16 +272,13 @@ fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result
     if set.is_empty() {
         return Ok(());
     }
-    let mut seen = HashSet::new();
-    let mut todo = vec![Vertex::Node(node.id)];
-    while let Some(vertex) = todo.pop() {
-        for edge in index.incoming(vertex) {
-            if seen.insert(edge.from) {
-                todo.push(edge.from);
-            }
-        }
-    }
-    match set.into_iter().find(|&p| seen.contains(&Vertex::Parameter(p))) {
+    let upstream = reach(
+        [Vertex::Node(node.id)],
+        Direction::Upstream,
+        |vertex| index.incoming(vertex),
+        |_| true,
+    );
+    match set.into_iter().find(|&p| upstream.contains(&Vertex::Parameter(p))) {
         Some(parameter) => Err(GraphError::SelectUpstream {
             node: node.name.clone(),
             parameter: parameters[parameter.0].display_name(),
