@@ -5,6 +5,7 @@ pub mod agent;
 pub mod annotations;
 pub mod browser;
 pub mod cache;
+pub mod command;
 pub mod commit;
 pub mod connection;
 pub mod database;

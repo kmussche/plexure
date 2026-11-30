@@ -36,7 +36,8 @@ pub fn skill(guide: &str) -> String {
          description: Write and run Python files for plexure, which turns decorated functions \
          into a parameterized compute graph with a UI showing parameters, data frames, images \
          and plots. Use when code imports plexure, or the user mentions plexure, its nodes or \
-         `plexure ui` / `plexure web`.\n\
+         `plexure ui` / `plexure web`, and to compute such a graph from the command line \
+         (`plexure start` / `set` / `show`).\n\
          ---\n\n\
          {MARKER} (version {version}); run it again to update. -->\n\n\
          {guide}",

@@ -1,15 +1,52 @@
 use clap::Parser;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_core::agent;
+use plexure_core::command::{Assignment, SessionKind};
+use std::time::Duration;
 use plexure_cli::source::Source;
-use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, ui, web};
+use plexure_cli::{AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let command = match Cli::parse().command {
+        // These say how things are with their exit code.
+        command @ (Command::Start { .. }
+        | Command::Set { .. }
+        | Command::Show { .. }
+        | Command::Wait { .. }
+        | Command::Status { .. }
+        | Command::Sessions { .. }
+        | Command::Reload { .. }
+        | Command::Stop { .. }) => {
+            return match on_session(command) {
+                Ok(code) => ExitCode::from(code),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        command => command,
+    };
+    let result = match command {
+        Command::Serve {
+            script,
+            log,
+            database,
+            data_storage,
+            idle_timeout,
+        } => {
+            let source = Source::new(Some(script))
+                .with_database(database)
+                .with_data_storage(data_storage);
+            let idle = (idle_timeout > 0.0)
+                .then(|| Duration::try_from_secs_f64(idle_timeout * 60.0).ok())
+                .flatten();
+            control::serve(Session::new(source), SessionKind::Headless, log, idle)
+        }
         Command::Docs => {
             // Not `print!`, which panics when e.g. `head` stops reading.
             let _ = std::io::stdout().write_all(plexure_ui::GUIDE.as_bytes());
@@ -21,6 +58,14 @@ async fn main() -> ExitCode {
             println!("{installed}");
         }),
         Command::Pyodide { command } => pyodide(&command),
+        Command::Start { .. }
+        | Command::Set { .. }
+        | Command::Show { .. }
+        | Command::Wait { .. }
+        | Command::Status { .. }
+        | Command::Sessions { .. }
+        | Command::Reload { .. }
+        | Command::Stop { .. } => unreachable!("handled above"),
         Command::Ui {
             script,
             root,
@@ -70,6 +115,66 @@ async fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Runs a command which talks to sessions; the exit code, see [`client`].
+fn on_session(command: Command) -> Result<u8, String> {
+    match command {
+        Command::Start {
+            script,
+            database,
+            data_storage,
+            idle_timeout,
+            wait,
+            output,
+        } => {
+            let options = client::Start {
+                file: script,
+                database,
+                data_storage,
+                idle_minutes: idle_timeout,
+                wait: wait.timeout,
+            };
+            client::start(&options, output.json)
+        }
+        Command::Set {
+            mut values,
+            unset,
+            target,
+            wait,
+            output,
+        } => {
+            values.extend(unset.into_iter().map(|name| Assignment { name, value: None }));
+            client::set(&target, values, wait.timeout, output.json)
+        }
+        Command::Show {
+            node,
+            full,
+            target,
+            wait,
+            output,
+        } => client::show(&target, node, full, wait.timeout, output.json),
+        Command::Wait {
+            node,
+            target,
+            wait,
+            output,
+        } => client::wait(&target, node, wait.timeout, output.json),
+        Command::Status { target, output } => client::status(&target, output.json),
+        Command::Sessions { output } => client::list(output.json),
+        Command::Reload {
+            target,
+            wait,
+            output,
+        } => client::reload(&target, wait.timeout, output.json),
+        Command::Stop { all, target } => client::stop(&target, all),
+        Command::Docs
+        | Command::Agent { .. }
+        | Command::Pyodide { .. }
+        | Command::Serve { .. }
+        | Command::Ui { .. }
+        | Command::Web { .. } => unreachable!("does not talk to a session"),
     }
 }
 

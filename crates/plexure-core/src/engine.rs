@@ -951,6 +951,19 @@ impl Engine {
         self.schedule();
     }
 
+    /// Why `text` could not be entered for a parameter; `Ok` also if that is only
+    /// known once the node saying what it is like has run.
+    pub fn check_entry(&self, key: ParamKey, text: Option<&str>) -> Result<(), String> {
+        let Some(kind) = self.graph.parameter_kind(key) else {
+            return Err("it cannot be given a value".into());
+        };
+        if self.pending(key) {
+            return Ok(());
+        }
+        let state = checked(kind, self.limits.get(&key), text.map(str::to_owned));
+        state.error.map_or(Ok(()), Err)
+    }
+
     /// Gives several parameters a value at once, so that what depends on them is
     /// only computed once.
     pub fn set_parameters(&mut self, changes: Vec<(ParamKey, Option<String>)>) {

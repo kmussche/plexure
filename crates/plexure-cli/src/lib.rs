@@ -1,5 +1,7 @@
 //! Implementation of the `plexure` command line tool.
 
+pub mod client;
+pub mod control;
 pub mod results_db;
 pub mod session;
 pub mod source;
@@ -8,7 +10,9 @@ pub mod stats;
 pub mod ui;
 pub mod web;
 
+use crate::client::Target;
 use clap::{Parser, Subcommand, ValueEnum};
+use plexure_core::command::Assignment;
 use plexure_core::agent::Agent;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -35,6 +39,108 @@ pub enum Command {
     Pyodide {
         #[command(subcommand)]
         command: PyodideCommand,
+    },
+    /// Start a session of a file in the background, which `set`, `show` and the
+    /// other commands talk to. It imports with `$PLEXURE_PYTHON`.
+    Start {
+        /// Python file defining the nodes.
+        script: PathBuf,
+        /// The SQLite file for the results of `persist` nodes.
+        #[arg(long, value_name = "FILE")]
+        database: Option<PathBuf>,
+        /// The directory for the files of `persist` results.
+        #[arg(long, value_name = "DIRECTORY")]
+        data_storage: Option<PathBuf>,
+        /// Stop the session after this many minutes without commands or runs
+        /// (0: never).
+        #[arg(long, value_name = "MINUTES", default_value_t = 240.0)]
+        idle_timeout: f64,
+        #[command(flatten)]
+        wait: Timeout,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Give parameters values, all at once, and wait for what that computes.
+    Set {
+        /// `NAME=VALUE`, the name being that of a parameter or `node.input`.
+        #[arg(value_name = "NAME=VALUE", value_parser = client::assignment,
+              required_unless_present = "unset")]
+        values: Vec<Assignment>,
+        /// Take the value of this parameter away.
+        #[arg(long, value_name = "NAME")]
+        unset: Vec<String>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        wait: Timeout,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Print the result of a node, waiting for it.
+    Show {
+        node: String,
+        /// Do not shorten a long result.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        wait: Timeout,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Wait until a node, or all of them, are not underway.
+    Wait {
+        node: Option<String>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        wait: Timeout,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Print the parameters of a session and how its nodes are.
+    Status {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// List the sessions.
+    Sessions {
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Import the file of a session again. Other commands do so by themselves if
+    /// it changed, but not for modules it imports.
+    Reload {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        wait: Timeout,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// End a session.
+    Stop {
+        /// All of them.
+        #[arg(long, conflicts_with_all = ["script", "session"])]
+        all: bool,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// The background process of `start`.
+    #[command(hide = true)]
+    Serve {
+        script: PathBuf,
+        #[arg(long)]
+        log: Option<PathBuf>,
+        #[arg(long)]
+        database: Option<PathBuf>,
+        #[arg(long)]
+        data_storage: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.0)]
+        idle_timeout: f64,
     },
     /// Open the native desktop UI.
     Ui {
@@ -85,6 +191,22 @@ pub enum Command {
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
     },
+}
+
+/// How long a command waits.
+#[derive(Debug, clap::Args)]
+pub struct Timeout {
+    /// The most seconds to wait; what is underway then goes on.
+    #[arg(long, value_name = "SECONDS", default_value_t = 60.0)]
+    pub timeout: f64,
+}
+
+/// How a command says what it found.
+#[derive(Debug, clap::Args)]
+pub struct Output {
+    /// As JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -158,5 +280,16 @@ impl From<AgentName> for Agent {
             AgentName::Claude => Self::Claude,
             AgentName::Pi => Self::Pi,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn arguments_are_consistent() {
+        Cli::command().debug_assert();
     }
 }

@@ -1,0 +1,702 @@
+//! The command line's view of a session: what `plexure start`, `set`, `show` and so
+//! on ask of the process which holds one, and what it answers. One JSON document
+//! per line goes each way over a Unix socket.
+//!
+//! Parameters and nodes are named here, not numbered: [`resolve_parameter`] and
+//! [`resolve_node`] say what a name stands for, and a [`Report`] is a snapshot
+//! with the names put back.
+
+use crate::engine::NodeState;
+use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
+use crate::state::Snapshot;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+/// One parameter to give a value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub name: String,
+    /// `None` unsets it.
+    pub value: Option<String>,
+}
+
+/// What is asked of a session. `wait` is the most seconds to wait for what is
+/// underway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    /// Which session this is; answered right away.
+    Hello,
+    /// How things are now.
+    Status,
+    /// Give parameters values, all at once.
+    Set { changes: Vec<Assignment>, wait: f64 },
+    /// The result of a node, once it and what is upstream of it have settled.
+    Show { node: String, wait: f64 },
+    /// Wait for a node, or without one for all.
+    Wait { node: Option<String>, wait: f64 },
+    /// Import the file again.
+    Reload { wait: f64 },
+    /// End the session.
+    Stop,
+}
+
+/// A [`Command`] as sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    /// The [`crate::COMMIT`] of the sender.
+    pub build: String,
+    pub command: Command,
+}
+
+/// What holds a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    /// A background process of its own, which `plexure start` made.
+    Headless,
+}
+
+/// Which session answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Info {
+    /// The process id.
+    pub id: u32,
+    pub kind: SessionKind,
+    /// The file it shows, with symbolic links resolved.
+    pub file: Option<String>,
+    pub build: String,
+    /// The interpreter of its workers.
+    pub python: String,
+    /// `$VIRTUAL_ENV` of the process.
+    pub venv: Option<String>,
+    /// Where what it and its workers print goes.
+    pub log: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "answer", content = "content", rename_all = "snake_case")]
+pub enum Answer {
+    Info(Info),
+    Report(Report),
+    Stopped,
+    /// Why the command was not done.
+    Error(String),
+}
+
+/// Where the computation of a node stands, see [`NodeState`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    Done {
+        /// The result as text.
+        text: String,
+        /// Name of its type.
+        ty: String,
+        /// It is not of the annotated type.
+        mismatch: bool,
+        /// What of it cannot be seen here: `table`, `image`.
+        view: Option<String>,
+    },
+    Failed {
+        message: String,
+        /// The traceback.
+        details: String,
+    },
+    UpstreamFailed {
+        node: String,
+    },
+    /// Parameters are unset or invalid.
+    Waiting {
+        missing: Vec<String>,
+    },
+    Pending,
+    Running {
+        elapsed_secs: f64,
+        progress: Option<String>,
+    },
+    Cancelled {
+        node: String,
+    },
+    /// The call of `node` has to be confirmed.
+    Blocked {
+        node: String,
+    },
+    /// A lazy node which nothing needs.
+    Idle,
+    /// Computed in browsers.
+    Browser,
+}
+
+impl Status {
+    /// Whether something is still to come without anyone doing anything.
+    fn underway(&self) -> bool {
+        matches!(self, Self::Pending | Self::Running { .. })
+    }
+
+    fn failed(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed { .. } | Self::UpstreamFailed { .. } | Self::Cancelled { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeReport {
+    pub name: String,
+    /// Its inputs and what they are bound to, such as `x=other, y`.
+    pub inputs: String,
+    pub returns: String,
+    #[serde(flatten)]
+    pub status: Status,
+    /// What the database had to say about it.
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamReport {
+    pub name: String,
+    pub ty: String,
+    /// `None` is unset.
+    pub value: Option<String>,
+    /// Whether the value was entered, rather than being the default.
+    pub entered: bool,
+    /// Why the value cannot be used.
+    pub error: Option<String>,
+    /// What can be chosen, if not anything of the type.
+    pub choices: Vec<String>,
+}
+
+/// How a session is, as far as a command asked about.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub file: Option<String>,
+    /// Why the latest load failed. What else there is here is then of the graph
+    /// loaded before.
+    pub error: Option<String>,
+    pub loading: bool,
+    /// Of the node asked about, or all of them.
+    pub nodes: Vec<NodeReport>,
+    pub params: Vec<ParamReport>,
+}
+
+impl Report {
+    /// Whether anything is still underway.
+    pub fn underway(&self) -> bool {
+        self.loading || self.nodes.iter().any(|n| n.status.underway())
+    }
+
+    /// Whether any node failed, did not run for that, or was cancelled.
+    pub fn failed(&self) -> bool {
+        self.nodes.iter().any(|n| n.status.failed())
+    }
+}
+
+/// The parameter named `name`: by its label (see [`Graph::parameter_label`]), or
+/// else as `node.input` for any input it feeds.
+pub fn resolve_parameter(graph: &Graph, name: &str) -> Result<ParamKey, String> {
+    let keys = graph.parameter_keys();
+    let labelled: Vec<ParamKey> = keys
+        .iter()
+        .copied()
+        .filter(|&k| graph.parameter_label(k) == name)
+        .collect();
+    if let [key] = labelled[..] {
+        return Ok(key);
+    }
+    let by_input = name.split_once('.').and_then(|(node, input)| {
+        let node = graph.nodes().iter().find(|n| n.name == node)?;
+        let index = node.inputs.iter().position(|i| i.name == input)?;
+        graph.input_parameter(node.id, index)
+    });
+    if let Some(key) = by_input {
+        return Ok(key);
+    }
+    if labelled.len() > 1 {
+        return Err(format!(
+            "several parameters are named `{name}`; name one as `node.input`"
+        ));
+    }
+    let known: Vec<String> = keys.iter().map(|&k| graph.parameter_label(k)).collect();
+    Err(match known.is_empty() {
+        true => format!("no parameter `{name}`: there are none"),
+        false => format!(
+            "no parameter `{name}`; there are: {}",
+            known.join(", ")
+        ),
+    })
+}
+
+/// The node named `name`.
+pub fn resolve_node(graph: &Graph, name: &str) -> Result<NodeId, String> {
+    if let Some(node) = graph.nodes().iter().find(|n| n.name == name) {
+        return Ok(node.id);
+    }
+    let known: Vec<&str> = graph.nodes().iter().map(|n| n.name.as_str()).collect();
+    Err(match known.is_empty() {
+        true => format!("no node `{name}`: there are none"),
+        false => format!("no node `{name}`; there are: {}", known.join(", ")),
+    })
+}
+
+/// `node` and the nodes which have to settle for it to: those it gets results
+/// of, and those saying what its parameters are like.
+pub fn required(graph: &Graph, node: NodeId) -> BTreeSet<NodeId> {
+    let start = Vertex::Node(node);
+    let upstream = graph.reach([start], Direction::Upstream, |kind| {
+        matches!(
+            kind,
+            EdgeKind::Data | EdgeKind::Argument | EdgeKind::Definition
+        )
+    });
+    upstream
+        .into_iter()
+        .filter_map(Vertex::node)
+        .chain([node])
+        .collect()
+}
+
+fn inputs(graph: &Graph, node: NodeId) -> String {
+    let Some(node) = graph.node(node) else {
+        return String::new();
+    };
+    let name_of = |id: NodeId| graph.node(id).map_or("?", |n| n.name.as_str());
+    let described: Vec<String> = node
+        .inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, input)| {
+            let name = &input.name;
+            Some(match input.binding {
+                Binding::Node { node } => format!("{name}={}", name_of(node)),
+                Binding::Parameter { parameter } => {
+                    let key = ParamKey::Explicit { parameter };
+                    format!("{name}={}", graph.parameter_label(key))
+                }
+                Binding::Implicit => {
+                    let ty = graph.parameter_type(ParamKey::Implicit {
+                        node: node.id,
+                        input: index,
+                    });
+                    format!("{name}: {ty}")
+                }
+                Binding::Query {
+                    node,
+                    what: Query::History,
+                } => format!("{name}=history of {}", name_of(node)),
+                Binding::Query {
+                    node,
+                    what: Query::Annotations { .. },
+                } => format!("{name}=annotations of {}", name_of(node)),
+                // Not something it is computed from.
+                Binding::Setter { .. } | Binding::Progress | Binding::Cancel => return None,
+            })
+        })
+        .collect();
+    described.join(", ")
+}
+
+/// What `snapshot` says about `only` (see [`required`]), or about everything.
+/// Of one node asked about, the report has that node alone, and the parameters
+/// it is computed from.
+pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -> Report {
+    let graph = &snapshot.graph;
+    let name_of = |id: NodeId| {
+        graph
+            .node(id)
+            .map_or_else(String::new, |n| n.name.clone())
+    };
+    let states = || snapshot.params.iter();
+    let unusable = |key: ParamKey| {
+        states().any(|p| p.key == key && (p.state.text.is_none() || p.state.error.is_some()))
+    };
+    let status = |id: NodeId| match snapshot.nodes.get(id.0) {
+        Some(NodeState::Done { output, .. }) => Status::Done {
+            text: output.text.clone(),
+            ty: output.ty.clone(),
+            mismatch: output.mismatch,
+            view: if output.table.is_some() {
+                Some("table".into())
+            } else {
+                output.image.is_some().then(|| "image".into())
+            },
+        },
+        Some(NodeState::Failed { failure }) => Status::Failed {
+            message: failure.message.clone(),
+            details: failure.details.clone(),
+        },
+        Some(NodeState::UpstreamFailed { node }) => Status::UpstreamFailed {
+            node: name_of(*node),
+        },
+        Some(NodeState::Pending) => Status::Pending,
+        Some(NodeState::Running { run }) => {
+            let run = snapshot.running.iter().find(|r| r.id == *run);
+            Status::Running {
+                elapsed_secs: run.map_or(0.0, |r| r.elapsed_secs),
+                progress: run.and_then(|r| r.progress).map(|p| p.describe(0.0)),
+            }
+        }
+        Some(NodeState::Cancelled { node }) => Status::Cancelled {
+            node: name_of(*node),
+        },
+        Some(NodeState::Blocked { node, .. }) => Status::Blocked {
+            node: name_of(*node),
+        },
+        Some(NodeState::Idle) => Status::Idle,
+        Some(NodeState::Browser) => Status::Browser,
+        Some(NodeState::Waiting) | None => {
+            let needed: BTreeSet<ParamKey> = required(graph, id)
+                .into_iter()
+                .flat_map(|n| graph.parameter_set(n).iter().copied())
+                .collect();
+            Status::Waiting {
+                missing: needed
+                    .into_iter()
+                    .filter(|&k| unusable(k))
+                    .map(|k| graph.parameter_label(k))
+                    .collect(),
+            }
+        }
+    };
+    let nodes = graph
+        .topological_order()
+        .iter()
+        .filter(|&&id| only.is_none_or(|node| node == id))
+        .filter_map(|&id| graph.node(id))
+        .map(|node| NodeReport {
+            name: node.name.clone(),
+            inputs: inputs(graph, node.id),
+            returns: node.returns.clone(),
+            status: status(node.id),
+            warning: snapshot.storing.warnings.get(&node.id).cloned(),
+        })
+        .collect();
+    let wanted: Option<BTreeSet<ParamKey>> = only.map(|node| {
+        required(graph, node)
+            .into_iter()
+            .flat_map(|n| graph.parameter_set(n).iter().copied())
+            .collect()
+    });
+    let params = states()
+        .filter(|p| wanted.as_ref().is_none_or(|w| w.contains(&p.key)))
+        .map(|p| {
+            let choices = match p.limits.as_ref().and_then(|l| l.choices.as_ref()) {
+                Some(choices) => choices.iter().map(|c| c.label.clone()).collect(),
+                None => match graph.parameter_kind(p.key) {
+                    Some(crate::value::Kind::Choice(choices)) => choices.options.clone(),
+                    _ => Vec::new(),
+                },
+            };
+            ParamReport {
+                name: graph.parameter_label(p.key),
+                ty: graph.parameter_type(p.key).to_owned(),
+                value: p.state.text.clone(),
+                entered: p.state.entered,
+                error: p.state.error.clone(),
+                choices,
+            }
+        })
+        .collect();
+    Report {
+        file,
+        error: snapshot.error.clone(),
+        loading: snapshot.loading,
+        nodes,
+        params,
+    }
+}
+
+/// The most characters of a value in a list of them.
+const SHORT: usize = 100;
+/// The most characters of one result, unless all of it is asked for.
+const LONG: usize = 4000;
+
+/// The first `limit` characters of `text`, saying how many there are if that
+/// is not all.
+fn shortened(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!(
+            "{}… ({} characters)",
+            &text[..end],
+            text.chars().count()
+        ),
+        None => text.to_owned(),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    shortened(&text.split_whitespace().collect::<Vec<_>>().join(" "), SHORT)
+}
+
+/// A line about a status.
+fn summary(status: &Status) -> String {
+    match status {
+        Status::Done {
+            text, mismatch, ..
+        } => {
+            let warning = if *mismatch { " (not of the annotated type)" } else { "" };
+            format!("done{warning}: {}", one_line(text))
+        }
+        Status::Failed { message, .. } => format!("failed: {}", one_line(message)),
+        Status::UpstreamFailed { node } => format!("not run: `{node}` failed"),
+        Status::Waiting { missing } if missing.is_empty() => "waiting".into(),
+        Status::Waiting { missing } => format!("waiting for {}", missing.join(", ")),
+        Status::Pending => "pending".into(),
+        Status::Running {
+            elapsed_secs,
+            progress,
+        } => {
+            let progress = progress.as_ref().map_or_else(String::new, |p| format!(", {p}"));
+            format!("running for {elapsed_secs:.0} s{progress}")
+        }
+        Status::Cancelled { node } => format!("cancelled: `{node}` was stopped"),
+        Status::Blocked { node } => format!("`{node}` has to be confirmed"),
+        Status::Idle => "idle (lazy: `plexure show` computes it)".into(),
+        Status::Browser => "computed in the browser, so not available here".into(),
+    }
+}
+
+fn parameter_line(param: &ParamReport) -> String {
+    let mut line = format!("  {}: {}", param.name, param.ty);
+    match &param.value {
+        Some(value) => {
+            // Quoted where blanks and the empty text would be lost.
+            let _ = match param.ty.as_str() {
+                "str" => write!(line, " = {value:?}"),
+                _ => write!(line, " = {value}"),
+            };
+            if !param.entered {
+                line += " (default)";
+            }
+        }
+        None => line += " is unset",
+    }
+    if let Some(error) = &param.error {
+        let _ = write!(line, " — invalid: {error}");
+    }
+    if !param.choices.is_empty() {
+        let _ = write!(line, " [one of: {}]", param.choices.join(", "));
+    }
+    line
+}
+
+/// Everything: the parameters, and a line or two for each node.
+pub fn render(report: &Report) -> String {
+    let mut text = String::new();
+    if let Some(file) = &report.file {
+        let _ = writeln!(text, "{file}");
+    }
+    if report.loading {
+        let _ = writeln!(text, "still loading");
+    }
+    if !report.params.is_empty() {
+        text += "parameters:\n";
+        for param in &report.params {
+            let _ = writeln!(text, "{}", parameter_line(param));
+        }
+    }
+    if !report.nodes.is_empty() {
+        text += "nodes:\n";
+        for node in &report.nodes {
+            let _ = writeln!(
+                text,
+                "  {}({}) -> {}",
+                node.name, node.inputs, node.returns
+            );
+            let _ = writeln!(text, "      {}", summary(&node.status));
+            if let Some(warning) = &node.warning {
+                let _ = writeln!(text, "      warning: {warning}");
+            }
+        }
+    }
+    text
+}
+
+/// The result of the one node of `report`: all of it with `full`.
+pub fn render_result(report: &Report, full: bool) -> String {
+    let Some(node) = report.nodes.first() else {
+        return render(report);
+    };
+    let limit = if full { usize::MAX } else { LONG };
+    let mut text = match &node.status {
+        Status::Done {
+            text,
+            ty,
+            mismatch,
+            view,
+        } => {
+            let mut shown = shortened(text, limit);
+            shown.push('\n');
+            if *mismatch {
+                let _ = writeln!(
+                    shown,
+                    "warning: a {ty}, but annotated to return {}",
+                    node.returns
+                );
+            }
+            if let Some(view) = view {
+                let _ = writeln!(
+                    shown,
+                    "note: the contents of a {view} cannot be shown on the command line yet"
+                );
+            }
+            shown
+        }
+        Status::Failed { details, .. } => format!("{} failed:\n{details}\n", node.name),
+        Status::Waiting { .. } => {
+            let mut shown = format!("{}: {}\n", node.name, summary(&node.status));
+            for param in &report.params {
+                let _ = writeln!(shown, "{}", parameter_line(param));
+            }
+            shown
+        }
+        other => format!("{}: {}\n", node.name, summary(other)),
+    };
+    if let Some(warning) = &node.warning {
+        let _ = writeln!(text, "warning: {warning}");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+    use crate::graph::{GraphBuilder, Input};
+    use crate::protocol::{Failure, Output, Request};
+
+    fn input(name: &str, ty: &str, binding: Binding) -> Input {
+        Input {
+            name: name.into(),
+            ty: ty.into(),
+            binding,
+            default: None,
+            choices: None,
+        }
+    }
+
+    /// `double(x)` and `scaled(v=double, by=scale)`.
+    fn graph() -> Graph {
+        let mut graph = GraphBuilder::new();
+        let scale = graph.add_parameter("float", Some("scale".into()));
+        let double = graph
+            .add_node("double", None, vec![input("x", "float", Binding::Implicit)], "float")
+            .unwrap();
+        graph
+            .add_node(
+                "scaled",
+                None,
+                vec![
+                    input("v", "float", Binding::Node { node: double }),
+                    input("by", "float", Binding::Parameter { parameter: scale }),
+                ],
+                "float",
+            )
+            .unwrap();
+        graph.build().unwrap()
+    }
+
+    fn snapshot(engine: &Engine) -> Snapshot {
+        Snapshot {
+            graph: engine.graph().clone(),
+            params: engine.params(),
+            nodes: engine.node_states().to_vec(),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn names_stand_for_parameters_and_nodes() {
+        let graph = graph();
+        let scale = resolve_parameter(&graph, "scale").unwrap();
+        assert!(matches!(scale, ParamKey::Explicit { .. }));
+        assert_eq!(resolve_parameter(&graph, "scaled.by"), Ok(scale));
+        assert!(matches!(
+            resolve_parameter(&graph, "double.x"),
+            Ok(ParamKey::Implicit { .. })
+        ));
+        // Bound to a node, so no parameter.
+        assert!(resolve_parameter(&graph, "scaled.v").is_err());
+        let error = resolve_parameter(&graph, "nope").unwrap_err();
+        assert!(error.contains("scale, double.x"), "{error}");
+        assert_eq!(resolve_node(&graph, "scaled"), Ok(NodeId(1)));
+        assert!(resolve_node(&graph, "x").unwrap_err().contains("double"));
+        assert_eq!(required(&graph, NodeId(1)), [NodeId(0), NodeId(1)].into());
+        assert_eq!(required(&graph, NodeId(0)), [NodeId(0)].into());
+    }
+
+    #[test]
+    fn reports_what_is_missing_underway_and_done() {
+        let mut engine = Engine::default();
+        let graph = graph();
+        engine.set_graph(graph.clone());
+
+        let waiting = report(&snapshot(&engine), None, Some(NodeId(1)));
+        assert_eq!(
+            waiting.nodes[0].status,
+            Status::Waiting {
+                missing: vec!["scale".into(), "double.x".into()]
+            }
+        );
+        assert_eq!(waiting.nodes[0].inputs, "v=double, by=scale");
+        assert!(!waiting.underway() && !waiting.failed());
+        let text = render_result(&waiting, false);
+        assert!(text.contains("scale: float is unset"), "{text}");
+
+        let set = |engine: &mut Engine, name: &str, value: &str| {
+            let key = resolve_parameter(&graph, name).unwrap();
+            engine.set_parameter(key, Some(value.into()));
+        };
+        set(&mut engine, "double.x", "2");
+        set(&mut engine, "scale", "3");
+        let underway = report(&snapshot(&engine), None, None);
+        assert!(underway.underway());
+
+        let run = engine
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Run { run, .. } => Some(run),
+                _ => None,
+            })
+            .unwrap();
+        engine.failed(
+            run,
+            Failure {
+                message: "ValueError: boom".into(),
+                details: "Traceback\nValueError: boom".into(),
+            },
+        );
+        let failed = report(&snapshot(&engine), None, None);
+        assert!(failed.failed() && !failed.underway());
+        let text = render(&failed);
+        assert!(text.contains("failed: ValueError: boom"), "{text}");
+        assert!(text.contains("not run: `double` failed"), "{text}");
+    }
+
+    #[test]
+    fn long_results_are_shortened_unless_asked_for() {
+        let done = Report {
+            nodes: vec![NodeReport {
+                name: "a".into(),
+                inputs: String::new(),
+                returns: "str".into(),
+                status: Status::Done {
+                    text: "é".repeat(LONG + 1),
+                    ty: Output::default().ty,
+                    mismatch: false,
+                    view: None,
+                },
+                warning: None,
+            }],
+            ..Report::default()
+        };
+        assert!(render_result(&done, false).contains("(4001 characters)"));
+        assert_eq!(render_result(&done, true).chars().count(), LONG + 2);
+        assert!(render(&done).chars().count() < 200);
+        let json = serde_json::to_string(&Answer::Report(done.clone())).unwrap();
+        assert_eq!(serde_json::from_str::<Answer>(&json).unwrap(), Answer::Report(done));
+    }
+}

@@ -127,6 +127,49 @@ Running it again updates the file after an upgrade of plexure, and says whether 
 changed. A file there that plexure did not write is left alone, with an error, unless
 `--force` is given.
 
+## Command line
+Graphs can be computed with from the command line, mainly for AI agents: `plexure start
+FILE` makes a **headless session** in a background process, which keeps its Python
+worker, parameter values and results between commands. It computes `browser` nodes
+itself, like the native UI, restores nothing and keeps no state after it ends.
+
+| Command | Does |
+| --- | --- |
+| `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--idle-timeout MINUTES` (default 240, 0 never). |
+| `set NAME=VALUE... [--unset NAME]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. |
+| `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
+| `wait [NODE]` | Waits and prints the status. |
+| `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings, return type and state, with the parameters a waiting one misses. |
+| `reload` | Imports the file again. |
+| `sessions` | Lists the sessions: id, kind and file. |
+| `stop [--all]` | Ends a session, giving cancellable runs the time to stop. |
+
+- A parameter is named by its label (the name of an explicit one, `node.input` for an
+  implicit one) or as `node.input` for any input it feeds. If a name or value is wrong,
+  nothing is set.
+- All but `start` and `sessions` are for the session of `--session ID` or `--script
+  FILE`, else for the only one whose file is below the current directory.
+- Before anything else, a changed file is loaded again (not for changed modules it
+  imports). If loading fails, the commands print the Python error and do nothing; the
+  session stays.
+- Waiting is limited by `--timeout SECONDS` (default 60). Computing goes on.
+- Results are printed as text, shortened to 4000 characters without `--full`. The rows
+  of data frames and the pixels of images are not available yet.
+- `--json` prints reports as JSON (every command but `stop`).
+- Exit codes: 0 success; 1 error; 2 usage; 3 a node considered failed, was cancelled or
+  has a failed one upstream; 4 `show` found no result; 5 still underway. `status` is 0
+  unless loading failed.
+- A session is of the interpreter (`$PLEXURE_PYTHON`) and `$VIRTUAL_ENV` it was started
+  with, and of one build of plexure; commands from others are refused, but for `stop`.
+  What it and its workers print goes to a log file which `start` names.
+- A session is reached through a Unix socket named by its process id, in
+  `$PLEXURE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/plexure`, else
+  `$XDG_STATE_HOME/plexure/run`. Only the user can enter the directory: whoever can
+  connect can run code.
+
+Not there yet: confirming, cancelling, recomputing, clearing, logs, runs, history and
+annotations, and attaching to a session of the native or web UI.
+
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges
 represent data dependencies. An initial compute graph can be created as follows:

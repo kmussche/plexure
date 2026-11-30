@@ -1,0 +1,192 @@
+//! The commands which talk to sessions, run as they are: with a background
+//! process and a real Python worker.
+
+use assert_cmd::Command;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+const MODEL: &str = "
+import time
+from plexure import Parameter, bind, node
+
+scale = Parameter[float]('scale', min=0, max=10)
+word = Parameter[str]('word', default='ha')
+
+@node()
+def values(count: int = 3) -> list:
+    print('making', count)
+    return list(range(count))
+
+@node()
+@bind(items=values, factor=scale)
+def total(items: list, factor: float) -> float:
+    return sum(items) * factor
+
+@node(lazy=True)
+def slow(seconds: float = 2.0) -> str:
+    time.sleep(seconds)
+    return 'slept'
+
+@node()
+@bind(w=word)
+def echo(w: str, times: int = 1) -> str:
+    return w * times
+";
+
+/// A directory with a model, whose sessions are stopped when it is dropped.
+struct Project {
+    dir: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "plexure-cmd-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Self { dir };
+        project.write(MODEL);
+        project
+    }
+
+    fn write(&self, source: &str) {
+        std::fs::write(self.dir.join("model.py"), source).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::cargo_bin("plexure").unwrap();
+        command
+            .args(args)
+            .current_dir(&self.dir)
+            .env("PLEXURE_RUNTIME_DIR", self.dir.join("run"))
+            .timeout(Duration::from_secs(60));
+        // The module `build-py` put into the source tree, if there is one.
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
+        if tree.join("plexure/_plexure.abi3.so").exists() {
+            let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+            let paths = std::iter::once(tree).chain(std::env::split_paths(&inherited));
+            command.env("PYTHONPATH", std::env::join_paths(paths).unwrap());
+        }
+        command
+    }
+
+    /// The exit code and what was written to stdout and stderr.
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let output = self.command(args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    }
+
+    /// What a command which has to succeed printed.
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, stdout, stderr) = self.run(args);
+        assert_eq!(code, 0, "{args:?}\n{stdout}\n{stderr}");
+        stdout
+    }
+
+    fn sockets(&self) -> usize {
+        std::fs::read_dir(self.dir.join("run"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "sock"))
+            .count()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.command(&["stop", "--all"]).output();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_session_stays_between_commands() {
+    let project = Project::new();
+    let (code, _, stderr) = project.run(&["status"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("plexure start FILE"), "{stderr}");
+
+    let started = project.ok(&["start", "model.py"]);
+    assert!(started.contains("waiting for scale"), "{started}");
+    // Again is the same one.
+    let (_, _, stderr) = project.run(&["start", "model.py"]);
+    assert!(stderr.contains("there already"), "{stderr}");
+    assert_eq!(project.sockets(), 1);
+
+    let (code, stdout, _) = project.run(&["show", "total"]);
+    assert_eq!(code, 4, "{stdout}");
+    // All or none.
+    let (code, _, stderr) = project.run(&["set", "values.count=5", "scale=20"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("scale: `20` is not at most"), "{stderr}");
+    assert!(project.ok(&["status"]).contains("values.count: int = 3 (default)"));
+
+    project.ok(&["set", "values.count=5", "total.factor=2", "word="]);
+    assert_eq!(project.ok(&["show", "total"]), "20.0\n");
+    assert_eq!(project.ok(&["show", "echo"]), "\n");
+    project.ok(&["set", "--unset", "scale"]);
+    assert_eq!(project.run(&["show", "total"]).0, 4);
+    assert!(project.ok(&["status"]).contains("scale: float is unset"));
+
+    let listed = project.ok(&["sessions"]);
+    assert!(listed.contains("headless") && listed.contains("model.py"), "{listed}");
+    project.ok(&["stop"]);
+    assert_eq!(project.sockets(), 0);
+}
+
+#[test]
+fn waiting_ends_with_the_timeout_and_lazy_nodes_are_computed_when_asked_for() {
+    let project = Project::new();
+    let started = project.ok(&["start", "model.py"]);
+    assert!(started.contains("idle"), "{started}");
+    let (code, stdout, _) = project.run(&["show", "slow", "--timeout", "0.1"]);
+    assert_eq!(code, 5, "{stdout}");
+    assert!(stdout.contains("running"), "{stdout}");
+    project.ok(&["wait", "slow"]);
+    let shown = project.ok(&["show", "slow", "--json"]);
+    assert!(shown.contains("\"text\": \"slept\""), "{shown}");
+}
+
+#[test]
+fn edits_are_picked_up_and_failures_say_so() {
+    let project = Project::new();
+    project.ok(&["start", "model.py"]);
+    project.ok(&["set", "scale=2"]);
+    assert_eq!(project.ok(&["show", "total"]), "6.0\n");
+
+    project.write(&MODEL.replace("* factor", "* factor +"));
+    let (code, stdout, stderr) = project.run(&["show", "total"]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("SyntaxError"), "{stderr}");
+
+    // Fixed, with another node, which asking how things are shows right away.
+    project.write(&format!(
+        "{MODEL}\n@node()\ndef added() -> int:\n    return 1\n"
+    ));
+    assert!(project.ok(&["status"]).contains("added() -> int"));
+
+    // Values stay, and an exception is told of.
+    project.write(&MODEL.replace("* factor", "* factor / 0"));
+    let (code, stdout, _) = project.run(&["show", "total"]);
+    assert_eq!(code, 3, "{stdout}");
+    assert!(stdout.contains("ZeroDivisionError"), "{stdout}");
+}
+
+#[test]
+fn an_idle_session_ends() {
+    let project = Project::new();
+    project.ok(&["start", "model.py", "--idle-timeout", "0.01"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while project.sockets() > 0 {
+        assert!(Instant::now() < deadline, "it did not end");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

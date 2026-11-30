@@ -36,6 +36,45 @@ are there.
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifffile),
 `plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`.
 
+## Command line
+
+A session which stays in the background lets you, or an AI agent, give parameters
+values and read results one command at a time. Nothing is shown in a window.
+
+```sh
+plexure start model.py          # import it and say what there is
+plexure set scale=2 fit.degree=3
+plexure show fit                # wait for it and print its result
+plexure status                  # parameters, nodes and how they are
+plexure stop
+```
+
+- `start FILE` also takes `--database`, `--data-storage` and `--idle-timeout MINUTES`
+  (240; 0 is never): a session ends after that long without commands or runs. A file
+  which fails to import keeps its session, so fix it and go on.
+- `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
+  sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
+  value away. It waits for what is computed and prints the status.
+- Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
+  flags separated by `|`.
+- `show NODE` prints the result of a node, or the traceback if it failed, and computes
+  lazy ones. Long results are shortened without `--full`. The contents of data frames
+  and images are not shown yet, only what they are.
+- `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
+  do that by themselves when the file changed, but not for modules it imports.
+- Waiting ends after `--timeout SECONDS` (60), and computing goes on.
+- `--json` prints the same as JSON (not `stop`).
+- `sessions` lists the sessions. A command is for the only one of a file below the
+  current directory, else name it with `--script FILE` or `--session ID`. `stop --all`
+  ends every one.
+- Exit codes: 0 done, 1 an error (also a file which fails to import), 2 wrong
+  arguments, 3 a node failed or was cancelled, 4 `show` has no result (a parameter is
+  unset, or the node has to be confirmed), 5 still underway. `status` is 0 whatever the
+  nodes are like.
+- The session imports with the `$PLEXURE_PYTHON` and virtual environment it was started
+  with. What nodes print goes to the file `start` names.
+- Confirming `@node(confirm=True)` calls is not possible from the command line yet.
+
 ## Decorators
 
 ### @node()

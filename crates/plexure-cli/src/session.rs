@@ -4,6 +4,7 @@
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
+use plexure_core::command::{self, Assignment};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
@@ -26,6 +27,8 @@ use tokio::sync::watch;
 const RELOAD_GRACE: Duration = Duration::from_secs(1);
 /// How long ending a session does, and exiting.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// The client the command line is, among those with demands.
+const COMMAND_LINE: u64 = u64::MAX;
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -814,6 +817,83 @@ impl Session {
             state.changed = changed;
             self.inner.publish(&mut state);
         }
+    }
+
+    /// Gives parameters values by name, all at once, or none of them if one name
+    /// or value is wrong.
+    pub fn assign(&self, changes: &[Assignment]) -> Result<(), String> {
+        let mut state = self.lock();
+        // First, as it may bring back what limits the values.
+        state.release();
+        let engine = &state.shown.engine;
+        let changes = changes
+            .iter()
+            .map(|change| {
+                let key = command::resolve_parameter(engine.graph(), &change.name)?;
+                engine
+                    .check_entry(key, change.value.as_deref())
+                    .map_err(|why| format!("{}: {why}", change.name))?;
+                Ok((key, change.value.clone()))
+            })
+            .collect::<Result<Vec<_>, String>>();
+        let result = changes.map(|changes| state.shown.engine.set_parameters(changes));
+        self.inner.publish(&mut state);
+        result
+    }
+
+    /// Has the lazy node `name` computed, as a UI showing it does; the command
+    /// line keeps it that way.
+    pub fn want(&self, name: &str) {
+        let mut state = self.lock();
+        let version = state.shown.graph_version;
+        let (of, nodes) = state.demands.entry(COMMAND_LINE).or_default();
+        if *of != version {
+            *of = version;
+            nodes.clear();
+        }
+        nodes.insert(name.to_owned());
+        state.apply_demand();
+        self.inner.publish(&mut state);
+    }
+
+    /// The file shown, or being loaded to be.
+    pub fn file(&self) -> Option<PathBuf> {
+        self.lock().source.file()
+    }
+
+    /// The interpreter of the workers.
+    pub fn python(&self) -> String {
+        self.lock().source.python()
+    }
+
+    /// The first snapshot `ready` accepts, or the current one after `timeout`.
+    pub fn wait_for(&self, timeout: Duration, ready: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let snapshot = self.snapshot();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if ready(&snapshot) || left.is_zero() {
+                return snapshot;
+            }
+            let state = self.lock();
+            // Not waiting if it changed since the snapshot.
+            let _state = self
+                .inner
+                .changed
+                .wait_timeout_while(state, left, |s| s.revision == snapshot.revision)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Ends all Python workers, for a process about to exit without dropping the
+    /// session: runs which can be told to stop get the time to first.
+    pub fn end(&self) {
+        self.close();
+        let mut state = self.lock();
+        state.loading = None;
+        state.shown.worker = None;
+        state.parked.clear();
+        state.retiring.clear();
     }
 
     /// Gives a parameter a value, `None` to unset it.

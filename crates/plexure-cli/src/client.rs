@@ -1,0 +1,378 @@
+//! The commands which talk to a running session: finding it (or starting one),
+//! asking it, and printing what it says.
+
+use crate::control::{runtime_dir, socket};
+use plexure_core::COMMIT;
+use plexure_core::command::{
+    self, Answer, Assignment, Command, Envelope, Info, Report, SessionKind, Status,
+};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long a session may take to say who it is, or to appear.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A node asked about failed, did not run for that, or was cancelled.
+pub const FAILED: u8 = 3;
+/// A node asked about has no result, and none is coming by itself.
+pub const UNAVAILABLE: u8 = 4;
+/// Something is still underway.
+pub const UNDERWAY: u8 = 5;
+
+/// Which session a command is for.
+#[derive(Debug, Default, clap::Args)]
+pub struct Target {
+    /// The session whose file this is. Without it and `--session`, the only one
+    /// of a file below the current directory.
+    #[arg(long, value_name = "FILE")]
+    pub script: Option<PathBuf>,
+    /// The session with this id (see `plexure sessions`).
+    #[arg(long, value_name = "ID", conflicts_with = "script")]
+    pub session: Option<u32>,
+}
+
+/// Sends one command and reads the answer, which is waited for `timeout` (`None`
+/// is as long as it takes).
+fn ask(path: &Path, command: Command, timeout: Option<Duration>) -> std::io::Result<Answer> {
+    let stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(timeout)?;
+    let envelope = Envelope {
+        build: COMMIT.into(),
+        command,
+    };
+    let mut line = serde_json::to_string(&envelope).expect("serializable");
+    line.push('\n');
+    (&stream).write_all(line.as_bytes())?;
+    let mut answer = String::new();
+    BufReader::new(&stream).read_line(&mut answer)?;
+    if answer.is_empty() {
+        return Err(std::io::Error::other("the session ended without answering"));
+    }
+    serde_json::from_str(&answer).map_err(std::io::Error::other)
+}
+
+/// The sessions there are, by id. Sockets nothing listens on are removed.
+pub fn sessions() -> Result<Vec<Info>, String> {
+    let dir = runtime_dir()?;
+    let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    let mut found: Vec<Info> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()? != "sock" {
+                return None;
+            }
+            match ask(&path, Command::Hello, Some(HELLO_TIMEOUT)) {
+                Ok(Answer::Info(info)) => Some(info),
+                Ok(_) => None,
+                Err(e) => {
+                    if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    None
+                }
+            }
+        })
+        .collect();
+    found.sort_by_key(|info| info.id);
+    Ok(found)
+}
+
+fn describe(info: &Info) -> String {
+    let kind = match info.kind {
+        SessionKind::Headless => "headless",
+    };
+    let file = info.file.as_deref().unwrap_or("no file");
+    format!("{}  {kind}  {file}", info.id)
+}
+
+fn listed(sessions: &[Info]) -> String {
+    let lines: Vec<String> = sessions.iter().map(|s| format!("  {}", describe(s))).collect();
+    lines.join("\n")
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn shows(info: &Info, file: &Path) -> bool {
+    info.file.as_deref().is_some_and(|f| Path::new(f) == file)
+}
+
+/// The session `target` means.
+fn find(target: &Target) -> Result<Info, String> {
+    let all = sessions()?;
+    if let Some(id) = target.session {
+        let found = all.into_iter().find(|s| s.id == id);
+        return found.ok_or_else(|| format!("there is no session {id}"));
+    }
+    let (mut matching, none): (Vec<Info>, String) = match &target.script {
+        Some(script) => {
+            let file = canonical(script);
+            let none = format!(
+                "there is no session of {0}: `plexure start {0}` makes one",
+                script.display()
+            );
+            (all.iter().filter(|s| shows(s, &file)).cloned().collect(), none)
+        }
+        None => {
+            let here = canonical(Path::new("."));
+            let below = |s: &&Info| s.file.as_deref().is_some_and(|f| Path::new(f).starts_with(&here));
+            let mut none: String = "there is no session of a file below this directory: \
+                                    `plexure start FILE` makes one"
+                .into();
+            if !all.is_empty() {
+                none += &format!("\nothers (choose with --session ID):\n{}", listed(&all));
+            }
+            (all.iter().filter(below).cloned().collect(), none)
+        }
+    };
+    match matching.len() {
+        0 => Err(none),
+        1 => Ok(matching.remove(0)),
+        _ => Err(format!(
+            "several sessions match; choose with --session ID or --script FILE:\n{}",
+            listed(&matching)
+        )),
+    }
+}
+
+/// A headless session runs with the interpreter it was started with.
+fn same_python(info: &Info) -> Result<(), String> {
+    let python = crate::source::Source::new(None).python();
+    let venv = std::env::var("VIRTUAL_ENV").ok();
+    if info.python == python && info.venv == venv {
+        return Ok(());
+    }
+    let shown = |python: &str, venv: &Option<String>| match venv {
+        Some(venv) => format!("{python} in {venv}"),
+        None => python.to_owned(),
+    };
+    Err(format!(
+        "session {} runs {}, not {}: stop it and start it again",
+        info.id,
+        shown(&info.python, &info.venv),
+        shown(&python, &venv)
+    ))
+}
+
+fn report_of(info: &Info, command: Command) -> Result<Report, String> {
+    let path = socket(&runtime_dir()?, info.id);
+    // The session itself limits how long it waits.
+    match ask(&path, command, None) {
+        Ok(Answer::Report(report)) => Ok(report),
+        Ok(Answer::Error(error)) => Err(error),
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(format!("cannot ask session {}: {e}", info.id)),
+    }
+}
+
+fn print(text: &str) {
+    // Not `print!`, which panics when e.g. `head` stops reading.
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
+fn print_json(value: &impl serde::Serialize) {
+    let mut text = serde_json::to_string_pretty(value).expect("serializable");
+    text.push('\n');
+    print(&text);
+}
+
+/// Prints a report with `render`, and says how things are with the exit code.
+fn conclude(report: &Report, json: bool, render: impl Fn(&Report) -> String) -> u8 {
+    if json {
+        print_json(report);
+    } else if report.error.is_none() {
+        print(&render(report));
+    }
+    if let Some(error) = &report.error {
+        eprintln!("error: loading failed:\n{error}");
+        return 1;
+    }
+    if report.underway() {
+        eprintln!("still underway: `plexure wait` waits for it");
+        return UNDERWAY;
+    }
+    if report.failed() { FAILED } else { 0 }
+}
+
+/// What `plexure start` is told.
+pub struct Start {
+    pub file: PathBuf,
+    pub database: Option<PathBuf>,
+    pub data_storage: Option<PathBuf>,
+    pub idle_minutes: f64,
+    pub wait: f64,
+}
+
+/// Starts a headless session of a file, unless there is a session of it already.
+pub fn start(options: &Start, json: bool) -> Result<u8, String> {
+    let file = &options.file;
+    crate::source::Source::new(Some(file.clone())).check()?;
+    let wanted = canonical(file);
+    let info = match sessions()?.into_iter().find(|s| shows(s, &wanted)) {
+        Some(info) => {
+            same_python(&info)?;
+            eprintln!("session {} of this file is there already", info.id);
+            info
+        }
+        None => spawn(options)?,
+    };
+    let report = report_of(&info, Command::Wait { node: None, wait: options.wait })?;
+    if !json {
+        print(&format!("session {}\n", info.id));
+        if let Some(log) = &info.log {
+            print(&format!("what nodes print goes to {log}\n"));
+        }
+    }
+    Ok(conclude(&report, json, command::render))
+}
+
+/// Starts the background process of a headless session and waits until it
+/// listens.
+fn spawn(options: &Start) -> Result<Info, String> {
+    let dir = runtime_dir()?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis());
+    let log = dir.join(format!("{}-{stamp}.log", std::process::id()));
+    let failed = |e: std::io::Error| format!("cannot start a session: {e}");
+    let out = std::fs::File::create(&log).map_err(failed)?;
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    command
+        .arg("serve")
+        .arg("--log")
+        .arg(&log)
+        .arg("--idle-timeout")
+        .arg(options.idle_minutes.to_string());
+    if let Some(database) = &options.database {
+        command.arg("--database").arg(database);
+    }
+    if let Some(directory) = &options.data_storage {
+        command.arg("--data-storage").arg(directory);
+    }
+    command
+        .arg("--")
+        .arg(&options.file)
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(failed)?)
+        .stderr(out)
+        // So that what ends this command, such as Ctrl-C, leaves the session.
+        .process_group(0);
+    let mut child = command.spawn().map_err(failed)?;
+    let id = child.id();
+    let path = socket(&dir, id);
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Ok(Answer::Info(info)) = ask(&path, Command::Hello, Some(HELLO_TIMEOUT)) {
+            return Ok(info);
+        }
+        let exited = child.try_wait().map_err(failed)?.is_some();
+        if exited || Instant::now() > deadline {
+            let _ = child.kill();
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            return Err(format!("the session did not start:\n{said}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `NAME=VALUE`.
+pub fn assignment(text: &str) -> Result<Assignment, String> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("`{text}` is not NAME=VALUE"))?;
+    Ok(Assignment {
+        name: name.to_owned(),
+        value: Some(value.to_owned()),
+    })
+}
+
+/// Sends `command`, which is answered with a report, to the session of `target`.
+fn on_session(target: &Target, command: Command) -> Result<Report, String> {
+    let info = find(target)?;
+    if info.kind == SessionKind::Headless {
+        same_python(&info)?;
+    }
+    report_of(&info, command)
+}
+
+pub fn status(target: &Target, json: bool) -> Result<u8, String> {
+    let report = on_session(target, Command::Status)?;
+    if json {
+        print_json(&report);
+    }
+    if let Some(error) = &report.error {
+        eprintln!("error: loading failed:\n{error}");
+        return Ok(1);
+    }
+    // Asking how things are succeeds whatever they are.
+    if !json {
+        print(&command::render(&report));
+    }
+    Ok(0)
+}
+
+pub fn set(target: &Target, changes: Vec<Assignment>, wait: f64, json: bool) -> Result<u8, String> {
+    let report = on_session(target, Command::Set { changes, wait })?;
+    Ok(conclude(&report, json, command::render))
+}
+
+pub fn wait(target: &Target, node: Option<String>, wait: f64, json: bool) -> Result<u8, String> {
+    let report = on_session(target, Command::Wait { node, wait })?;
+    Ok(conclude(&report, json, command::render))
+}
+
+pub fn reload(target: &Target, wait: f64, json: bool) -> Result<u8, String> {
+    let report = on_session(target, Command::Reload { wait })?;
+    Ok(conclude(&report, json, command::render))
+}
+
+pub fn show(
+    target: &Target,
+    node: String,
+    full: bool,
+    wait: f64,
+    json: bool,
+) -> Result<u8, String> {
+    let report = on_session(target, Command::Show { node, wait })?;
+    let code = conclude(&report, json, |r| command::render_result(r, full));
+    let done = matches!(
+        report.nodes.first().map(|n| &n.status),
+        Some(Status::Done { .. })
+    );
+    Ok(if code == 0 && !done { UNAVAILABLE } else { code })
+}
+
+pub fn list(json: bool) -> Result<u8, String> {
+    let all = sessions()?;
+    if json {
+        print_json(&all);
+    } else if all.is_empty() {
+        eprintln!("there are no sessions");
+    } else {
+        print(&format!("{}\n", listed(&all).trim_start().replace("\n  ", "\n")));
+    }
+    Ok(0)
+}
+
+/// Ends the headless session of `target`, or with `all` every one.
+pub fn stop(target: &Target, all: bool) -> Result<u8, String> {
+    let chosen = if all { sessions()? } else { vec![find(target)?] };
+    for info in chosen.iter().filter(|s| s.kind == SessionKind::Headless) {
+        let path = socket(&runtime_dir()?, info.id);
+        ask(&path, Command::Stop, Some(HELLO_TIMEOUT))
+            .map_err(|e| format!("cannot stop session {}: {e}", info.id))?;
+        if let Some(log) = &info.log {
+            let _ = std::fs::remove_file(log);
+        }
+        print(&format!("stopped session {}\n", info.id));
+    }
+    Ok(0)
+}
