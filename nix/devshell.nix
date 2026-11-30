@@ -113,6 +113,7 @@ craneLib.devShell {
     python
     uv
     ruff
+    basedpyright
     wasm-bindgen-cli
     mcp-nixos
     nixfmt
