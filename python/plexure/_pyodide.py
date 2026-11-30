@@ -229,10 +229,10 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="plexure pyodide")
     commands = parser.add_subparsers(dest="command", required=True)
     fetch = commands.add_parser("fetch")
-    fetch.add_argument("--from", dest="source", type=Path)
     fetch.add_argument("--url")
-    urls = commands.add_parser("urls")
-    urls.add_argument("--url")
+    how = fetch.add_mutually_exclusive_group()
+    how.add_argument("--from", dest="source", type=Path)
+    how.add_argument("--show-urls", action="store_true")
     # For nix: the files of a directory into another.
     assemble = commands.add_parser("assemble")
     for name in ("pins", "source", "target"):
@@ -260,7 +260,7 @@ def main(argv: list[str] | None = None) -> None:
             or os.environ.get("PLEXURE_PYODIDE_URL")
             or UPSTREAM.format(version=pins["version"])
         ).rstrip("/")
-        if args.command == "urls":
+        if args.show_urls:
             for name in pinned(pins):
                 print(f"{base}/{name}")
             print(

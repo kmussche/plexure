@@ -92,36 +92,37 @@ pub enum PyodideCommand {
     /// Download the files of Pyodide (or take them from a directory), check their
     /// hashes and keep them in the user's cache.
     Fetch {
-        /// A directory the files listed by `urls` were downloaded into, instead of
-        /// downloading them.
+        /// A directory the files listed by `--show-urls` were downloaded into,
+        /// instead of downloading them.
         #[arg(long, value_name = "DIRECTORY", conflicts_with = "url")]
         from: Option<PathBuf>,
         /// Where to download from, such as a mirror (default:
         /// `$PLEXURE_PYODIDE_URL`, else Pyodide's own on jsDelivr).
         #[arg(long)]
         url: Option<String>,
-    },
-    /// Print the links of the files, to download them yourself.
-    Urls {
-        /// As for `fetch`.
-        #[arg(long)]
-        url: Option<String>,
+        /// Only print the links of the files, to download them yourself.
+        #[arg(long, conflicts_with = "from")]
+        show_urls: bool,
     },
 }
 
 impl PyodideCommand {
     /// The arguments of `python -m plexure._pyodide`.
     pub fn args(&self) -> Vec<std::ffi::OsString> {
-        let (name, from, url) = match self {
-            Self::Fetch { from, url } => ("fetch", from.as_ref(), url),
-            Self::Urls { url } => ("urls", None, url),
-        };
-        let mut args = vec![name.into()];
+        let Self::Fetch {
+            from,
+            url,
+            show_urls,
+        } = self;
+        let mut args = vec!["fetch".into()];
         if let Some(from) = from {
             args.extend(["--from".into(), from.into()]);
         }
         if let Some(url) = url {
             args.extend(["--url".into(), url.into()]);
+        }
+        if *show_urls {
+            args.push("--show-urls".into());
         }
         args
     }

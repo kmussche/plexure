@@ -318,7 +318,7 @@ Python which runs the files, `$PLEXURE_PYTHON`) has plexure built for Pyodide an
   `--url`/`PLEXURE_PYODIDE_URL` (the index settings of pip and uv do not apply), checks
   them and keeps them in `$XDG_CACHE_HOME/plexure/pyodide` (`~/.cache/…`). Nothing is
   downloaded otherwise.
-- `plexure pyodide urls` prints the links, to download them oneself;
+- `plexure pyodide fetch --show-urls` prints the links, to download them oneself;
   `plexure pyodide fetch --from DIRECTORY` then takes them from there. Downloaded files
   have to have the pinned hashes. Those of a directory may be of other versions: of
   Pyodide (read from `pyodide.asm.mjs`) or of packages (from the wheel's name; one wheel

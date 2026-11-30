@@ -118,13 +118,13 @@ def test_takes_another_pyodide(dist, downloaded, capsys, version, warned):
 
 
 def test_prints_the_links(dist, capsys, monkeypatch):
-    _pyodide.main(["urls"])
+    _pyodide.main(["fetch", "--show-urls"])
     base = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full"
     assert capsys.readouterr().out.split() == [
         f"{base}/{name}" for name in ("pyodide.asm.mjs", NUMPY, "pyodide-lock.json")
     ]
     monkeypatch.setenv("PLEXURE_PYODIDE_URL", "https://mirror.example/p/")
-    _pyodide.main(["urls"])
+    _pyodide.main(["fetch", "--show-urls"])
     first = "https://mirror.example/p/pyodide.asm.mjs\n"
     assert capsys.readouterr().out.startswith(first)
 
