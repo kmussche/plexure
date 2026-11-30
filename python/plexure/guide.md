@@ -49,6 +49,21 @@ plexure status                  # parameters, nodes and how they are
 plexure stop
 ```
 
+### Working on a graph as an AI agent
+
+1. `plexure sessions`: the user may have the file open in a UI already. Commands then
+   act on what they see, so say what you change.
+2. Else `plexure start FILE`. Read what it prints: the parameters, and how each node is.
+3. Edit the file and run `plexure status`: it is loaded again, and parameter values stay.
+4. `plexure set NAME=VALUE ...`, then `plexure show NODE` for each result you need. Open
+   the PNG file of an image or plot to look at it.
+5. When a node fails, `show` it for the traceback, and `plexure logs`.
+6. `plexure stop` once done with a session you started.
+
+Do not use `plexure ui` or `plexure web` to compute: they run until closed.
+
+### Commands
+
 - `start FILE` also takes `--database`, `--data-storage` and `--idle-timeout MINUTES`
   (240; 0 is never): a session ends after that long without commands or runs. A file
   which fails to import keeps its session, so fix it and go on.
