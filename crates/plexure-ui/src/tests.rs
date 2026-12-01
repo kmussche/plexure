@@ -5161,7 +5161,8 @@ fn a_description_which_is_wrong_says_what_may_have_been_meant() {
         s.engine.done(run, output);
     });
     steps(&mut harness);
-    harness.state_mut().pipelines.entry("video".into()).or_default().open = true;
+    // The button of the tab is there, so the error is not only in the details.
+    harness.get_by_label("show pipeline of video").click();
     steps(&mut harness);
     steps(&mut harness);
     harness.get_by_label_contains("there is no element 'vidoeconvert'");

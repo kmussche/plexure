@@ -1131,7 +1131,8 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         }
         _ => return,
     };
-    if output.pipeline.is_some() {
+    // With an error too: the tab says what is wrong with the description.
+    if output.pipeline.is_some() || output.pipeline_error.is_some() {
         pipeline_button(app, ui, name);
     } else if output.table.is_some() {
         let target = Target::result(&name);
