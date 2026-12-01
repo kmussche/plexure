@@ -14,6 +14,7 @@ let
     ps.pydantic
     ps.matplotlib
     ps.plotnine
+    (pkgs.callPackage ../imgui-bundle.nix { })
   ]);
 in
 pkgs.runCommand "basedpyright"

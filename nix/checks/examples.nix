@@ -16,7 +16,7 @@ pkgs.runCommand "examples"
     # For the database of results.
     export XDG_DATA_HOME=$TMPDIR/data
     for example in examples/*.py; do
-      # Needs imgui-bundle, which nixpkgs does not have.
+      # Needs imgui-bundle, which the package's Python does not have.
       [ "$example" = examples/imgui_views.py ] && continue
       plexure web --port 0 "$example" > out.txt &
       pid=$!

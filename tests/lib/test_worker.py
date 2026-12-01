@@ -2158,7 +2158,8 @@ def test_opengl_textures_are_read_back(imgui_worker):
     imgui_worker.send(op="interact", id=5, query=query)
     event, data = imgui_worker.receive()
     frame = event["content"]["Ok"]
-    if frame["error"] and "OpenGL" in frame["error"]:
+    required = os.environ.get("PLEXURE_REQUIRE_OPENGL")
+    if not required and frame["error"] and "OpenGL" in frame["error"]:
         pytest.skip("no OpenGL without a window here")
     assert frame["error"] is None
     offset = 0

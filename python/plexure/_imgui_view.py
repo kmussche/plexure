@@ -194,8 +194,8 @@ class View:
             _logging.node.name = self.node
             try:
                 io = imgui.get_io()
-                io.display_size = size
-                io.display_framebuffer_scale = (scale, scale)
+                io.display_size = imgui.ImVec2(*size)
+                io.display_framebuffer_scale = imgui.ImVec2(scale, scale)
                 if self.dark:
                     imgui.style_colors_dark()
                 else:

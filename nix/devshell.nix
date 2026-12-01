@@ -18,6 +18,7 @@ let
     ps.pydantic
     ps.matplotlib
     ps.plotnine
+    (pkgs.callPackage ./imgui-bundle.nix { })
   ]);
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''
@@ -130,6 +131,11 @@ craneLib.devShell {
   };
 
   shellHook = ''
+    # Where the system has no OpenGL driver, Mesa's, for the tests of ImGui views,
+    # which render without a window (ImmVision crashes without).
+    if [ ! -d /run/opengl-driver/share/glvnd/egl_vendor.d ] && [ ! -d /usr/share/glvnd/egl_vendor.d ]; then
+      export __EGL_VENDOR_LIBRARY_DIRS=${pkgs.mesa}/share/glvnd/egl_vendor.d
+    fi
     if command -v jj > /dev/null; then
       jj config set --repo fix.tools.treefmt.command '["nix", "fmt", "--", "--stdin", "$path"]'
       jj config set --repo fix.tools.treefmt.patterns '["glob:**/*.rs", "glob:**/*.nix", "glob:**/*.toml", "glob:**/*.json", "glob:**/*.jsonc", "glob:**/*.yaml", "glob:**/*.yml", "glob:**/*.html"]'
