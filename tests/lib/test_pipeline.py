@@ -605,6 +605,11 @@ def mismatch() -> str:
 
 @plexure.node()
 @plexure.pipeline()
+def plugin() -> str:
+    return "videotestsrc ! coreelements ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
 def twice() -> str:
     return "videotestsrc ! video/x-raw,format=I420 ! video/x-raw,format=RGBA ! fakesink"
 """
@@ -623,9 +628,11 @@ def test_a_wrong_description_says_what_is_wrong_with_it(start):
     # Every element which is missing, and what may have been meant or is where.
     missing = findings(0)
     assert [f["severity"] for f in missing] == ["error", "error"]
+    # Not from a list of what is usually where: nothing is installed under it.
     assert (
-        "x264enc" in missing[0]["message"] and "gst-plugins-ugly" in missing[0]["hint"]
+        "x264enc" in missing[0]["message"] and "gst-plugins" not in missing[0]["hint"]
     )
+    assert missing[0]["hint"].startswith("did you mean ")
     assert "videoconvert" in missing[1]["hint"]
 
     (typo,) = findings(1)
@@ -641,7 +648,11 @@ def test_a_wrong_description_says_what_is_wrong_with_it(start):
     assert "media type" in mismatch["message"]
     assert "decode or encode" in mismatch["hint"]
 
-    (twice,) = findings(5)
+    # A plugin is no element, and says which elements it has.
+    (plugin,) = findings(5)
+    assert "is a plugin" in plugin["hint"] and "fakesink" in plugin["hint"]
+
+    (twice,) = findings(6)
     assert "two caps filters" in twice["message"]
 
 

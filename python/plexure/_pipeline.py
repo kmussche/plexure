@@ -77,95 +77,6 @@ def _finding(
     return {"severity": severity, "message": message, "hint": hint, "element": element}
 
 
-# Which set of plugins has what, for elements which are not where one would
-# look: the sets are those of GStreamer's own distribution.
-_PLUGIN_SETS = {
-    "gst-plugins-ugly": ["x264enc", "a52dec", "mpeg2dec", "dvdreadsrc", "dvdsubdec"],
-    "gst-plugins-bad": [
-        "x265enc",
-        "h264parse",
-        "h265parse",
-        "srtsrc",
-        "srtsink",
-        "webrtcbin",
-        "rtmpsink",
-        "rtmp2sink",
-        "nvh264enc",
-        "nvh264dec",
-        "faac",
-        "faad",
-        "dtlsdec",
-        "dashdemux",
-        "hlsdemux",
-        "mpegtsmux",
-        "mpegtsdemux",
-    ],
-    "gst-plugins-good": [
-        "v4l2src",
-        "souphttpsrc",
-        "pulsesrc",
-        "pulsesink",
-        "jpegenc",
-        "jpegdec",
-        "vp8enc",
-        "vp9enc",
-        "matroskamux",
-        "matroskademux",
-        "mp4mux",
-        "qtdemux",
-        "flvmux",
-        "rtph264pay",
-        "rtph264depay",
-        "rtpjitterbuffer",
-        "udpsrc",
-        "udpsink",
-        "videobox",
-        "videocrop",
-        "videoflip",
-        "autoaudiosink",
-    ],
-    "gst-plugins-base": [
-        "videoconvert",
-        "videoscale",
-        "audioconvert",
-        "audioresample",
-        "playbin",
-        "decodebin",
-        "uridecodebin",
-        "videotestsrc",
-        "audiotestsrc",
-        "opusenc",
-        "opusdec",
-        "vorbisenc",
-        "vorbisdec",
-        "theoraenc",
-        "oggdemux",
-        "oggmux",
-        "appsrc",
-        "appsink",
-        "ximagesink",
-        "autovideosink",
-        "alsasrc",
-        "alsasink",
-        "textoverlay",
-        "compositor",
-        "tee",
-        "queue",
-        "capsfilter",
-    ],
-}
-
-
-def provided_by(factory: str) -> str | None:
-    """The set of plugins an element is usually part of, if it is known."""
-    if factory.startswith(("avdec_", "avenc_", "avdemux_", "avmux_")):
-        return "gst-libav"
-    for package, names in _PLUGIN_SETS.items():
-        if factory in names:
-            return package
-    return None
-
-
 def _factory_names() -> list[str]:
     Gst = _gst()
     found = Gst.Registry.get().get_feature_list(Gst.ElementFactory)
@@ -229,6 +140,9 @@ def _factory_of(found: list, name: str) -> str:
 
 
 def _missing_element(name: str, description: str) -> dict:
+    """What the registry, which ``gst-inspect-1.0`` lists too, says of a name
+    which is no element."""
+    Gst = _gst()
     if name in _MEDIA and f"{name}/" in description:
         return _finding(
             "error",
@@ -236,13 +150,26 @@ def _missing_element(name: str, description: str) -> dict:
             f"an element named {name!r}",
             "merge them into one filter, or put an element such as identity between them",
         )
-    package = provided_by(name)
-    hint = None
-    if package is not None:
-        hint = f"{name} is part of {package}, which is not available here"
+    hints = []
+    plugin = Gst.Registry.get().find_plugin(name)
+    if plugin is not None:
+        factories = [
+            f.get_name()
+            for f in Gst.Registry.get().get_feature_list_by_plugin(name)
+            if isinstance(f, Gst.ElementFactory)
+        ]
+        hints.append(
+            f"{name} is a plugin, not an element; its elements: "
+            + (", ".join(sorted(factories)) or "none")
+        )
     elif near := _close(name, _factory_names()):
-        hint = "did you mean " + " or ".join(near) + "?"
-    return _finding("error", f"there is no element {name!r}", hint, None)
+        hints.append("did you mean " + " or ".join(near) + "?")
+    if not hints:
+        hints.append(
+            "no installed plugin has it (see gst-inspect-1.0): it may need another "
+            "plugin package, or its plugin failed to load"
+        )
+    return _finding("error", f"there is no element {name!r}", " ".join(hints))
 
 
 def _side_caps(factory: str, caps: str | None, source: bool) -> Any:

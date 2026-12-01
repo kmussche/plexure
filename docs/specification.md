@@ -1860,10 +1860,11 @@ from PyPI.
   as findings: a severity, what is wrong, and what to do about it.
   - *A description which cannot be parsed.* GStreamer stops at its first error, so the
     findings are of that error, and what follows it may be wrong too. Of an element which
-    is not there, every one that is missing is named, with the elements it is probably
-    a typo of, or the set of plugins it is part of (`gst-plugins-ugly` and so on, from a
-    short built-in list, so only for well-known elements: the set may not be installed).
-    Of a property which is not there: the properties it is probably a typo of, or all of
+    is not there, every one that is missing is named, with the elements of the registry
+    it is probably a typo of (the registry is what `gst-inspect-1.0` lists), or, if it
+    is the name of a plugin, the elements that plugin has. There is no list of which
+    package has what: if nothing in the registry is near, it says that no installed
+    plugin has it. Of a property which is not there: the properties it is probably a typo of, or all of
     them. Of a value which is refused: what it takes (choices, a range, `true` or `false`).
     Of a link which fails: the fields of the caps of both sides which differ, also if what
     is wrong is a caps filter between them, and what may be missing (`videoconvert` or
