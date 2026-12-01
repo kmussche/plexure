@@ -157,6 +157,8 @@ pub enum ViewKind {
     Table,
     Image,
     Plot,
+    /// A GStreamer pipeline.
+    Pipeline,
     /// A structured value.
     Value,
 }

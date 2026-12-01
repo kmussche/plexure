@@ -1,0 +1,596 @@
+//! Tabs showing the GStreamer pipeline a node returned (a spike): its elements and
+//! links with the negotiated caps, buttons for its state, and the properties of
+//! the element clicked.
+//!
+//! The pipeline is in the Python worker and changes on its own, so a tab in view
+//! asks about it again and again (see [`plexure_core::pipeline`]), one question at
+//! a time.
+
+use crate::spinner::spinner;
+use crate::value_view::{NotThere, done, not_done};
+use crate::PlexureApp;
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use plexure_core::{
+    Pipeline, PipelineAction, PipelineData, PipelineQuery, PipelineState, Property, PropertyKind,
+    caps_summary,
+};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
+
+/// Seconds between questions while it is playing or changing its state.
+const BUSY_INTERVAL: f64 = 0.5;
+/// And else: as often as the idle UI is drawn anyway.
+const IDLE_INTERVAL: f64 = 1.0;
+
+const BOX_WIDTH: f32 = 170.0;
+const HEADER_HEIGHT: f32 = 36.0;
+const PAD_HEIGHT: f32 = 18.0;
+/// Room for the caps between two columns.
+const COLUMN_GAP: f32 = 130.0;
+const ROW_GAP: f32 = 24.0;
+
+/// How the pipeline of one node is viewed.
+#[derive(Debug)]
+pub(crate) struct PipelineView {
+    pub open: bool,
+    /// The run whose pipeline this is about.
+    run: Option<u64>,
+    /// What it was like last.
+    pipeline: Option<Pipeline>,
+    error: Option<String>,
+    /// Why the last action was refused.
+    refused: Option<String>,
+    /// The question without an answer yet.
+    waiting: Option<PipelineQuery>,
+    /// What is still to be done with it.
+    actions: VecDeque<PipelineAction>,
+    /// Egui time of the last question.
+    asked_at: Option<f64>,
+    /// The element whose properties are shown, by its path.
+    selected: Option<String>,
+    /// Texts being entered, by property.
+    drafts: BTreeMap<String, String>,
+    /// Visible part of the drawing; a zero rect fits everything.
+    scene_rect: Rect,
+}
+
+impl Default for PipelineView {
+    fn default() -> Self {
+        Self {
+            open: false,
+            run: None,
+            pipeline: None,
+            error: None,
+            refused: None,
+            waiting: None,
+            actions: VecDeque::new(),
+            asked_at: None,
+            selected: None,
+            drafts: BTreeMap::new(),
+            scene_rect: Rect::ZERO,
+        }
+    }
+}
+
+impl PipelineView {
+    pub(crate) fn unload(&mut self) {
+        self.run = None;
+        self.pipeline = None;
+        self.error = None;
+        self.refused = None;
+        self.stop_waiting();
+        self.actions.clear();
+        self.drafts.clear();
+    }
+
+    pub(crate) fn stop_waiting(&mut self) {
+        self.waiting = None;
+        self.asked_at = None;
+    }
+
+    pub(crate) fn receive(&mut self, data: &PipelineData) {
+        if self.waiting.as_ref() != Some(&data.query) {
+            return;
+        }
+        self.waiting = None;
+        match &data.content {
+            Ok(pipeline) => {
+                if data.query.action.is_some() {
+                    self.refused.clone_from(&pipeline.refused);
+                }
+                let mut pipeline = pipeline.clone();
+                // Elements came or went, such as those of `decodebin`: fit anew.
+                // Another run of the same may name them otherwise, which does not.
+                let shape = |p: &Pipeline| (p.elements.len(), p.links.len());
+                if self.pipeline.as_ref().map(shape) != Some(shape(&pipeline)) {
+                    self.scene_rect = Rect::ZERO;
+                }
+                // Those of another element, which was selected meanwhile.
+                if data.query.element != self.selected {
+                    pipeline.properties = None;
+                    self.asked_at = None;
+                }
+                self.pipeline = Some(pipeline);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.clone()),
+        }
+    }
+
+    fn select(&mut self, element: String) {
+        if self.selected.as_ref() == Some(&element) {
+            self.selected = None;
+        } else {
+            self.selected = Some(element);
+        }
+        self.drafts.clear();
+        if let Some(pipeline) = &mut self.pipeline {
+            pipeline.properties = None;
+        }
+        // To be asked about right away.
+        self.asked_at = None;
+    }
+
+    fn interval(&self) -> f64 {
+        let busy = self
+            .pipeline
+            .as_ref()
+            .is_some_and(|p| p.state == PipelineState::Playing || p.pending.is_some());
+        if busy { BUSY_INTERVAL } else { IDLE_INTERVAL }
+    }
+
+    /// What to ask now, if anything.
+    fn question(&mut self, run: u64, now: f64) -> Option<PipelineQuery> {
+        if self.waiting.is_some() {
+            return None;
+        }
+        let due = self
+            .asked_at
+            .is_none_or(|at| now - at >= self.interval() - 0.01);
+        if self.actions.is_empty() && !due {
+            return None;
+        }
+        let query = PipelineQuery {
+            run,
+            element: self.selected.clone(),
+            action: self.actions.pop_front(),
+        };
+        self.waiting = Some(query.clone());
+        self.asked_at = Some(now);
+        Some(query)
+    }
+}
+
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
+    let Some(mut view) = app.pipelines.remove(name) else {
+        return;
+    };
+    let result = done(app, name).map(|(run, output)| (run, output.pipeline_error.clone()));
+    match result {
+        Some((_, Some(error))) => {
+            view.unload();
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        Some((run, None)) => {
+            if view.run != Some(run) {
+                // The drawing and selection stay until the new one is there.
+                view.run = Some(run);
+                view.stop_waiting();
+                view.actions.clear();
+                view.drafts.clear();
+            }
+            let reachable = app.reaches(run);
+            let now = ui.input(|i| i.time);
+            contents(ui, name, &mut view, reachable);
+            if reachable
+                && let Some(query) = view.question(run, now)
+                && let Some(backend) = &mut app.backend
+            {
+                backend.request_pipeline(ui.ctx(), query);
+            }
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(view.interval()));
+        }
+        None => {
+            view.run = None;
+            view.stop_waiting();
+            let id = app.snapshot.graph.nodes().iter().find(|n| n.name == name);
+            match id.map(|n| not_done(app, n.id)) {
+                Some(NotThere::Computing(text)) => {
+                    ui.horizontal(|ui| {
+                        spinner(ui);
+                        ui.label(text);
+                    });
+                }
+                Some(NotThere::Gone(text)) => {
+                    ui.label(text);
+                }
+                None => {
+                    ui.label(format!("There is no node {name}."));
+                }
+            }
+        }
+    }
+    app.pipelines.insert(name.to_owned(), view);
+}
+
+fn state_name(state: PipelineState) -> &'static str {
+    match state {
+        PipelineState::Null => "stopped",
+        PipelineState::Ready => "ready",
+        PipelineState::Paused => "paused",
+        PipelineState::Playing => "playing",
+    }
+}
+
+fn seconds(seconds: f64) -> String {
+    let tenths = (seconds * 10.0).max(0.0) as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+fn contents(ui: &mut Ui, name: &str, view: &mut PipelineView, reachable: bool) {
+    if let Some(error) = &view.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    let Some(pipeline) = view.pipeline.take() else {
+        if view.error.is_none() {
+            spinner(ui);
+        }
+        return;
+    };
+    ui.horizontal(|ui| {
+        for (label, action) in [
+            ("Play", PipelineAction::Play),
+            ("Pause", PipelineAction::Pause),
+            ("Stop", PipelineAction::Stop),
+        ] {
+            let button = ui.add_enabled(reachable, egui::Button::new(label));
+            button.widget_info(|| {
+                let label = format!("{} {name}", label.to_lowercase());
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+            });
+            if button.clicked() {
+                view.refused = None;
+                view.actions.push_back(action);
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.separator();
+        ui.strong(state_name(pipeline.state));
+        if let Some(pending) = pipeline.pending {
+            ui.label(format!("→ {}", state_name(pending)));
+        }
+        if let Some(position) = pipeline.position {
+            let duration = pipeline.duration.map(|d| format!(" / {}", seconds(d)));
+            ui.monospace(format!(
+                "{}{}",
+                seconds(position),
+                duration.unwrap_or_default()
+            ));
+        }
+    });
+    if let Some(refused) = &view.refused {
+        ui.colored_label(ui.visuals().error_fg_color, refused);
+    }
+    ui.separator();
+    if !pipeline.messages.is_empty() {
+        egui::Panel::bottom(Id::unique(("pipeline-messages", name)))
+            .resizable(true)
+            .default_size(80.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for message in &pipeline.messages {
+                            ui.monospace(message);
+                        }
+                    });
+            });
+    }
+    if let Some(selected) = view.selected.clone() {
+        egui::Panel::right(Id::unique(("pipeline-element", name)))
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| element(ui, view, &pipeline, &selected, reachable));
+            });
+    }
+    let mut clicked = None;
+    egui::Scene::new()
+        .zoom_range(0.1..=2.0)
+        .show(ui, &mut view.scene_rect, |ui| {
+            clicked = draw(ui, name, &pipeline, view.selected.as_deref());
+        });
+    view.pipeline = Some(pipeline);
+    if let Some(path) = clicked {
+        view.select(path);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Where the boxes of the elements go, in columns following the links. Within a
+/// column they are ordered by what feeds them, so that fewer links cross.
+fn layout(pipeline: &Pipeline) -> Vec<Rect> {
+    let columns = pipeline.columns();
+    let mut rects = vec![Rect::NOTHING; pipeline.elements.len()];
+    let count = columns.iter().max().map_or(0, |c| c + 1);
+    for column in 0..count {
+        let mut here: Vec<(f32, usize)> = (0..rects.len())
+            .filter(|&i| columns[i] == column)
+            .map(|i| {
+                let feeding: Vec<f32> = pipeline
+                    .links
+                    .iter()
+                    .filter(|l| l.to == i && columns.get(l.from).is_some_and(|&c| c < column))
+                    .map(|l| {
+                        let pads = &pipeline.elements[l.from].sources;
+                        let pad = pads.iter().position(|p| *p == l.from_pad).unwrap_or(0);
+                        rects[l.from].top() + pad as f32 * PAD_HEIGHT
+                    })
+                    .collect();
+                let total: f32 = feeding.iter().sum();
+                (total / feeding.len().max(1) as f32, i)
+            })
+            .collect();
+        here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut y = 0.0_f32;
+        for (wanted, i) in here {
+            let element = &pipeline.elements[i];
+            let pads = element.sinks.len().max(element.sources.len());
+            let height = HEADER_HEIGHT + pads as f32 * PAD_HEIGHT + 4.0;
+            // Level with what feeds it, if there is room.
+            y = y.max(wanted);
+            let min = Pos2::new(column as f32 * (BOX_WIDTH + COLUMN_GAP), y);
+            rects[i] = Rect::from_min_size(min, egui::vec2(BOX_WIDTH, height));
+            y += height + ROW_GAP;
+        }
+    }
+    rects
+}
+
+/// The height of a pad of a box.
+fn pad_y(rect: Rect, pads: &[String], pad: &str) -> f32 {
+    let i = pads.iter().position(|p| p == pad).unwrap_or(0);
+    rect.top() + HEADER_HEIGHT + (i as f32 + 0.5) * PAD_HEIGHT
+}
+
+/// Draws the elements and links; returns the path of a clicked element.
+fn draw(ui: &mut Ui, name: &str, pipeline: &Pipeline, selected: Option<&str>) -> Option<String> {
+    let visuals = ui.visuals().clone();
+    let rects = layout(pipeline);
+    let edge = Stroke::new(1.5, visuals.text_color().gamma_multiply(0.7));
+    let mut clicked = None;
+    for rect in &rects {
+        ui.expand_to_include_rect(rect.expand(6.0));
+    }
+    for (n, link) in pipeline.links.iter().enumerate() {
+        let (Some(from), Some(to)) = (pipeline.elements.get(link.from), rects.get(link.to)) else {
+            continue;
+        };
+        let start = Pos2::new(
+            rects[link.from].right(),
+            pad_y(rects[link.from], &from.sources, &link.from_pad),
+        );
+        let sinks = &pipeline.elements[link.to].sinks;
+        let end = Pos2::new(to.left(), pad_y(*to, sinks, &link.to_pad));
+        let dx = ((end.x - start.x).abs() * 0.5).max(30.0);
+        let points = [
+            start,
+            start + egui::vec2(dx, 0.0),
+            end - egui::vec2(dx, 0.0),
+            end,
+        ];
+        ui.painter()
+            .add(egui::epaint::CubicBezierShape::from_points_stroke(
+                points,
+                false,
+                Color32::TRANSPARENT,
+                edge,
+            ));
+        ui.painter().circle_filled(end, 3.5, edge.color);
+        let Some(caps) = &link.caps else {
+            continue;
+        };
+        // In the gap before the box it leads to, where links have fanned out.
+        let center = Pos2::new(end.x - COLUMN_GAP / 2.0, (start.y + end.y) / 2.0);
+        let galley = ui.painter().layout(
+            caps_summary(caps).join("\n"),
+            FontId::proportional(10.0),
+            visuals.text_color(),
+            COLUMN_GAP - 12.0,
+        );
+        let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+        ui.painter()
+            .rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
+        ui.painter()
+            .galley(rect.min, galley, visuals.text_color());
+        let response = ui.interact(rect, Id::unique(("caps", name, n)), Sense::hover());
+        response.widget_info(|| {
+            let from = &pipeline.elements[link.from].path;
+            let to = &pipeline.elements[link.to].path;
+            let label = format!("caps from {from} to {to}: {caps}");
+            egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        });
+        response.on_hover_text(caps.replace(", ", "\n"));
+    }
+    for (element, &rect) in pipeline.elements.iter().zip(&rects) {
+        let id = Id::unique(("element", name, &element.path));
+        let response = ui
+            .interact(rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            let label = format!("element {}", element.path);
+            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        });
+        if response.clicked() {
+            clicked = Some(element.path.clone());
+        }
+        let outline = if selected == Some(element.path.as_str()) {
+            Stroke::new(2.5, visuals.selection.stroke.color)
+        } else {
+            Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color)
+        };
+        ui.painter().rect(
+            rect,
+            6.0,
+            visuals.extreme_bg_color,
+            outline,
+            StrokeKind::Inside,
+        );
+        let text = |at: Pos2, align: Align2, text: &str, size: f32, color, width: f32| {
+            let mut job =
+                LayoutJob::simple_singleline(text.into(), FontId::proportional(size), color);
+            job.wrap = TextWrapping::truncate_at_width(width);
+            let galley = ui.painter().layout_job(job);
+            let rect = align.anchor_size(at, galley.size());
+            ui.painter().galley(rect.min, galley, color);
+        };
+        let top = rect.center_top();
+        let width = rect.width() - 12.0;
+        let strong = visuals.strong_text_color();
+        let weak = visuals.weak_text_color();
+        text(top + egui::vec2(0.0, 11.0), Align2::CENTER_CENTER, &element.path, 13.0, strong, width);
+        text(top + egui::vec2(0.0, 26.0), Align2::CENTER_CENTER, &element.factory, 10.5, weak, width);
+        let half = width / 2.0;
+        for (pads, x, align) in [
+            (&element.sinks, rect.left(), Align2::LEFT_CENTER),
+            (&element.sources, rect.right(), Align2::RIGHT_CENTER),
+        ] {
+            let inward = if align == Align2::LEFT_CENTER { 7.0 } else { -7.0 };
+            for pad in pads {
+                let port = Pos2::new(x, pad_y(rect, pads, pad));
+                ui.painter().circle_filled(port, 3.5, edge.color);
+                let at = port + egui::vec2(inward, 0.0);
+                text(at, align, pad, 11.0, visuals.text_color(), half);
+            }
+        }
+    }
+    clicked
+}
+
+/// The pads with their caps and the properties of the selected element.
+fn element(
+    ui: &mut Ui,
+    view: &mut PipelineView,
+    pipeline: &Pipeline,
+    path: &str,
+    reachable: bool,
+) {
+    let Some((index, element)) = pipeline
+        .elements
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.path == path)
+    else {
+        ui.label(format!("There is no element {path} now."));
+        return;
+    };
+    ui.heading(&element.path);
+    ui.weak(&element.factory);
+    let linked = pipeline.links.iter().filter_map(|l| {
+        let pad = if l.from == index {
+            &l.from_pad
+        } else if l.to == index {
+            &l.to_pad
+        } else {
+            return None;
+        };
+        Some((pad, l.caps.as_ref()?))
+    });
+    for (pad, caps) in linked {
+        egui::CollapsingHeader::new(format!("{pad}: {}", caps_summary(caps).join(", ")))
+            .id_salt(("pad-caps", pad))
+            .show(ui, |ui| {
+                ui.monospace(caps.replace(", ", "\n"));
+            });
+    }
+    ui.separator();
+    let Some(properties) = &pipeline.properties else {
+        spinner(ui);
+        return;
+    };
+    egui::Grid::new(("properties", path))
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for property in properties {
+                let name = ui.label(&property.name);
+                name.on_hover_text(format!("{}\n\n{}", property.blurb, property.ty));
+                if let Some(value) = entry(ui, view, path, property, reachable) {
+                    view.refused = None;
+                    view.actions.push_back(PipelineAction::Set {
+                        element: path.to_owned(),
+                        property: property.name.clone(),
+                        value,
+                    });
+                    ui.ctx().request_repaint();
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Shows a property, to be changed if it can be; returns what it is to become.
+fn entry(
+    ui: &mut Ui,
+    view: &mut PipelineView,
+    path: &str,
+    property: &Property,
+    reachable: bool,
+) -> Option<String> {
+    let value = property.value.clone().unwrap_or_default();
+    if !property.writable {
+        ui.add(egui::Label::new(RichText::new(value).weak()).truncate());
+        return None;
+    }
+    let label = format!("{path}.{}", property.name);
+    ui.add_enabled_ui(reachable, |ui| match property.kind {
+        PropertyKind::Bool => {
+            let mut on = value == "true";
+            let response = ui.checkbox(&mut on, "");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label)
+            });
+            response.changed().then(|| on.to_string())
+        }
+        PropertyKind::Choice => {
+            let mut chosen = value.clone();
+            egui::ComboBox::from_id_salt(&label)
+                .selected_text(&chosen)
+                .show_ui(ui, |ui| {
+                    for choice in &property.choices {
+                        ui.selectable_value(&mut chosen, choice.clone(), choice);
+                    }
+                });
+            (chosen != value).then_some(chosen)
+        }
+        PropertyKind::Text => {
+            let mut text = view
+                .drafts
+                .get(&property.name)
+                .cloned()
+                .unwrap_or_else(|| value.clone());
+            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(150.0));
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::text_edit(true, &value, &text, "");
+                info.label = Some(format!("value of {label}"));
+                info
+            });
+            if response.lost_focus() {
+                // Escape gives up the edit.
+                view.drafts.remove(&property.name);
+                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                return (!escaped && text != value).then_some(text);
+            }
+            if response.has_focus() {
+                view.drafts.insert(property.name.clone(), text);
+            }
+            None
+        }
+    })
+    .inner
+}

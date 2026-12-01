@@ -8,18 +8,23 @@ let
   common = import ./common.nix { inherit inputs pkgs; };
   inherit (common) craneLib;
   pyodide = import ./pyodide.nix { inherit inputs pkgs; };
-  python = pkgs.python3.withPackages (ps: [
-    ps.pytest
-    ps.pytest-playwright
-    ps.polars
-    ps.numpy
-    ps.pillow
-    ps.tifffile
-    ps.pydantic
-    ps.matplotlib
-    ps.plotnine
-    (pkgs.callPackage ./imgui-bundle.nix { })
-  ]);
+  gstreamer = import ./gstreamer.nix { inherit pkgs; };
+  python = pkgs.python3.withPackages (
+    ps:
+    [
+      ps.pytest
+      ps.pytest-playwright
+      ps.polars
+      ps.numpy
+      ps.pillow
+      ps.tifffile
+      ps.pydantic
+      ps.matplotlib
+      ps.plotnine
+      (pkgs.callPackage ./imgui-bundle.nix { })
+    ]
+    ++ gstreamer.pythonPackages ps
+  );
   interactive-check = (
     pkgs.writeShellScriptBin "interactive-check" ''
       nix run .#checks.x86_64-linux.\$1.driverInteractive
@@ -96,33 +101,35 @@ let
   '';
 in
 craneLib.devShell {
-  packages = with pkgs; [
-    nixd
-    cargo-edit
-    cargo-release
-    just
-    interactive-check
-    build-web
-    build-py
-    build-licenses
-    build-pyodide
-    cargo-about
-    jq
-    e2e
-    rust-analyzer
-    maturin
-    python
-    uv
-    ruff
-    basedpyright
-    wasm-bindgen-cli
-    mcp-nixos
-    nixfmt
-    taplo
-    prettier
-  ];
+  packages =
+    gstreamer.libraries
+    ++ (with pkgs; [
+      nixd
+      cargo-edit
+      cargo-release
+      just
+      interactive-check
+      build-web
+      build-py
+      build-licenses
+      build-pyodide
+      cargo-about
+      jq
+      e2e
+      rust-analyzer
+      maturin
+      python
+      uv
+      ruff
+      basedpyright
+      wasm-bindgen-cli
+      mcp-nixos
+      nixfmt
+      taplo
+      prettier
+    ]);
 
-  env = {
+  env = gstreamer.env // {
     PYO3_PYTHON = "${python}/bin/python3";
     PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
     PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";

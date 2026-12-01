@@ -15,6 +15,7 @@ pub(crate) const TABLE: &str = "📋";
 pub(crate) const PLOT: &str = "📈";
 pub(crate) const IMAGE: &str = "🖼";
 pub(crate) const VALUE: &str = "🔍";
+pub(crate) const PIPELINE: &str = "🔗";
 /// For text which does not fit where it is.
 pub(crate) const OPEN: &str = "🗗";
 
@@ -53,5 +54,5 @@ pub(crate) const REDO: &str = "↪";
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNS, LOGGING, HIGHLIGHT, SETTINGS, RESET_VIEW, TABLE, PLOT, IMAGE,
     VALUE, OPEN, FULLSCREEN, EXIT_FULLSCREEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT,
+    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT, PIPELINE,
 ];

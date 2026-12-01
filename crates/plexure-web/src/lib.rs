@@ -11,7 +11,7 @@ mod web {
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
+        ValueData, ValueQuery, PipelineData, PipelineQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
@@ -687,6 +687,7 @@ mod web {
         frames: Rc<RefCell<Vec<FrameData>>>,
         /// Parts of structured results not yet handed to the app.
         values: Rc<RefCell<Vec<ValueData>>>,
+        pipelines: Rc<RefCell<Vec<PipelineData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
         /// Docstrings of files not yet handed to the app.
@@ -1101,6 +1102,19 @@ mod web {
             let mut values = std::mem::take(&mut *self.values.borrow_mut());
             values.extend(self.browser.follower.take_values());
             values
+        }
+
+        /// Browser nodes cannot be pipelines, so these are the server's.
+        fn request_pipeline(&mut self, ctx: &Context, q: PipelineQuery) {
+            let answers = self.pipelines.clone();
+            query(&self.server, ctx, "/pipeline", q, answers, |query, error| PipelineData {
+                query,
+                content: Err(error),
+            });
+        }
+
+        fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
+            std::mem::take(&mut *self.pipelines.borrow_mut())
         }
 
         fn shutdown(&mut self, ctx: &Context, file: String) {

@@ -14,7 +14,7 @@
 use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, pipeline_view,
     table_view, value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
@@ -42,12 +42,17 @@ pub(crate) enum Tab {
     Image(Target),
     /// The structured result of a node, by name.
     Value(String),
+    /// The GStreamer pipeline a node returned, by its name.
+    Pipeline(String),
 }
 
 impl Tab {
     /// Whether it shows (part of) a result of the file shown.
     fn is_document(&self) -> bool {
-        matches!(self, Self::Table(_) | Self::Image(_) | Self::Value(_))
+        matches!(
+            self,
+            Self::Table(_) | Self::Image(_) | Self::Value(_) | Self::Pipeline(_)
+        )
     }
 
     /// Whether the main area is where it is by default.
@@ -513,6 +518,7 @@ impl Viewer<'_> {
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
+            Tab::Pipeline(node) => pipeline_view::show(app, ui, node),
         }
     }
 }
@@ -541,6 +547,7 @@ impl TabViewer for Viewer<'_> {
                 let icon = if figure { icons::PLOT } else { icons::IMAGE };
                 format!("{icon} {}", target.label).into()
             }
+            Tab::Pipeline(node) => format!("{} {node}", icons::PIPELINE).into(),
             Tab::Value(node) => {
                 let text = value_view::done(self.app, node).map_or_else(
                     || self.app.trees.get(node).is_some_and(|t| t.text.is_some()),

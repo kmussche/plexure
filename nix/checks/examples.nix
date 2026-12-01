@@ -46,6 +46,7 @@ pkgs.runCommand "examples"
         output = result.get("output", {})
         assert not output.get("mismatch"), (node["name"], output)
         assert "image_error" not in output, (node["name"], output)
+        assert "pipeline_error" not in output, (node["name"], output)
     PY
       kill $pid
       rm out.txt

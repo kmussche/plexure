@@ -537,6 +537,8 @@ impl Follower {
                     self.values.push(ValueData { query, page });
                 }
             }
+            // Browsers have no GStreamer.
+            Ok(Event::Pipeline { .. }) => {}
             Ok(Event::Export { .. } | Event::Log { .. }) => {}
         }
     }

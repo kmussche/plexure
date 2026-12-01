@@ -8,7 +8,7 @@ use plexure_core::command::{self, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
-    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Search, SearchQuery, search,
+    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, PipelineData, PipelineQuery, Listing, LogBatch, Search, SearchQuery, search,
     PathListing, PathQuery, RecentValues,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
@@ -183,6 +183,7 @@ enum Query {
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
     Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
+    Pipeline(PipelineQuery, Box<dyn FnOnce(PipelineData) + Send>),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
     /// A row which was selected, with the columns wanted.
     Row(RowQuery, Vec<String>),
@@ -204,6 +205,10 @@ impl Query {
                 query: query.clone(),
             },
             Self::Value(query, _) => Request::Value {
+                id,
+                query: query.clone(),
+            },
+            Self::Pipeline(query, _) => Request::Pipeline {
                 id,
                 query: query.clone(),
             },
@@ -233,6 +238,10 @@ impl Query {
             Self::Value(query, reply) => reply(ValueData {
                 query,
                 page: Err(error.into()),
+            }),
+            Self::Pipeline(query, reply) => reply(PipelineData {
+                query,
+                content: Err(error.into()),
             }),
             Self::Export(_, reply) => reply(DataReply::Gone),
             // Nothing gets selected.
@@ -1097,6 +1106,12 @@ impl Session {
         self.ask(Query::Value(query, Box::new(reply)));
     }
 
+    /// Looks at, and does something with, a pipeline a run returned, like
+    /// [`Self::page`] does with rows.
+    pub fn pipeline(&self, query: PipelineQuery, reply: impl FnOnce(PipelineData) + Send + 'static) {
+        self.ask(Query::Pipeline(query, Box::new(reply)));
+    }
+
     /// The encoded result of a run, for a browser to compute with.
     pub fn export(&self, run: RunId, reply: impl FnOnce(DataReply) + Send + 'static) {
         // Only what is current: anything else is about to be replaced.
@@ -1609,6 +1624,12 @@ impl Inner {
             Some(Ok(Event::Value { id: value, page })) if running => {
                 if let Some(Query::Value(query, reply)) = state.answered(value) {
                     reply(ValueData { query, page });
+                }
+                return;
+            }
+            Some(Ok(Event::Pipeline { id: asked, content })) if running => {
+                if let Some(Query::Pipeline(query, reply)) = state.answered(asked) {
+                    reply(PipelineData { query, content });
                 }
                 return;
             }

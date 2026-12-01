@@ -9,7 +9,7 @@ use plexure_core::{
     AnnotateRequest, Edit,
     DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
-    ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    ValueData, PipelineData, PipelineQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{
@@ -65,6 +65,7 @@ struct LocalBackend {
     frames: (Sender<FrameData>, Receiver<FrameData>),
     /// Likewise for parts of structured results.
     values: (Sender<ValueData>, Receiver<ValueData>),
+    pipelines: (Sender<PipelineData>, Receiver<PipelineData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
     file_docs: Vec<FileDoc>,
@@ -227,6 +228,18 @@ impl Backend for LocalBackend {
 
     fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
         self.values.1.try_iter().collect()
+    }
+
+    fn request_pipeline(&mut self, ctx: &Context, query: PipelineQuery) {
+        let (pipelines, ctx) = (self.pipelines.0.clone(), ctx.clone());
+        self.session.pipeline(query, move |pipeline| {
+            let _ = pipelines.send(pipeline);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
+        self.pipelines.1.try_iter().collect()
     }
 
     fn request_stats(&mut self, _: &Context) {
@@ -401,6 +414,7 @@ pub fn run(source: Source) -> eframe::Result {
                 paths: Vec::new(),
                 stats: None,
                 values: channel(),
+                pipelines: channel(),
                 searches: channel(),
                 logged: LogCursor::default(),
                 ran: LogCursor::default(),

@@ -237,6 +237,15 @@ def image(
 
 def _is_color(text: str) -> bool: ...
 
+class _PipelineDecorator:
+    def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
+
+def pipeline() -> _PipelineDecorator:
+    """Show what a node returns, a description as ``gst-launch-1.0`` takes it or a
+    ``Gst.Pipeline``, as a GStreamer pipeline. Not needed for nodes annotated to
+    return ``Gst.Pipeline``. Experimental. Apply below ``@node()``.
+    """
+
 class _PlotDecorator:
     def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...
 

@@ -15,6 +15,7 @@ let
     ps.matplotlib
     ps.plotnine
     (pkgs.callPackage ../imgui-bundle.nix { })
+    ps.pygobject3
   ]);
 in
 pkgs.runCommand "basedpyright"

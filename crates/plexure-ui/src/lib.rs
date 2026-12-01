@@ -17,6 +17,7 @@ mod file_view;
 mod folder_dialog;
 mod path_dialog;
 mod pick_list;
+mod pipeline_view;
 mod graph_view;
 mod highlight;
 mod highlight_bar;
@@ -46,6 +47,7 @@ pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selectio
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
+use plexure_core::{PipelineData, PipelineQuery};
 use plexure_core::{
     Edit, is_browser_run,
     DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
@@ -179,6 +181,13 @@ pub trait Backend {
     fn request_value(&mut self, ctx: &Context, query: ValueQuery);
     /// The answers that arrived since the last call.
     fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
+    /// Asks about, and does something with, a pipeline; answered like
+    /// [`Backend::request_page`], through [`Backend::poll_pipelines`].
+    fn request_pipeline(&mut self, _ctx: &Context, _query: PipelineQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_pipelines(&mut self, _ctx: &Context) -> Vec<PipelineData> {
+        Vec::new()
+    }
     /// Asks how much memory is used; the answer comes through
     /// [`Backend::poll_stats`], if at all.
     fn request_stats(&mut self, ctx: &Context);
@@ -343,6 +352,8 @@ pub struct PlexureApp {
     trees: BTreeMap<String, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
     value_buttons: Vec<(String, Rect)>,
+    /// How pipelines are viewed, by node name.
+    pipelines: BTreeMap<String, pipeline_view::PipelineView>,
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
@@ -415,6 +426,7 @@ impl Default for PlexureApp {
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
+            pipelines: BTreeMap::new(),
             docking: Docking::default(),
             docs: Default::default(),
             status: status::Status::default(),
@@ -490,6 +502,7 @@ impl PlexureApp {
             self.tables.clear();
             self.images.clear();
             self.trees.clear();
+            self.pipelines.clear();
             self.values.clear();
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
@@ -616,6 +629,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.stop_waiting());
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
+        self.pipelines.values_mut().for_each(|v| v.stop_waiting());
         self.folder_dialog = None;
         self.path_dialog = None;
         self.confirm_clear = None;
@@ -628,6 +642,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.unload());
         self.images.values_mut().for_each(|v| v.unload());
         self.trees.values_mut().for_each(|v| v.run = None);
+        self.pipelines.values_mut().for_each(|v| v.unload());
         self.values.clear();
         self.files.refresh();
         self.demanded = None;
@@ -876,6 +891,11 @@ impl PlexureApp {
         if let Some(stats) = backend.poll_stats(ctx) {
             self.status.stats = Some(stats);
         }
+        for data in backend.poll_pipelines(ctx) {
+            for view in self.pipelines.values_mut() {
+                view.receive(&data);
+            }
+        }
         let pages = backend.poll_pages(ctx);
         let images = backend.poll_images(ctx);
         let frames = backend.poll_frames(ctx);
@@ -1043,7 +1063,16 @@ impl PlexureApp {
             .map(|(node, _)| Tab::Value(node.clone()))
             .chain(tables.map(|(target, _)| Tab::Table(target.clone())))
             .chain(images.map(|(target, _)| Tab::Image(target.clone())))
+            .chain(
+                self.pipelines
+                    .iter()
+                    .filter(|(_, v)| v.open)
+                    .map(|(node, _)| Tab::Pipeline(node.clone())),
+            )
             .collect();
+        for pipeline in self.pipelines.values_mut().filter(|v| !v.open) {
+            pipeline.unload();
+        }
         for image in self.images.values_mut().filter(|v| !v.open) {
             image.unload();
         }
@@ -1070,6 +1099,12 @@ impl PlexureApp {
             .map(|(target, _)| target.node.clone())
             .chain(images.map(|(target, _)| target.node.clone()))
             .chain(trees.map(|(node, _)| node.clone()))
+            .chain(
+                self.pipelines
+                    .iter()
+                    .filter(|(_, v)| v.open)
+                    .map(|(node, _)| node.clone()),
+            )
             .collect();
         let demand = (self.snapshot.graph_version, nodes);
         if self.demanded.as_ref() != Some(&demand)
@@ -1099,6 +1134,11 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
+            Tab::Pipeline(node) => {
+                if let Some(view) = self.pipelines.get_mut(node) {
+                    view.open = false;
+                }
+            }
             Tab::Graph | Tab::Live | Tab::Runs | Tab::Logging | Tab::Docs => {}
         }
     }
@@ -1119,6 +1159,9 @@ impl PlexureApp {
                     &mut view.open
                 }
                 Tab::Value(node) => &mut self.trees.entry(node.clone()).or_default().open,
+                Tab::Pipeline(node) => {
+                    &mut self.pipelines.entry(node.clone()).or_default().open
+                }
                 _ => continue,
             };
             let close = *open && self.docking.visible(&tab);

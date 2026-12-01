@@ -6,6 +6,7 @@ use crate::graph::{GraphBuilder, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
+use crate::pipeline::{Pipeline, PipelineInfo, PipelineQuery};
 use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
@@ -157,6 +158,9 @@ pub enum Request {
     /// Deal with what was done with an interactive plot and draw it; answered
     /// with [`Event::Frame`].
     Interact { id: u64, query: InteractQuery },
+    /// Look at, and do something with, the pipeline a run returned; answered with
+    /// [`Event::Pipeline`].
+    Pipeline { id: u64, query: PipelineQuery },
     /// Fetch part of a structured result; answered with [`Event::Value`].
     Value { id: u64, query: ValueQuery },
 }
@@ -182,6 +186,12 @@ pub struct Output {
     /// The result is structured: it can be seen as a tree (see [`crate::tree`]).
     #[serde(default)]
     pub tree: bool,
+    /// Set if the result is a GStreamer pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<PipelineInfo>,
+    /// Why a result that should be a pipeline is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_error: Option<String>,
     /// Of a node defining a parameter: what that is like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter: Option<Box<Limits>>,
@@ -278,6 +288,11 @@ pub enum Event {
         content: Result<Frame, String>,
         #[serde(default)]
         bytes: u64,
+    },
+    /// The answer to [`Request::Pipeline`].
+    Pipeline {
+        id: u64,
+        content: Result<Pipeline, String>,
     },
     /// The answer to [`Request::Value`].
     Value {

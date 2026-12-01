@@ -1,0 +1,327 @@
+"""GStreamer pipelines nodes return (a spike): describing them, changing their
+state and the properties of their elements. Imports ``gi`` only once there is a
+pipeline: GStreamer is optional.
+
+Nothing here needs a GLib main loop: GStreamer streams on threads of its own, and
+the bus is read when a UI asks.
+"""
+
+import importlib
+import threading
+from collections import deque
+from typing import Any
+
+# Properties which say nothing to a user.
+HIDDEN = {"parent"}
+KEPT_MESSAGES = 50
+
+
+def _repository(name: str) -> Any:
+    """A module of ``gi.repository``, which has no types."""
+    return importlib.import_module(f"gi.repository.{name}")
+
+
+def _gst() -> Any:
+    import gi  # pyright: ignore[reportMissingImports]
+
+    gi.require_version("Gst", "1.0")
+    Gst = _repository("Gst")
+    if not Gst.is_initialized():
+        Gst.init(None)
+    return Gst
+
+
+def parse(description: str) -> Any:
+    """The pipeline ``description`` says, as ``gst-launch-1.0`` takes it."""
+    Gst = _gst()
+    # Else missing links and the like are only warned about.
+    made = Gst.parse_launch_full(description, None, Gst.ParseFlags.FATAL_ERRORS)
+    if isinstance(made, Gst.Pipeline):
+        return made
+    # A single element.
+    pipeline = Gst.Pipeline()
+    pipeline.add(made)
+    return pipeline
+
+
+def is_pipeline(value: Any) -> bool:
+    cls = type(value)
+    return cls.__module__.startswith("gi.") and isinstance(value, _gst().Pipeline)
+
+
+def _leaves(bin_: Any, prefix: str = ""):
+    """The elements which are not bins, with their paths."""
+    Gst = _gst()
+    # Reversed: elements are mostly listed newest first.
+    for element in reversed(list(bin_.iterate_elements())):
+        path = prefix + element.get_name()
+        if isinstance(element, Gst.Bin):
+            yield from _leaves(element, path + "/")
+        else:
+            yield path, element
+
+
+def _peer(pad: Any) -> Any:
+    """The pad of an element (not a bin) a source pad is linked to, through the
+    ghost pads of bins; ``None`` if it is not."""
+    Gst = _gst()
+    peer = pad.get_peer()
+    # A bound, in case of what is not expected here.
+    for _ in range(64):
+        if peer is None:
+            return None
+        if isinstance(peer, Gst.GhostPad):
+            # Into a bin.
+            peer = peer.get_target()
+        elif isinstance(peer, Gst.ProxyPad):
+            # The inside of a ghost pad: out of a bin.
+            outside = peer.get_internal()
+            peer = outside.get_peer() if outside is not None else None
+        else:
+            return peer
+    return None
+
+
+def _value_text(value: Any) -> str | None:
+    Gst = _gst()
+    GObject = _repository("GObject")
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, GObject.GFlags):
+        return "+".join(value.value_nicks) or "0"
+    if isinstance(value, GObject.GEnum):
+        return value.value_nick
+    if isinstance(value, (Gst.Caps, Gst.Structure)):
+        return value.to_string()
+    if isinstance(value, GObject.Object):
+        return f"<{type(value).__name__}>"
+    return str(value)
+
+
+def _kind(spec: Any) -> tuple[str, list[str]]:
+    """How a property is entered, and its choices."""
+    GObject = _repository("GObject")
+    if spec.value_type == GObject.TYPE_BOOLEAN:
+        return "bool", []
+    if GObject.type_is_a(spec.value_type, GObject.TYPE_ENUM):
+        values = getattr(spec, "enum_class", None)
+        if values is not None:
+            members = values.__enum_values__.values()
+            return "choice", [member.value_nick for member in members]
+    return "text", []
+
+
+def _properties(element: Any) -> list[dict]:
+    GObject = _repository("GObject")
+    found = []
+    for spec in element.list_properties():
+        if spec.name in HIDDEN:
+            continue
+        value = None
+        if spec.flags & GObject.ParamFlags.READABLE:
+            try:
+                value = _value_text(element.get_property(spec.name))
+            except Exception:  # Types without a Python counterpart.
+                value = None
+        kind, choices = _kind(spec)
+        writable = bool(spec.flags & GObject.ParamFlags.WRITABLE) and not (
+            spec.flags & GObject.ParamFlags.CONSTRUCT_ONLY
+        )
+        # Objects and the like cannot be given as text, and elements are known by
+        # their names.
+        if spec.name == "name" or GObject.type_is_a(
+            spec.value_type, GObject.TYPE_OBJECT
+        ):
+            writable = False
+        found.append(
+            {
+                "name": spec.name,
+                "ty": spec.value_type.name,
+                "value": value,
+                "writable": writable,
+                "kind": kind,
+                "choices": choices,
+                "blurb": spec.blurb or "",
+            }
+        )
+    return found
+
+
+def _set(element: Any, name: str, text: str) -> None:
+    """Sets a property from text, raising if that is not a value of it.
+    ``Gst.util_set_object_arg`` alone would only warn on stderr."""
+    GObject = _repository("GObject")
+    Gst = _gst()
+    spec = element.find_property(name)
+    if spec is None:
+        raise ValueError(f"{element.get_name()} has no property {name}")
+    if name == "name" or not spec.flags & GObject.ParamFlags.WRITABLE:
+        raise ValueError(f"{name} cannot be set")
+    kind, choices = _kind(spec)
+    invalid = ValueError(f"{text!r} is not a value of {name} ({spec.value_type.name})")
+    if kind == "bool":
+        if text not in ("true", "false"):
+            raise invalid
+    elif kind == "choice":
+        if text not in choices:
+            raise invalid
+    elif spec.value_type in (GObject.TYPE_STRING, Gst.Caps.__gtype__):
+        if (
+            spec.value_type != GObject.TYPE_STRING
+            and Gst.Caps.from_string(text) is None
+        ):
+            raise invalid
+    elif hasattr(spec, "minimum") and hasattr(spec, "maximum"):
+        number = float(text) if "." in text or "e" in text else int(text, 0)
+        if not spec.minimum <= number <= spec.maximum:
+            raise ValueError(f"{name} is between {spec.minimum} and {spec.maximum}")
+    Gst.util_set_object_arg(element, name, text)
+
+
+class PipelineView:
+    """One pipeline, as UIs see it."""
+
+    def __init__(self, pipeline: Any) -> None:
+        self.pipeline = pipeline
+        self.messages: deque[str] = deque(maxlen=KEPT_MESSAGES)
+        self.lock = threading.Lock()
+        self.closed = threading.Event()
+        # Also while no UI looks: messages, such as those of ``level``, would
+        # pile up on the bus.
+        threading.Thread(target=self._watch_bus, daemon=True).start()
+
+    def count(self) -> int:
+        return sum(1 for _ in _leaves(self.pipeline))
+
+    def state(self) -> str:
+        """The state it is in or on its way to."""
+        _, state, pending = self.pipeline.get_state(0)
+        Gst = _gst()
+        return (state if pending == Gst.State.VOID_PENDING else pending).value_nick
+
+    def change(self, state: str) -> None:
+        Gst = _gst()
+        target = {
+            "playing": Gst.State.PLAYING,
+            "paused": Gst.State.PAUSED,
+            "null": Gst.State.NULL,
+        }[state]
+        if self.pipeline.set_state(target) == Gst.StateChangeReturn.FAILURE:
+            self.read_bus()
+            raise RuntimeError(f"cannot change the state to {state}")
+
+    def stop(self) -> None:
+        """Frees what it holds, such as devices."""
+        with self.lock:
+            self.pipeline.set_state(_gst().State.NULL)
+
+    def close(self) -> None:
+        """Stops it for good."""
+        self.closed.set()
+        self.stop()
+
+    def _watch_bus(self) -> None:
+        bus = self.pipeline.get_bus()
+        while not self.closed.is_set():
+            message = bus.timed_pop(_gst().SECOND // 4)
+            if message is not None:
+                self._note(message)
+
+    def read_bus(self) -> None:
+        """Takes what is on the bus now."""
+        bus = self.pipeline.get_bus()
+        while (message := bus.pop()) is not None:
+            self._note(message)
+
+    def _note(self, message: Any) -> None:
+        """Keeps errors, warnings and the end of the stream."""
+        Gst = _gst()
+        source = message.src.get_name() if message.src is not None else "?"
+        if message.type == Gst.MessageType.EOS:
+            self.messages.append("end of stream")
+        elif message.type in (Gst.MessageType.ERROR, Gst.MessageType.WARNING):
+            warning = message.type == Gst.MessageType.WARNING
+            error, debug = message.parse_warning() if warning else message.parse_error()
+            what = "warning" if warning else "error"
+            self.messages.append(f"{what} from {source}: {error.message}\n{debug}")
+
+    def query(self, element: str | None, action: dict | None) -> dict:
+        """Does ``action``, then says what the pipeline is like, with the
+        properties of ``element``."""
+        with self.lock:
+            return self._query(element, action)
+
+    def _query(self, element: str | None, action: dict | None) -> dict:
+        Gst = _gst()
+        refused = None
+        if action is not None:
+            try:
+                if action["do"] == "set":
+                    target = dict(_leaves(self.pipeline)).get(action["element"])
+                    if target is None:
+                        raise ValueError(f"there is no element {action['element']}")
+                    _set(target, action["property"], action["value"])
+                else:
+                    if action["do"] == "play":
+                        # What happened before is over.
+                        self.messages.clear()
+                    states = {"play": "playing", "pause": "paused", "stop": "null"}
+                    self.change(states[action["do"]])
+            except Exception as error:
+                refused = str(error)
+        self.read_bus()
+        leaves = list(_leaves(self.pipeline))
+        index = {leaf: i for i, (_, leaf) in enumerate(leaves)}
+        elements, links = [], []
+        properties = None
+        for i, (path, leaf) in enumerate(leaves):
+            pads = list(leaf.iterate_pads())
+            sinks = [p.get_name() for p in pads if p.direction == Gst.PadDirection.SINK]
+            sources = [p for p in pads if p.direction == Gst.PadDirection.SRC]
+            factory = leaf.get_factory()
+            elements.append(
+                {
+                    "path": path,
+                    "factory": factory.get_name() if factory else type(leaf).__name__,
+                    "sinks": sorted(sinks),
+                    "sources": sorted(p.get_name() for p in sources),
+                }
+            )
+            for pad in sorted(sources, key=lambda p: p.get_name()):
+                peer = _peer(pad)
+                other = peer.get_parent_element() if peer is not None else None
+                if peer is None or other not in index:
+                    continue
+                caps = pad.get_current_caps()
+                links.append(
+                    {
+                        "from": i,
+                        "from_pad": pad.get_name(),
+                        "to": index[other],
+                        "to_pad": peer.get_name(),
+                        "caps": caps.to_string() if caps is not None else None,
+                    }
+                )
+            if path == element:
+                properties = _properties(leaf)
+        _, state, pending = self.pipeline.get_state(0)
+        found_position, position = self.pipeline.query_position(Gst.Format.TIME)
+        found_duration, duration = self.pipeline.query_duration(Gst.Format.TIME)
+        return {
+            "state": state.value_nick,
+            "pending": None
+            if pending == Gst.State.VOID_PENDING
+            else pending.value_nick,
+            "elements": elements,
+            "links": links,
+            "properties": properties,
+            "messages": list(self.messages),
+            "position": position / Gst.SECOND if found_position else None,
+            # Live sources say zero, or -1 for none.
+            "duration": duration / Gst.SECOND
+            if found_duration and duration > 0
+            else None,
+            "refused": refused,
+        }

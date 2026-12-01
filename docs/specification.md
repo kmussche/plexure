@@ -1804,6 +1804,47 @@ figure the node returned, since copies lose callbacks and widgets. So:
 
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
+## GStreamer pipelines
+
+**Experimental**, a spike: not in the user documentation yet.
+
+A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which
+plexure draws and controls. Nothing of the video or audio comes to plexure: sinks such as
+`autovideosink` open their own windows on the machine running the script. GStreamer and
+PyGObject are optional, like matplotlib; they come from nix (`nix/gstreamer.nix`), not
+from PyPI.
+
+- A node annotated `-> Gst.Pipeline` returns one. With `@plexure.pipeline()` (below
+  `@node()`) it can also return a description, as `gst-launch-1.0` takes it (`-> str`,
+  and what is bound to the node gets the description). A description which cannot be
+  parsed is a warning, not a failure. `pipeline` does not go with `image`, `plot`,
+  `browser=True` or a node returning a `Parameter`.
+- The result has a button opening a tab with the elements and their pads, and the links
+  between them, through the ghost pads of bins. Elements inside bins are named
+  `bin/element`; bins have no boxes of their own. A link shows what was negotiated, in
+  short, and all of the caps on hovering; there are none before the pipeline is paused or
+  playing.
+- Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
+  position in the stream and its duration; errors, warnings and the end of the stream are
+  listed below.
+- Clicking an element lists the caps of its linked pads and its properties. Writable ones
+  of types which can be written as text can be changed, also while playing (whether that
+  has an effect is up to the element). A value which is not one is refused. `name` cannot
+  be changed.
+- The pipeline stays in the Python worker. When the node is computed again, the previous
+  pipeline is stopped and the new one is put into the state last chosen for it, so that
+  changing a parameter keeps it playing; properties set in the UI are lost. Only the
+  newest pipeline of a node runs (of cached results, the others are stopped). Reloading
+  starts with stopped pipelines.
+- A tab in view asks about its pipeline twice a second while it plays, once a second
+  else. Hidden tabs ask nothing; the pipeline goes on.
+- plexure reads the bus of the pipelines, so user code cannot rely on getting messages
+  from it. Callbacks which need a GLib main loop are not called.
+
+Not there (yet): showing video, boxes for bins, pad properties, seeking, dot dumps,
+pipelines inside structured values, control from the command line (`plexure` commands),
+and keeping the tab across restarts.
+
 ## ImGui views
 
 A node annotated to return `plexure.ImGui(draw, fps=None)` is a view drawn with

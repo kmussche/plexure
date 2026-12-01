@@ -78,6 +78,9 @@ struct Mock(Rc<RefCell<MockState>>);
 
 #[derive(Default)]
 struct MockState {
+    /// The questions about pipelines, and their answers not yet taken.
+    pipeline_queries: Vec<plexure_core::PipelineQuery>,
+    pipelines: Vec<plexure_core::PipelineData>,
     paths: Vec<PathListing>,
     engine: Engine,
     /// The runs which ended, not yet told.
@@ -569,6 +572,46 @@ impl Backend for Mock {
         std::mem::take(&mut self.0.borrow_mut().listings)
     }
     /// Answers right away from [`structure`].
+    /// A source linked to a sink, playing once told to.
+    fn request_pipeline(&mut self, _: &Context, query: plexure_core::PipelineQuery) {
+        use plexure_core::{Element, Link, Pipeline, PipelineAction, PipelineState, Property};
+        let mut state = self.0.borrow_mut();
+        state.pipeline_queries.push(query.clone());
+        let played = state.pipeline_queries.iter().any(|q| q.action == Some(PipelineAction::Play));
+        let element = |path: &str, sinks: &[&str], sources: &[&str]| Element {
+            path: path.into(),
+            factory: format!("{path}factory"),
+            sinks: sinks.iter().map(|&s| s.to_owned()).collect(),
+            sources: sources.iter().map(|&s| s.to_owned()).collect(),
+        };
+        let pipeline = Pipeline {
+            state: if played { PipelineState::Playing } else { PipelineState::Null },
+            elements: vec![element("source", &[], &["src"]), element("sink", &["sink"], &[])],
+            links: vec![Link {
+                from: 0,
+                from_pad: "src".into(),
+                to: 1,
+                to_pad: "sink".into(),
+                caps: played.then(|| "video/x-raw, width=(int)64, height=(int)48".into()),
+            }],
+            properties: query.element.is_some().then(|| {
+                vec![Property {
+                    name: "pattern".into(),
+                    value: Some("smpte".into()),
+                    writable: true,
+                    ..Property::default()
+                }]
+            }),
+            ..Pipeline::default()
+        };
+        state.pipelines.push(plexure_core::PipelineData {
+            query,
+            content: Ok(pipeline),
+        });
+    }
+    fn poll_pipelines(&mut self, _: &Context) -> Vec<plexure_core::PipelineData> {
+        std::mem::take(&mut self.0.borrow_mut().pipelines)
+    }
     fn request_value(&mut self, _: &Context, query: ValueQuery) {
         let mut state = self.0.borrow_mut();
         state.value_queries.push(query.clone());
@@ -4873,4 +4916,57 @@ fn imgui_info() -> ImageInfo {
         vmax: None,
         figure: true,
     }
+}
+
+#[test]
+fn pipelines_are_played_and_their_properties_set() {
+    use plexure_core::{PipelineAction, PipelineInfo};
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let caps = "caps from source to sink: video/x-raw, width=(int)64, height=(int)48";
+    assert!(harness.query_by_label(caps).is_none());
+
+    harness.get_by_label("play video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label(caps);
+    harness.get_by_label("playing");
+
+    // The drawing is zoomed to fit, which a click by position does not know.
+    harness.get_by_label("element source").click_accesskit();
+    steps(&mut harness);
+    steps(&mut harness);
+    type_property(&mut harness, "value of source.pattern", "ball");
+    let set = PipelineAction::Set {
+        element: "source".into(),
+        property: "pattern".into(),
+        value: "smpteball".into(),
+    };
+    let queries = mock.0.borrow().pipeline_queries.clone();
+    assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+}
+
+/// Appends `text` to the field labelled `label` and presses Enter.
+fn type_property(harness: &mut Harness<'static, PlexureApp>, label: &str, text: &str) {
+    harness.get_by_label(label).focus();
+    steps(harness);
+    harness.get_by_label(label).type_text(text);
+    steps(harness);
+    harness.key_press(egui::Key::Enter);
+    steps(harness);
 }

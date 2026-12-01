@@ -786,6 +786,10 @@ def _mismatch(value: Any, annotation: str) -> bool:
         return not _is_figure(value)
     if annotation == "plotnine.ggplot":
         return not _is_ggplot(value)
+    if annotation == "Gst.Pipeline":
+        from plexure import _pipeline
+
+        return not _pipeline.is_pipeline(value)
     return False
 
 
@@ -1258,6 +1262,12 @@ class Worker:
         self.defines: set[int] = set()
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
+        # Whether the results of a node are GStreamer pipelines.
+        self.pipeline_nodes: list[bool] = []
+        # Those of unforgotten runs, and the node of each run.
+        self.pipelines: dict[int, tuple[int, Any]] = {}
+        # The state the user last chose for the pipeline of a node.
+        self.wanted_states: dict[int, str] = {}
         # How to check each node's return annotation, where that takes more than
         # its text.
         self.checks: list = []
@@ -1307,6 +1317,8 @@ class Worker:
             self.value(request)
         elif op == "interact":
             self.interact(request)
+        elif op == "pipeline":
+            self.pipeline(request)
         elif op == "export":
             self.export(request)
         elif op == "import":
@@ -1326,6 +1338,9 @@ class Worker:
     def wind_down(self) -> None:
         """Tells the runs which can be to stop, and waits a while for them."""
         self.cancel(list(self.cancellers))
+        # Before the process ends, so that e.g. files are closed.
+        for _, view in list(self.pipelines.values()):
+            view.close()
         with self.finished:
             self.finished.wait_for(lambda: not self.cancellers, EXIT_GRACE)
 
@@ -1432,6 +1447,9 @@ class Worker:
                 for node in graph["nodes"]
             ]
             self.specs = [node.get("image") for node in graph["nodes"]]
+            self.pipeline_nodes = [
+                node.get("view") == "pipeline" for node in graph["nodes"]
+            ]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
@@ -1565,6 +1583,8 @@ class Worker:
         """What is said about a result of ``node``, and what its views show."""
         if node in self.defines:
             return self.describe_parameter(node, result), None, None, None
+        if self.pipeline_nodes[node]:
+            return self.describe_pipeline(node, result), None, None, None
         spec = self.specs[node]
         table = images = image_error = tree = None
         if (
@@ -1647,6 +1667,76 @@ class Worker:
             "parameter": json.loads(result._returned(self.returns[node])),  # pyright: ignore[reportAttributeAccessIssue]
         }
 
+    def describe_pipeline(self, node: int, result: Any) -> dict:
+        output = {
+            "text": _text(result),
+            "ty": type(result).__qualname__,
+            "mismatch": self.mismatch(node, result),
+        }
+        # Failing to show it is not a failure of the computation.
+        try:
+            view = self.make_pipeline(result)
+            count = view.count()
+        except Exception as error:
+            output["pipeline_error"] = _failure(error)["message"]
+            return output
+        output["pipeline"] = {"elements": count}
+        output["text"] = f"pipeline of {count} elements"
+        # Taken by ``report``, which knows the run.
+        output["_view"] = (node, view)
+        return output
+
+    def make_pipeline(self, result: Any) -> Any:
+        from plexure import _pipeline
+
+        if isinstance(result, str):
+            return _pipeline.PipelineView(_pipeline.parse(result))
+        if not _pipeline.is_pipeline(result):
+            raise TypeError(
+                f"neither a description nor a Gst.Pipeline: {type(result).__qualname__}"
+            )
+        # The same object returned again: one view of it.
+        for _, view in list(self.pipelines.values()):
+            if view.pipeline is result:
+                return view
+        return _pipeline.PipelineView(result)
+
+    def keep_pipeline(self, node: int, view: Any, run: int) -> None:
+        """Takes the pipeline of a new run, putting it into the state the user
+        chose for the one it replaces."""
+        # Only the newest of a node runs: older cached ones are stopped.
+        for other, old in list(self.pipelines.values()):
+            if other == node and old is not view:
+                old.stop()
+        self.pipelines[run] = (node, view)
+        wanted = self.wanted_states.get(node)
+        if wanted in ("playing", "paused"):
+            try:
+                view.change(wanted)
+            except Exception:
+                traceback.print_exc()
+
+    def pipeline(self, request: dict) -> None:
+        """Answers on a thread: stopping a pipeline can take a while."""
+        self.spawn(self.send_pipeline, request)
+
+    def send_pipeline(self, request: dict) -> None:
+        query = request["query"]
+        try:
+            found = self.pipelines.get(query["run"])
+            if found is None:
+                raise LookupError("this result is no longer available")
+            node, view = found
+            action = query.get("action")
+            content = view.query(query.get("element"), action)
+            if action is not None and action["do"] != "set" and not content["refused"]:
+                states = {"play": "playing", "pause": "paused", "stop": "null"}
+                self.wanted_states[node] = states[action["do"]]
+            result = {"Ok": content}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "pipeline", "id": request["id"], "content": result})
+
     def report(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.
         self.results[run] = result
@@ -1656,6 +1746,10 @@ class Worker:
             self.images[run] = images
         if tree is not None:
             self.trees[run] = tree
+        pipeline = output.pop("_view", None)
+        if pipeline is not None:
+            node, view = pipeline
+            self.keep_pipeline(node, view, run)
         self.send({"event": "done", "run": run, "output": output})
 
     def mismatch(self, node: int, result: Any) -> bool:
@@ -1670,6 +1764,11 @@ class Worker:
         self.images.pop(run, None)
         self.trees.pop(run, None)
         self.unimported.pop(run, None)
+        found = self.pipelines.pop(run, None)
+        if found is not None:
+            view = found[1]
+            if all(other is not view for _, other in self.pipelines.values()):
+                view.close()
 
     def find(self, query: dict, direct: dict, kind: type) -> Any:
         """What a query for a table or image is about: the result of its run, or

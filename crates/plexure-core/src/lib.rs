@@ -19,6 +19,7 @@ pub mod image;
 #[cfg(feature = "imgui")]
 pub mod imgui;
 pub mod interact;
+pub mod pipeline;
 pub mod logs;
 pub mod mirror;
 pub mod progress;
@@ -55,6 +56,10 @@ pub use graph::{Query,
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
+};
+pub use pipeline::{
+    Element, GST_PIPELINE, Link, Pipeline, PipelineAction, PipelineData, PipelineInfo,
+    PipelineQuery, PipelineState, Property, PropertyKind, caps_summary,
 };
 #[cfg(feature = "imgui")]
 pub use imgui::{DrawCommand, DrawList, IMGUI, ImGuiFrame, Texture, TextureVersion};
