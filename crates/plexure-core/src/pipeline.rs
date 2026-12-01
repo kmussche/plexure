@@ -107,6 +107,86 @@ pub struct Property {
     pub blurb: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// The end of the stream, which only says that.
+    #[default]
+    Eos,
+    Info,
+    Warning,
+    Error,
+}
+
+impl Severity {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Eos => "end of stream",
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// What the bus of a pipeline said, with where it came from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub severity: Severity,
+    /// The path of the element it came from, see [`Element::path`] (or of the
+    /// bin); `None` if it came from the pipeline.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The pad of the element, if that is what said it.
+    #[serde(default)]
+    pub pad: Option<String>,
+    pub text: String,
+    /// What the element adds, such as where in its code it was.
+    #[serde(default)]
+    pub debug: Option<String>,
+    /// Of the `GError`: its domain, its code and the name of that code, such as
+    /// `gst-stream-error-quark`, 3 and `format`.
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// It says that negotiation failed.
+    #[serde(default)]
+    pub negotiation: bool,
+    /// Seconds since the pipeline was first looked at.
+    #[serde(default)]
+    pub at: f64,
+}
+
+impl Message {
+    /// What it comes from, as `element.pad`.
+    pub fn origin(&self) -> String {
+        match (&self.source, &self.pad) {
+            (Some(source), Some(pad)) => format!("{source}.{pad}"),
+            (Some(source), None) => source.clone(),
+            (None, _) => "pipeline".to_owned(),
+        }
+    }
+
+    /// In a line, with the debug text under it.
+    pub fn display(&self) -> String {
+        let mut text = match self.severity {
+            Severity::Eos => self.severity.name().to_owned(),
+            severity => format!("{} from {}: {}", severity.name(), self.origin(), self.text),
+        };
+        if let Some(kind) = &self.kind {
+            text.push_str(&format!(" ({kind})"));
+        }
+        if let Some(debug) = self.debug.as_deref().filter(|d| !d.is_empty()) {
+            text.push('\n');
+            text.push_str(debug);
+        }
+        text
+    }
+}
+
 /// What a pipeline is like now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
@@ -119,9 +199,10 @@ pub struct Pipeline {
     /// Those of [`PipelineQuery::element`], if it is there.
     #[serde(default)]
     pub properties: Option<Vec<Property>>,
-    /// The latest errors, warnings and the like of its bus.
+    /// What its bus said, oldest first: errors, warnings, information and the end
+    /// of the stream. Those of an earlier play are gone.
     #[serde(default)]
-    pub messages: Vec<String>,
+    pub messages: Vec<Message>,
     /// Seconds into the stream, and how long that is, if the pipeline knows.
     #[serde(default)]
     pub position: Option<f64>,
@@ -133,6 +214,21 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    /// The worst thing the bus said of the element at `path` (or of what is
+    /// inside it, if it is a bin): a warning or an error.
+    pub fn worst(&self, path: &str) -> Option<Severity> {
+        self.messages
+            .iter()
+            .filter(|m| m.severity >= Severity::Warning)
+            .filter(|m| {
+                m.source.as_deref().is_some_and(|s| {
+                    s == path || s.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+                })
+            })
+            .map(|m| m.severity)
+            .max()
+    }
+
     /// For each element, the longest chain of links which leads to it: its
     /// column in a drawing. Links closing a cycle do not count.
     pub fn columns(&self) -> Vec<usize> {
@@ -406,6 +502,49 @@ mod tests {
         let audio = "audio/x-raw, rate=(int)44100, channels=(int)1";
         assert_eq!(caps_summary(audio), ["audio/x-raw", "44100 Hz 1 ch"]);
         assert_eq!(caps_summary("ANY"), ["ANY"]);
+    }
+
+    #[test]
+    fn messages_tell_where_they_come_from() {
+        let message = Message {
+            severity: Severity::Error,
+            source: Some("bin/sink".into()),
+            pad: Some("sink".into()),
+            text: "not negotiated".into(),
+            debug: Some("gstbasesink.c(1): reason".into()),
+            kind: Some("format".into()),
+            ..Message::default()
+        };
+        assert_eq!(
+            message.display(),
+            "error from bin/sink.sink: not negotiated (format)\ngstbasesink.c(1): reason"
+        );
+        let end = Message::default();
+        assert_eq!(end.display(), "end of stream");
+        assert_eq!(Message { severity: Severity::Warning, ..end }.origin(), "pipeline");
+        assert!(Severity::Error > Severity::Warning && Severity::Warning > Severity::Info);
+    }
+
+    #[test]
+    fn the_worst_message_of_an_element() {
+        let say = |severity, source: &str| Message {
+            severity,
+            source: Some(source.into()),
+            ..Message::default()
+        };
+        let p = Pipeline {
+            messages: vec![
+                say(Severity::Info, "a"),
+                say(Severity::Warning, "b"),
+                say(Severity::Error, "b"),
+                say(Severity::Warning, "bin/c"),
+            ],
+            ..Pipeline::default()
+        };
+        assert_eq!(p.worst("a"), None);
+        assert_eq!(p.worst("b"), Some(Severity::Error));
+        assert_eq!(p.worst("bin"), Some(Severity::Warning));
+        assert_eq!(p.worst("bi"), None);
     }
 
     #[test]

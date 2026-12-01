@@ -176,7 +176,11 @@ def test_a_new_result_takes_over_the_state(pipelines):
 def test_tells_of_the_end_of_the_stream(pipelines):
     run(pipelines, 1, 0, {**BUFFERS, "text": "3"})
     ask(pipelines, 1, action={"do": "play"})
-    wait_for(pipelines, 1, lambda c: "end of stream" in c["messages"])
+    content = wait_for(
+        pipelines, 1, lambda c: any(m["severity"] == "eos" for m in c["messages"])
+    )
+    eos = content["messages"][-1]
+    assert (eos["text"], eos["source"]) == ("end of stream", None)
 
 
 def test_an_error_while_playing_is_told(pipelines):
@@ -190,7 +194,15 @@ def test_an_error_while_playing_is_told(pipelines):
     }
     assert ask(pipelines, 1, action=action)["Ok"]["refused"] is None
     ask(pipelines, 1, action={"do": "play"})
-    wait_for(pipelines, 1, lambda c: any("error from sink" in m for m in c["messages"]))
+    content = wait_for(
+        pipelines, 1, lambda c: any(m["severity"] == "error" for m in c["messages"])
+    )
+    (error,) = [m for m in content["messages"] if m["severity"] == "error"]
+    # It is told which element said it, and what GStreamer adds.
+    assert error["source"] == "sink"
+    assert error["domain"] == "gst-core-error-quark"
+    assert error["kind"] == "state-change"
+    assert "state-error" in error["debug"] or error["debug"]
 
 
 def test_a_wrong_description_is_not_a_failure(pipelines):
@@ -381,3 +393,45 @@ def test_a_probe_goes_when_nobody_asks(monkeypatch):
         assert tap.query(False, None, 0)[0]["serial"] == 2 and tap.probe is not None
     finally:
         view.close()
+
+
+NEGOTIATION = """
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+
+import plexure
+
+@plexure.node()
+def refused() -> Gst.Pipeline:
+    # Linked while they accept anything, which they stop doing after.
+    pipeline = Gst.Pipeline.new("refused")
+    names = [("videotestsrc", "source"), ("capsfilter", "first"),
+             ("capsfilter", "second"), ("fakesink", "sink")]
+    elements = [Gst.ElementFactory.make(factory, name) for factory, name in names]
+    for element in elements:
+        pipeline.add(element)
+    for one, other in zip(elements, elements[1:]):
+        one.link(other)
+    source, first, second, sink = elements
+    source.set_property("num-buffers", 3)
+    first.set_property("caps", Gst.Caps.from_string("video/x-raw,format=I420"))
+    second.set_property("caps", Gst.Caps.from_string("video/x-raw,format=RGBA"))
+    return pipeline
+"""
+
+
+def test_a_failure_of_negotiation_is_told_with_its_element(start):
+    require("gi")
+    worker, loaded = start(NEGOTIATION)
+    assert loaded["event"] == "loaded", loaded
+    output = run(worker, 1, 0)
+    assert output["pipeline"] == {"elements": 4}, output
+    ask(worker, 1, action={"do": "play"})
+    content = wait_for(
+        worker, 1, lambda c: any(m["severity"] == "error" for m in c["messages"])
+    )
+    error = next(m for m in content["messages"] if m["severity"] == "error")
+    assert error["negotiation"] is True
+    assert error["source"] in {"source", "first", "second"}

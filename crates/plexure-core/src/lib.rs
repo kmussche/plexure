@@ -58,8 +58,8 @@ pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
 };
 pub use pipeline::{
-    Element, GST_PIPELINE, Link, Pipeline, PipelineAction, PipelineData, PipelineInfo,
-    PipelineQuery, PipelineState, Property, PropertyKind, caps_summary, MetaSection, Tap,
+    Element, GST_PIPELINE, Link, Message, Pipeline, PipelineAction, PipelineData, PipelineInfo,
+    PipelineQuery, PipelineState, Property, PropertyKind, Severity, caps_summary, MetaSection, Tap,
     TapData, TapPicture, TapQuery,
 };
 #[cfg(feature = "imgui")]

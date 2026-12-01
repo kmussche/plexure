@@ -8,19 +8,21 @@ the bus is read when a UI asks.
 
 import importlib
 import threading
+import time
 from collections import deque
 from typing import Any
 
 # Properties which say nothing to a user.
 HIDDEN = {"parent"}
-KEPT_MESSAGES = 50
+# Enough to see what led to an error: info and warnings come first.
+KEPT_MESSAGES = 200
 
 
 def _repository(name: str) -> Any:
     """A module of ``gi.repository``, which has no types."""
     import gi  # pyright: ignore[reportMissingImports]
 
-    if name != "GObject":
+    if name not in ("GObject", "GLib"):
         gi.require_version(name, "1.0")
     return importlib.import_module(f"gi.repository.{name}")
 
@@ -84,6 +86,51 @@ def _peer(pad: Any) -> Any:
         else:
             return peer
     return None
+
+
+def _path_of(obj: Any, pipeline: Any) -> tuple[str | None, str | None]:
+    """The path (see ``_leaves``) of the element ``obj``, an element or one of its
+    pads, belongs to, and the pad's name if it is one. A bin or the pipeline
+    itself has its own path, and ``None`` if it is the pipeline."""
+    Gst = _gst()
+    pad = None
+    if isinstance(obj, Gst.Pad):
+        pad = obj.get_name()
+        obj = obj.get_parent()
+    names = []
+    # A bound, in case of what is not expected here.
+    for _ in range(64):
+        if obj is None or obj == pipeline:
+            break
+        names.append(obj.get_name())
+        obj = obj.get_parent()
+    else:
+        return None, pad
+    return "/".join(reversed(names)) or None, pad
+
+
+def _error_kind(error: Any) -> tuple[str | None, int | None, str | None]:
+    """The domain, code and name of the code of a ``GLib.Error`` of GStreamer."""
+    Gst = _gst()
+    GLib = _repository("GLib")
+    # PyGObject gives the domain as text.
+    kinds = {
+        GLib.quark_to_string(kind.quark()): kind
+        for kind in (
+            Gst.CoreError,
+            Gst.LibraryError,
+            Gst.ResourceError,
+            Gst.StreamError,
+        )
+    }
+    kind = kinds.get(error.domain)
+    name = None
+    if kind is not None:
+        try:
+            name = kind(error.code).value_nick
+        except ValueError:
+            pass
+    return error.domain, error.code, name
 
 
 def _value_text(value: Any) -> str | None:
@@ -189,7 +236,8 @@ class PipelineView:
 
     def __init__(self, pipeline: Any) -> None:
         self.pipeline = pipeline
-        self.messages: deque[str] = deque(maxlen=KEPT_MESSAGES)
+        self.messages: deque[dict] = deque(maxlen=KEPT_MESSAGES)
+        self.started = time.monotonic()
         self.lock = threading.Lock()
         self.closed = threading.Event()
         # Of the pads looked at, by element and pad.
@@ -236,7 +284,7 @@ class PipelineView:
         while not self.closed.is_set():
             message = bus.timed_pop(_gst().SECOND // 4)
             if message is not None:
-                self._note(message)
+                self._safely_note(message)
 
     def tap(self, element: str, pad: str) -> Any:
         """The :class:`plexure._tap.Tap` of a pad of an element."""
@@ -261,19 +309,66 @@ class PipelineView:
         """Takes what is on the bus now."""
         bus = self.pipeline.get_bus()
         while (message := bus.pop()) is not None:
+            self._safely_note(message)
+
+    def _safely_note(self, message: Any) -> None:
+        """What goes wrong in telling of a message is no reason to stop reading
+        the bus, nor to lose the message."""
+        try:
             self._note(message)
+        except Exception as error:
+            self.messages.append(
+                {
+                    "severity": "error",
+                    "text": f"plexure could not read a message of the bus: {error}",
+                    "at": time.monotonic() - self.started,
+                }
+            )
 
     def _note(self, message: Any) -> None:
-        """Keeps errors, warnings and the end of the stream."""
+        """Keeps what the bus says of how it goes: errors, warnings, information
+        and the end of the stream, each with the element it comes from."""
         Gst = _gst()
-        source = message.src.get_name() if message.src is not None else "?"
-        if message.type == Gst.MessageType.EOS:
-            self.messages.append("end of stream")
-        elif message.type in (Gst.MessageType.ERROR, Gst.MessageType.WARNING):
-            warning = message.type == Gst.MessageType.WARNING
-            error, debug = message.parse_warning() if warning else message.parse_error()
-            what = "warning" if warning else "error"
-            self.messages.append(f"{what} from {source}: {error.message}\n{debug}")
+        kinds = {
+            Gst.MessageType.ERROR: "error",
+            Gst.MessageType.WARNING: "warning",
+            Gst.MessageType.INFO: "info",
+            Gst.MessageType.EOS: "eos",
+        }
+        severity = kinds.get(message.type)
+        if severity is None:
+            return
+        source, pad = (
+            _path_of(message.src, self.pipeline)
+            if message.src is not None
+            else (None, None)
+        )
+        found = {
+            "severity": severity,
+            "source": source,
+            "pad": pad,
+            "text": "end of stream",
+            "at": time.monotonic() - self.started,
+        }
+        if severity != "eos":
+            parse = {
+                "error": message.parse_error,
+                "warning": message.parse_warning,
+                "info": message.parse_info,
+            }[severity]
+            error, debug = parse()
+            domain, code, name = _error_kind(error)
+            found.update(
+                text=error.message,
+                debug=debug,
+                domain=domain,
+                code=code,
+                kind=name,
+                # What the elements say of negotiation failing: not-negotiated
+                # as a flow return, or a stream error of the format.
+                negotiation=name == "format" or "not-negotiated" in (debug or ""),
+            )
+        self.messages.append(found)
 
     def query(self, element: str | None, action: dict | None) -> dict:
         """Does ``action``, then says what the pipeline is like, with the

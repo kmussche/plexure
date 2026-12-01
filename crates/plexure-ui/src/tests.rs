@@ -576,7 +576,9 @@ impl Backend for Mock {
     /// Answers right away from [`structure`].
     /// A source linked to a sink, playing once told to.
     fn request_pipeline(&mut self, _: &Context, query: plexure_core::PipelineQuery) {
-        use plexure_core::{Element, Link, Pipeline, PipelineAction, PipelineState, Property};
+        use plexure_core::{
+            Element, Link, Message, Pipeline, PipelineAction, PipelineState, Property, Severity,
+        };
         let mut state = self.0.borrow_mut();
         state.pipeline_queries.push(query.clone());
         let played = state.pipeline_queries.iter().any(|q| q.action == Some(PipelineAction::Play));
@@ -604,6 +606,19 @@ impl Backend for Mock {
                     ..Property::default()
                 }]
             }),
+            messages: if played {
+                vec![Message {
+                    severity: Severity::Error,
+                    source: Some("sink".into()),
+                    pad: Some("sink".into()),
+                    text: "stream refused".into(),
+                    debug: Some("gstbasesink.c: reason not-negotiated".into()),
+                    negotiation: true,
+                    ..Message::default()
+                }]
+            } else {
+                Vec::new()
+            },
             ..Pipeline::default()
         };
         state.pipelines.push(plexure_core::PipelineData {
@@ -4993,6 +5008,47 @@ fn pipelines_are_played_and_their_properties_set() {
     };
     let queries = mock.0.borrow().pipeline_queries.clone();
     assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+}
+
+#[test]
+fn messages_of_a_pipeline_name_their_element() {
+    use plexure_core::{PipelineAction, PipelineInfo};
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains("stream refused").is_none());
+
+    harness.get_by_label("play video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label_contains("stream refused");
+    harness.get_by_label_contains("not-negotiated");
+    assert!(
+        !mock.0.borrow().pipeline_queries.iter().any(|q| q.element.is_some()),
+        "nothing is selected yet"
+    );
+
+    // Its element is selected through the message.
+    harness.get_by_label("sink.sink").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let queries = mock.0.borrow().pipeline_queries.clone();
+    assert!(queries.iter().any(|q| q.element.as_deref() == Some("sink")), "{queries:?}");
+    assert!(queries.iter().all(|q| q.action != Some(PipelineAction::Stop)));
 }
 
 /// Appends `text` to the field labelled `label` and presses Enter.

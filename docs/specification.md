@@ -1825,8 +1825,19 @@ from PyPI.
   short, and all of the caps on hovering; there are none before the pipeline is paused or
   playing.
 - Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
-  position in the stream and its duration; errors, warnings and the end of the stream are
-  listed below.
+  position in the stream and its duration; what the bus says is listed below.
+- **Messages.** Errors, warnings, information and the end of the stream are kept (the
+  last 200 of a play; pressing Play clears them), oldest first, each with the time since
+  the pipeline was first looked at, the element (and pad) it comes from, its text and the
+  debug text of the element (under it, in grey). Of errors the domain and code of the
+  `GError` are kept too, and the name of the code (`state-change`, `format`, `failed`),
+  as is whether it says that negotiation failed (a stream error of the format, or
+  `not-negotiated` in its debug text). The source is a link which selects the element,
+  and the box of an element with a warning or an error is outlined yellow or red. With an
+  element selected, "of the selected element" lists only its messages (and those of the
+  elements inside it, if it is a bin). Messages are read on a thread of their own,
+  whether a UI looks or not; a message which cannot be read is told as an error rather
+  than stopping that.
 - Clicking an element lists the caps of its linked pads and its properties. Writable ones
   of types which can be written as text can be changed, also while playing (whether that
   has an effect is up to the element). A value which is not one is refused. `name` cannot

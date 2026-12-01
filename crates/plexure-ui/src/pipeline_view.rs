@@ -14,8 +14,8 @@ use crate::{PlexureApp, Request};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use plexure_core::{
-    Pipeline, PipelineAction, PipelineData, PipelineQuery, PipelineState, Property, PropertyKind,
-    caps_summary,
+    Message, Pipeline, PipelineAction, PipelineData, PipelineQuery, PipelineState, Property,
+    PropertyKind, Severity, caps_summary,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -53,6 +53,8 @@ pub(crate) struct PipelineView {
     selected: Option<String>,
     /// Texts being entered, by property.
     drafts: BTreeMap<String, String>,
+    /// Only the messages of the selected element are listed.
+    only_selected: bool,
     /// Visible part of the drawing; a zero rect fits everything.
     scene_rect: Rect,
 }
@@ -70,6 +72,7 @@ impl Default for PipelineView {
             asked_at: None,
             selected: None,
             drafts: BTreeMap::new(),
+            only_selected: false,
             scene_rect: Rect::ZERO,
         }
     }
@@ -240,6 +243,49 @@ fn seconds(seconds: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
+/// The color of what a message says.
+fn severity_color(ui: &Ui, severity: Severity) -> Color32 {
+    match severity {
+        Severity::Error => ui.visuals().error_fg_color,
+        Severity::Warning => ui.visuals().warn_fg_color,
+        Severity::Info | Severity::Eos => ui.visuals().weak_text_color(),
+    }
+}
+
+/// One message, with its debug text collapsed under it. Returns the path of its
+/// element if that was clicked.
+fn message_line(ui: &mut Ui, message: &Message) -> Option<String> {
+    let color = severity_color(ui, message.severity);
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(RichText::new(format!("{:>6.1}s", message.at)).weak());
+        ui.monospace(RichText::new(message.severity.name()).color(color));
+        if message.severity != Severity::Eos {
+            if let Some(source) = &message.source {
+                let link = ui
+                    .link(RichText::new(message.origin()).monospace())
+                    .on_hover_text("Select the element");
+                if link.clicked() {
+                    clicked = Some(source.clone());
+                }
+            } else {
+                ui.monospace(message.origin());
+            }
+        }
+        let mut text = message.text.clone();
+        if let Some(kind) = &message.kind {
+            text.push_str(&format!(" ({kind})"));
+        }
+        ui.monospace(text);
+    });
+    if let Some(debug) = message.debug.as_deref().filter(|d| !d.is_empty()) {
+        ui.indent(("debug", message.at.to_bits(), &message.text), |ui| {
+            ui.add(egui::Label::new(RichText::new(debug).monospace().weak()).wrap());
+        });
+    }
+    clicked
+}
+
 /// Returns the element and pad to be looked at, if one was clicked.
 fn contents(
     ui: &mut Ui,
@@ -291,17 +337,36 @@ fn contents(
         ui.colored_label(ui.visuals().error_fg_color, refused);
     }
     ui.separator();
+    let mut from_message = None;
     if !pipeline.messages.is_empty() {
         egui::Panel::bottom(Id::unique(("pipeline-messages", name)))
             .resizable(true)
-            .default_size(80.0)
+            .default_size(100.0)
             .show(ui, |ui| {
+                let only = view.selected.is_some();
+                ui.horizontal(|ui| {
+                    ui.strong("Messages");
+                    if only {
+                        ui.checkbox(&mut view.only_selected, "of the selected element");
+                    }
+                });
+                let wanted = view.selected.as_deref().filter(|_| only && view.only_selected);
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for message in &pipeline.messages {
-                            ui.monospace(message);
+                            let here = |s: &str| {
+                                message.source.as_deref().is_some_and(|m| {
+                                    m == s || m.strip_prefix(s).is_some_and(|r| r.starts_with('/'))
+                                })
+                            };
+                            if wanted.is_some_and(|s| !here(s)) {
+                                continue;
+                            }
+                            if let Some(source) = message_line(ui, message) {
+                                from_message = Some(source);
+                            }
                         }
                     });
             });
@@ -333,6 +398,8 @@ fn contents(
             }
         });
     view.pipeline = Some(pipeline);
+    // A message names the element, which stays selected if it is.
+    let clicked = clicked.or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
     if let Some(path) = clicked {
         view.select(path);
         ui.ctx().request_repaint();
@@ -474,6 +541,13 @@ fn draw(
         }
         let outline = if selected == Some(element.path.as_str()) {
             Stroke::new(2.5, visuals.selection.stroke.color)
+        } else if let Some(worst) = pipeline.worst(&element.path) {
+            let color = if worst == Severity::Error {
+                visuals.error_fg_color
+            } else {
+                visuals.warn_fg_color
+            };
+            Stroke::new(2.0, color)
         } else {
             Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color)
         };
