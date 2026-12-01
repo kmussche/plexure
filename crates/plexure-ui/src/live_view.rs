@@ -747,6 +747,15 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             show_result_button(app, ui, id, text.width());
         });
         cell(ui, (id.0, "more"), more, |ui| details_button(app, ui, id));
+        if let Some(NodeState::Done { run, output, .. }) = app.snapshot.nodes.get(id.0)
+            && output.pipeline.is_some()
+        {
+            let run = *run;
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                crate::pipeline_view::outline(app, ui, &label, run);
+            });
+        }
     }
 }
 

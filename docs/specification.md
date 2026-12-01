@@ -1819,6 +1819,12 @@ from PyPI.
   and what is bound to the node gets the description). A description which cannot be
   parsed is a warning, not a failure, and is checked (see "Checks before running"). `pipeline` does not go with `image`, `plot`,
   `browser=True` or a node returning a `Parameter`.
+- In the list of outputs a pipeline is a collapsible under the row of its node: its
+  header has the play, pause and stop buttons (icons, as in its tab) and the state, and
+  under it the elements by their paths, each with its pads (sink pads, then source
+  pads) under it. Clicking a pad opens the tab of the buffers there. While the list is
+  in view the pipeline is asked about like in a tab, so the state in the header is
+  current; nothing is asked of one whose row is not drawn.
 - The result has a button opening a tab with the elements and their pads, and the links
   between them, through the ghost pads of bins. Elements inside bins are named
   `bin/element`; bins have no boxes of their own. A link shows what was negotiated, in
@@ -1869,7 +1875,7 @@ from PyPI.
     (a sink pad nothing feeds, a source pad which goes nowhere), with the element they
     belong to; pads made on request or later are no fault. Those of a pipeline made in
     Python are what shows a `link()` which returned `False`.
-- Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
+- Play, Pause and Stop (icons; the NULL state) change its state. The bar says the state, the
   position in the stream and its duration; what the bus says is listed below.
 - **Messages.** Errors, warnings, information and the end of the stream are kept (the
   last 200 of a play; pressing Play clears them), oldest first, each with the time since

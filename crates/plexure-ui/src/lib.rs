@@ -17,7 +17,7 @@ mod file_view;
 mod folder_dialog;
 mod path_dialog;
 mod pick_list;
-mod pipeline_view;
+pub(crate) mod pipeline_view;
 mod graph_view;
 mod highlight;
 mod highlight_bar;
@@ -1098,8 +1098,12 @@ impl PlexureApp {
                     .map(|(target, _)| Tab::Tap(target.clone())),
             )
             .collect();
-        for pipeline in self.pipelines.values_mut().filter(|v| !v.open) {
-            pipeline.unload();
+        // What the outputs list showed a moment ago keeps its data too.
+        for pipeline in self.pipelines.values_mut() {
+            if !pipeline.open && !pipeline.listed {
+                pipeline.unload();
+            }
+            pipeline.listed = false;
         }
         for tap in self.taps.values_mut().filter(|v| !v.open) {
             tap.unload();

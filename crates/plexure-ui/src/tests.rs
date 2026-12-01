@@ -5079,7 +5079,8 @@ fn pipelines_are_played_and_their_properties_set() {
     steps(&mut harness);
     steps(&mut harness);
     harness.get_by_label(caps);
-    harness.get_by_label("playing");
+    // In the bar of the tab, and in the header of the outputs list.
+    assert_eq!(harness.get_all_by_label("playing").count(), 2);
 
     // The drawing is zoomed to fit, which a click by position does not know.
     harness.get_by_label("element source").click_accesskit();
@@ -5161,6 +5162,48 @@ fn a_change_of_state_which_hangs_says_what_it_waits_for() {
     steps(&mut harness);
     assert!(harness.query_by_label_contains("takes long").is_none());
     harness.get_by_label("live, latency 20 ms to unlimited");
+}
+
+#[test]
+fn outputs_list_a_pipeline_as_a_tree_of_elements_and_pads() {
+    use plexure_core::{PipelineAction, PipelineInfo};
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    // Without any tab, it is asked about, so that the header says how it is.
+    steps(&mut harness);
+    assert!(!mock.0.borrow().pipeline_queries.is_empty());
+    assert!(!harness.state().pipelines["video"].open);
+
+    // The buttons of the header are those of the tab, without text.
+    harness.get_by_label("play video in outputs").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let queries = mock.0.borrow().pipeline_queries.clone();
+    assert!(queries.iter().any(|q| q.action == Some(PipelineAction::Play)), "{queries:?}");
+    harness.get_by_label("playing");
+
+    // Elements, and under each of them its pads.
+    assert!(harness.query_by_label("probe source.src").is_none());
+    harness.get_by_label("pipeline outline of video").click();
+    steps(&mut harness);
+    harness.get_by_label("source").click();
+    steps(&mut harness);
+    harness.get_by_label("probe source.src").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.state().taps.keys().any(|t| t.element == "source" && t.pad == "src"));
 }
 
 #[test]

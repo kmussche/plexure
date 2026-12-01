@@ -6,6 +6,7 @@
 //! asks about it again and again (see [`plexure_core::pipeline`]), one question at
 //! a time.
 
+use crate::icons;
 use crate::spinner::spinner;
 use crate::tap_view::TapTarget;
 use crate::value_view::{NotThere, done, not_done};
@@ -72,6 +73,9 @@ pub(crate) struct PipelineView {
     selected: Option<String>,
     /// Texts being entered, by property.
     drafts: BTreeMap<String, String>,
+    /// The list of outputs showed it since the last frame, so that its data is
+    /// kept and asked for.
+    pub(crate) listed: bool,
     /// The link whose negotiation is shown, by the elements and pads at its ends.
     selected_link: Option<LinkKey>,
     /// Only the messages of the selected element are listed.
@@ -93,6 +97,7 @@ impl Default for PipelineView {
             asked_at: None,
             selected: None,
             drafts: BTreeMap::new(),
+            listed: false,
             selected_link: None,
             only_selected: false,
             scene_rect: Rect::ZERO,
@@ -139,6 +144,17 @@ impl PipelineView {
         self.stop_waiting();
         self.actions.clear();
         self.drafts.clear();
+    }
+
+    /// Turns to the pipeline of `run`: what was asked about another is no use.
+    fn follow(&mut self, run: u64) {
+        if self.run != Some(run) {
+            // The drawing and selection stay until the new one is there.
+            self.run = Some(run);
+            self.stop_waiting();
+            self.actions.clear();
+            self.drafts.clear();
+        }
     }
 
     pub(crate) fn stop_waiting(&mut self) {
@@ -234,13 +250,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             findings_list(ui, &findings, &mut None);
         }
         Some((run, None, _)) => {
-            if view.run != Some(run) {
-                // The drawing and selection stay until the new one is there.
-                view.run = Some(run);
-                view.stop_waiting();
-                view.actions.clear();
-                view.drafts.clear();
-            }
+            view.follow(run);
             let reachable = app.reaches(run);
             let now = ui.input(|i| i.time);
             if let Some((element, pad)) = contents(ui, name, &mut view, reachable) {
@@ -282,6 +292,114 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             }
         }
     }
+    app.pipelines.insert(name.to_owned(), view);
+}
+
+/// The buttons which play, pause and stop a pipeline.
+fn transport(ui: &mut Ui, name: &str, place: &str, view: &mut PipelineView, reachable: bool) {
+    for (icon, label, action) in [
+        (icons::PLAY, "Play", PipelineAction::Play),
+        (icons::PAUSE, "Pause", PipelineAction::Pause),
+        (icons::STOP, "Stop", PipelineAction::Stop),
+    ] {
+        let button = ui.add_enabled(reachable, egui::Button::new(icon));
+        button.widget_info(|| {
+            let text = format!("{} {name}{place}", label.to_lowercase());
+            egui::WidgetInfo::labeled(egui::Role::Button, true, text)
+        });
+        if button.on_hover_text(label).clicked() {
+            view.refused = None;
+            view.actions.push_back(action);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// The pipeline of a node in the list of outputs: a collapsible with its buttons
+/// and state in the header, and under it the elements, and under each of them
+/// its pads. A pad is clicked to look at the buffers there.
+pub(crate) fn outline(app: &mut PlexureApp, ui: &mut Ui, name: &str, run: u64) {
+    let mut view = app.pipelines.remove(name).unwrap_or_default();
+    view.listed = true;
+    view.follow(run);
+    let reachable = app.reaches(run);
+    let now = ui.input(|i| i.time);
+    let mut probe = None;
+    let id = ui.make_persistent_id(("pipeline-outline", name));
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let header = ui
+        .horizontal(|ui| {
+            state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+            let title = ui
+                .add(egui::Label::new("pipeline").sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            title.widget_info(|| {
+                let label = format!("pipeline outline of {name}");
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+            });
+            if title.clicked() {
+                state.toggle(ui);
+            }
+            transport(ui, name, " in outputs", &mut view, reachable);
+            match &view.pipeline {
+                Some(p) => {
+                    let mut state = state_name(p.state).to_owned();
+                    if let Some(pending) = p.pending {
+                        state = format!("{state} to {}", state_name(pending));
+                    }
+                    ui.weak(state);
+                }
+                None => {
+                    spinner(ui);
+                }
+            }
+        })
+        .response;
+    state.show_body_indented(&header, ui, |ui| {
+        let Some(pipeline) = &view.pipeline else {
+            return;
+        };
+        for element in &pipeline.elements {
+            let title = RichText::new(&element.path).strong();
+            egui::CollapsingHeader::new(title)
+                .id_salt(("outline-element", name, &element.path))
+                .show(ui, |ui| {
+                    for (pads, kind) in [(&element.sinks, "sink"), (&element.sources, "source")] {
+                        for pad in pads {
+                            let button = ui.link(format!("{pad} ({kind})"));
+                            button.widget_info(|| {
+                                let label = format!("probe {}.{pad}", element.path);
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                            });
+                            if button.on_hover_text("View the buffers").clicked() {
+                                probe = Some((element.path.clone(), pad.clone()));
+                            }
+                        }
+                    }
+                });
+        }
+    });
+    state.store(ui.ctx());
+    if let Some((element, pad)) = probe {
+        let target = TapTarget {
+            node: name.to_owned(),
+            element,
+            pad,
+        };
+        app.requests.push(Request {
+            tab: Tab::Tap(target),
+            figure: false,
+        });
+    }
+    if reachable
+        && let Some(query) = view.question(run, now)
+        && let Some(backend) = &mut app.backend
+    {
+        backend.request_pipeline(ui.ctx(), query);
+    }
+    ui.ctx()
+        .request_repaint_after(Duration::from_secs_f64(view.interval()));
     app.pipelines.insert(name.to_owned(), view);
 }
 
@@ -413,22 +531,7 @@ fn contents(
         return None;
     };
     ui.horizontal(|ui| {
-        for (label, action) in [
-            ("Play", PipelineAction::Play),
-            ("Pause", PipelineAction::Pause),
-            ("Stop", PipelineAction::Stop),
-        ] {
-            let button = ui.add_enabled(reachable, egui::Button::new(label));
-            button.widget_info(|| {
-                let label = format!("{} {name}", label.to_lowercase());
-                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-            });
-            if button.clicked() {
-                view.refused = None;
-                view.actions.push_back(action);
-                ui.ctx().request_repaint();
-            }
-        }
+        transport(ui, name, "", view, reachable);
         ui.separator();
         ui.strong(state_name(pipeline.state));
         if let Some(pending) = pipeline.pending {
