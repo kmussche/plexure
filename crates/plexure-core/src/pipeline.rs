@@ -3,6 +3,7 @@
 //! a [`PipelineQuery`], again and again while it is in view. Nothing of the video
 //! or audio comes to plexure.
 
+use crate::image::{Dtype, Pixels};
 use crate::protocol::RunId;
 use serde::{Deserialize, Serialize};
 
@@ -157,6 +158,147 @@ impl Pipeline {
     }
 }
 
+/// Asks for a buffer passing a pad of a pipeline a run returned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapQuery {
+    pub run: RunId,
+    /// The path of the element, see [`Element::path`].
+    pub element: String,
+    pub pad: String,
+    /// The one answered with last again, rather than a newer one.
+    #[serde(default)]
+    pub hold: bool,
+    /// The largest width and height the picture is wanted at; `None` for that of
+    /// the buffer.
+    #[serde(default)]
+    pub limit: Option<[u32; 2]>,
+    /// The [`Tap::serial`] whose values the UI has at this size, or 0.
+    #[serde(default)]
+    pub have: u64,
+}
+
+/// The shape of the picture of a buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapPicture {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub dtype: Dtype,
+}
+
+impl TapPicture {
+    /// How many bytes its values take; `None` if there are too many to count.
+    pub fn byte_len(&self) -> Option<usize> {
+        [self.width, self.height, self.channels]
+            .iter()
+            .try_fold(self.dtype.size(), |n, &d| n.checked_mul(d as usize))
+    }
+}
+
+/// Some of the metadata of a buffer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaSection {
+    pub title: String,
+    /// Names and values.
+    pub fields: Vec<(String, String)>,
+}
+
+/// A buffer as the UI is told of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tap {
+    /// Counts the buffers looked at; 0 if there was none.
+    pub serial: u64,
+    /// A new one passed while the question was waiting.
+    #[serde(default)]
+    pub flowing: bool,
+    #[serde(default)]
+    pub picture: Option<TapPicture>,
+    /// The width and height of the buffer's picture.
+    #[serde(default)]
+    pub source: Option<[u32; 2]>,
+    /// The video format of the buffer, which the picture may be converted from.
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub caps: Option<String>,
+    #[serde(default)]
+    pub metadata: Vec<MetaSection>,
+    /// Why there is no picture.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The values of the picture, as in [`Pixels::data`]; empty if the UI has
+    /// them. Sent apart from the rest, as they are.
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
+
+impl Tap {
+    /// Takes the values sent along, which have to fit.
+    pub fn set_data(&mut self, data: Vec<u8>) -> Result<(), String> {
+        let expected = self.picture.as_ref().and_then(TapPicture::byte_len);
+        if !data.is_empty() && expected != Some(data.len()) {
+            return Err(format!(
+                "a picture came with {} bytes, which does not match its shape",
+                data.len()
+            ));
+        }
+        self.data = data;
+        Ok(())
+    }
+
+    /// The picture, if its values came along; they are moved out.
+    pub fn take_pixels(&mut self) -> Option<Pixels> {
+        let picture = self.picture?;
+        if self.data.is_empty() {
+            return None;
+        }
+        Some(Pixels {
+            dtype: picture.dtype,
+            width: picture.width,
+            height: picture.height,
+            channels: picture.channels,
+            data: std::mem::take(&mut self.data),
+            shapes: Vec::new(),
+        })
+    }
+}
+
+/// The answer to a [`TapQuery`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapData {
+    pub query: TapQuery,
+    pub content: Result<Tap, String>,
+}
+
+impl TapData {
+    /// As `POST /tap` answers, like [`crate::ImageData::into_bytes`]: the length
+    /// of a header (4 bytes, little endian), the header and the values.
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        let data = match &mut self.content {
+            Ok(tap) => std::mem::take(&mut tap.data),
+            Err(_) => Vec::new(),
+        };
+        let header = serde_json::to_vec(&self).expect("always serializable");
+        let length = u32::try_from(header.len()).expect("a header of less than 4 GiB");
+        let mut bytes = Vec::with_capacity(4 + header.len() + data.len());
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&data);
+        bytes
+    }
+
+    /// Puts [`Self::into_bytes`] together again.
+    pub fn from_parts(header: &[u8], data: Vec<u8>) -> Result<Self, String> {
+        let mut answer: Self = serde_json::from_slice(header).map_err(|e| e.to_string())?;
+        match &mut answer.content {
+            Ok(tap) => tap.set_data(data)?,
+            Err(_) if data.is_empty() => {}
+            Err(_) => return Err("unexpected data".into()),
+        }
+        Ok(answer)
+    }
+}
+
 /// The gist of caps, short enough for a link in a drawing: the media type, and a
 /// line of what matters most of video or audio.
 pub fn caps_summary(caps: &str) -> Vec<String> {
@@ -221,6 +363,39 @@ mod tests {
         // Elements come in any order, and a branch joins a longer one.
         let p = pipeline(4, &[(2, 1), (3, 2), (1, 0), (3, 0)]);
         assert_eq!(p.columns(), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn pictures_travel_as_bytes() {
+        let data = TapData {
+            query: TapQuery {
+                run: 3,
+                element: "sink".into(),
+                pad: "sink".into(),
+                hold: false,
+                limit: Some([100, 50]),
+                have: 0,
+            },
+            content: Ok(Tap {
+                serial: 1,
+                picture: Some(TapPicture {
+                    width: 2,
+                    height: 1,
+                    channels: 3,
+                    dtype: Dtype::Uint8,
+                }),
+                data: vec![1, 2, 3, 4, 5, 6],
+                ..Tap::default()
+            }),
+        };
+        let bytes = data.clone().into_bytes();
+        let header = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let (header, values) = bytes[4..].split_at(header);
+        assert_eq!(TapData::from_parts(header, values.to_vec()).unwrap(), data);
+        assert!(TapData::from_parts(header, vec![0; 5]).is_err());
+        let mut tap = data.content.unwrap();
+        assert_eq!(tap.take_pixels().unwrap().validate(), Ok(()));
+        assert_eq!(tap.take_pixels(), None);
     }
 
     #[test]

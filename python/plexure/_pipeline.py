@@ -18,6 +18,10 @@ KEPT_MESSAGES = 50
 
 def _repository(name: str) -> Any:
     """A module of ``gi.repository``, which has no types."""
+    import gi  # pyright: ignore[reportMissingImports]
+
+    if name != "GObject":
+        gi.require_version(name, "1.0")
     return importlib.import_module(f"gi.repository.{name}")
 
 
@@ -188,6 +192,8 @@ class PipelineView:
         self.messages: deque[str] = deque(maxlen=KEPT_MESSAGES)
         self.lock = threading.Lock()
         self.closed = threading.Event()
+        # Of the pads looked at, by element and pad.
+        self.taps: dict[tuple[str, str], Any] = {}
         # Also while no UI looks: messages, such as those of ``level``, would
         # pile up on the bus.
         threading.Thread(target=self._watch_bus, daemon=True).start()
@@ -220,6 +226,9 @@ class PipelineView:
     def close(self) -> None:
         """Stops it for good."""
         self.closed.set()
+        for tap in list(self.taps.values()):
+            tap.close()
+        self.taps.clear()
         self.stop()
 
     def _watch_bus(self) -> None:
@@ -228,6 +237,25 @@ class PipelineView:
             message = bus.timed_pop(_gst().SECOND // 4)
             if message is not None:
                 self._note(message)
+
+    def tap(self, element: str, pad: str) -> Any:
+        """The :class:`plexure._tap.Tap` of a pad of an element."""
+        from plexure import _tap
+
+        with self.lock:
+            found = dict(_leaves(self.pipeline)).get(element)
+            if found is None:
+                raise LookupError(f"there is no element {element} now")
+            pads = {p.get_name(): p for p in found.iterate_pads()}
+            if pad not in pads:
+                raise LookupError(f"{element} has no pad {pad} now")
+            tap = self.taps.get((element, pad))
+            # Elements such as ``decodebin`` make pads anew.
+            if tap is None or tap.pad != pads[pad]:
+                if tap is not None:
+                    tap.close()
+                tap = self.taps[element, pad] = _tap.Tap(pads[pad])
+            return tap
 
     def read_bus(self) -> None:
         """Takes what is on the bus now."""

@@ -11,7 +11,7 @@ mod web {
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, PipelineData, PipelineQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
+        ValueData, ValueQuery, PipelineData, PipelineQuery, TapData, TapQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
@@ -245,6 +245,13 @@ mod web {
         let body = serde_json::to_string(query).expect("serializable");
         let (header, values) = fetch_binary("/image", body).await?;
         ImageData::from_parts(&header, values)
+    }
+
+    /// Asks for a buffer of a pipeline, see [`TapData::into_bytes`].
+    async fn fetch_tap(query: &TapQuery) -> Result<TapData, String> {
+        let body = serde_json::to_string(query).expect("serializable");
+        let (header, values) = fetch_binary("/tap", body).await?;
+        TapData::from_parts(&header, values)
     }
 
     /// Asks for a frame of an interactive plot, see [`FrameData::into_bytes`].
@@ -688,6 +695,7 @@ mod web {
         /// Parts of structured results not yet handed to the app.
         values: Rc<RefCell<Vec<ValueData>>>,
         pipelines: Rc<RefCell<Vec<PipelineData>>>,
+        taps: Rc<RefCell<Vec<TapData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
         /// Docstrings of files not yet handed to the app.
@@ -1115,6 +1123,30 @@ mod web {
 
         fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
             std::mem::take(&mut *self.pipelines.borrow_mut())
+        }
+
+        fn request_tap(&mut self, ctx: &Context, q: TapQuery) {
+            if gone(&self.server) {
+                return;
+            }
+            let (server, taps, ctx) = (self.server.clone(), self.taps.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let answer = fetch_tap(&q).await;
+                if answer.is_err() && gone(&server) {
+                    ctx.request_repaint();
+                    return;
+                }
+                let answer = answer.unwrap_or_else(|error| TapData {
+                    query: q,
+                    content: Err(error),
+                });
+                taps.borrow_mut().push(answer);
+                ctx.request_repaint();
+            });
+        }
+
+        fn poll_taps(&mut self, _: &Context) -> Vec<TapData> {
+            std::mem::take(&mut *self.taps.borrow_mut())
         }
 
         fn shutdown(&mut self, ctx: &Context, file: String) {

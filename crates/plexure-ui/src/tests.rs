@@ -81,6 +81,8 @@ struct MockState {
     /// The questions about pipelines, and their answers not yet taken.
     pipeline_queries: Vec<plexure_core::PipelineQuery>,
     pipelines: Vec<plexure_core::PipelineData>,
+    tap_queries: Vec<plexure_core::TapQuery>,
+    taps: Vec<plexure_core::TapData>,
     paths: Vec<PathListing>,
     engine: Engine,
     /// The runs which ended, not yet told.
@@ -611,6 +613,38 @@ impl Backend for Mock {
     }
     fn poll_pipelines(&mut self, _: &Context) -> Vec<plexure_core::PipelineData> {
         std::mem::take(&mut self.0.borrow_mut().pipelines)
+    }
+    /// A new buffer of 128 by 64 gray pixels each time, unless held.
+    fn request_tap(&mut self, _: &Context, query: plexure_core::TapQuery) {
+        use plexure_core::{MetaSection, Tap, TapPicture};
+        let mut state = self.0.borrow_mut();
+        state.tap_queries.push(query.clone());
+        let [width, height] = if query.limit.is_some() { [64, 32] } else { [128, 64] };
+        let tap = Tap {
+            serial: state.tap_queries.len() as u64,
+            flowing: !query.hold,
+            picture: Some(TapPicture {
+                width,
+                height,
+                channels: 1,
+                dtype: Dtype::Uint8,
+            }),
+            source: Some([128, 64]),
+            format: Some("GRAY8".into()),
+            metadata: vec![MetaSection {
+                title: "Buffer".into(),
+                fields: vec![("PTS".into(), "1.000000 s".into())],
+            }],
+            data: vec![7; (width * height) as usize],
+            ..Tap::default()
+        };
+        state.taps.push(plexure_core::TapData {
+            query,
+            content: Ok(tap),
+        });
+    }
+    fn poll_taps(&mut self, _: &Context) -> Vec<plexure_core::TapData> {
+        std::mem::take(&mut self.0.borrow_mut().taps)
     }
     fn request_value(&mut self, _: &Context, query: ValueQuery) {
         let mut state = self.0.borrow_mut();
@@ -4969,4 +5003,62 @@ fn type_property(harness: &mut Harness<'static, PlexureApp>, label: &str, text: 
     steps(harness);
     harness.key_press(egui::Key::Enter);
     steps(harness);
+}
+
+#[test]
+fn pads_are_viewed_live_and_frozen_only_while_in_view() {
+    use plexure_core::PipelineInfo;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(mock.0.borrow().tap_queries.is_empty());
+    harness.get_by_label("element sink").click_accesskit();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("view sink.sink").click();
+    harness.run_steps(12);
+
+    // Live: scaled to the tab, again and again.
+    let live = mock.0.borrow().tap_queries.clone();
+    assert!(live.len() > 1, "{live:?}");
+    assert!(live.iter().all(|q| !q.hold && q.limit.is_some()));
+    assert_eq!(live[0].pad, "sink");
+    let shown = harness.state().shown_images();
+    assert_eq!(shown[0].size, [64, 32]);
+    harness.get_by_label("1.000000 s");
+
+    // Frozen: the full one, once.
+    harness.get_by_label("freeze video · sink.sink").click();
+    harness.run_steps(12);
+    let queries = mock.0.borrow().tap_queries.clone();
+    let held: Vec<_> = queries.iter().filter(|q| q.hold).collect();
+    assert_eq!(held.len(), 1, "{queries:?}");
+    assert_eq!((held[0].limit, held[0].have), (None, 0));
+    assert_eq!(harness.state().shown_images()[0].size, [128, 64]);
+    harness.run_steps(12);
+    assert_eq!(mock.0.borrow().tap_queries.len(), queries.len());
+
+    // Hidden behind another tab: nothing is asked.
+    harness.get_by_label("live video · sink.sink").click();
+    harness.run_steps(8);
+    harness.get_by_label("🔀 Graph").click();
+    harness.run_steps(4);
+    let before = mock.0.borrow().tap_queries.len();
+    assert!(before > queries.len());
+    harness.run_steps(12);
+    assert_eq!(mock.0.borrow().tap_queries.len(), before);
 }

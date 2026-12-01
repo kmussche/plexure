@@ -7,8 +7,10 @@
 //! a time.
 
 use crate::spinner::spinner;
+use crate::tap_view::TapTarget;
 use crate::value_view::{NotThere, done, not_done};
-use crate::PlexureApp;
+use crate::dock::Tab;
+use crate::{PlexureApp, Request};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use plexure_core::{
@@ -182,7 +184,16 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             }
             let reachable = app.reaches(run);
             let now = ui.input(|i| i.time);
-            contents(ui, name, &mut view, reachable);
+            if let Some((element, pad)) = contents(ui, name, &mut view, reachable) {
+                app.requests.push(Request {
+                    tab: Tab::Tap(TapTarget {
+                        node: name.to_owned(),
+                        element,
+                        pad,
+                    }),
+                    figure: false,
+                });
+            }
             if reachable
                 && let Some(query) = view.question(run, now)
                 && let Some(backend) = &mut app.backend
@@ -229,7 +240,13 @@ fn seconds(seconds: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-fn contents(ui: &mut Ui, name: &str, view: &mut PipelineView, reachable: bool) {
+/// Returns the element and pad to be looked at, if one was clicked.
+fn contents(
+    ui: &mut Ui,
+    name: &str,
+    view: &mut PipelineView,
+    reachable: bool,
+) -> Option<(String, String)> {
     if let Some(error) = &view.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -237,7 +254,7 @@ fn contents(ui: &mut Ui, name: &str, view: &mut PipelineView, reachable: bool) {
         if view.error.is_none() {
             spinner(ui);
         }
-        return;
+        return None;
     };
     ui.horizontal(|ui| {
         for (label, action) in [
@@ -289,6 +306,7 @@ fn contents(ui: &mut Ui, name: &str, view: &mut PipelineView, reachable: bool) {
                     });
             });
     }
+    let mut look = None;
     if let Some(selected) = view.selected.clone() {
         egui::Panel::right(Id::unique(("pipeline-element", name)))
             .resizable(true)
@@ -296,20 +314,30 @@ fn contents(ui: &mut Ui, name: &str, view: &mut PipelineView, reachable: bool) {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
-                    .show(ui, |ui| element(ui, view, &pipeline, &selected, reachable));
+                    .show(ui, |ui| {
+                        if let Some(pad) = element(ui, view, &pipeline, &selected, reachable) {
+                            look = Some((selected.clone(), pad));
+                        }
+                    });
             });
     }
     let mut clicked = None;
     egui::Scene::new()
         .zoom_range(0.1..=2.0)
         .show(ui, &mut view.scene_rect, |ui| {
-            clicked = draw(ui, name, &pipeline, view.selected.as_deref());
+            let (element, link) = draw(ui, name, &pipeline, view.selected.as_deref());
+            clicked = element;
+            if let Some(link) = link.and_then(|i| pipeline.links.get(i)) {
+                let from = pipeline.elements.get(link.from);
+                look = from.map(|e| (e.path.clone(), link.from_pad.clone()));
+            }
         });
     view.pipeline = Some(pipeline);
     if let Some(path) = clicked {
         view.select(path);
         ui.ctx().request_repaint();
     }
+    look
 }
 
 /// Where the boxes of the elements go, in columns following the links. Within a
@@ -358,12 +386,19 @@ fn pad_y(rect: Rect, pads: &[String], pad: &str) -> f32 {
     rect.top() + HEADER_HEIGHT + (i as f32 + 0.5) * PAD_HEIGHT
 }
 
-/// Draws the elements and links; returns the path of a clicked element.
-fn draw(ui: &mut Ui, name: &str, pipeline: &Pipeline, selected: Option<&str>) -> Option<String> {
+/// Draws the elements and links; returns the path of a clicked element, and the
+/// number of a link whose caps were clicked.
+fn draw(
+    ui: &mut Ui,
+    name: &str,
+    pipeline: &Pipeline,
+    selected: Option<&str>,
+) -> (Option<String>, Option<usize>) {
     let visuals = ui.visuals().clone();
     let rects = layout(pipeline);
     let edge = Stroke::new(1.5, visuals.text_color().gamma_multiply(0.7));
     let mut clicked = None;
+    let mut clicked_link = None;
     for rect in &rects {
         ui.expand_to_include_rect(rect.expand(6.0));
     }
@@ -408,14 +443,22 @@ fn draw(ui: &mut Ui, name: &str, pipeline: &Pipeline, selected: Option<&str>) ->
             .rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
         ui.painter()
             .galley(rect.min, galley, visuals.text_color());
-        let response = ui.interact(rect, Id::unique(("caps", name, n)), Sense::hover());
+        let response = ui
+            .interact(rect, Id::unique(("caps", name, n)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            clicked_link = Some(n);
+        }
         response.widget_info(|| {
             let from = &pipeline.elements[link.from].path;
             let to = &pipeline.elements[link.to].path;
             let label = format!("caps from {from} to {to}: {caps}");
             egui::WidgetInfo::labeled(egui::Role::Label, true, label)
         });
-        response.on_hover_text(caps.replace(", ", "\n"));
+        response.on_hover_text(format!(
+            "Click to view the buffers\n\n{}",
+            caps.replace(", ", "\n")
+        ));
     }
     for (element, &rect) in pipeline.elements.iter().zip(&rects) {
         let id = Id::unique(("element", name, &element.path));
@@ -469,17 +512,18 @@ fn draw(ui: &mut Ui, name: &str, pipeline: &Pipeline, selected: Option<&str>) ->
             }
         }
     }
-    clicked
+    (clicked, clicked_link)
 }
 
-/// The pads with their caps and the properties of the selected element.
+/// The pads with their caps and the properties of the selected element. Returns
+/// the pad whose buffers are to be looked at, if asked for.
 fn element(
     ui: &mut Ui,
     view: &mut PipelineView,
     pipeline: &Pipeline,
     path: &str,
     reachable: bool,
-) {
+) -> Option<String> {
     let Some((index, element)) = pipeline
         .elements
         .iter()
@@ -487,31 +531,47 @@ fn element(
         .find(|(_, e)| e.path == path)
     else {
         ui.label(format!("There is no element {path} now."));
-        return;
+        return None;
     };
     ui.heading(&element.path);
     ui.weak(&element.factory);
-    let linked = pipeline.links.iter().filter_map(|l| {
-        let pad = if l.from == index {
-            &l.from_pad
-        } else if l.to == index {
-            &l.to_pad
-        } else {
-            return None;
-        };
-        Some((pad, l.caps.as_ref()?))
-    });
-    for (pad, caps) in linked {
-        egui::CollapsingHeader::new(format!("{pad}: {}", caps_summary(caps).join(", ")))
-            .id_salt(("pad-caps", pad))
-            .show(ui, |ui| {
-                ui.monospace(caps.replace(", ", "\n"));
+    let mut look = None;
+    for pad in element.sinks.iter().chain(&element.sources) {
+        let caps = pipeline.links.iter().find_map(|l| {
+            let here = (l.from == index && l.from_pad == *pad)
+                || (l.to == index && l.to_pad == *pad);
+            here.then_some(l.caps.as_ref()?)
+        });
+        ui.horizontal_top(|ui| {
+            let button = ui.button("View");
+            button.widget_info(|| {
+                let label = format!("view {path}.{pad}");
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
             });
+            if button.on_hover_text("View the buffers").clicked() {
+                look = Some(pad.clone());
+            }
+            match caps {
+                Some(caps) => {
+                    egui::CollapsingHeader::new(format!(
+                        "{pad}: {}",
+                        caps_summary(caps).join(", ")
+                    ))
+                    .id_salt(("pad-caps", pad))
+                    .show(ui, |ui| {
+                        ui.monospace(caps.replace(", ", "\n"));
+                    });
+                }
+                None => {
+                    ui.label(pad);
+                }
+            }
+        });
     }
     ui.separator();
     let Some(properties) = &pipeline.properties else {
         spinner(ui);
-        return;
+        return look;
     };
     egui::Grid::new(("properties", path))
         .num_columns(2)
@@ -532,6 +592,7 @@ fn element(
                 ui.end_row();
             }
         });
+    look
 }
 
 /// Shows a property, to be changed if it can be; returns what it is to become.

@@ -1,0 +1,318 @@
+//! Tabs showing the buffers which pass a pad of a pipeline (a spike): the picture
+//! of raw video, and the metadata.
+//!
+//! Live, the picture is scaled down to the tab and asked for again and again, one
+//! question at a time, only while the tab is in view. Freezing gets the same
+//! buffer at its full size, whose exact values can then be looked at.
+
+use crate::image_view::ImageView;
+use crate::value_view::{done, not_done, NotThere};
+use crate::PlexureApp;
+use egui::{Id, RichText, Ui};
+use plexure_core::{MetaSection, Tap, TapData, TapQuery, caps_summary};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// Which pad of which element of a pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct TapTarget {
+    /// The node which returned the pipeline.
+    pub node: String,
+    /// The path of the element.
+    pub element: String,
+    pub pad: String,
+}
+
+impl TapTarget {
+    pub(crate) fn label(&self) -> String {
+        format!("{} · {}.{}", self.node, self.element, self.pad)
+    }
+}
+
+/// The frame rates to choose from for a live picture.
+const RATES: [u32; 4] = [1, 5, 15, 30];
+const DEFAULT_RATE: u32 = 15;
+/// Seconds between questions while no buffers pass.
+const IDLE_INTERVAL: f64 = 0.5;
+
+#[derive(Default)]
+pub(crate) struct TapView {
+    pub open: bool,
+    pub image: ImageView,
+    /// The last answer, without values.
+    tap: Option<Tap>,
+    error: Option<String>,
+    waiting: Option<TapQuery>,
+    asked_at: Option<f64>,
+    run: Option<u64>,
+    /// The serial and the size limit of the values there are.
+    have: Option<(u64, Option<[u32; 2]>)>,
+    frozen: bool,
+    /// Frozen, but the full picture was not asked for yet.
+    full_wanted: bool,
+    /// Frames a second; 0 stands for the default.
+    rate: u32,
+}
+
+impl TapView {
+    pub(crate) fn unload(&mut self) {
+        let (open, rate) = (self.open, self.rate);
+        *self = Self {
+            open,
+            rate,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn stop_waiting(&mut self) {
+        self.waiting = None;
+        self.asked_at = None;
+    }
+
+    pub(crate) fn awaits(&self, data: &TapData) -> bool {
+        self.waiting.as_ref() == Some(&data.query)
+    }
+
+    pub(crate) fn receive(&mut self, data: TapData) {
+        let Some(query) = self.waiting.take() else {
+            return;
+        };
+        // Asked while live, answered once frozen: the full one is still wanted.
+        let stale = self.frozen && !query.hold;
+        match data.content {
+            Ok(mut tap) => {
+                if let Some(pixels) = tap.take_pixels() {
+                    let full = tap.source == Some([pixels.width, pixels.height]);
+                    self.have = Some((tap.serial, query.limit));
+                    self.image.show_pixels(query.run, pixels, !full);
+                } else if tap.picture.is_none() {
+                    self.have = None;
+                    self.image.unload();
+                }
+                if !stale {
+                    self.tap = Some(tap);
+                }
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn rate(&self) -> u32 {
+        if self.rate == 0 { DEFAULT_RATE } else { self.rate }
+    }
+
+    fn interval(&self) -> f64 {
+        if self.tap.as_ref().is_some_and(|t| t.flowing) {
+            1.0 / f64::from(self.rate())
+        } else {
+            IDLE_INTERVAL
+        }
+    }
+
+    /// What to ask now, if anything; `area` is the size of the picture on the
+    /// screen, in its pixels.
+    fn question(&mut self, target: &TapTarget, now: f64, area: [u32; 2]) -> Option<TapQuery> {
+        let run = self.run?;
+        if self.waiting.is_some() || self.image.converting() {
+            return None;
+        }
+        let (hold, limit) = if self.frozen {
+            if !std::mem::take(&mut self.full_wanted) {
+                return None;
+            }
+            (true, None)
+        } else {
+            if self
+                .asked_at
+                .is_some_and(|at| now - at < self.interval() - 0.005)
+            {
+                return None;
+            }
+            (false, Some(area))
+        };
+        let have = match self.have {
+            Some((serial, had)) if had == limit => serial,
+            _ => 0,
+        };
+        let query = TapQuery {
+            run,
+            element: target.element.clone(),
+            pad: target.pad.clone(),
+            hold,
+            limit,
+            have,
+        };
+        self.waiting = Some(query.clone());
+        self.asked_at = Some(now);
+        Some(query)
+    }
+}
+
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &TapTarget) {
+    let Some(mut view) = app.taps.remove(target) else {
+        return;
+    };
+    let result = done(app, &target.node).map(|(run, _)| run);
+    if view.run != result && result.is_some() {
+        view.run = result;
+        view.stop_waiting();
+        // A frozen picture is of what was there, and stays.
+        view.have = None;
+        view.full_wanted = false;
+    }
+    if result.is_none() {
+        view.stop_waiting();
+        let id = app.snapshot.graph.nodes().iter().find(|n| n.name == target.node);
+        let text = match id.map(|n| not_done(app, n.id)) {
+            Some(NotThere::Computing(text) | NotThere::Gone(text)) => text,
+            None => format!("There is no node {}.", target.node),
+        };
+        ui.weak(text);
+    }
+    let reachable = result.is_some_and(|run| app.reaches(run));
+    let area = contents(ui, target, &mut view, reachable);
+    // A minimized or covered window shows nothing, so nothing is asked for.
+    let visible = ui.input(|i| i.viewport().visible()) != Some(false);
+    if reachable && visible {
+        let now = ui.input(|i| i.time);
+        if let Some(query) = view.question(target, now, area)
+            && let Some(backend) = &mut app.backend
+        {
+            backend.request_tap(ui.ctx(), query);
+        }
+        if !view.frozen {
+            let interval = Duration::from_secs_f64(view.interval());
+            ui.ctx().request_repaint_after(interval);
+        }
+    }
+    app.taps.insert(target.clone(), view);
+}
+
+/// What is said about the picture.
+fn summary(tap: &Tap, frozen: bool) -> String {
+    let Some(picture) = &tap.picture else {
+        return tap.reason.clone().unwrap_or_else(|| {
+            "no buffer has passed since this tab looks: press play".to_owned()
+        });
+    };
+    let [width, height] = tap.source.unwrap_or([picture.width, picture.height]);
+    let mut text = format!("{width} × {height}");
+    if let Some(format) = &tap.format {
+        text += &format!(" {format}");
+        let shown = match (picture.channels, picture.dtype.size()) {
+            (1, 1) => "GRAY8",
+            (1, _) => "GRAY16_LE",
+            (3, _) => "RGB",
+            _ => "RGBA",
+        };
+        if shown != format {
+            text += &format!(" shown as {shown}");
+        }
+    }
+    if [picture.width, picture.height] != [width, height] {
+        text += &format!(
+            " · scaled to {} × {}, freeze for pixel values",
+            picture.width, picture.height
+        );
+    }
+    if !frozen && !tap.flowing {
+        text += " · no new buffers";
+    }
+    text
+}
+
+/// Draws the tab; returns the size available to the picture, in pixels.
+fn contents(ui: &mut Ui, target: &TapTarget, view: &mut TapView, reachable: bool) -> [u32; 2] {
+    let label = target.label();
+    ui.horizontal_wrapped(|ui| {
+        let (text, what) = if view.frozen {
+            ("Live", "live")
+        } else {
+            ("Freeze", "freeze")
+        };
+        let button = ui.add_enabled(reachable, egui::Button::new(text));
+        button.widget_info(|| {
+            let label = format!("{what} {label}");
+            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        });
+        let hint = "Freeze: get this buffer at full size, to see its exact values";
+        if button.on_hover_text(hint).clicked() {
+            view.frozen = !view.frozen;
+            view.full_wanted = view.frozen;
+            view.asked_at = None;
+            ui.ctx().request_repaint();
+        }
+        if !view.frozen {
+            let mut rate = view.rate();
+            egui::ComboBox::from_id_salt(("tap-rate", &label))
+                .selected_text(format!("{rate} fps"))
+                .show_ui(ui, |ui| {
+                    for choice in RATES {
+                        ui.selectable_value(&mut rate, choice, format!("{choice} fps"));
+                    }
+                });
+            view.rate = rate;
+        }
+        if ui.button("Fit").clicked() {
+            view.image.fit();
+        }
+        if view.frozen {
+            ui.strong("frozen");
+        }
+        if let Some(tap) = &view.tap {
+            ui.label(summary(tap, view.frozen));
+        }
+    });
+    if let Some(error) = &view.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    ui.separator();
+    if let Some(tap) = &view.tap
+        && tap.serial > 0
+    {
+        egui::Panel::right(Id::unique(("tap-metadata", &label)))
+            .resizable(true)
+            .default_size(280.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| metadata(ui, &label, tap));
+            });
+    }
+    let size = ui.available_size() * ui.ctx().pixels_per_point();
+    // In steps, so that resizing a little asks for the same.
+    let step = |n: f32| ((n / 64.0).ceil().max(1.0) * 64.0) as u32;
+    view.image.draw_pixels(ui, &label);
+    [step(size.x), step(size.y)]
+}
+
+fn metadata(ui: &mut Ui, label: &str, tap: &Tap) {
+    if let Some(caps) = &tap.caps {
+        egui::CollapsingHeader::new(format!("Caps: {}", caps_summary(caps).join(", ")))
+            .id_salt(("tap-caps", label))
+            .show(ui, |ui| {
+                ui.monospace(caps.replace(", ", "\n"));
+            });
+    }
+    // Several can have the same title, such as regions of interest.
+    for (i, MetaSection { title, fields }) in tap.metadata.iter().enumerate() {
+        egui::CollapsingHeader::new(title)
+            .id_salt(("tap-section", label, i))
+            .default_open(true)
+            .show(ui, |ui| {
+                if fields.is_empty() {
+                    ui.label(RichText::new("its fields are not read").weak());
+                }
+                egui::Grid::new(("tap-fields", label, i))
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        for (name, value) in fields {
+                            ui.weak(name);
+                            ui.add(egui::Label::new(value).wrap());
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+}

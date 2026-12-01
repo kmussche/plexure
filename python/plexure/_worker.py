@@ -1319,6 +1319,8 @@ class Worker:
             self.interact(request)
         elif op == "pipeline":
             self.pipeline(request)
+        elif op == "tap":
+            self.tap(request)
         elif op == "export":
             self.export(request)
         elif op == "import":
@@ -1736,6 +1738,25 @@ class Worker:
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
         self.send({"event": "pipeline", "id": request["id"], "content": result})
+
+    def tap(self, request: dict) -> None:
+        """Answers on a thread: it waits for a buffer."""
+        self.spawn(self.send_tap, request)
+
+    def send_tap(self, request: dict) -> None:
+        query, data = request["query"], b""
+        try:
+            found = self.pipelines.get(query["run"])
+            if found is None:
+                raise LookupError("this result is no longer available")
+            tap = found[1].tap(query["element"], query["pad"])
+            content, data = tap.query(
+                query.get("hold", False), query.get("limit"), query.get("have", 0)
+            )
+            result = {"Ok": content}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "tap", "id": request["id"], "content": result}, data)
 
     def report(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.

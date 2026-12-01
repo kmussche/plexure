@@ -3,11 +3,13 @@
 import time
 
 import pytest
-from test_worker import receive, require, send, start
+from test_worker import Interactive, receive, require, send, start
 
 __all__ = ["start"]
 
 SCRIPT = """
+import time
+
 import plexure
 
 @plexure.node()
@@ -31,6 +33,40 @@ Gst.init(None)
 @plexure.node()
 def built() -> Gst.Pipeline:
     return Gst.parse_launch("audiotestsrc ! wavenc ! decodebin ! fakesink name=end")
+
+@plexure.node()
+@plexure.pipeline()
+def tapped(format: str, width: int) -> str:
+    return (
+        f"videotestsrc name=source is-live=true pattern=white "
+        f"! video/x-raw,format={format},width={width},height=6,framerate=30/1 "
+        "! identity name=mid ! fakesink name=sink sync=true "
+    )
+
+gi.require_version("GstVideo", "1.0")
+from gi.repository import GstVideo
+
+@plexure.node()
+def annotated() -> Gst.Pipeline:
+    pipeline = Gst.parse_launch(
+        "appsrc name=source is-live=true format=time do-timestamp=true "
+        "caps=video/x-raw,format=GRAY8,width=8,height=4,framerate=30/1 "
+        "! identity name=mid ! fakesink name=sink"
+    )
+    Gst.Meta.register_custom_simple("MyMeta")
+
+    def push(source, _):
+        # A new one is writable, so that metadata can be added.
+        buffer = Gst.Buffer.new_wrapped(bytes(32))
+        for kind in ("face", "car"):
+            GstVideo.buffer_add_video_region_of_interest_meta(buffer, kind, 1, 2, 3, 4)
+        # Values cannot be set from Python, which gets a copy of the structure.
+        buffer.add_custom_meta("MyMeta")
+        time.sleep(0.03)
+        source.emit("push-buffer", buffer)
+
+    pipeline.get_by_name("source").connect("need-data", push)
+    return pipeline
 """
 
 
@@ -40,7 +76,7 @@ def pipelines(start):
     worker, loaded = start(SCRIPT)
     assert loaded["event"] == "loaded", loaded
     views = [node.get("view") for node in loaded["graph"]["nodes"]]
-    assert views == ["pipeline"] * 3
+    assert views == ["pipeline"] * 5
     assert loaded["graph"]["nodes"][2]["returns"] == "Gst.Pipeline"
     return worker
 
@@ -179,3 +215,169 @@ def test_follows_links_through_bins(pipelines):
         seen.append(at)
     assert paths[seen[-1]] == "end"
     assert len(seen) == len(paths), content
+
+
+@pytest.fixture
+def looking(tmp_path):
+    """A worker read as bytes, as pictures follow their line."""
+    require("gi")
+    worker = Interactive(tmp_path, SCRIPT)
+    yield worker
+    worker.process.kill()
+    worker.process.wait()
+
+
+def run_bytes(worker, run, node, *args):
+    worker.send(op="run", run=run, node=node, args=list(args), dark=False)
+    answer, _ = worker.receive()
+    assert answer["event"] == "done", answer
+
+
+def play(worker, run, action="play"):
+    query = {"run": run, "element": None, "action": {"do": action}}
+    worker.send(op="pipeline", id=1, query=query)
+    answer, _ = worker.receive()
+    return answer["content"]["Ok"]
+
+
+def tap(worker, run, element, pad, hold=False, limit=None, have=0):
+    query = {
+        "run": run,
+        "element": element,
+        "pad": pad,
+        "hold": hold,
+        "limit": limit,
+        "have": have,
+    }
+    worker.send(op="tap", id=9, query=query)
+    answer, data = worker.receive()
+    assert answer["event"] == "tap" and answer["id"] == 9, answer
+    return answer["content"], data
+
+
+def tapped(format, width):
+    return [
+        {"kind": "value", "name": "format", "ty": "str", "text": format},
+        {"kind": "value", "name": "width", "ty": "int", "text": str(width)},
+    ]
+
+
+def until_buffer(worker, run, element, pad, **query):
+    content = None
+    for _ in range(50):
+        content, data = tap(worker, run, element, pad, **query)
+        if content["Ok"]["serial"]:
+            return content["Ok"], data
+    raise AssertionError(content)
+
+
+def buffer_fields(content):
+    sections = {s["title"]: dict(s["fields"]) for s in content["metadata"]}
+    return sections["Buffer"]
+
+
+@pytest.mark.parametrize("element, pad", [("mid", "src"), ("sink", "sink")])
+def test_looks_at_the_buffers_of_a_pad(looking, element, pad):
+    # Rows of 5 RGB pixels are padded in GStreamer.
+    run_bytes(looking, 1, 3, *tapped("RGB", 5))
+    content, data = tap(looking, 1, element, pad)
+    assert content["Ok"]["serial"] == 0 and not data
+    play(looking, 1)
+    found, data = until_buffer(looking, 1, element, pad)
+    assert found["picture"] == {
+        "width": 5,
+        "height": 6,
+        "channels": 3,
+        "dtype": "uint8",
+    }
+    assert found["source"] == [5, 6] and found["format"] == "RGB"
+    assert found["flowing"] and data == b"\xff" * 90
+    assert buffer_fields(found)["PTS"].endswith(" s")
+
+    # Held: the same one again, without the values the asker has.
+    again, data = tap(looking, 1, element, pad, hold=True, have=found["serial"])
+    assert again["Ok"]["serial"] == found["serial"] and not data
+    assert buffer_fields(again["Ok"]) == buffer_fields(found)
+
+
+def test_scales_pictures_down_and_converts_them(looking):
+    run_bytes(looking, 1, 3, *tapped("I420", 64))
+    play(looking, 1)
+    found, data = until_buffer(looking, 1, "mid", "src", limit=[16, 100])
+    assert found["source"] == [64, 6] and found["format"] == "I420"
+    assert (found["picture"]["width"], found["picture"]["height"]) == (16, 2)
+    assert len(data) == 16 * 2 * 3
+    full, data = tap(looking, 1, "mid", "src", hold=True)
+    assert full["Ok"]["serial"] == found["serial"]
+    assert len(data) == 64 * 6 * 3
+
+
+def test_keeps_gray_values(looking):
+    run_bytes(looking, 1, 3, *tapped("GRAY16_LE", 3))
+    play(looking, 1)
+    found, data = until_buffer(looking, 1, "mid", "src")
+    assert found["picture"]["dtype"] == "uint16"
+    assert found["picture"]["channels"] == 1
+    assert len(data) == 3 * 6 * 2
+
+
+def test_a_paused_sink_shows_what_it_has(looking):
+    run_bytes(looking, 1, 0, BUFFERS)
+    play(looking, 1)
+    play(looking, 1)
+    play(looking, 1, "pause")
+    found, _ = until_buffer(looking, 1, "sink", "sink")
+    assert found["picture"] and not found["flowing"]
+
+
+def test_tells_the_metadata_of_buffers(looking):
+    run_bytes(looking, 1, 4)
+    play(looking, 1)
+    found, _ = until_buffer(looking, 1, "mid", "src")
+    sections = [(s["title"], dict(s["fields"])) for s in found["metadata"]]
+    regions = [f for t, f in sections if t == "GstVideoRegionOfInterestMeta"]
+    assert [r["type"] for r in regions] == ["face", "car"]
+    assert regions[0]["x, y"] == "1, 2" and regions[0]["size"] == "3 × 4"
+    custom = dict(sections)["MyMeta"]
+    assert custom["fields"].startswith("MyMeta")
+    assert "running time" in dict(sections)["Buffer"]
+    assert dict(sections)["Stream"]["stream id"]
+
+
+def test_what_is_not_raw_video_has_metadata_only(looking):
+    run_bytes(looking, 1, 2)
+    play(looking, 1)
+    paths = [e["path"] for e in play(looking, 1)["elements"]]
+    name = next(p for p in paths if p.startswith("audiotestsrc"))
+    found, data = until_buffer(looking, 1, name, "src")
+    assert found["picture"] is None and not data
+    assert found["reason"] == "not raw video: audio/x-raw"
+    assert buffer_fields(found)["bytes"]
+    content, _ = tap(looking, 1, name, "nopad")
+    assert "no pad" in content["Err"]
+
+
+def test_a_probe_goes_when_nobody_asks(monkeypatch):
+    require("gi")
+    from plexure import _pipeline, _tap
+
+    monkeypatch.setattr(_tap, "IDLE", 0.2)
+    view = _pipeline.PipelineView(
+        _pipeline.parse(
+            "videotestsrc is-live=true ! video/x-raw,width=8,height=8 "
+            "! fakesink name=sink sync=true"
+        )
+    )
+    try:
+        view.change("playing")
+        element = view.query(None, None)["elements"][0]["path"]
+        tap = view.tap(element, "src")
+        content, data = tap.query(False, None, 0)
+        assert content["serial"] == 1 and data
+        assert tap.probe is not None
+        time.sleep(0.6)
+        assert tap.probe is None
+        # Asked again, it is back.
+        assert tap.query(False, None, 0)[0]["serial"] == 2 and tap.probe is not None
+    finally:
+        view.close()

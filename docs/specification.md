@@ -1809,8 +1809,8 @@ plotnine plots are drawn once into a matplotlib figure, which is what is interac
 **Experimental**, a spike: not in the user documentation yet.
 
 A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which
-plexure draws and controls. Nothing of the video or audio comes to plexure: sinks such as
-`autovideosink` open their own windows on the machine running the script. GStreamer and
+plexure draws and controls. Video is not played in plexure: sinks such as `autovideosink` open their own windows on
+the machine running the script. Single buffers can be looked at (see below). GStreamer and
 PyGObject are optional, like matplotlib; they come from nix (`nix/gstreamer.nix`), not
 from PyPI.
 
@@ -1841,9 +1841,51 @@ from PyPI.
 - plexure reads the bus of the pipelines, so user code cannot rely on getting messages
   from it. Callbacks which need a GLib main loop are not called.
 
-Not there (yet): showing video, boxes for bins, pad properties, seeking, dot dumps,
-pipelines inside structured values, control from the command line (`plexure` commands),
-and keeping the tab across restarts.
+### Looking at what passes a pad
+
+Clicking the caps of a link, or "View" at a pad of the selected element (any pad, so
+also those of sinks), opens a tab for it, named `node · element.pad`, which shows the
+buffers there. It is meant for inspecting, not for watching. Only the node's pipeline
+is looked at, in the worker.
+
+- **Picture.** Buffers of `video/x-raw` in system memory are shown as images, with the
+  zoom, panning and the exact values under the pointer of any image. Gray (`GRAY8`,
+  `GRAY16`) is kept as it is, formats with alpha become RGBA and the rest RGB, converted
+  by GStreamer (so values of YUV are those of the RGB they convert to). Raw video in
+  other memory (`memory:GLMemory`, `memory:DMABuf` and so on), audio and encoded
+  streams have no picture, which the tab says, but have metadata.
+- **Live and frozen.** Live, the picture is scaled down to the size of the tab (in steps
+  of 64 pixels) and asked for again and again, at the rate chosen (1, 5, 15 or 30 a
+  second; 15 at first), one question at a time, so a slow connection gets fewer frames.
+  The values of a scaled picture are not shown. "Freeze" asks for the buffer which was
+  shown, at full size and once, after which nothing is asked until "Live".
+- **Nothing is sent for what is not in view.** The tab asks only while it is drawn: not
+  hidden behind another tab, and not while the window is minimized or covered. The
+  worker answers questions only, and takes its pad probe off after five seconds without
+  one.
+- **Not in the way.** A probe on the pad copies one buffer when asked, if it is a
+  picture. What the pipeline and scripts do with buffers is not touched, and no
+  buffer is held (except that copy). Paused, a sink shows what it last rendered
+  (`last-sample`), if it has that; other pads show the last buffer looked at, and else
+  say that nothing has passed since the tab began to look.
+- **Metadata.** Of the buffer: PTS, DTS, duration, running time, offsets, flags, size
+  and memory types; of its stream: the stream id, the segment and tags; the caps; and
+  every `GstMeta` on the buffer, with the fields read of those which are known
+  (`GstVideoMeta`, crop, regions of interest, reference timestamps, time codes and meta
+  registered by name, whose structure is shown) and the name of the others. They come
+  with the buffer, so also if it has no picture. The bindings cannot list metadata
+  (`Buffer.foreach_meta` crashes the interpreter), so `_gstmeta.py` reads them with
+  `ctypes` through the C library, which depends on its structures. A test checks them
+  for the version in nix.
+- The picture travels as bytes after the JSON line, like those of interactive plots,
+  and in `POST /tap` as a header and bytes (`TapData::into_bytes`), uncompressed. Over
+  loopback the worker and server answer in about 35 ms up to 1080p and 50 ms at 4K (the
+  wait for the next buffer is most of it), and a frozen 4K picture of 25 MB in 130 ms.
+
+Not there (yet): showing video as it plays, boxes for bins, pad properties, seeking, dot
+dumps, pipelines inside structured values, control from the command line (`plexure`
+commands), keeping the tab across restarts, buffers in other memory types, and
+analytics metadata (shown by name only).
 
 ## ImGui views
 

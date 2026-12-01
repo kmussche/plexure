@@ -59,7 +59,8 @@ pub use select::{
 };
 pub use pipeline::{
     Element, GST_PIPELINE, Link, Pipeline, PipelineAction, PipelineData, PipelineInfo,
-    PipelineQuery, PipelineState, Property, PropertyKind, caps_summary,
+    PipelineQuery, PipelineState, Property, PropertyKind, caps_summary, MetaSection, Tap,
+    TapData, TapPicture, TapQuery,
 };
 #[cfg(feature = "imgui")]
 pub use imgui::{DrawCommand, DrawList, IMGUI, ImGuiFrame, Texture, TextureVersion};

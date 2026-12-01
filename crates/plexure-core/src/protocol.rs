@@ -6,7 +6,7 @@ use crate::graph::{GraphBuilder, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
-use crate::pipeline::{Pipeline, PipelineInfo, PipelineQuery};
+use crate::pipeline::{Pipeline, PipelineInfo, PipelineQuery, Tap, TapQuery};
 use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
@@ -161,6 +161,9 @@ pub enum Request {
     /// Look at, and do something with, the pipeline a run returned; answered with
     /// [`Event::Pipeline`].
     Pipeline { id: u64, query: PipelineQuery },
+    /// Look at a buffer passing a pad of a pipeline; answered with
+    /// [`Event::Tap`].
+    Tap { id: u64, query: TapQuery },
     /// Fetch part of a structured result; answered with [`Event::Value`].
     Value { id: u64, query: ValueQuery },
 }
@@ -294,6 +297,14 @@ pub enum Event {
         id: u64,
         content: Result<Pipeline, String>,
     },
+    /// The answer to [`Request::Tap`]. The values of its picture follow it,
+    /// `bytes` of them.
+    Tap {
+        id: u64,
+        content: Result<Tap, String>,
+        #[serde(default)]
+        bytes: u64,
+    },
     /// The answer to [`Request::Value`].
     Value {
         id: u64,
@@ -305,18 +316,29 @@ impl Event {
     /// How many bytes follow its line, before the next one.
     pub fn bytes_following(&self) -> u64 {
         match self {
-            Self::Frame { bytes, .. } => *bytes,
+            Self::Frame { bytes, .. } | Self::Tap { bytes, .. } => *bytes,
             _ => 0,
         }
     }
 
     /// Takes those bytes.
     pub fn attach(&mut self, data: Vec<u8>) {
-        if let Self::Frame { content, .. } = self
-            && let Ok(frame) = content
-            && let Err(error) = frame.set_data(data)
-        {
-            *content = Err(error);
+        match self {
+            Self::Frame { content, .. } => {
+                if let Ok(frame) = content
+                    && let Err(error) = frame.set_data(data)
+                {
+                    *content = Err(error);
+                }
+            }
+            Self::Tap { content, .. } => {
+                if let Ok(tap) = content
+                    && let Err(error) = tap.set_data(data)
+                {
+                    *content = Err(error);
+                }
+            }
+            _ => {}
         }
     }
 }

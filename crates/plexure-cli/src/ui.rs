@@ -9,7 +9,7 @@ use plexure_core::{
     AnnotateRequest, Edit,
     DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
-    ValueData, PipelineData, PipelineQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    ValueData, PipelineData, PipelineQuery, TapData, TapQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{
@@ -66,6 +66,7 @@ struct LocalBackend {
     /// Likewise for parts of structured results.
     values: (Sender<ValueData>, Receiver<ValueData>),
     pipelines: (Sender<PipelineData>, Receiver<PipelineData>),
+    taps: (Sender<TapData>, Receiver<TapData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
     file_docs: Vec<FileDoc>,
@@ -242,6 +243,18 @@ impl Backend for LocalBackend {
         self.pipelines.1.try_iter().collect()
     }
 
+    fn request_tap(&mut self, ctx: &Context, query: TapQuery) {
+        let (taps, ctx) = (self.taps.0.clone(), ctx.clone());
+        self.session.tap(query, move |tap| {
+            let _ = taps.send(tap);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_taps(&mut self, _: &Context) -> Vec<TapData> {
+        self.taps.1.try_iter().collect()
+    }
+
     fn request_stats(&mut self, _: &Context) {
         self.stats = Some(self.session.stats());
     }
@@ -415,6 +428,7 @@ pub fn run(source: Source) -> eframe::Result {
                 stats: None,
                 values: channel(),
                 pipelines: channel(),
+                taps: channel(),
                 searches: channel(),
                 logged: LogCursor::default(),
                 ran: LogCursor::default(),

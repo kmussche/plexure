@@ -130,6 +130,11 @@ struct Loaded {
     query: ImageQuery,
     info: ImageInfo,
     content: Content,
+    /// Of [`ImageView::show_pixels`]: the values are not those of the source, as
+    /// it was scaled down.
+    inexact: bool,
+    /// It came by [`ImageView::show_pixels`].
+    streamed: bool,
 }
 
 enum Content {
@@ -269,6 +274,8 @@ impl ImageView {
                 query,
                 info,
                 content: Content::new(data.content),
+                inexact: false,
+                streamed: false,
             });
         }
     }
@@ -280,10 +287,83 @@ impl ImageView {
             return;
         };
         if next.content.make_textures(ctx, &next.info) {
+            // The same picture at another size, as a stream is scaled to the tab
+            // and else not: what is in view stays in view.
+            if next.streamed
+                && let Some((width, height)) = next.content.size()
+                && self.size != (width, height)
+                && self.size.0 > 0
+            {
+                if let Some(zoom) = &mut self.zoom {
+                    let factor = width as f32 / self.size.0 as f32;
+                    zoom.scale /= factor;
+                    zoom.center = zoom.center.map(|c| c * factor);
+                }
+                self.size = (width, height);
+            }
             self.loaded = self.next.take();
         } else {
             ctx.request_repaint();
         }
+    }
+
+    /// Shows pixels which came otherwise than as the answer to an [`ImageQuery`],
+    /// such as a buffer of a pipeline. With `inexact`, their values are not shown.
+    pub(crate) fn show_pixels(&mut self, run: u64, pixels: Pixels, inexact: bool) {
+        let info = ImageInfo {
+            dims: None,
+            batch: None,
+            width: pixels.width,
+            height: pixels.height,
+            channels: pixels.channels,
+            dtype: format!("{:?}", pixels.dtype).to_lowercase(),
+            note: None,
+            vmin: None,
+            vmax: None,
+            figure: false,
+            #[cfg(feature = "imgui")]
+            imgui: false,
+        };
+        self.next = Some(Loaded {
+            query: ImageQuery {
+                run,
+                path: Path::new(),
+                index: 0,
+                plot: None,
+                overlay: false,
+            },
+            info,
+            content: Content::new(Ok(ImageContent::Raster(pixels))),
+            inexact,
+            streamed: true,
+        });
+    }
+
+    /// Whether the pixels of the last [`Self::show_pixels`] are still on their way
+    /// into textures.
+    pub(crate) fn converting(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// Draws what [`Self::show_pixels`] was given, if anything; zoomed and panned
+    /// like every image.
+    pub(crate) fn draw_pixels(&mut self, ui: &mut Ui, label: &str) {
+        self.convert(ui.ctx());
+        match &self.loaded {
+            Some(Loaded {
+                content: Content::Error(error),
+                ..
+            }) => {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            Some(_) => canvas(ui, label, self, None, &[], false),
+            None => {}
+        }
+    }
+
+    /// Fits the picture into the tab again.
+    pub(crate) fn fit(&mut self) {
+        self.zoom = None;
     }
 
     /// What was asked for will not be answered.
@@ -1140,7 +1220,7 @@ fn canvas(
     }
     let pixel = response
         .hover_pos()
-        .filter(|_| !response.dragged() && !info.figure)
+        .filter(|_| !response.dragged() && !info.figure && !loaded.inexact)
         .map(|p| (p - origin) / zoom.scale)
         .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < full.x && p.y < full.y)
         .map(|p| (p.x as u32, p.y as u32));

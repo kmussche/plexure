@@ -16,7 +16,7 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use plexure_core::{
-    AnnotateRequest, InteractQuery, PipelineQuery,
+    AnnotateRequest, InteractQuery, PipelineQuery, TapQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
     Folders, ForgetRecent, PathQuery, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
@@ -155,6 +155,23 @@ async fn pipeline(State(session): State<Session>, Json(query): Json<PipelineQuer
     });
     match receiver.await {
         Ok(pipeline) => Json(pipeline).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// A buffer of a pipeline, as [`TapData::into_bytes`](plexure_core::TapData::into_bytes)
+/// puts it.
+async fn tap(State(session): State<Session>, Json(query): Json<TapQuery>) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.tap(query, move |tap| {
+        let _ = sender.send(tap);
+    });
+    match receiver.await {
+        Ok(tap) => (
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            tap.into_bytes(),
+        )
+            .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -715,6 +732,7 @@ fn routes(session: Session, access: Access) -> Router {
         .route("/interact", post(interact))
         .route("/value", post(value))
         .route("/pipeline", post(pipeline))
+        .route("/tap", post(tap))
         .layer(Extension(access))
         .with_state(session)
         .fallback(serve_asset)

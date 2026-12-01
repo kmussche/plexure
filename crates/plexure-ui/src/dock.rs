@@ -12,6 +12,7 @@
 //! area, not above or below it, in a tab group with it, or floating.
 
 use crate::runs_view;
+use crate::tap_view::{self, TapTarget};
 use crate::value_view::Target;
 use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, pipeline_view,
@@ -44,6 +45,8 @@ pub(crate) enum Tab {
     Value(String),
     /// The GStreamer pipeline a node returned, by its name.
     Pipeline(String),
+    /// The buffers passing a pad of such a pipeline.
+    Tap(TapTarget),
 }
 
 impl Tab {
@@ -51,7 +54,11 @@ impl Tab {
     fn is_document(&self) -> bool {
         matches!(
             self,
-            Self::Table(_) | Self::Image(_) | Self::Value(_) | Self::Pipeline(_)
+            Self::Table(_)
+                | Self::Image(_)
+                | Self::Value(_)
+                | Self::Pipeline(_)
+                | Self::Tap(_)
         )
     }
 
@@ -519,6 +526,7 @@ impl Viewer<'_> {
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
             Tab::Pipeline(node) => pipeline_view::show(app, ui, node),
+            Tab::Tap(target) => tap_view::show(app, ui, target),
         }
     }
 }
@@ -548,6 +556,7 @@ impl TabViewer for Viewer<'_> {
                 format!("{icon} {}", target.label).into()
             }
             Tab::Pipeline(node) => format!("{} {node}", icons::PIPELINE).into(),
+            Tab::Tap(target) => format!("{} {}", icons::IMAGE, target.label()).into(),
             Tab::Value(node) => {
                 let text = value_view::done(self.app, node).map_or_else(
                     || self.app.trees.get(node).is_some_and(|t| t.text.is_some()),

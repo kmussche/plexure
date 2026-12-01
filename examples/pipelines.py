@@ -1,6 +1,8 @@
 """GStreamer pipelines (experimental): nodes returning one, as a description or as
 a ``Gst.Pipeline``. Press the pipeline button of a node, then play, and click an
-element to see and change its properties.
+element to see and change its properties. Click the caps of a link, or "View" at
+a pad of an element, to see what passes there: the picture of raw video, live or
+frozen, and the metadata.
 
 Needs GStreamer and PyGObject, which come with plexure from nix.
 """
@@ -34,7 +36,10 @@ def video(pattern: str, width: int) -> str:
         "! tee name=split "
         "split. ! queue ! videoconvert ! videoscale ! video/x-raw,width=160 "
         "! fakesink name=small sync=true "
-        "split. ! queue ! videoflip method=rotate-180 ! fakesink name=flipped"
+        "split. ! queue ! videoflip name=flip method=rotate-180 "
+        "! fakesink name=flipped sync=true "
+        # To only look at an appsink: else it queues what nobody takes.
+        "split. ! queue ! appsink name=preview max-buffers=1 drop=true sync=true"
     )
 
 

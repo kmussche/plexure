@@ -37,6 +37,7 @@ mod reload_settings;
 mod spinner;
 mod status;
 mod table_view;
+mod tap_view;
 mod value_view;
 
 use dock::{Docking, PANELS, Tab};
@@ -47,7 +48,8 @@ pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selectio
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{PipelineData, PipelineQuery};
+use plexure_core::{PipelineData, PipelineQuery, TapData, TapQuery};
+use tap_view::TapTarget;
 use plexure_core::{
     Edit, is_browser_run,
     DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
@@ -186,6 +188,13 @@ pub trait Backend {
     fn request_pipeline(&mut self, _ctx: &Context, _query: PipelineQuery) {}
     /// The answers that arrived since the last call.
     fn poll_pipelines(&mut self, _ctx: &Context) -> Vec<PipelineData> {
+        Vec::new()
+    }
+    /// Asks for a buffer of a pipeline; answered like [`Backend::request_page`],
+    /// through [`Backend::poll_taps`].
+    fn request_tap(&mut self, _ctx: &Context, _query: TapQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_taps(&mut self, _ctx: &Context) -> Vec<TapData> {
         Vec::new()
     }
     /// Asks how much memory is used; the answer comes through
@@ -354,6 +363,8 @@ pub struct PlexureApp {
     value_buttons: Vec<(String, Rect)>,
     /// How pipelines are viewed, by node name.
     pipelines: BTreeMap<String, pipeline_view::PipelineView>,
+    /// How the pads of pipelines are viewed.
+    taps: BTreeMap<TapTarget, tap_view::TapView>,
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
@@ -427,6 +438,7 @@ impl Default for PlexureApp {
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
             pipelines: BTreeMap::new(),
+            taps: BTreeMap::new(),
             docking: Docking::default(),
             docs: Default::default(),
             status: status::Status::default(),
@@ -503,6 +515,7 @@ impl PlexureApp {
             self.images.clear();
             self.trees.clear();
             self.pipelines.clear();
+            self.taps.clear();
             self.values.clear();
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
@@ -630,6 +643,7 @@ impl PlexureApp {
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
         self.pipelines.values_mut().for_each(|v| v.stop_waiting());
+        self.taps.values_mut().for_each(|v| v.stop_waiting());
         self.folder_dialog = None;
         self.path_dialog = None;
         self.confirm_clear = None;
@@ -643,6 +657,7 @@ impl PlexureApp {
         self.images.values_mut().for_each(|v| v.unload());
         self.trees.values_mut().for_each(|v| v.run = None);
         self.pipelines.values_mut().for_each(|v| v.unload());
+        self.taps.values_mut().for_each(|v| v.unload());
         self.values.clear();
         self.files.refresh();
         self.demanded = None;
@@ -782,6 +797,7 @@ impl PlexureApp {
     pub fn shown_images(&self) -> Vec<ShownImage> {
         self.images
             .values()
+            .chain(self.taps.values().map(|t| &t.image))
             .filter_map(|i| i.shown().cloned())
             .collect()
     }
@@ -894,6 +910,11 @@ impl PlexureApp {
         for data in backend.poll_pipelines(ctx) {
             for view in self.pipelines.values_mut() {
                 view.receive(&data);
+            }
+        }
+        for data in backend.poll_taps(ctx) {
+            if let Some(view) = self.taps.values_mut().find(|v| v.awaits(&data)) {
+                view.receive(data);
             }
         }
         let pages = backend.poll_pages(ctx);
@@ -1052,6 +1073,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.forget_shown());
         self.images.values_mut().for_each(|v| v.forget_shown());
         self.trees.values_mut().for_each(|v| v.forget_shown());
+        self.taps.values_mut().for_each(|v| v.image.forget_shown());
     }
 
     /// Makes the tabs match what is open.
@@ -1069,9 +1091,18 @@ impl PlexureApp {
                     .filter(|(_, v)| v.open)
                     .map(|(node, _)| Tab::Pipeline(node.clone())),
             )
+            .chain(
+                self.taps
+                    .iter()
+                    .filter(|(_, v)| v.open)
+                    .map(|(target, _)| Tab::Tap(target.clone())),
+            )
             .collect();
         for pipeline in self.pipelines.values_mut().filter(|v| !v.open) {
             pipeline.unload();
+        }
+        for tap in self.taps.values_mut().filter(|v| !v.open) {
+            tap.unload();
         }
         for image in self.images.values_mut().filter(|v| !v.open) {
             image.unload();
@@ -1104,6 +1135,12 @@ impl PlexureApp {
                     .iter()
                     .filter(|(_, v)| v.open)
                     .map(|(node, _)| node.clone()),
+            )
+            .chain(
+                self.taps
+                    .iter()
+                    .filter(|(_, v)| v.open)
+                    .map(|(target, _)| target.node.clone()),
             )
             .collect();
         let demand = (self.snapshot.graph_version, nodes);
@@ -1139,6 +1176,11 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
+            Tab::Tap(target) => {
+                if let Some(view) = self.taps.get_mut(target) {
+                    view.open = false;
+                }
+            }
             Tab::Graph | Tab::Live | Tab::Runs | Tab::Logging | Tab::Docs => {}
         }
     }
@@ -1162,6 +1204,7 @@ impl PlexureApp {
                 Tab::Pipeline(node) => {
                     &mut self.pipelines.entry(node.clone()).or_default().open
                 }
+                Tab::Tap(target) => &mut self.taps.entry(target.clone()).or_default().open,
                 _ => continue,
             };
             let close = *open && self.docking.visible(&tab);
