@@ -9,7 +9,7 @@ use plexure_core::{
     AnnotateRequest, Edit,
     DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
-    ValueData, PipelineData, PipelineQuery, TapData, TapQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    ValueData, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{
@@ -66,6 +66,7 @@ struct LocalBackend {
     /// Likewise for parts of structured results.
     values: (Sender<ValueData>, Receiver<ValueData>),
     pipelines: (Sender<PipelineData>, Receiver<PipelineData>),
+    pipeline_lists: (Sender<PipelineList>, Receiver<PipelineList>),
     taps: (Sender<TapData>, Receiver<TapData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
@@ -241,6 +242,18 @@ impl Backend for LocalBackend {
 
     fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
         self.pipelines.1.try_iter().collect()
+    }
+
+    fn request_pipeline_list(&mut self, ctx: &Context, query: PipelineListQuery) {
+        let (lists, ctx) = (self.pipeline_lists.0.clone(), ctx.clone());
+        self.session.pipelines(query, move |list| {
+            let _ = lists.send(list);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_pipeline_lists(&mut self, _: &Context) -> Vec<PipelineList> {
+        self.pipeline_lists.1.try_iter().collect()
     }
 
     fn request_tap(&mut self, ctx: &Context, query: TapQuery) {
@@ -428,6 +441,7 @@ pub fn run(source: Source) -> eframe::Result {
                 stats: None,
                 values: channel(),
                 pipelines: channel(),
+                pipeline_lists: channel(),
                 taps: channel(),
                 searches: channel(),
                 logged: LogCursor::default(),

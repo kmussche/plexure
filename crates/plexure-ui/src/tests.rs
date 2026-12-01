@@ -80,6 +80,9 @@ struct Mock(Rc<RefCell<MockState>>);
 struct MockState {
     /// The questions about pipelines, and their answers not yet taken.
     pipeline_queries: Vec<plexure_core::PipelineQuery>,
+    /// What the list of all pipelines was asked, and the answers not yet taken.
+    list_queries: Vec<plexure_core::PipelineListQuery>,
+    lists: Vec<plexure_core::PipelineList>,
     pipelines: Vec<plexure_core::PipelineData>,
     /// Its link is one the pads of which have nothing in common.
     incompatible_pipeline: bool,
@@ -684,6 +687,45 @@ impl Backend for Mock {
             query,
             content: Ok(pipeline),
         });
+    }
+    /// Two files: the one shown, and one which is not, whose pipeline plays once
+    /// it was told to.
+    fn request_pipeline_list(&mut self, _: &Context, query: plexure_core::PipelineListQuery) {
+        use plexure_core::{PipelineAction, PipelineState, PipelineSummary, RunningPipeline};
+        let mut state = self.0.borrow_mut();
+        state.list_queries.push(query.clone());
+        let played = state.list_queries.iter().any(|q| {
+            q.control.as_ref().is_some_and(|(file, c)| file == "b.py" && c.action == PipelineAction::Play)
+        });
+        let row = |file: &str, shown, node: &str, run, state| RunningPipeline {
+            file: file.into(),
+            shown,
+            node: node.into(),
+            summary: PipelineSummary {
+                run,
+                node: 0,
+                state,
+                pending: None,
+                elements: 3,
+                errors: 0,
+                warnings: 1,
+                refused: None,
+            },
+        };
+        let content = Ok(vec![
+            row("a.py", true, "video", 1, PipelineState::Null),
+            row(
+                "b.py",
+                false,
+                "audio",
+                2,
+                if played { PipelineState::Playing } else { PipelineState::Null },
+            ),
+        ]);
+        state.lists.push(plexure_core::PipelineList { query, content });
+    }
+    fn poll_pipeline_lists(&mut self, _: &Context) -> Vec<plexure_core::PipelineList> {
+        std::mem::take(&mut self.0.borrow_mut().lists)
     }
     fn poll_pipelines(&mut self, _: &Context) -> Vec<plexure_core::PipelineData> {
         std::mem::take(&mut self.0.borrow_mut().pipelines)
@@ -5162,6 +5204,38 @@ fn a_change_of_state_which_hangs_says_what_it_waits_for() {
     steps(&mut harness);
     assert!(harness.query_by_label_contains("takes long").is_none());
     harness.get_by_label("live, latency 20 ms to unlimited");
+}
+
+#[test]
+fn the_pipelines_panel_lists_those_of_all_files_and_controls_them() {
+    use plexure_core::PipelineAction;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    harness.state_mut().docking.add_panel(crate::dock::Tab::Pipelines);
+    steps(&mut harness);
+    steps(&mut harness);
+    // Both files, each with its node and how many elements it has.
+    harness.get_by_label("a.py");
+    harness.get_by_label("b.py");
+    harness.get_by_label("audio");
+    assert_eq!(harness.get_all_by_label("stopped").count(), 2);
+
+    // The pipeline of the file which is not shown is told to play from here.
+    harness.get_by_label("play audio of b.py from the list").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let queries = mock.0.borrow().list_queries.clone();
+    let told = queries.iter().find_map(|q| q.control.as_ref()).expect("an action");
+    assert_eq!((told.0.as_str(), told.1.run, &told.1.action), ("b.py", 2, &PipelineAction::Play));
+    harness.get_by_label("playing");
+
+    // Only that of the shown file can be opened.
+    assert!(harness.query_by_label("open pipeline audio of b.py").is_none());
+    harness.get_by_label("open pipeline video of a.py").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.state().pipelines.get("video").is_some_and(|v| v.open));
 }
 
 #[test]

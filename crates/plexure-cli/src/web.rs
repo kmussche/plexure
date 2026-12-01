@@ -16,7 +16,7 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use plexure_core::{
-    AnnotateRequest, InteractQuery, PipelineQuery, TapQuery,
+    AnnotateRequest, InteractQuery, PipelineListQuery, PipelineQuery, TapQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
     Folders, ForgetRecent, PathQuery, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
@@ -155,6 +155,21 @@ async fn pipeline(State(session): State<Session>, Json(query): Json<PipelineQuer
     });
     match receiver.await {
         Ok(pipeline) => Json(pipeline).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The pipelines of all files the session keeps, after doing what the query says.
+async fn pipelines(
+    State(session): State<Session>,
+    Json(query): Json<PipelineListQuery>,
+) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.pipelines(query, move |list| {
+        let _ = sender.send(list);
+    });
+    match receiver.await {
+        Ok(list) => Json(list).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -732,6 +747,7 @@ fn routes(session: Session, access: Access) -> Router {
         .route("/interact", post(interact))
         .route("/value", post(value))
         .route("/pipeline", post(pipeline))
+        .route("/pipelines", post(pipelines))
         .route("/tap", post(tap))
         .layer(Extension(access))
         .with_state(session)

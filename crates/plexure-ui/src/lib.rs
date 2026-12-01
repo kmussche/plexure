@@ -18,6 +18,7 @@ mod folder_dialog;
 mod path_dialog;
 mod pick_list;
 pub(crate) mod pipeline_view;
+mod pipelines_view;
 mod graph_view;
 mod highlight;
 mod highlight_bar;
@@ -48,7 +49,7 @@ pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selectio
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{PipelineData, PipelineQuery, TapData, TapQuery};
+use plexure_core::{PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery};
 use tap_view::TapTarget;
 use plexure_core::{
     Edit, is_browser_run,
@@ -188,6 +189,14 @@ pub trait Backend {
     fn request_pipeline(&mut self, _ctx: &Context, _query: PipelineQuery) {}
     /// The answers that arrived since the last call.
     fn poll_pipelines(&mut self, _ctx: &Context) -> Vec<PipelineData> {
+        Vec::new()
+    }
+    /// Asks for the pipelines of all files the session keeps, after doing
+    /// something with one of them; answered through
+    /// [`Backend::poll_pipeline_lists`].
+    fn request_pipeline_list(&mut self, _ctx: &Context, _query: PipelineListQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_pipeline_lists(&mut self, _ctx: &Context) -> Vec<PipelineList> {
         Vec::new()
     }
     /// Asks for a buffer of a pipeline; answered like [`Backend::request_page`],
@@ -361,6 +370,8 @@ pub struct PlexureApp {
     trees: BTreeMap<String, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
     value_buttons: Vec<(String, Rect)>,
+    /// The pipelines of all files, as the Pipelines panel shows them.
+    pipeline_list: pipelines_view::PipelineListView,
     /// How pipelines are viewed, by node name.
     pipelines: BTreeMap<String, pipeline_view::PipelineView>,
     /// How the pads of pipelines are viewed.
@@ -437,6 +448,7 @@ impl Default for PlexureApp {
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
+            pipeline_list: pipelines_view::PipelineListView::default(),
             pipelines: BTreeMap::new(),
             taps: BTreeMap::new(),
             docking: Docking::default(),
@@ -643,6 +655,7 @@ impl PlexureApp {
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
         self.pipelines.values_mut().for_each(|v| v.stop_waiting());
+        self.pipeline_list.stop_waiting();
         self.taps.values_mut().for_each(|v| v.stop_waiting());
         self.folder_dialog = None;
         self.path_dialog = None;
@@ -911,6 +924,9 @@ impl PlexureApp {
             for view in self.pipelines.values_mut() {
                 view.receive(&data);
             }
+        }
+        for list in backend.poll_pipeline_lists(ctx) {
+            self.pipeline_list.receive(list);
         }
         for data in backend.poll_taps(ctx) {
             if let Some(view) = self.taps.values_mut().find(|v| v.awaits(&data)) {
@@ -1185,7 +1201,7 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Graph | Tab::Live | Tab::Runs | Tab::Logging | Tab::Docs => {}
+            Tab::Graph | Tab::Live | Tab::Runs | Tab::Pipelines | Tab::Logging | Tab::Docs => {}
         }
     }
 

@@ -11,6 +11,7 @@
 //! The file browser is limited to the left and right: it has to be beside the main
 //! area, not above or below it, in a tab group with it, or floating.
 
+use crate::pipelines_view;
 use crate::runs_view;
 use crate::tap_view::{self, TapTarget};
 use crate::value_view::Target;
@@ -34,6 +35,8 @@ pub(crate) enum Tab {
     /// The tables of parameters and of outputs.
     Live,
     Runs,
+    /// The pipelines of all files.
+    Pipelines,
     /// What Python logged.
     Logging,
     /// The user documentation.
@@ -69,10 +72,11 @@ impl Tab {
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 4] = [
+pub(crate) const PANELS: [(Tab, &str); 5] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Runs, "Runs"),
+    (Tab::Pipelines, "Pipelines"),
     (Tab::Logging, "Logging"),
 ];
 
@@ -263,14 +267,14 @@ impl Docking {
         }
         match tab {
             Tab::Graph => self.add_to_main(tab),
-            Tab::Runs | Tab::Logging => {
-                // With the other panel of the bottom area, if that is there.
-                let other = if tab == Tab::Runs {
-                    Tab::Logging
-                } else {
-                    Tab::Runs
-                };
-                if let Some(path) = self.state.find_tab(&other)
+            Tab::Runs | Tab::Logging | Tab::Pipelines => {
+                // With the other panels of the bottom area, if one is there.
+                let others = [Tab::Runs, Tab::Logging, Tab::Pipelines];
+                let beside = others
+                    .into_iter()
+                    .filter(|other| *other != tab)
+                    .find_map(|other| self.state.find_tab(&other));
+                if let Some(path) = beside
                     && let Ok(leaf) = self.state.leaf_mut(path.node_path())
                 {
                     leaf.append_tab(tab.clone());
@@ -526,6 +530,7 @@ impl Viewer<'_> {
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
             Tab::Pipeline(node) => pipeline_view::show(app, ui, node),
+            Tab::Pipelines => pipelines_view::show(app, ui),
             Tab::Tap(target) => tap_view::show(app, ui, target),
         }
     }
@@ -546,6 +551,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
+            Tab::Pipelines => format!("{} Pipelines", icons::PIPELINE).into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
             // The icon of the button which opens it.
@@ -591,7 +597,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs => [true, true],
+            Tab::Runs | Tab::Pipelines => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.

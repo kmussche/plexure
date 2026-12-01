@@ -11,7 +11,7 @@ mod web {
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, PipelineData, PipelineQuery, TapData, TapQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
+        ValueData, ValueQuery, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
@@ -695,6 +695,7 @@ mod web {
         /// Parts of structured results not yet handed to the app.
         values: Rc<RefCell<Vec<ValueData>>>,
         pipelines: Rc<RefCell<Vec<PipelineData>>>,
+        pipeline_lists: Rc<RefCell<Vec<PipelineList>>>,
         taps: Rc<RefCell<Vec<TapData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
@@ -1123,6 +1124,18 @@ mod web {
 
         fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
             std::mem::take(&mut *self.pipelines.borrow_mut())
+        }
+
+        fn request_pipeline_list(&mut self, ctx: &Context, q: PipelineListQuery) {
+            let answers = self.pipeline_lists.clone();
+            query(&self.server, ctx, "/pipelines", q, answers, |query, error| PipelineList {
+                query,
+                content: Err(error),
+            });
+        }
+
+        fn poll_pipeline_lists(&mut self, _: &Context) -> Vec<PipelineList> {
+            std::mem::take(&mut *self.pipeline_lists.borrow_mut())
         }
 
         fn request_tap(&mut self, ctx: &Context, q: TapQuery) {

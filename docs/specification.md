@@ -1916,6 +1916,19 @@ from PyPI.
 - plexure reads the bus of the pipelines, so user code cannot rely on getting messages
   from it. Callbacks which need a GLib main loop are not called.
 
+### The Pipelines panel
+
+One of the panels of the View menu (hidden at first, with Runs and Logging when shown).
+It lists the pipelines of **all files** the session keeps, not only of the one shown:
+a session keeps the worker of every file it showed, so their pipelines go on while
+another file is shown. Per pipeline: the file, the node, its state (and the one it is
+changing to), how many elements it has, how many errors and warnings its bus said, and
+the play, pause and stop buttons, which work for the pipelines of the files which are not
+shown too. The node of a pipeline of the shown file opens its tab; for another file the
+file has to be shown first. While the panel is drawn it asks every second (twice a second
+while something plays), once for all workers (`POST /pipelines`, `Session::pipelines`);
+nothing is asked while it is hidden. A file whose worker has gone is not listed.
+
 ### From the command line
 
 `plexure show NODE` of a node returning a pipeline prints it as text, for agents and
