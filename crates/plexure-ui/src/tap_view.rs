@@ -128,7 +128,11 @@ impl TapView {
     }
 
     fn rate(&self) -> u32 {
-        if self.rate == 0 { DEFAULT_RATE } else { self.rate }
+        if self.rate == 0 {
+            DEFAULT_RATE
+        } else {
+            self.rate
+        }
     }
 
     fn interval(&self) -> f64 {
@@ -192,7 +196,12 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &TapTarget) {
     }
     if result.is_none() {
         view.stop_waiting();
-        let id = app.snapshot.graph.nodes().iter().find(|n| n.name == target.node);
+        let id = app
+            .snapshot
+            .graph
+            .nodes()
+            .iter()
+            .find(|n| n.name == target.node);
         let text = match id.map(|n| not_done(app, n.id)) {
             Some(NotThere::Computing(text) | NotThere::Gone(text)) => text,
             None => format!("There is no node {}.", target.node),
@@ -286,8 +295,16 @@ fn contents(ui: &mut Ui, target: &TapTarget, view: &mut TapView, reachable: bool
         if ui.button("Fit").clicked() {
             view.image.fit();
         }
-        if view.tap.as_ref().is_some_and(|t| t.serial > 0) {
-            let text = if view.hide_info { "Show info" } else { "Hide info" };
+        if view
+            .tap
+            .as_ref()
+            .is_some_and(|t| t.serial > 0 && t.picture.is_some())
+        {
+            let text = if view.hide_info {
+                "Show info"
+            } else {
+                "Hide info"
+            };
             let hint = "Caps and metadata, over the picture";
             if ui.button(text).on_hover_text(hint).clicked() {
                 view.hide_info = !view.hide_info;
@@ -307,18 +324,24 @@ fn contents(ui: &mut Ui, target: &TapTarget, view: &mut TapView, reachable: bool
     let size = ui.available_size() * ui.ctx().pixels_per_point();
     // In steps, so that resizing a little asks for the same.
     let step = |n: f32| ((n / 64.0).ceil().max(1.0) * 64.0) as u32;
-    let area = ui.available_rect_before_wrap();
-    view.image.draw_pixels(ui, &label);
-    if !view.hide_info
-        && let Some(tap) = &view.tap
-        && tap.serial > 0
-    {
-        overlay(ui, area, &label, tap);
+    match &view.tap {
+        // Nothing to see in the picture: the metadata are the contents.
+        Some(tap) if tap.serial > 0 && tap.picture.is_none() => {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| metadata(ui, &label, tap));
+        }
+        Some(tap) if tap.serial > 0 && !view.hide_info => {
+            let area = ui.available_rect_before_wrap();
+            view.image.draw_pixels(ui, &label);
+            overlay(ui, area, &label, tap);
+        }
+        _ => view.image.draw_pixels(ui, &label),
     }
     [step(size.x), step(size.y)]
 }
 
-/// The caps and metadata, on a translucent panel at the right edge of `area`,
+/// The caps and metadata, on an opaque panel at the right edge of `area`,
 /// over the picture.
 fn overlay(ui: &mut Ui, area: egui::Rect, label: &str, tap: &Tap) {
     let margin = 8.0;
@@ -331,7 +354,7 @@ fn overlay(ui: &mut Ui, area: egui::Rect, label: &str, tap: &Tap) {
         return;
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        let fill = ui.visuals().window_fill.gamma_multiply(0.72);
+        let fill = ui.visuals().window_fill;
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let frame = egui::Frame::new()
             .fill(fill)

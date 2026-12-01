@@ -1974,9 +1974,10 @@ is looked at, in the worker.
   every `GstMeta` on the buffer, with the fields read of those which are known
   (`GstVideoMeta`, crop, regions of interest, reference timestamps, time codes and meta
   registered by name, whose structure is shown) and the name of the others. They come
-  with the buffer, so also if it has no picture. They are shown on a translucent panel
+  with the buffer, so also if it has no picture. They are shown on an opaque panel
   over the right edge of the picture, so that showing or hiding it ("Hide info", kept
-  per tab) does not resize the picture. The bindings cannot list metadata
+  per tab) does not resize the picture; without a picture they are the contents of the
+  tab. The bindings cannot list metadata
   (`Buffer.foreach_meta` crashes the interpreter), so `_gstmeta.py` reads them with
   `ctypes` through the C library, which depends on its structures. A test checks them
   for the version in nix.
