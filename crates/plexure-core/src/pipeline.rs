@@ -288,6 +288,34 @@ impl Message {
     }
 }
 
+/// An element which has not reached the state the pipeline is changing to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lagging {
+    /// Its path, see [`Element::path`].
+    pub element: String,
+    pub state: PipelineState,
+    /// The state it is on its way to.
+    #[serde(default)]
+    pub pending: Option<PipelineState>,
+    /// What it answered to asking for its state: `async` for a change which is
+    /// not done (a sink waiting for its first buffer), `no-preroll` for live
+    /// sources, or `failure`.
+    pub result: String,
+}
+
+/// What a latency query of the pipeline says, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Latency {
+    /// Live pipelines drop buffers which are late.
+    pub live: bool,
+    pub min: f64,
+    /// `None`: nothing limits it.
+    pub max: Option<f64>,
+}
+
+/// How long a change of state is waited for before it is called stuck, seconds.
+pub const STUCK_AFTER: f64 = 2.0;
+
 /// What a pipeline is like now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
@@ -300,6 +328,15 @@ pub struct Pipeline {
     /// Those of [`PipelineQuery::element`], if it is there.
     #[serde(default)]
     pub properties: Option<Vec<Property>>,
+    /// While the state is changing: the elements which have not arrived at it yet.
+    #[serde(default)]
+    pub lagging: Vec<Lagging>,
+    /// Seconds the change of state has taken so far, if one is under way.
+    #[serde(default)]
+    pub waiting: Option<f64>,
+    /// Asked of the pipeline when it is paused or playing.
+    #[serde(default)]
+    pub latency: Option<Latency>,
     /// Likewise its pads, and the pad templates of its factory.
     #[serde(default)]
     pub pads: Option<Vec<PadInfo>>,
@@ -320,6 +357,30 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    /// The change of state has taken longer than [`STUCK_AFTER`]: it hangs, rather
+    /// than being slow, and waits for [`Self::lagging`].
+    pub fn stuck(&self) -> bool {
+        self.pending.is_some() && self.waiting.is_some_and(|w| w >= STUCK_AFTER)
+    }
+
+    /// The element at `path` is what a stuck change of state waits for.
+    pub fn is_waited_for(&self, path: &str) -> bool {
+        self.stuck() && self.lagging.iter().any(|l| l.element == path && l.result != "success")
+    }
+
+    /// Why an element lags, as far as it can be said.
+    pub fn why_lagging(&self, lagging: &Lagging) -> Option<&'static str> {
+        let element = self.elements.iter().find(|e| e.path == lagging.element)?;
+        match lagging.result.as_str() {
+            "async" if element.sources.is_empty() => Some(
+                "a sink is ready only once its first buffer arrives: look upstream for what does not produce one",
+            ),
+            "async" => Some("it is still changing state, which it does on a thread of its own"),
+            "failure" => Some("it failed to change state: see its messages"),
+            _ => None,
+        }
+    }
+
     /// Drops what was asked of one element, which is another now.
     pub fn forget_element(&mut self) {
         self.properties = None;
@@ -760,6 +821,37 @@ mod tests {
         assert!(template(Presence::Sometimes, 0).pending());
         assert!(!template(Presence::Request, 2).pending());
         assert!(!template(Presence::Always, 0).pending());
+    }
+
+    #[test]
+    fn a_change_of_state_which_hangs_is_stuck() {
+        let element = |path: &str, sources: &[&str]| Element {
+            path: path.into(),
+            sources: sources.iter().map(|&s| s.to_owned()).collect(),
+            ..Element::default()
+        };
+        let lagging = |path: &str, result: &str| Lagging {
+            element: path.into(),
+            state: PipelineState::Ready,
+            pending: Some(PipelineState::Paused),
+            result: result.into(),
+        };
+        let mut p = Pipeline {
+            pending: Some(PipelineState::Paused),
+            waiting: Some(0.5),
+            elements: vec![element("source", &["src"]), element("sink", &[])],
+            ..Pipeline::default()
+        };
+        assert!(!p.stuck());
+        p.waiting = Some(STUCK_AFTER);
+        assert!(p.stuck());
+        p.pending = None;
+        assert!(!p.stuck());
+        assert!(p.why_lagging(&lagging("sink", "async")).unwrap().contains("first buffer"));
+        assert!(p.why_lagging(&lagging("source", "async")).unwrap().contains("thread"));
+        assert!(p.why_lagging(&lagging("source", "failure")).unwrap().contains("failed"));
+        assert_eq!(p.why_lagging(&lagging("source", "success")), None);
+        assert_eq!(p.why_lagging(&lagging("other", "async")), None);
     }
 
     #[test]

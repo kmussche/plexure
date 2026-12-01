@@ -1840,6 +1840,15 @@ from PyPI.
   a link opens a panel with the fields and, folded, all the caps of both pads and what
   they have in common; clicking it again closes the panel. Links with caps still open
   the buffers.
+- **Changes of state which hang.** While the pipeline is changing state, the time it
+  has taken is shown (`waiting`). Past 2 s it counts as stuck: the elements which have
+  not reached the state, with what they answered to asking for it (`async`: not done,
+  `no-preroll`, `failure`), are listed under the bar, each a link selecting the
+  element, with the reason where one is known (a sink is ready only once its first
+  buffer arrives, so look upstream for what produces none). Those elements are outlined
+  yellow in the drawing. Paused or playing, the bar also shows the answer to a latency
+  query of the pipeline: whether it is live, and the least and most latency its elements
+  add up to (`unlimited` for no maximum).
 - Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
   position in the stream and its duration; what the bus says is listed below.
 - **Messages.** Errors, warnings, information and the end of the stream are kept (the

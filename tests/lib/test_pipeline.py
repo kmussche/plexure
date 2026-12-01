@@ -522,3 +522,51 @@ def decoding() -> str:
     templates = {t["name"]: t for t in decoder["templates"]}
     (later,) = [t for t in templates.values() if t["source"]]
     assert (later["presence"], later["pads"]) == ("sometimes", 0)
+
+
+HANGING = """
+import plexure
+
+@plexure.node()
+@plexure.pipeline()
+def hanging() -> str:
+    # Its sink waits for a first buffer, which nothing makes.
+    return "appsrc name=nothing ! queue name=buffer ! fakesink name=sink sync=false"
+
+@plexure.node()
+@plexure.pipeline()
+def live() -> str:
+    return "videotestsrc name=source is-live=true ! fakesink name=sink sync=true"
+"""
+
+
+def test_a_change_of_state_which_hangs_says_what_it_waits_for(start):
+    require("gi")
+    worker, _ = start(HANGING)
+    run(worker, 1, 0)
+    assert ask(worker, 1)["Ok"]["lagging"] == []
+    ask(worker, 1, action={"do": "pause"})
+    content = wait_for(worker, 1, lambda c: (c["waiting"] or 0) > 0.3)
+    assert content["pending"] == "paused"
+    waited = {l["element"]: l for l in content["lagging"]}
+    assert waited["sink"]["result"] == "async"
+    assert "nothing" not in waited or waited["nothing"]["result"] != "success"
+    # Neither state nor time moved on.
+    assert content["state"] != "paused"
+    ask(worker, 1, action={"do": "stop"})
+    content = wait_for(worker, 1, lambda c: c["state"] == "null")
+    assert content["waiting"] is None and content["lagging"] == []
+
+
+def test_the_latency_of_a_live_pipeline_is_told(start):
+    require("gi")
+    worker, _ = start(HANGING)
+    run(worker, 1, 1)
+    assert ask(worker, 1)["Ok"]["latency"] is None
+    ask(worker, 1, action={"do": "play"})
+    content = wait_for(worker, 1, lambda c: c["state"] == "playing")
+    latency = content["latency"]
+    assert latency["live"] is True
+    assert latency["min"] >= 0 and (
+        latency["max"] is None or latency["max"] >= latency["min"]
+    )

@@ -83,6 +83,8 @@ struct MockState {
     pipelines: Vec<plexure_core::PipelineData>,
     /// Its link is one the pads of which have nothing in common.
     incompatible_pipeline: bool,
+    /// Its change of state has hung for 3 s, waiting for the sink.
+    stuck_pipeline: bool,
     tap_queries: Vec<plexure_core::TapQuery>,
     taps: Vec<plexure_core::TapData>,
     paths: Vec<PathListing>,
@@ -627,6 +629,19 @@ impl Backend for Mock {
                     ..Property::default()
                 }]
             }),
+            pending: state.stuck_pipeline.then_some(PipelineState::Paused),
+            waiting: state.stuck_pipeline.then_some(3.0),
+            lagging: if state.stuck_pipeline {
+                vec![plexure_core::Lagging {
+                    element: "sink".into(),
+                    state: PipelineState::Ready,
+                    pending: Some(PipelineState::Paused),
+                    result: "async".into(),
+                }]
+            } else {
+                Vec::new()
+            },
+            latency: played.then_some(plexure_core::Latency { live: true, min: 0.02, max: None }),
             pads: query.element.as_deref().map(|path| {
                 let source = path == "source";
                 vec![plexure_core::PadInfo {
@@ -5052,6 +5067,44 @@ fn pipelines_are_played_and_their_properties_set() {
     };
     let queries = mock.0.borrow().pipeline_queries.clone();
     assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+}
+
+#[test]
+fn a_change_of_state_which_hangs_says_what_it_waits_for() {
+    use plexure_core::PipelineInfo;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    mock.0.borrow_mut().stuck_pipeline = true;
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label_contains("Changing to paused takes long");
+    harness.get_by_label_contains("first buffer");
+    harness.get_by_label("sink").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let queries = mock.0.borrow().pipeline_queries.clone();
+    assert!(queries.iter().any(|q| q.element.as_deref() == Some("sink")), "{queries:?}");
+
+    // When it is done, so is the report, and the latency is told.
+    mock.0.borrow_mut().stuck_pipeline = false;
+    harness.get_by_label("play video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains("takes long").is_none());
+    harness.get_by_label("live, latency 20 ms to unlimited");
 }
 
 #[test]

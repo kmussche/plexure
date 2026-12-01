@@ -265,6 +265,34 @@ fn seconds(seconds: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
+/// What a change of state which hangs waits for. Returns the element clicked.
+fn waiting_for(ui: &mut Ui, pipeline: &Pipeline) -> Option<String> {
+    let (Some(pending), true) = (pipeline.pending, pipeline.stuck()) else {
+        return None;
+    };
+    let mut clicked = None;
+    ui.colored_label(
+        ui.visuals().warn_fg_color,
+        format!(
+            "Changing to {} takes long: waiting for the elements below to get there.",
+            state_name(pending)
+        ),
+    );
+    for lagging in &pipeline.lagging {
+        ui.horizontal_wrapped(|ui| {
+            if ui.link(RichText::new(&lagging.element).monospace()).clicked() {
+                clicked = Some(lagging.element.clone());
+            }
+            let to = lagging.pending.map(|p| format!(" to {}", state_name(p))).unwrap_or_default();
+            ui.monospace(format!("{}{to}, {}", state_name(lagging.state), lagging.result));
+            if let Some(why) = pipeline.why_lagging(lagging) {
+                ui.weak(why);
+            }
+        });
+    }
+    clicked
+}
+
 /// The color of what a message says.
 fn severity_color(ui: &Ui, severity: Severity) -> Color32 {
     match severity {
@@ -346,6 +374,16 @@ fn contents(
         if let Some(pending) = pipeline.pending {
             ui.label(format!("→ {}", state_name(pending)));
         }
+        if let Some(waiting) = pipeline.waiting.filter(|_| pipeline.pending.is_some()) {
+            let text = RichText::new(format!("{waiting:.0} s")).monospace();
+            ui.label(if pipeline.stuck() { text.color(ui.visuals().warn_fg_color) } else { text });
+        }
+        if let Some(latency) = pipeline.latency {
+            let max = latency.max.map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
+            let live = if latency.live { "live, " } else { "" };
+            ui.weak(format!("{live}latency {:.0} ms to {max}", latency.min * 1000.0))
+                .on_hover_text("What a latency query of the pipeline says: least and most the elements add");
+        }
         if let Some(position) = pipeline.position {
             let duration = pipeline.duration.map(|d| format!(" / {}", seconds(d)));
             ui.monospace(format!(
@@ -358,6 +396,7 @@ fn contents(
     if let Some(refused) = &view.refused {
         ui.colored_label(ui.visuals().error_fg_color, refused);
     }
+    let waiting = waiting_for(ui, &pipeline);
     ui.separator();
     let mut from_message = None;
     if !pipeline.messages.is_empty() {
@@ -446,7 +485,7 @@ fn contents(
         ui.ctx().request_repaint();
     }
     // A message names the element, which stays selected if it is.
-    let clicked = clicked.or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
+    let clicked = clicked.or(waiting).or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
     if let Some(path) = clicked {
         view.select(path);
         ui.ctx().request_repaint();
@@ -699,6 +738,8 @@ fn draw(
         }
         let outline = if selected == Some(element.path.as_str()) {
             Stroke::new(2.5, visuals.selection.stroke.color)
+        } else if pipeline.is_waited_for(&element.path) && pipeline.worst(&element.path).is_none() {
+            Stroke::new(2.0, visuals.warn_fg_color)
         } else if let Some(worst) = pipeline.worst(&element.path) {
             let color = if worst == Severity::Error {
                 visuals.error_fg_color

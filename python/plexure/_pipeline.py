@@ -376,6 +376,48 @@ def _set(element: Any, name: str, text: str) -> None:
     Gst.util_set_object_arg(element, name, text)
 
 
+def _seconds(nanoseconds: int) -> float | None:
+    """Seconds of a time of GStreamer; ``None`` for no time."""
+    Gst = _gst()
+    if nanoseconds == Gst.CLOCK_TIME_NONE:
+        return None
+    return nanoseconds / Gst.SECOND
+
+
+def _lagging(pipeline: Any, target: Any) -> list[dict]:
+    """The elements which have not reached ``target`` (the state the pipeline is
+    changing to), and the result of asking them. A sink waiting for its first
+    buffer says ``async``: it is what a state change which hangs waits for."""
+    Gst = _gst()
+    found = []
+    for path, element in _leaves(pipeline):
+        result, state, pending = element.get_state(0)
+        if state == target and result == Gst.StateChangeReturn.SUCCESS:
+            continue
+        found.append(
+            {
+                "element": path,
+                "state": state.value_nick,
+                "pending": None
+                if pending == Gst.State.VOID_PENDING
+                else pending.value_nick,
+                "result": result.value_nick,
+            }
+        )
+    return found
+
+
+def _latency(pipeline: Any) -> dict | None:
+    """What the pipeline says to a latency query: whether it is live, and the
+    least and most latency (``None``: no limit) its elements add up to."""
+    Gst = _gst()
+    query = Gst.Query.new_latency()
+    if not pipeline.query(query):
+        return None
+    live, least, most = query.parse_latency()
+    return {"live": live, "min": _seconds(least) or 0.0, "max": _seconds(most)}
+
+
 class PipelineView:
     """One pipeline, as UIs see it."""
 
@@ -383,6 +425,8 @@ class PipelineView:
         self.pipeline = pipeline
         self.messages: deque[dict] = deque(maxlen=KEPT_MESSAGES)
         self.started = time.monotonic()
+        # Since when a change of state has been under way.
+        self.changing_since: float | None = None
         self.lock = threading.Lock()
         self.closed = threading.Event()
         # Of the pads looked at, by element and pad.
@@ -577,6 +621,11 @@ class PipelineView:
                 properties = _properties(leaf)
                 pad_infos, templates = _pads(leaf), _templates(leaf)
         _, state, pending = self.pipeline.get_state(0)
+        changing = pending != Gst.State.VOID_PENDING
+        if not changing:
+            self.changing_since = None
+        elif self.changing_since is None:
+            self.changing_since = time.monotonic()
         found_position, position = self.pipeline.query_position(Gst.Format.TIME)
         found_duration, duration = self.pipeline.query_duration(Gst.Format.TIME)
         return {
@@ -586,6 +635,13 @@ class PipelineView:
             else pending.value_nick,
             "elements": elements,
             "links": links,
+            "lagging": _lagging(self.pipeline, pending) if changing else [],
+            "waiting": time.monotonic() - self.changing_since
+            if self.changing_since is not None
+            else None,
+            "latency": _latency(self.pipeline)
+            if state in (Gst.State.PAUSED, Gst.State.PLAYING)
+            else None,
             "properties": properties,
             "pads": pad_infos,
             "templates": templates,
