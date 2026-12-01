@@ -296,13 +296,22 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
 }
 
 /// The buttons which play, pause and stop a pipeline.
-fn transport(ui: &mut Ui, name: &str, place: &str, view: &mut PipelineView, reachable: bool) {
+/// Those which would change nothing are disabled, which shows the state too.
+fn transport(
+    ui: &mut Ui,
+    name: &str,
+    place: &str,
+    view: &mut PipelineView,
+    now: Option<(PipelineState, Option<PipelineState>)>,
+    reachable: bool,
+) {
     for (icon, label, action) in [
         (icons::PLAY, "Play", PipelineAction::Play),
         (icons::PAUSE, "Pause", PipelineAction::Pause),
         (icons::STOP, "Stop", PipelineAction::Stop),
     ] {
-        let button = ui.add_enabled(reachable, egui::Button::new(icon));
+        let changes = now.is_none_or(|(state, pending)| action.changes(state, pending));
+        let button = ui.add_enabled(reachable && changes, egui::Button::new(icon));
         button.widget_info(|| {
             let text = format!("{} {name}{place}", label.to_lowercase());
             egui::WidgetInfo::labeled(egui::Role::Button, true, text)
@@ -341,7 +350,8 @@ pub(crate) fn outline(app: &mut PlexureApp, ui: &mut Ui, name: &str, run: u64) {
             if title.clicked() {
                 state.toggle(ui);
             }
-            transport(ui, name, " in outputs", &mut view, reachable);
+            let now = view.pipeline.as_ref().map(|p| (p.state, p.pending));
+            transport(ui, name, " in outputs", &mut view, now, reachable);
             match &view.pipeline {
                 Some(p) => {
                     let mut state = state_name(p.state).to_owned();
@@ -531,7 +541,7 @@ fn contents(
         return None;
     };
     ui.horizontal(|ui| {
-        transport(ui, name, "", view, reachable);
+        transport(ui, name, "", view, Some((pipeline.state, pipeline.pending)), reachable);
         ui.separator();
         ui.strong(state_name(pipeline.state));
         if let Some(pending) = pipeline.pending {

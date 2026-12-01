@@ -703,7 +703,7 @@ impl Backend for Mock {
             node: node.into(),
             summary: PipelineSummary {
                 run,
-                node: 0,
+                node_index: 0,
                 state,
                 pending: None,
                 elements: 3,
@@ -5229,6 +5229,17 @@ fn the_pipelines_panel_lists_those_of_all_files_and_controls_them() {
     let told = queries.iter().find_map(|q| q.control.as_ref()).expect("an action");
     assert_eq!((told.0.as_str(), told.1.run, &told.1.action), ("b.py", 2, &PipelineAction::Play));
     harness.get_by_label("playing");
+    // What would change nothing is disabled: it is playing, and not stopped.
+    let disabled = |harness: &Harness<'static, PlexureApp>, what: &str, node: &str, file: &str| {
+        let label = format!("{what} {node} of {file} from the list");
+        harness.get_by_label(&label).accesskit_node().is_disabled()
+    };
+    assert!(disabled(&harness, "play", "audio", "b.py"));
+    assert!(!disabled(&harness, "pause", "audio", "b.py"));
+    assert!(!disabled(&harness, "stop", "audio", "b.py"));
+    // And one which is stopped cannot be stopped.
+    assert!(disabled(&harness, "stop", "video", "a.py"));
+    assert!(!disabled(&harness, "play", "video", "a.py"));
 
     // Only that of the shown file can be opened.
     assert!(harness.query_by_label("open pipeline audio of b.py").is_none());

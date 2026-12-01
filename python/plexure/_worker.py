@@ -1764,7 +1764,7 @@ class Worker:
                     {
                         **view.summary(),
                         "run": run,
-                        "node": node,
+                        "node_index": node,
                         "refused": refused
                         if control is not None and control["run"] == run
                         else None,

@@ -1200,7 +1200,7 @@ impl Session {
                         RunningPipeline {
                             file: file.clone(),
                             shown,
-                            node: nodes.get(summary.node).cloned().unwrap_or_default(),
+                            node: nodes.get(summary.node_index).cloned().unwrap_or_default(),
                             summary,
                         }
                     })),

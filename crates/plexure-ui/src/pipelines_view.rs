@@ -195,7 +195,8 @@ fn row(
             (icons::PAUSE, "Pause", PipelineAction::Pause),
             (icons::STOP, "Stop", PipelineAction::Stop),
         ] {
-            let button = ui.add_enabled(reachable, egui::Button::new(icon));
+            let changes = action.changes(summary.state, summary.pending);
+            let button = ui.add_enabled(reachable && changes, egui::Button::new(icon));
             button.widget_info(|| {
                 let text = format!(
                     "{} {} of {} from the list",

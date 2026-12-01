@@ -33,6 +33,20 @@ pub enum PipelineAction {
     },
 }
 
+impl PipelineAction {
+    /// Whether it would change anything: not if the pipeline is, or is on its way
+    /// to, the state it asks for. Setting a property always can.
+    pub fn changes(&self, state: PipelineState, pending: Option<PipelineState>) -> bool {
+        let target = pending.unwrap_or(state);
+        match self {
+            Self::Play => target != PipelineState::Playing,
+            Self::Pause => target != PipelineState::Paused,
+            Self::Stop => target != PipelineState::Null,
+            Self::Set { .. } => true,
+        }
+    }
+}
+
 /// Asks what the pipeline a run returned is like, after doing `action`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PipelineQuery {
@@ -688,8 +702,9 @@ pub struct PipelineControl {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineSummary {
     pub run: RunId,
-    /// The node which returned it, by its number in the graph.
-    pub node: usize,
+    /// The node which returned it, by its number in the graph (not `node`: that
+    /// is the name in [`RunningPipeline`], which this is flattened into).
+    pub node_index: usize,
     pub state: PipelineState,
     #[serde(default)]
     pub pending: Option<PipelineState>,
@@ -970,6 +985,48 @@ mod tests {
         assert!(conflict("width").suggestion().contains("videoscale"));
         assert!(conflict("rate").suggestion().contains("audioresample"));
         assert!(conflict("something-else").suggestion().contains("caps filter"));
+    }
+
+    #[test]
+    fn actions_which_change_nothing_are_told() {
+        use PipelineState::{Null, Paused, Playing, Ready};
+        assert!(PipelineAction::Play.changes(Null, None));
+        assert!(PipelineAction::Play.changes(Paused, None));
+        assert!(!PipelineAction::Play.changes(Playing, None));
+        // On its way there already.
+        assert!(!PipelineAction::Play.changes(Paused, Some(Playing)));
+        assert!(PipelineAction::Pause.changes(Playing, None));
+        assert!(!PipelineAction::Pause.changes(Paused, None));
+        assert!(!PipelineAction::Pause.changes(Ready, Some(Paused)));
+        assert!(PipelineAction::Stop.changes(Playing, None));
+        assert!(!PipelineAction::Stop.changes(Null, None));
+        assert!(PipelineAction::Stop.changes(Null, Some(Playing)));
+    }
+
+    #[test]
+    fn the_list_of_all_pipelines_is_json() {
+        // The node is named in the row and numbered in its summary: both are
+        // fields of the same JSON object.
+        let list = PipelineList {
+            query: PipelineListQuery::default(),
+            content: Ok(vec![RunningPipeline {
+                file: "a.py".into(),
+                shown: true,
+                node: "video".into(),
+                summary: PipelineSummary {
+                    run: 3,
+                    node_index: 1,
+                    state: PipelineState::Playing,
+                    pending: None,
+                    elements: 4,
+                    errors: 0,
+                    warnings: 1,
+                    refused: None,
+                },
+            }]),
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        assert_eq!(serde_json::from_str::<PipelineList>(&json).unwrap(), list);
     }
 
     #[test]
