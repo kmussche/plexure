@@ -17,6 +17,7 @@ use plexure_core::{
     Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineData, PipelineQuery,
     PipelineState, Presence, Property, PropertyKind, Severity, caps_lines, caps_summary,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -99,7 +100,37 @@ impl Default for PipelineView {
     }
 }
 
+/// What of a tab is kept for the file it is in: that it was open, and what was
+/// looked at.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SavedPipeline {
+    selected: Option<String>,
+    selected_link: Option<LinkKey>,
+    only_selected: bool,
+}
+
 impl PipelineView {
+    /// The tab as it is kept, if it is open.
+    pub(crate) fn saved(&self) -> Option<SavedPipeline> {
+        self.open.then(|| SavedPipeline {
+            selected: self.selected.clone(),
+            selected_link: self.selected_link.clone(),
+            only_selected: self.only_selected,
+        })
+    }
+
+    /// Opens the tab again as it was.
+    pub(crate) fn restored(saved: SavedPipeline) -> Self {
+        Self {
+            open: true,
+            selected: saved.selected,
+            selected_link: saved.selected_link,
+            only_selected: saved.only_selected,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn unload(&mut self) {
         self.run = None;
         self.pipeline = None;
@@ -401,7 +432,7 @@ fn contents(
         ui.separator();
         ui.strong(state_name(pipeline.state));
         if let Some(pending) = pipeline.pending {
-            ui.label(format!("→ {}", state_name(pending)));
+            ui.label(format!("to {}", state_name(pending)));
         }
         if let Some(waiting) = pipeline.waiting.filter(|_| pipeline.pending.is_some()) {
             let text = RichText::new(format!("{waiting:.0} s")).monospace();

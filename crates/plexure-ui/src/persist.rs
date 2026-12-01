@@ -10,6 +10,8 @@
 use crate::dock::Tab;
 use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
+use crate::pipeline_view::{PipelineView, SavedPipeline};
+use crate::tap_view::{SavedTap, TapTarget, TapView};
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
@@ -104,6 +106,9 @@ struct File<T, I, V> {
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(String, V)>,
+    /// The open tabs of pipelines, by node, and of the pads of pipelines.
+    pipelines: Vec<(String, SavedPipeline)>,
+    taps: Vec<(TapTarget, SavedTap)>,
     /// The docking layout.
     layout: Option<DockState<Tab>>,
 }
@@ -119,6 +124,8 @@ impl<T, I, V> Default for File<T, I, V> {
             tables: Vec::new(),
             images: Vec::new(),
             trees: Vec::new(),
+            pipelines: Vec::new(),
+            taps: Vec::new(),
             layout: None,
         }
     }
@@ -282,6 +289,16 @@ impl PlexureApp {
         self.tables = stored.tables.into_iter().collect();
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
+        self.pipelines = stored
+            .pipelines
+            .into_iter()
+            .map(|(node, saved)| (node, PipelineView::restored(saved)))
+            .collect();
+        self.taps = stored
+            .taps
+            .into_iter()
+            .map(|(target, saved)| (target, TapView::restored(saved)))
+            .collect();
         if let Some(layout) = stored.layout {
             self.docking.load(layout);
         }
@@ -375,6 +392,16 @@ impl PlexureApp {
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),
+                pipelines: self
+                    .pipelines
+                    .iter()
+                    .filter_map(|(n, v)| Some((n.clone(), v.saved()?)))
+                    .collect(),
+                taps: self
+                    .taps
+                    .iter()
+                    .filter_map(|(t, v)| Some((t.clone(), v.saved()?)))
+                    .collect(),
                 layout: Some(self.docking.stored(true)),
             };
             entries.push((key, serde_json::to_string(&file)));

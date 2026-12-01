@@ -1895,6 +1895,10 @@ from PyPI.
   of types which can be written as text can be changed, also while playing (whether that
   has an effect is up to the element). A value which is not one is refused. `name` cannot
   be changed.
+- The tabs of a file's pipelines and pads are kept with the file, like those of tables:
+  switching to another file and back (or restarting) opens them again, with the
+  element or link which was selected, and a pad live. The pipelines themselves go on in
+  the worker of their session meanwhile.
 - The pipeline stays in the Python worker. When the node is computed again, the previous
   pipeline is stopped and the new one is put into the state last chosen for it, so that
   changing a parameter keeps it playing; properties set in the UI are lost. Only the
@@ -1960,8 +1964,8 @@ is looked at, in the worker.
   wait for the next buffer is most of it), and a frozen 4K picture of 25 MB in 130 ms.
 
 Not there (yet): showing video as it plays, boxes for bins, pad properties, seeking, dot
-dumps, pipelines inside structured values, control from the command line (`plexure`
-commands), keeping the tab across restarts, buffers in other memory types, and
+dumps, pipelines inside structured values, control of pipelines from the command line
+(`plexure show` only prints them), buffers in other memory types, and
 analytics metadata (shown by name only).
 
 ## ImGui views

@@ -54,7 +54,28 @@ pub(crate) struct TapView {
     rate: u32,
 }
 
+/// What of a tab is kept for the file it is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SavedTap {
+    rate: u32,
+}
+
 impl TapView {
+    /// The tab as it is kept, if it is open.
+    pub(crate) fn saved(&self) -> Option<SavedTap> {
+        self.open.then_some(SavedTap { rate: self.rate })
+    }
+
+    /// Opens the tab again, live.
+    pub(crate) fn restored(saved: SavedTap) -> Self {
+        Self {
+            open: true,
+            rate: saved.rate,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn unload(&mut self) {
         let (open, rate) = (self.open, self.rate);
         *self = Self {

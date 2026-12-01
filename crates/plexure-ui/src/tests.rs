@@ -2839,6 +2839,32 @@ fn another_file_resets_where_boxes_were_moved_to() {
     assert_eq!(app.layout.nodes[0].min, at);
 }
 
+#[test]
+fn pipeline_and_pad_tabs_come_back_with_their_file() {
+    let mock = Mock::new(sample());
+    mock.update(|s| s.graph_file = Some("a.py".into()));
+    let mut app = PlexureApp::from_snapshot(mock.snapshot());
+    let target = crate::tap_view::TapTarget {
+        node: "video".into(),
+        element: "sink".into(),
+        pad: "sink".into(),
+    };
+    app.pipelines.entry("video".into()).or_default().open = true;
+    app.taps.entry(target.clone()).or_default().open = true;
+    // Closed ones are not kept.
+    app.pipelines.entry("other".into()).or_default();
+    app.apply(mock.snapshot());
+
+    mock.update(|s| s.graph_file = Some("b.py".into()));
+    app.apply(mock.snapshot());
+    assert!(app.pipelines.is_empty() && app.taps.is_empty());
+
+    mock.update(|s| s.graph_file = Some("a.py".into()));
+    app.apply(mock.snapshot());
+    assert!(app.pipelines["video"].open && !app.pipelines.contains_key("other"));
+    assert!(app.taps[&target].open);
+}
+
 /// The tree `{'count': 3, 'frame': <data frame>, 'picture': <image>,
 /// 'inner': {'deeper': {'deepest': [True]}}, 'many': [0, 1, ..., 249]}`.
 fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
