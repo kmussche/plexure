@@ -8,7 +8,7 @@
 use crate::image_view::ImageView;
 use crate::value_view::{done, not_done, NotThere};
 use crate::PlexureApp;
-use egui::{Id, RichText, Ui};
+use egui::{RichText, Ui};
 use plexure_core::{MetaSection, Tap, TapData, TapQuery, caps_summary};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -52,6 +52,8 @@ pub(crate) struct TapView {
     full_wanted: bool,
     /// Frames a second; 0 stands for the default.
     rate: u32,
+    /// The caps and metadata over the picture are hidden.
+    hide_info: bool,
 }
 
 /// What of a tab is kept for the file it is in.
@@ -59,12 +61,16 @@ pub(crate) struct TapView {
 #[serde(default)]
 pub(crate) struct SavedTap {
     rate: u32,
+    hide_info: bool,
 }
 
 impl TapView {
     /// The tab as it is kept, if it is open.
     pub(crate) fn saved(&self) -> Option<SavedTap> {
-        self.open.then_some(SavedTap { rate: self.rate })
+        self.open.then_some(SavedTap {
+            rate: self.rate,
+            hide_info: self.hide_info,
+        })
     }
 
     /// Opens the tab again, live.
@@ -72,15 +78,17 @@ impl TapView {
         Self {
             open: true,
             rate: saved.rate,
+            hide_info: saved.hide_info,
             ..Self::default()
         }
     }
 
     pub(crate) fn unload(&mut self) {
-        let (open, rate) = (self.open, self.rate);
+        let (open, rate, hide_info) = (self.open, self.rate, self.hide_info);
         *self = Self {
             open,
             rate,
+            hide_info,
             ..Self::default()
         };
     }
@@ -278,6 +286,13 @@ fn contents(ui: &mut Ui, target: &TapTarget, view: &mut TapView, reachable: bool
         if ui.button("Fit").clicked() {
             view.image.fit();
         }
+        if view.tap.as_ref().is_some_and(|t| t.serial > 0) {
+            let text = if view.hide_info { "Show info" } else { "Hide info" };
+            let hint = "Caps and metadata, over the picture";
+            if ui.button(text).on_hover_text(hint).clicked() {
+                view.hide_info = !view.hide_info;
+            }
+        }
         if view.frozen {
             ui.strong("frozen");
         }
@@ -289,23 +304,50 @@ fn contents(ui: &mut Ui, target: &TapTarget, view: &mut TapView, reachable: bool
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
     ui.separator();
-    if let Some(tap) = &view.tap
-        && tap.serial > 0
-    {
-        egui::Panel::right(Id::unique(("tap-metadata", &label)))
-            .resizable(true)
-            .default_size(280.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| metadata(ui, &label, tap));
-            });
-    }
     let size = ui.available_size() * ui.ctx().pixels_per_point();
     // In steps, so that resizing a little asks for the same.
     let step = |n: f32| ((n / 64.0).ceil().max(1.0) * 64.0) as u32;
+    let area = ui.available_rect_before_wrap();
     view.image.draw_pixels(ui, &label);
+    if !view.hide_info
+        && let Some(tap) = &view.tap
+        && tap.serial > 0
+    {
+        overlay(ui, area, &label, tap);
+    }
     [step(size.x), step(size.y)]
+}
+
+/// The caps and metadata, on a translucent panel at the right edge of `area`,
+/// over the picture.
+fn overlay(ui: &mut Ui, area: egui::Rect, label: &str, tap: &Tap) {
+    let margin = 8.0;
+    let width = (area.width() * 0.45).clamp(0.0, 320.0);
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(area.right() - margin - width, area.top() + margin),
+        egui::pos2(area.right() - margin, area.bottom() - margin),
+    );
+    if rect.width() < 120.0 || rect.height() < 40.0 {
+        return;
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        let fill = ui.visuals().window_fill.gamma_multiply(0.72);
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let frame = egui::Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(6.0)
+            .inner_margin(8.0);
+        // Only as tall as its contents, up to the picture.
+        let max_height = rect.height() - 16.0;
+        frame.show(ui, |ui| {
+            ui.set_width(rect.width() - 16.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| metadata(ui, label, tap));
+        });
+    });
 }
 
 fn metadata(ui: &mut Ui, label: &str, tap: &Tap) {
