@@ -1516,7 +1516,7 @@ image. Several can be open at once.
 - Hovering over a pixel shows a tooltip with its position (`x`, `y`), for arrays its
   index in the array, and the exact values (before applying `vmin` and `vmax`; for 16 bit
   floating point numbers, as the same number in 32 bits). The "Tooltip" checkbox of the
-  tab's bar turns it off, for all images (and pixel probes) at once; the choice is kept
+  tab's bar turns it off, for all images and pixel probes at once; the choice is kept
   with the other global settings, not per image.
 
 Only the image in view is transferred to the UI; the data stays in the Python worker.
@@ -1975,7 +1975,7 @@ is looked at, in the worker.
   (`GstVideoMeta`, crop, regions of interest, reference timestamps, time codes and meta
   registered by name, whose structure is shown) and the name of the others. They come
   with the buffer, so also if it has no picture. They are shown on an opaque panel
-  over the right edge of the picture, so that showing or hiding it ("Hide info", kept
+  over the right edge of the picture (where the pixel tooltip does not show), so that showing or hiding it ("Hide info", kept
   per tab) does not resize the picture; without a picture they are the contents of the
   tab. The bindings cannot list metadata
   (`Buffer.foreach_meta` crashes the interpreter), so `_gstmeta.py` reads them with

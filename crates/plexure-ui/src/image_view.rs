@@ -104,6 +104,10 @@ pub(crate) struct ImageView {
     overlays: BTreeMap<String, Overlay>,
     #[serde(skip)]
     hide_overlays: bool,
+    /// Something drawn over the image, where there is no tooltip: the picture of
+    /// a probe has its metadata there.
+    #[serde(skip)]
+    pub(crate) covered: Option<Rect>,
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
@@ -347,7 +351,7 @@ impl ImageView {
 
     /// Draws what [`Self::show_pixels`] was given, if anything; zoomed and panned
     /// like every image.
-    pub(crate) fn draw_pixels(&mut self, ui: &mut Ui, label: &str) {
+    pub(crate) fn draw_pixels(&mut self, ui: &mut Ui, label: &str, tooltip: bool) {
         self.convert(ui.ctx());
         match &self.loaded {
             Some(Loaded {
@@ -356,7 +360,7 @@ impl ImageView {
             }) => {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            Some(_) => canvas(ui, label, self, None, &[], false),
+            Some(_) => canvas(ui, label, self, None, &[], false, tooltip),
             None => {}
         }
     }
@@ -1246,7 +1250,11 @@ fn canvas(
             egui::StrokeKind::Outside,
         );
     }
-    if let Some(text) = hover.as_ref().filter(|_| tooltip) {
+    let under_cover = view
+        .covered
+        .zip(response.hover_pos())
+        .is_some_and(|(rect, pointer)| rect.contains(pointer));
+    if let Some(text) = hover.as_ref().filter(|_| tooltip && !under_cover) {
         egui::Tooltip::always_open(
             ui.ctx().clone(),
             ui.layer_id(),
