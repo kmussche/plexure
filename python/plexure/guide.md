@@ -218,8 +218,9 @@ def describe(source: Path, target: Path, text: str, part: str) -> str:
 - `extensions` (such as `".csv"`) filters the files; `path_type` is `"file"`,
   `"directory"` or `"both"` (the default without `extensions`, else `"file"`). Existence is
   not checked: type the name of a file to be written into the field.
-- Relative paths are relative to the directory plexure runs in. Only inputs, not outputs,
-  can be of type `Path`.
+- Relative paths are relative to the directory plexure runs in.
+- Nodes can return a `Path`. It is shown as text and treated like a `str` result, also by
+  `persist` and `query` (a history has it as text).
 - `keep_recent` (`str` and `Path`, not with `choices`) keeps the values used, `True` for
   20, in the database of results; "🕘" lists them to pick or forget.
 - `enable_search` adds a fuzzy search to the dropdown of `choices` or to the recent values,

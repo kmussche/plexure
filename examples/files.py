@@ -57,3 +57,10 @@ def newest_first() -> Parameter[str]:
 @bind(name=newest_first)
 def size(name: str = "files") -> int:
     return (HERE / f"{name}.py").stat().st_size
+
+
+@node()
+@bind(directory=folder)
+def readme(directory: Path) -> Path:
+    """A path as a result, shown as text."""
+    return directory / "files.py"

@@ -12,6 +12,7 @@ import importlib
 import io
 import json
 import sys
+from pathlib import Path, PurePath
 from typing import Any
 
 # The most bytes one result may encode to.
@@ -53,6 +54,11 @@ class _Encoder:
             return {"t": "dict", "v": [self.many(item) for item in value.items()]}
         if cls is bytes:
             return {"t": "bytes", "v": self.blob(value)}
+        # The browser makes one of its own kind, whatever kind the server's is.
+        if isinstance(value, PurePath):
+            text = str(value)
+            self.add(len(text))
+            return {"t": "path", "v": text}
         if isinstance(value, enum.Enum):
             return {"t": "enum", "cls": _reference(cls), "v": self.encode(value.value)}
         if isinstance(value, tuple) and hasattr(cls, "_fields"):
@@ -171,6 +177,8 @@ def _decode(data: Any) -> Any:
         return {_decode(key): _decode(item) for key, item in value}
     if kind == "bytes":
         return base64.b64decode(value)
+    if kind == "path":
+        return Path(value)
     if kind == "enum":
         return _class(data["cls"])(_decode(value))
     if kind == "named":

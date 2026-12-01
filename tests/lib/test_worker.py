@@ -2000,6 +2000,14 @@ def name(path: Path) -> str:
 @node()
 def where() -> Parameter[Path]:
     return Parameter[Path](extensions=".csv", keep_recent=2, enable_search=True)
+
+@node(persist=True, version="1")
+def below() -> Path:
+    return Path("a") / "b.csv"
+
+@node()
+def text() -> Path:
+    return "a"  # pyright: ignore[reportReturnType]
 """
 
 
@@ -2012,4 +2020,23 @@ def test_paths_are_passed_as_paths(start):
         "extensions": [".csv"],
         "keep_recent": 2,
         "enable_search": True,
+    }
+
+
+def test_path_results_are_shown_and_stored_as_text(start):
+    worker, loaded = start(PATHS)
+    assert [n.get("displayable") for n in loaded["graph"]["nodes"][2:]] == [None, None]
+    store = {"data": "unused", "folder": "unused"}
+    send(worker, op="run", run=1, node=2, args=[], store=store)
+    done = receive(worker)
+    assert done["output"]["text"] == "a/b.csv"
+    assert not done["output"]["mismatch"]
+    assert done["output"]["value"] == {"value": "a/b.csv"}
+    assert run(worker, 3, 2)["mismatch"]
+    # And a stored one is a path again.
+    send(worker, op="load", run=3, node=2, value={"value": "c/d"})
+    assert receive(worker)["output"] == {
+        "text": "c/d",
+        "ty": "pathlib.Path",
+        "mismatch": False,
     }

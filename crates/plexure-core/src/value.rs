@@ -10,8 +10,7 @@ pub enum ValueType {
     Int,
     Bool,
     Str,
-    /// A `pathlib.Path`, entered as text. Only parameters have it: node results
-    /// of this type are not supported, see [`Self::of_result`].
+    /// A `pathlib.Path`, entered, shown and stored as text.
     Path,
 }
 
@@ -29,11 +28,6 @@ impl ValueType {
             PATH => Some(Self::Path),
             _ => None,
         }
-    }
-
-    /// Like [`Self::from_annotation`], for what a node returns.
-    pub fn of_result(annotation: &str) -> Option<Self> {
-        Self::from_annotation(annotation).filter(|&ty| ty != Self::Path)
     }
 
     /// Whether any text is a value, also the empty one.
@@ -532,7 +526,6 @@ mod tests {
         assert_eq!(Limits::default().path_type(), PathType::Both);
         assert!(path.parse(" ").is_err());
         assert_eq!(ValueType::from_annotation(PATH), Some(ValueType::Path));
-        assert_eq!(ValueType::of_result(PATH), None);
     }
 
     #[test]

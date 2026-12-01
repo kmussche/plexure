@@ -393,8 +393,8 @@ pub fn check_mode(
     mode: PersistMode,
 ) -> Result<(), String> {
     use PersistMode::{Auto, Compress, File, Inline};
-    let (what, allowed): (&str, &[PersistMode]) = if ValueType::of_result(returns).is_some() {
-        ("a float, int, bool or str", &[Auto, Inline])
+    let (what, allowed): (&str, &[PersistMode]) = if ValueType::from_annotation(returns).is_some() {
+        ("a float, int, bool, str or pathlib.Path", &[Auto, Inline])
     } else {
         match stored_as {
             Some(ResultKind::Frame) => ("a data frame", &[Auto, File]),
@@ -445,7 +445,7 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
 pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     let node = graph.node(id).ok_or("there is no such node")?;
     let version = node.storage.version.as_deref().ok_or("it has no version")?;
-    let result = match (ValueType::of_result(&node.returns), node.stored_as) {
+    let result = match (ValueType::from_annotation(&node.returns), node.stored_as) {
         (Some(ty), _) => ResultType::Value(ty),
         (None, Some(_)) => ResultType::Object,
         (None, None) => {
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(allowed("object", None, false), [true; 4]);
         assert_eq!(
             check_mode("str", None, false, Compress),
-            Err("persist=\"compress\" cannot be used for a float, int, bool or str".into())
+            Err("persist=\"compress\" cannot be used for a float, int, bool, str or pathlib.Path".into())
         );
     }
 

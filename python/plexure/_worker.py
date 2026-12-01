@@ -765,6 +765,8 @@ def _mismatch(value: Any, annotation: str) -> bool:
         return not isinstance(value, bool)
     if annotation == "str":
         return not isinstance(value, str)
+    if annotation == "pathlib.Path":
+        return not isinstance(value, Path)
     if annotation == "polars.DataFrame":
         return not _is_dataframe(value)
     if annotation == "PIL.Image.Image":
@@ -788,8 +790,8 @@ def _stored(value: Any, annotation: str) -> str | None:
             return int.__repr__(value)
         if annotation == "bool":
             return "true" if value else "false"
-        if annotation == "str":
-            text = str.__str__(value)
+        if annotation in ("str", "pathlib.Path"):
+            text = str.__str__(value) if annotation == "str" else str(value)
             # Lone surrogates cannot be sent.
             return text if _clean(text) == text else None
     except (OverflowError, ValueError):

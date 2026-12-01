@@ -93,6 +93,7 @@ def roundtrip(value):
         float("inf"),
         "text \ud800",
         b"\x00\xff",
+        Path("a/b.csv"),
         [1, (2, [3]), {}],
         {1: "a", (2, 3): None, "t": "tuple", "v": 1},
         Colour.RED,

@@ -1463,7 +1463,8 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
         ) = field.extract()?;
         let choice = Choice::of(&annotation)?;
         let ty = annotation_text(&annotation)?;
-        let value_type = ValueType::of_result(&ty);
+        // Paths are not among what can be entered for an annotation.
+        let value_type = ValueType::from_annotation(&ty).filter(|&t| t != ValueType::Path);
         if choice.is_none() && value_type.is_none() {
             return Err(PyTypeError::new_err(format!(
                 "field `{field}` of the annotation model {name} is {ty}, which cannot be \
@@ -1597,8 +1598,8 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
     };
     let no_history = if !found.storage.persist {
         Some("only nodes with `persist` have a history")
-    } else if ValueType::of_result(&found.returns).is_none() {
-        Some("only nodes returning float, int, bool or str have a history")
+    } else if ValueType::from_annotation(&found.returns).is_none() {
+        Some("only nodes returning float, int, bool, str or pathlib.Path have a history")
     } else {
         None
     };
@@ -2126,11 +2127,11 @@ fn register(
             Some(ResultKind::Frame | ResultKind::Structured)
         );
         // Else it applies to the table of stored results.
-        let stored = storage.persist && ValueType::of_result(&returns).is_some();
+        let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
         if !frames && !stored {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}`: `select` needs a return annotation of a data frame or of a \
-                 structured value, or `persist` and float, int, bool or str, not {returns}"
+                 structured value, or `persist` and float, int, bool, str or pathlib.Path, not {returns}"
             )));
         }
     }

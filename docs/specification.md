@@ -333,8 +333,13 @@ class itself, not other classes of that name). The function gets a `Path` of the
 entered, as it is: relative paths are relative to the working directory of plexure, which is
 that of the functions, and `~` is not expanded. The empty text is unset. Python defaults
 (`Path` or `str`), `default` and choices prefill as for other types. Whether a path exists is
-not checked, as it may be a file still to be written. Only parameters have this type: a node
-returning a `Path` is of an unsupported output type (`Parameter[Path]` is supported).
+not checked, as it may be a file still to be written.
+
+Nodes can return a `Path` too, which is shown as its text. As an output it is like `str`:
+wherever this specification says `float`, `int`, `bool` and `str` of results (the database,
+`persist`, history, stored results), `pathlib.Path` is one of them, kept as text and given back
+as a `Path`. A result which is not a `Path` (such as a `str`) gets the type warning and is
+not stored. Fields of annotation models cannot be paths.
 
 - `path_type` says what can be picked; the default is `"file"` with `extensions`, else
   `"both"`. `extensions` with `"directory"` raises.
@@ -1372,8 +1377,8 @@ entries for:
   share the database, this affects them too.
 
 ## Supported data types
-Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
-supported, `pathlib.Path` as parameters (see "Paths"), plus these node outputs:
+Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see
+below) are fully supported, plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), `plexure.Image`,
 arrays of nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
 below). The graph view works with any type. In the live

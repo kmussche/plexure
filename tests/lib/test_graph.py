@@ -655,8 +655,8 @@ def test_wrong_database_arguments_are_errors(arguments, error, message):
 @pytest.mark.parametrize(
     ("mode", "annotation", "what"),
     [
-        ("file", int, "a float, int, bool or str"),
-        ("compress", str, "a float, int, bool or str"),
+        ("file", int, "a float, int, bool, str or pathlib.Path"),
+        ("compress", str, "a float, int, bool, str or pathlib.Path"),
     ],
 )
 def test_db_values_which_do_not_fit_the_type_are_errors(mode, annotation, what):
