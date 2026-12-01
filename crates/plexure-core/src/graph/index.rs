@@ -71,7 +71,11 @@ impl Index {
     /// Finds the order and the parameter sets; fails if there is a cycle.
     pub(super) fn sort(&mut self, graph: &Graph) -> Result<(), GraphError> {
         let count = self.incoming.len();
-        let mut pending: Vec<usize> = self.incoming.iter().map(Vec::len).collect();
+        let ordering = |list: &Vec<usize>| {
+            let edges = list.iter().filter(|&&i| self.edges[i].kind.orders());
+            edges.count()
+        };
+        let mut pending: Vec<usize> = self.incoming.iter().map(ordering).collect();
         let mut ready: Vec<usize> = (0..count).filter(|&i| pending[i] == 0).collect();
         let mut sorted = 0;
         self.order = Vec::with_capacity(self.nodes);
@@ -83,7 +87,8 @@ impl Index {
                 self.order.push(NodeId(i));
                 self.parameter_sets[i] = self.parameters_of(graph, &graph.nodes[i]);
             }
-            for &edge in &self.outgoing[i] {
+            let outgoing = self.outgoing[i].iter();
+            for &edge in outgoing.filter(|&&e| self.edges[e].kind.orders()) {
                 let to = self.position(self.edges[edge].to);
                 pending[to] -= 1;
                 if pending[to] == 0 {

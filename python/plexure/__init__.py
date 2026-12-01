@@ -20,6 +20,7 @@ import subprocess as _subprocess
 import sys as _sys
 
 from ._image import Image
+from ._imgui import ImGui
 from ._plexure import (
     Node,
     Parameter,
@@ -42,6 +43,7 @@ from ._types import SetProgress, SetValue, ShouldStop
 
 __version__ = version()
 __all__ = [
+    "ImGui",
     "Image",
     "Node",
     "Parameter",

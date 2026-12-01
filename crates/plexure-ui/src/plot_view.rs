@@ -7,6 +7,7 @@
 //! points, a drag is drawn at one pixel per point, and sharp again after it.
 
 use crate::icons;
+use crate::imgui_view::Drawing;
 use egui::{
     Color32, ColorImage, Context, CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect,
     Sense, TextureHandle, TextureOptions, Ui, Vec2,
@@ -70,6 +71,11 @@ pub struct ShownPlot {
 /// The state of one interactive plot.
 #[derive(Default)]
 pub(crate) struct Live {
+    /// It is a Dear ImGui view: no toolbar, and it keeps what is held while its
+    /// node runs again.
+    pub(crate) imgui: bool,
+    /// What a Dear ImGui view draws, instead of a picture.
+    drawing: Drawing,
     /// The run shown.
     run: u64,
     events: Events,
@@ -127,7 +133,13 @@ impl Live {
         };
         self.failed = None;
         let pixels = std::mem::take(&mut frame.data);
-        if let Some(size) = self.sent
+        if self.imgui {
+            if let Some(imgui) = frame.imgui.take() {
+                self.drawing.receive(imgui, pixels);
+                self.frames += 1;
+            }
+            self.stale = false;
+        } else if let Some(size) = self.sent
             && !pixels.is_empty()
         {
             let image = ColorImage::from_rgba_unmultiplied(
@@ -147,7 +159,20 @@ impl Live {
     /// Starts over for another run, keeping the picture until there is a new one.
     fn follow(&mut self, run: u64) {
         if self.run != run {
+            if self.imgui && self.size.is_some() {
+                // The context in the worker is the same: what was done meanwhile
+                // still counts, and what is held is still held.
+                self.run = run;
+                self.awaiting = None;
+                self.sent = None;
+                self.stale = true;
+                self.failed = None;
+                self.events.answered();
+                return;
+            }
             *self = Self {
+                imgui: self.imgui,
+                drawing: std::mem::take(&mut self.drawing),
                 run,
                 texture: self.texture.take(),
                 frames: self.frames,
@@ -177,7 +202,16 @@ impl Live {
         if offline {
             self.awaiting = None;
         }
-        self.toolbar(ui, node, now, offline, first);
+        if self.imgui {
+            ui.horizontal(|ui| {
+                first(ui);
+                if self.awaiting.is_some_and(|(_, since)| now - since > SLOW) {
+                    crate::spinner::spinner(ui);
+                }
+            });
+        } else {
+            self.toolbar(ui, node, now, offline, first);
+        }
         if let Some(error) = self.error.clone() {
             ui.horizontal_top(|ui| {
                 let dismiss = ui.small_button("✖").on_hover_text("Dismiss");
@@ -203,7 +237,10 @@ impl Live {
         let area_size = ui.available_size().max(Vec2::splat(32.0));
         let (area, response) = ui.allocate_exact_size(area_size, Sense::click_and_drag());
         response.widget_info(|| {
-            let label = format!("interactive plot of {node}");
+            let label = match self.imgui {
+                true => format!("ImGui view of {node}"),
+                false => format!("interactive plot of {node}"),
+            };
             egui::WidgetInfo::labeled(egui::Role::Image, true, label)
         });
 
@@ -216,7 +253,8 @@ impl Live {
         if !dragging && self.events.is_empty() {
             self.size = Some(full);
         }
-        if run.is_some() {
+        // Also while computed again, so that no release gets lost.
+        if run.is_some() || (self.imgui && self.size.is_some()) {
             self.input(ui, &response, area, full, max);
         }
         let size = self.size.unwrap_or(full);
@@ -235,7 +273,22 @@ impl Live {
                 }
             }
         }
-        let preview = self.paint(ui, area, size);
+        let preview = if self.imgui {
+            self.drawing.update(ui.ctx());
+            self.drawing.paint(&ui.painter_at(area), area);
+            if self.drawing.is_empty() && self.frames == 0 {
+                ui.painter_at(area).text(
+                    area.min,
+                    egui::Align2::LEFT_TOP,
+                    "loading…",
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            false
+        } else {
+            self.paint(ui, area, size)
+        };
 
         if self.frame.mode == ToolMode::Pan {
             response.on_hover_and_drag_cursor(CursorIcon::Grab);
@@ -376,7 +429,8 @@ impl Live {
                         });
                         self.last_press = (!double).then_some((now, pos));
                         // Coarser pictures follow the pointer faster.
-                        let coarse = ui.ctx().pixels_per_point() > 1.0
+                        let coarse = !self.imgui
+                            && ui.ctx().pixels_per_point() > 1.0
                             && self.frame.timer_ms.is_none()
                             && self.held.is_empty();
                         if coarse {
@@ -558,7 +612,11 @@ impl Live {
             }
         }
         // After an error nothing is asked until something is done or changes.
-        let wanted = self.texture.is_none() || self.stale;
+        let missing = match self.imgui {
+            true => self.frames == 0,
+            false => self.texture.is_none(),
+        };
+        let wanted = missing || self.stale;
         let resized = self.sent != Some(size);
         if self.events.is_empty() && !resized && !(wanted && self.failed.is_none()) {
             return None;
@@ -577,6 +635,7 @@ impl Live {
             dpi_percent: (size.scale * 100.0).round() as u32,
             full: wanted,
             events: self.events.send(),
+            textures: self.drawing.textures(),
         })
     }
 }

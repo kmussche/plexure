@@ -343,6 +343,10 @@ def _is_plot(value: Any) -> bool:
     return _is_figure(value) or _is_ggplot(value)
 
 
+def _is_imgui(value: Any) -> bool:
+    return isinstance(value, plexure.ImGui)
+
+
 def _makes_figures(annotation: object) -> bool:
     """Whether a return annotation is, or mentions, a plot."""
     classes = tuple(c for c in (_figure_class(), _ggplot_class()) if c is not None)
@@ -394,8 +398,11 @@ class Theme:
         self.light: Any = None
         # While dark: what plotnine's default theme was, in a tuple.
         self.light_p9: Any = None
+        # What was last applied.
+        self.dark = False
 
     def apply(self, dark: bool) -> None:
+        self.dark = dark
         # Both are optional: nothing to do until they are imported.
         if "matplotlib" in sys.modules and dark != (self.light is not None):
             self._matplotlib(dark)
@@ -748,6 +755,8 @@ class FigureImage(PilImage):
 
 
 def _image_text(info: dict) -> str:
+    if info.get("imgui"):
+        return "ImGui view"
     batch = info.get("batch")
     what = "image" if batch is None else f"batch of {batch} images"
     if info.get("figure"):
@@ -1265,6 +1274,7 @@ class Worker:
         # primitive.
         self.objects: list[dict | None] = []
         self.theme = Theme()
+        self.imgui_contexts: dict = {}
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
         # Of the unfinished runs which can be told to stop.
@@ -1562,10 +1572,13 @@ class Worker:
             or _is_pil_image(result)
             or _is_plexure_image(result)
             or _is_plot(result)
+            or _is_imgui(result)
         ):
             # Failing to show it is not a failure of the computation.
             try:
-                if _is_plot(result):
+                if _is_imgui(result):
+                    images = self.imgui_view(node, result)
+                elif _is_plot(result):
                     images = FigureImage(result)
                 else:
                     images = _images(result, spec)
@@ -1607,6 +1620,18 @@ class Worker:
         ):
             output["figures"] = True
         return output, table, images, tree
+
+    def imgui_view(self, node: int, result: Any) -> Any:
+        # Importing it imports imgui_bundle, which is optional.
+        from plexure import _imgui_view
+
+        name = self.names[node]
+        # One per node, kept across its runs: a widget being dragged stays so.
+        context = self.imgui_contexts.get(name)
+        if context is None:
+            context = self.imgui_contexts[name] = _imgui_view.Context()
+        dark = self.theme.dark
+        return _imgui_view.View(context, result, name, dark)
 
     def describe_parameter(self, node: int, result: Any) -> dict:
         """What is said about the ``Parameter`` a node returned."""
@@ -1725,7 +1750,8 @@ class Worker:
         query, data = request["query"], b""
         try:
             images = self.find(query, self.images, Picture)
-            if not isinstance(images, FigureImage):
+            # What has an ``interact``: plots and Dear ImGui views.
+            if not hasattr(images, "interact"):
                 raise TypeError("only plots can be interactive")
             meta, data = images.interact(query)
             result = {"Ok": meta}

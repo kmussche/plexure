@@ -21,6 +21,7 @@ mod graph_view;
 mod highlight;
 mod highlight_bar;
 mod icons;
+mod imgui_view;
 mod image_view;
 mod plot_view;
 pub mod layout;

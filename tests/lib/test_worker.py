@@ -2040,3 +2040,134 @@ def test_path_results_are_shown_and_stored_as_text(start):
         "ty": "pathlib.Path",
         "mismatch": False,
     }
+
+
+IMGUI = """
+import plexure
+from imgui_bundle import imgui
+
+@plexure.node()
+@plexure.bind(set_level=plexure.setter(plexure.Parameter[int]()))
+def view(set_level: plexure.SetValue[int]) -> plexure.ImGui:
+    def draw() -> None:
+        if imgui.button("press", (200, 100)):
+            set_level(3)
+
+    return plexure.ImGui(draw)
+
+@plexure.node()
+def vision() -> plexure.ImGui:
+    import numpy
+    from imgui_bundle import immvision
+
+    image = numpy.full((8, 8, 3), (10, 20, 30), dtype=numpy.uint8)
+
+    def draw() -> None:
+        immvision.image_display("image", image)
+
+    return plexure.ImGui(draw)
+
+@plexure.node()
+def broken() -> plexure.ImGui:
+    def draw() -> None:
+        imgui.begin_child("left open")
+        raise ValueError("from draw")
+
+    return plexure.ImGui(draw)
+"""
+
+
+SET_LEVEL = {
+    "kind": "setter",
+    "name": "set_level",
+    "parameter": 0,
+    "ty": "int",
+    "choices": None,
+}
+
+
+@pytest.fixture
+def imgui_worker(tmp_path):
+    require("imgui_bundle")
+    worker = Interactive(tmp_path, IMGUI)
+    yield worker
+    worker.process.kill()
+    worker.process.wait()
+
+
+def imgui_frame(worker, run, *events, textures=(), full=False):
+    query = {
+        "run": run,
+        "serial": 1,
+        "width": 400,
+        "height": 300,
+        "dpi_percent": 100,
+        "full": full,
+        "events": list(events),
+        "textures": list(textures),
+    }
+    worker.send(op="interact", id=5, query=query)
+    event, data = worker.receive()
+    frame = event["content"]["Ok"]
+    if "imgui" in frame:
+        draw = frame["imgui"]
+        size = sum(t["width"] * t["height"] * 4 for t in draw["textures"])
+        size += sum(c["vertices"] * 20 + c["indices"] * 4 for c in draw["lists"])
+        assert len(data) == size
+    return frame
+
+
+def test_imgui_views_are_drawn_and_set_parameters(imgui_worker):
+    imgui_worker.send(op="run", run=1, node=0, args=[SET_LEVEL], dark=True)
+    event, _ = imgui_worker.receive()
+    assert event["output"]["image"]["imgui"] is True
+    first = imgui_frame(imgui_worker, 1, full=True)
+    assert first["error"] is None and first["set"] == []
+    draw = first["imgui"]
+    assert draw["textures"] and any(c["vertices"] for c in draw["lists"])
+    have = [{"id": t["id"], "version": t["version"]} for t in draw["textures"]]
+    # Looks the same: nothing is sent.
+    assert "imgui" not in imgui_frame(imgui_worker, 1, textures=have)
+
+    at = {"x": 50, "y": 40, "button": 1}
+    clicked = imgui_frame(
+        imgui_worker,
+        1,
+        {"kind": "press", **at},
+        {"kind": "release", **at},
+        textures=have,
+    )
+    ((_, value),) = clicked["set"]
+    assert value == 3
+
+
+def test_a_failing_draw_is_told_and_the_view_goes_on(imgui_worker):
+    imgui_worker.send(op="run", run=1, node=2, args=[], dark=False)
+    imgui_worker.receive()
+    for _ in range(2):
+        frame = imgui_frame(imgui_worker, 1, full=True)
+        assert "ValueError: from draw" in frame["error"]
+        assert frame["imgui"]["lists"]
+
+
+def test_opengl_textures_are_read_back(imgui_worker):
+    imgui_worker.send(op="run", run=1, node=1, args=[], dark=False)
+    imgui_worker.receive()
+    query = {"run": 1, "serial": 1, "width": 400, "height": 300}
+    query |= {"dpi_percent": 100, "full": True, "events": []}
+    imgui_worker.send(op="interact", id=5, query=query)
+    event, data = imgui_worker.receive()
+    frame = event["content"]["Ok"]
+    if frame["error"] and "OpenGL" in frame["error"]:
+        pytest.skip("no OpenGL without a window here")
+    assert frame["error"] is None
+    offset = 0
+    for texture in frame["imgui"]["textures"]:
+        size = texture["width"] * texture["height"] * 4
+        # Dear ImGui's own are numbered from 1 << 30.
+        if texture["id"] < 1 << 30:
+            assert (texture["width"], texture["height"]) == (8, 8)
+            assert data[offset : offset + 4] == bytes((10, 20, 30, 255))
+            return
+        offset += size
+    pytest.fail("no texture of ImmVision")

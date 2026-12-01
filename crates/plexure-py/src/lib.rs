@@ -7,7 +7,7 @@ use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
+    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, IMGUI, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -237,7 +237,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
         // Told apart from other libraries' data frames, images and figures.
-        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot") {
+        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui") {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
@@ -245,6 +245,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
                 ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
                 ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
+                ("ImGui", Some("plexure")) => return Ok(IMGUI.into()),
                 _ => {}
             }
         }
@@ -256,7 +257,10 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     }
     // As in `list[Model]`: the name the worker imports the script as is noise.
     let text = text.replace("__plexure__.", "");
-    Ok(text.replace("plexure._shapes.", "plexure.").replace("plexure._image.", "plexure."))
+    Ok(text
+        .replace("plexure._shapes.", "plexure.")
+        .replace("plexure._image.", "plexure.")
+        .replace("plexure._imgui.", "plexure."))
 }
 
 /// Whether results annotated like this are structured, so that they can be seen
@@ -303,7 +307,7 @@ fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
         DATAFRAME => return Ok(Some(ResultKind::Frame)),
         PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
         // Not stored: that would lose its overlays.
-        PLEXURE_IMAGE => return Ok(None),
+        PLEXURE_IMAGE | IMGUI => return Ok(None),
         _ => {}
     }
     // Numpy is optional: without it having been imported there are no arrays.
@@ -1885,6 +1889,9 @@ fn view_kind(
     }
     if image || annotation_text(annotation)? == PLEXURE_IMAGE {
         return Ok(Some(ViewKind::Image));
+    }
+    if annotation_text(annotation)? == IMGUI {
+        return Ok(Some(ViewKind::Plot));
     }
     // Without having been imported there are no figures.
     let modules = annotation.py().import("sys")?.getattr("modules")?;

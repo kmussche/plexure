@@ -478,6 +478,7 @@ impl Engine {
                             EdgeKind::Argument
                             | EdgeKind::Definition
                             | EdgeKind::Setter
+                            | EdgeKind::Feedback
                             | EdgeKind::Select => false,
                     })
                 });

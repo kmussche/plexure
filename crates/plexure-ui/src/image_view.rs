@@ -391,6 +391,11 @@ fn contents(
 ) {
     view.convert(ui.ctx());
     let node = target.label.as_str();
+    // A Dear ImGui view stays, and takes input, while its node runs again.
+    if current.is_none() && view.live.as_ref().is_some_and(|live| live.imgui) {
+        interactive(app, ui, target, view, None, true);
+        return;
+    }
     let info = current.as_ref().map(|(_, info)| info);
     let Some(info) = info.or(view.loaded.as_ref().map(|l| &l.info)).cloned() else {
         return;
@@ -409,8 +414,9 @@ fn contents(
     view.figure = info.figure;
     let defaults = default_settings(app, &target.node);
     let settings = view.plot.unwrap_or(defaults);
-    if info.figure && settings.interactive {
-        interactive(app, ui, target, view, current.map(|(run, _)| run));
+    if info.imgui || (info.figure && settings.interactive) {
+        let run = current.map(|(run, _)| run);
+        interactive(app, ui, target, view, run, info.imgui);
         return;
     }
     view.live = None;
@@ -825,6 +831,7 @@ fn interactive(
     target: &Target,
     view: &mut ImageView,
     run: Option<u64>,
+    imgui: bool,
 ) {
     let node = target.label.as_str();
     // A picture drawn before is of no use.
@@ -834,12 +841,17 @@ fn interactive(
     let defaults = default_settings(app, &target.node);
     // Taken out, so that the controls can have the view.
     let mut live = view.live.take().unwrap_or_default();
+    live.imgui = imgui;
     let shown_at = ui.available_rect_before_wrap();
     let mut switched = false;
     let offline = !run.map_or_else(|| app.connected(), |run| app.reaches(run));
     // Without a way to the figure it is only a picture, as while computed again.
     let reached = run.filter(|_| !offline);
     let (query, area, plot) = live.show(ui, node, reached, offline, &target.path, |ui| {
+        // Plot settings are of matplotlib.
+        if imgui {
+            return;
+        }
         if offline {
             ui.add_enabled_ui(false, |ui| {
                 ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults));

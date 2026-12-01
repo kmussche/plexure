@@ -111,6 +111,8 @@ struct MockState {
     tool: ToolMode,
     frame_error: Option<String>,
     timer_ms: Option<u32>,
+    /// Answer frames with this instead of a picture.
+    imgui_frame: Option<(plexure_core::ImGuiFrame, Vec<u8>)>,
     history: (bool, bool),
     image_queries: Vec<ImageQuery>,
     annotations: std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
@@ -379,6 +381,17 @@ impl Backend for Mock {
         }
         state.frame_queries.push(query.clone());
         let (width, height) = (query.width, query.height);
+        if let Some((imgui, data)) = state.imgui_frame.clone() {
+            let frame = Frame {
+                width,
+                height,
+                data,
+                imgui: Some(imgui),
+                ..Frame::default()
+            };
+            state.frames.push(FrameData::new(&query, Ok(frame)));
+            return;
+        }
         let frame = Frame {
             set: Vec::new(),
             width,
@@ -399,6 +412,7 @@ impl Backend for Mock {
             timer_ms: state.timer_ms,
             back: state.history.0,
             forward: state.history.1,
+            imgui: None,
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
     }
@@ -1618,6 +1632,7 @@ fn data_frame_parameters_are_unsupported() {
 
 fn batch_info() -> ImageInfo {
     ImageInfo {
+        imgui: false,
         dims: Some("BxHxWx3".into()),
         batch: Some(5),
         width: 4,
@@ -1661,6 +1676,7 @@ fn large_images_are_converted_over_several_frames() {
         text: "batch of 5 images".into(),
         ty: "ndarray".into(),
         image: Some(Box::new(ImageInfo {
+            imgui: false,
             width: 2500,
             height: 1100,
             ..batch_info()
@@ -1771,6 +1787,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
             width: 100,
@@ -1943,6 +1960,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
             width: 100,
@@ -2065,6 +2083,7 @@ fn annotations_of_models_have_widgets_for_their_fields() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
             ..batch_info()
@@ -2645,6 +2664,7 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
     };
     let picture = Item {
         image: Some(Box::new(ImageInfo {
+            imgui: false,
             dims: None,
             batch: None,
             width: 4,
@@ -2966,6 +2986,7 @@ fn finish_plot(mock: &Mock, run: u64) {
                 text: "plot · 4 × 2 pixels".into(),
                 ty: "Figure".into(),
                 image: Some(Box::new(ImageInfo {
+                    imgui: false,
                     dims: None,
                     batch: None,
                     width: 4,
@@ -4666,4 +4687,129 @@ fn choices_are_searched() {
     harness.get_by_label("size: large").click();
     steps(&mut harness);
     assert_eq!(value_of(&mock, "size").as_deref(), Some("large"));
+}
+
+/// One white triangle with a texture of one pixel.
+fn triangle() -> (plexure_core::ImGuiFrame, Vec<u8>) {
+    let frame = plexure_core::ImGuiFrame {
+        textures: vec![plexure_core::Texture {
+            id: 7,
+            version: 2,
+            width: 1,
+            height: 1,
+            nearest: false,
+        }],
+        alive: vec![7],
+        lists: vec![plexure_core::DrawList {
+            vertices: 3,
+            indices: 3,
+            commands: vec![plexure_core::DrawCommand {
+                clip: [0.0, 0.0, 100.0, 100.0],
+                texture: 7,
+                first_vertex: 0,
+                first_index: 0,
+                indices: 3,
+            }],
+        }],
+    };
+    let mut data = vec![255; 4];
+    for [x, y] in [[0.0_f32, 0.0], [50.0, 0.0], [0.0, 50.0]] {
+        for value in [x, y, 0.0, 0.0] {
+            data.extend(value.to_le_bytes());
+        }
+        data.extend([255; 4]);
+    }
+    for index in 0..3_u32 {
+        data.extend(index.to_le_bytes());
+    }
+    (frame, data)
+}
+
+#[test]
+fn imgui_views_are_painted_and_keep_drags_across_runs() {
+    let mut g = GraphBuilder::new();
+    g.add_node("plot", None, vec![], plexure_core::IMGUI)
+        .unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    mock.0.borrow_mut().imgui_frame = Some(triangle());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: "ImGui view".into(),
+                ty: "ImGui".into(),
+                image: Some(Box::new(imgui_info())),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show plot of plot").click();
+    steps(&mut harness);
+    // Neither matplotlib's toolbar nor its settings.
+    assert!(!has(&harness, "home plot"));
+    assert!(has(&harness, "ImGui view of plot"));
+    let shown = harness.state().shown_images()[0].clone();
+    assert_eq!(shown.plot.unwrap().frames, 1);
+    assert!(mock.0.borrow().frame_queries[0].textures.is_empty());
+
+    harness.drag_at(shown.view.center());
+    steps(&mut harness);
+    let sent = mock.0.borrow().frame_queries.last().unwrap().textures.clone();
+    assert_eq!(
+        sent,
+        [plexure_core::TextureVersion { id: 7, version: 2 }]
+    );
+
+    // The node runs again in the middle of the drag: it is still held, and the
+    // release reaches the new run.
+    let from = shown.view.center();
+    let released = |mock: &Mock| {
+        let state = mock.0.borrow();
+        let queries = state.frame_queries.iter();
+        queries
+            .filter(|q| q.events.iter().any(|e| matches!(e, PlotEvent::Release { .. })))
+            .map(|q| q.run)
+            .collect::<Vec<_>>()
+    };
+    assert!(released(&mock).is_empty());
+    mock.update(|s| s.engine.recompute(plexure_core::NodeId(0)));
+    steps(&mut harness);
+    assert!(has(&harness, "ImGui view of plot"));
+    assert!(harness.state().shown_images()[0].updating);
+    harness.drop_at(from);
+    steps(&mut harness);
+    assert!(released(&mock).is_empty());
+    let again = mock.run_of(0);
+    assert_ne!(again, run);
+    mock.update(|s| {
+        s.engine.done(
+            again,
+            Output {
+                text: "ImGui view".into(),
+                ty: "ImGui".into(),
+                image: Some(Box::new(imgui_info())),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    assert_eq!(released(&mock), [again]);
+}
+
+fn imgui_info() -> ImageInfo {
+    ImageInfo {
+        imgui: true,
+        dims: None,
+        batch: None,
+        width: 640,
+        height: 480,
+        channels: 4,
+        dtype: "uint8".into(),
+        note: None,
+        vmin: None,
+        vmax: None,
+        figure: true,
+    }
 }

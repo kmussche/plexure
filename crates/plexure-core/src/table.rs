@@ -3,6 +3,7 @@
 //! [`PageQuery`], so the number of rows does not matter to it.
 
 use crate::graph::NodeId;
+use crate::imgui::IMGUI;
 use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
 use crate::select::Mark;
@@ -21,6 +22,7 @@ pub fn is_supported_output(annotation: &str) -> bool {
         || annotation == PLEXURE_IMAGE
         || annotation == FIGURE
         || annotation == PLOTNINE
+        || annotation == IMGUI
         || ValueType::from_annotation(annotation).is_some()
 }
 

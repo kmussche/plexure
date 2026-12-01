@@ -164,7 +164,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             }
             EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
             // Dotted: from a node to what it sets.
-            EdgeKind::Setter | EdgeKind::Select => {
+            EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select => {
                 let points = bezier(from, to, param_stroke).flatten(Some(0.5));
                 ui.painter()
                     .extend(egui::Shape::dashed_line(&points, param_stroke, 2.0, 4.0));

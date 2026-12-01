@@ -1794,6 +1794,34 @@ figure the node returned, since copies lose callbacks and widgets. So:
 
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
+## ImGui views
+
+**Experimental**, a spike: not in the user documentation yet.
+
+A node annotated to return `plexure.ImGui(draw, fps=None)` is a view drawn with
+[Dear ImGui Bundle](https://github.com/pthom/imgui_bundle), which is optional like
+matplotlib (as is numpy, which it needs here). It has the button and tab of a plot,
+without plot settings. `draw()` makes the widgets of one frame with `imgui`, `implot`,
+`immvision` and so on, in a window filling the tab. No application is run.
+
+- `draw` is called in the worker whenever the user does something with the view, and
+  with `fps` that often while the tab is open. The worker sends what Dear ImGui wants
+  drawn (triangles and textures), which the UI paints with egui, so independent of its
+  renderer.
+- Nodes are to be stateless: a run replaces `draw`. What Dear ImGui itself keeps (the
+  layout, which headers are open, which widget is held) is kept per node across runs,
+  until a reload.
+- Inputs bound with `setter` work in `draw`, while events of the user are handled. Unlike
+  other nodes, **a view may set parameters upstream of it**, so that a widget can show
+  the value it sets. Such a setter orders nothing (`EdgeKind::Feedback`).
+- What `draw` raises is shown above the view, which goes on.
+- What uploads OpenGL textures of its own, such as ImmVision, needs a context without
+  a window: EGL's surfaceless platform with the system's `libEGL`, `libGL` and driver
+  (Linux). Without it such widgets raise; the others work.
+
+Not there (yet): browser nodes, views inside structured values, `plexure show` of a
+view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
+
 ## Selecting from results
 
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
@@ -1841,7 +1869,8 @@ node to the parameter, distinct from the others.
 A node cannot set (with `select` or `setter`) a parameter which is upstream of it, as selecting would then compute
 anew what was selected in. This counts all edges, those of setting among them: node A
 cannot set `p` and use `q` while node B uses `p` and sets `q`. Restoring from stored results
-is exempt (see "Tables of stored results").
+is exempt (see "Tables of stored results"), and so are the setters of nodes returning
+`plexure.ImGui` (see "ImGui views").
 
 ### `select`: rows of data frames
 `select` goes below `node`, like `bind`, and maps columns to parameters. Names which are

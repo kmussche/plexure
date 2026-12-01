@@ -5,6 +5,7 @@
 //! zooming are previewed by moving the picture there is ([`Events::preview`]).
 
 use crate::graph::ParamId;
+use crate::imgui::{ImGuiFrame, TextureVersion};
 use crate::select::CellValue;
 use crate::protocol::RunId;
 use crate::tree::Path;
@@ -71,6 +72,9 @@ pub struct InteractQuery {
     #[serde(default)]
     pub full: bool,
     pub events: Vec<PlotEvent>,
+    /// The textures the UI has of a Dear ImGui view.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub textures: Vec<TextureVersion>,
 }
 
 /// Which of matplotlib's navigation tools is chosen.
@@ -108,6 +112,7 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     /// RGBA, row by row; empty if it looks as before. Sent apart from the rest.
+    /// With `imgui`, what that says instead.
     #[serde(skip)]
     pub data: Vec<u8>,
     #[serde(default)]
@@ -133,13 +138,20 @@ pub struct Frame {
     /// What callbacks set while handling the events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<(ParamId, CellValue)>,
+    /// What to draw, for a Dear ImGui view which looks different than before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imgui: Option<ImGuiFrame>,
 }
 
 impl Frame {
     /// Takes the pixels sent along, which have to fit.
     pub fn set_data(&mut self, data: Vec<u8>) -> Result<(), String> {
-        let expected = u64::from(self.width) * u64::from(self.height) * 4;
-        if !data.is_empty() && data.len() as u64 != expected {
+        let expected = match &self.imgui {
+            Some(imgui) => imgui.byte_len(),
+            None => u64::from(self.width) * u64::from(self.height) * 4,
+        };
+        // Draw data is empty if there is nothing to see.
+        if (!data.is_empty() || self.imgui.is_some()) && data.len() as u64 != expected {
             return Err(format!(
                 "a frame of {} × {} pixels came with {} bytes",
                 self.width,
@@ -493,6 +505,7 @@ mod tests {
     #[test]
     fn frames_travel_as_bytes() {
         let query = InteractQuery {
+            textures: Vec::new(),
             run: 7,
             path: Path::default(),
             serial: 3,

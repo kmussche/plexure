@@ -6,8 +6,9 @@
 //! one place which gives all of that. What each [`EdgeKind`] means is said by its methods
 //! and nowhere else, so that a new kind has to answer them.
 //!
-//! Every edge, of any kind, puts what it comes from before what it goes to: in
-//! the order of computing, in the layout, and for cycles.
+//! Every edge but [`EdgeKind::Feedback`] puts what it comes from before what it
+//! goes to ([`EdgeKind::orders`]): in the order of computing, in the layout, and
+//! for cycles.
 //!
 //! [`Input::binding`]: super::Input::binding
 //! [`Node::overlays`]: super::Node::overlays
@@ -15,6 +16,7 @@
 //! [`Parameter::source`]: super::Parameter::source
 
 use crate::graph::Query;
+use crate::imgui::IMGUI;
 use serde::{Deserialize, Serialize};
 use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
@@ -57,6 +59,9 @@ pub enum EdgeKind {
     Definition,
     /// An input gets a function setting a parameter ([`Binding::Setter`]).
     Setter,
+    /// The same for a Dear ImGui view (see [`crate::imgui`]): it shows what it
+    /// sets, so what is set may be upstream of it, and this orders nothing.
+    Feedback,
     /// Selecting in the results of a node sets a parameter.
     Select,
 }
@@ -85,7 +90,23 @@ impl EdgeKind {
             | Self::Overlay
             | Self::Definition
             | Self::Setter
+            | Self::Feedback
             | Self::Select => false,
+        }
+    }
+
+    /// Whether it puts what it comes from before what it goes to: in the order
+    /// of computing, in the layout, and for cycles.
+    pub fn orders(self) -> bool {
+        match self {
+            Self::Data
+            | Self::Query(_)
+            | Self::Argument
+            | Self::Overlay
+            | Self::Definition
+            | Self::Setter
+            | Self::Select => true,
+            Self::Feedback => false,
         }
     }
 
@@ -98,7 +119,7 @@ impl EdgeKind {
             Self::Query(Query::History) => EdgeGroup::History,
             Self::Query(Query::Annotations { .. }) => EdgeGroup::Annotations,
             Self::Overlay => EdgeGroup::Overlay,
-            Self::Setter => EdgeGroup::Setter,
+            Self::Setter | Self::Feedback => EdgeGroup::Setter,
             Self::Select => EdgeGroup::Select,
         }
     }
@@ -110,6 +131,7 @@ impl EdgeKind {
             | Self::Argument
             | Self::Definition
             | Self::Setter
+            | Self::Feedback
             | Self::Select => Followed::Always,
             Self::Overlay => Followed::AtTheEnd,
         }
@@ -125,6 +147,7 @@ impl EdgeKind {
             | Self::Overlay
             | Self::Definition
             | Self::Setter
+            | Self::Feedback
             | Self::Select => Passes::Nothing,
         }
     }
@@ -220,7 +243,15 @@ impl Node {
             input: None,
         };
         let inputs = self.inputs.iter().enumerate();
-        let bound = inputs.filter_map(|(i, input)| input.binding.edge(self.id, i));
+        let feedback = self.returns == IMGUI;
+        let bound = inputs
+            .filter_map(|(i, input)| input.binding.edge(self.id, i))
+            .map(move |mut edge| {
+                if feedback && edge.kind == EdgeKind::Setter {
+                    edge.kind = EdgeKind::Feedback;
+                }
+                edge
+            });
         let overlays = self
             .overlays
             .iter()

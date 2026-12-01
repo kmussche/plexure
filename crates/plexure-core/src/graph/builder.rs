@@ -266,10 +266,11 @@ impl Graph {
     }
 }
 
-/// That no parameter `node` sets is upstream of it, counting all edges, those of
-/// setting among them.
+/// That no parameter `node` sets is upstream of it, counting all edges which
+/// order, those of setting among them.
 fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result<(), GraphError> {
-    let set: Vec<ParamId> = node.edges().filter_map(|e| e.to.parameter()).collect();
+    let ordering = node.edges().filter(|e| e.kind.orders());
+    let set: Vec<ParamId> = ordering.filter_map(|e| e.to.parameter()).collect();
     if set.is_empty() {
         return Ok(());
     }
@@ -277,7 +278,7 @@ fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result
         [Vertex::Node(node.id)],
         Direction::Upstream,
         |vertex| index.incoming(vertex),
-        |_| true,
+        |kind| kind.orders(),
     );
     match set.into_iter().find(|&p| upstream.contains(&Vertex::Parameter(p))) {
         Some(parameter) => Err(GraphError::SelectUpstream {

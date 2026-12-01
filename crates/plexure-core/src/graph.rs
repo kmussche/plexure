@@ -535,7 +535,12 @@ impl Graph {
 
     /// The nodes which set `parameter`, with `select` or a setter.
     pub fn setting(&self, parameter: ParamId) -> impl Iterator<Item = NodeId> + '_ {
-        let sets = |e: &Edge| matches!(e.kind, EdgeKind::Setter | EdgeKind::Select);
+        let sets = |e: &Edge| {
+            matches!(
+                e.kind,
+                EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select
+            )
+        };
         let incoming = self.incoming(Vertex::Parameter(parameter)).filter(sets);
         let nodes: BTreeSet<NodeId> = incoming.filter_map(|e| e.from.node()).collect();
         nodes.into_iter()
@@ -543,7 +548,12 @@ impl Graph {
 
     /// The parameters `node` sets.
     pub fn set_by(&self, node: NodeId) -> BTreeSet<ParamId> {
-        let sets = |e: &Edge| matches!(e.kind, EdgeKind::Setter | EdgeKind::Select);
+        let sets = |e: &Edge| {
+            matches!(
+                e.kind,
+                EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select
+            )
+        };
         let outgoing = self.outgoing(Vertex::Node(node)).filter(sets);
         outgoing.filter_map(|e| e.to.parameter()).collect()
     }
@@ -727,7 +737,11 @@ impl Graph {
     /// but after the node defining it and those setting it.
     pub fn parameter_layer(&self, parameter: ParamId, layers: &[usize]) -> usize {
         let source = self.parameter(parameter).and_then(|p| p.source);
-        let before = source.into_iter().chain(self.setting(parameter));
+        let setting = self.incoming(Vertex::Parameter(parameter));
+        let setting = setting
+            .filter(|e| matches!(e.kind, EdgeKind::Setter | EdgeKind::Select))
+            .filter_map(|e| e.from.node());
+        let before = source.into_iter().chain(setting);
         before.map(|node| layers[node.0] + 1).max().unwrap_or(0)
     }
 
@@ -746,6 +760,34 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imgui_views_may_set_what_they_show() {
+        use super::*;
+        let input = |name: &str, binding| Input {
+            name: name.into(),
+            ty: "int".into(),
+            binding,
+            default: None,
+            choices: None,
+        };
+        let mut graph = GraphBuilder::new();
+        let parameter = graph.add_parameter("int", None);
+        let inputs = vec![
+            input("value", Binding::Parameter { parameter }),
+            input("set", Binding::Setter { parameter }),
+        ];
+        graph
+            .add_node("view", None, inputs.clone(), crate::imgui::IMGUI)
+            .unwrap();
+        let built = graph.clone().build().unwrap();
+        assert_eq!(built.layers(), [1]);
+        assert_eq!(built.parameter_layer(parameter, &built.layers()), 0);
+        assert_eq!(built.set_by(NodeId(0)), [parameter].into());
+        // Any other node may not.
+        graph.nodes[0].returns = "int".into();
+        assert!(graph.build().is_err());
+    }
+
     #[test]
     fn a_node_cannot_set_what_is_upstream_of_it() {
         use super::*;
