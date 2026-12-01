@@ -112,10 +112,7 @@ pub fn targets(graph: &Graph, node: NodeId) -> Vec<(String, ParamKey)> {
 /// same.
 pub fn stored_problem(graph: &Graph, node: NodeId, columns: &[Column]) -> Option<String> {
     let why = problem(graph, node, columns)?;
-    Some(why.replace(
-        "cannot select:",
-        "selecting a stored result only restores it:",
-    ))
+    Some(why.replace("cannot select:", "selecting a stored result only restores it:"))
 }
 
 /// Whether a column of the Polars data type `dtype` can set a parameter of
@@ -228,10 +225,7 @@ mod tests {
         assert_eq!(entry(float, None, &json!(1)), Some("1.0".into()));
         assert_eq!(entry(float, None, &json!(0.1)), Some("0.1".into()));
         assert_eq!(entry(float, None, &json!("inf")), Some("inf".into()));
-        assert_eq!(
-            entry(int, None, &json!(u64::MAX)),
-            Some(u64::MAX.to_string())
-        );
+        assert_eq!(entry(int, None, &json!(u64::MAX)), Some(u64::MAX.to_string()));
         assert_eq!(entry(int, None, &Json::Null), None);
         let literal = Choices {
             options: vec!["True".into(), "1".into()],
@@ -248,10 +242,7 @@ mod tests {
             }]),
             ..Limits::default()
         };
-        assert_eq!(
-            entry(float, Some(&limits), &json!(0.1)),
-            Some("Fast".into())
-        );
+        assert_eq!(entry(float, Some(&limits), &json!(0.1)), Some("Fast".into()));
         assert_eq!(entry(float, Some(&limits), &json!(0.5)), Some("0.5".into()));
         assert!(same(&json!(1), &json!(1.0)) && !same(&json!(1), &json!("1")));
     }

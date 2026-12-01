@@ -103,10 +103,7 @@ pub(crate) fn breakdown(stats: &Stats, web: bool) -> Vec<String> {
     if several {
         for session in &stats.sessions {
             let file = &session.file;
-            lines.push(format!(
-                "of which {file}: {}",
-                size(session.python, "unknown")
-            ));
+            lines.push(format!("of which {file}: {}", size(session.python, "unknown")));
         }
     }
     if let Some(vram) = stats.vram {
@@ -150,11 +147,14 @@ pub(crate) fn show(status: &mut Status, ui: &mut Ui) {
     if let Some(color) = status.pace(now).color(ui.visuals()) {
         fps = fps.color(color);
     }
-    ui.add_sized([48.0, ui.spacing().interact_size.y], egui::Label::new(fps))
-        .on_hover_text(format!(
-            "Frames drawn in the last second: egui only draws when needed. While busy, \
+    ui.add_sized(
+        [48.0, ui.spacing().interact_size.y],
+        egui::Label::new(fps),
+    )
+    .on_hover_text(format!(
+        "Frames drawn in the last second: egui only draws when needed. While busy, \
          yellow below {SLUGGISH} and red below {SLOW}."
-        ));
+    ));
     if let Some(stats) = &status.stats
         && let Some(ram) = stats.ram()
     {

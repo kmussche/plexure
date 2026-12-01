@@ -12,8 +12,8 @@ pub mod web;
 
 use crate::client::Target;
 use clap::{Parser, Subcommand, ValueEnum};
-use plexure_core::agent::Agent;
 use plexure_core::command::Assignment;
+use plexure_core::agent::Agent;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -300,12 +300,7 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage"])]
         attach: bool,
         /// With `--attach`: the session with this id.
-        #[arg(
-            long,
-            value_name = "ID",
-            requires = "attach",
-            conflicts_with = "script"
-        )]
+        #[arg(long, value_name = "ID", requires = "attach", conflicts_with = "script")]
         session: Option<u32>,
     },
 }

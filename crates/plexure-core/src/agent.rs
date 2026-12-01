@@ -122,12 +122,7 @@ pub fn update(
     Ok(Agent::ALL
         .into_iter()
         // What cannot be looked at is left to `install` to report.
-        .filter(|agent| {
-            project
-                .join(agent.skill_path())
-                .try_exists()
-                .unwrap_or(true)
-        })
+        .filter(|agent| project.join(agent.skill_path()).try_exists().unwrap_or(true))
         .map(|agent| install(agent, project, guide, force))
         .collect())
 }

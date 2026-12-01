@@ -1,14 +1,14 @@
 use clap::Parser;
-use plexure_cli::client::Target;
 use plexure_cli::session::{RootAccess, Session};
-use plexure_cli::source::Source;
-use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use plexure_core::agent;
 use plexure_core::command::{Assignment, ContentQuery, NodeCommand};
+use std::time::Duration;
+use plexure_cli::source::Source;
+use plexure_cli::client::Target;
+use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
-use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -93,9 +93,7 @@ async fn main() -> ExitCode {
             database,
             data_storage,
         } => {
-            let source = Source::new(script)
-                .with_root(root)
-                .with_database(database)
+            let source = Source::new(script).with_root(root).with_database(database)
                 .with_data_storage(data_storage);
             match source.check() {
                 Ok(()) => ui::run(source).map_err(|e| e.to_string()),
@@ -113,9 +111,7 @@ async fn main() -> ExitCode {
             attach: _,
             session: _,
         } => {
-            let source = Source::new(script)
-                .with_root(root)
-                .with_database(database)
+            let source = Source::new(script).with_root(root).with_database(database)
                 .with_data_storage(data_storage);
             match source.check() {
                 Ok(()) => {
@@ -172,11 +168,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             wait,
             output,
         } => {
-            values.extend(
-                unset
-                    .into_iter()
-                    .map(|name| Assignment { name, value: None }),
-            );
+            values.extend(unset.into_iter().map(|name| Assignment { name, value: None }));
             client::set(&target, values, wait.timeout, output.json)
         }
         Command::Show {

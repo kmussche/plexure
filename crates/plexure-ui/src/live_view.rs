@@ -1,10 +1,10 @@
 //! The live view: the parameter and output tables.
 
-use crate::dock::Tab;
 use crate::help;
+use crate::spinner::spinner;
+use crate::dock::Tab;
 use crate::highlight::tint;
 use crate::icons;
-use crate::spinner::spinner;
 use crate::value_view::Target;
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
@@ -14,8 +14,7 @@ use egui::{
 };
 use plexure_core::database::unversioned;
 use plexure_core::{
-    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run,
-    ValueType, ViewKind,
+    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run, ValueType, ViewKind,
 };
 
 /// Text typed into a parameter field that has focus.
@@ -90,13 +89,14 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
     if app.snapshot.params.is_empty() {
         return;
     }
-    let changed =
-        app.snapshot.params.iter().any(|p| p.state.entered) || !app.snapshot.selected.is_empty();
+    let changed = app.snapshot.params.iter().any(|p| p.state.entered)
+        || !app.snapshot.selected.is_empty();
     let enabled = changed && app.connected();
     let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
     let button = ui.add_enabled(enabled, button);
-    button
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters"));
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters")
+    });
     let button = button.on_disabled_hover_text("Nothing to reset");
     if button
         .on_hover_text("Reset: give all parameters their defaults, or unset them")
@@ -111,13 +111,7 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
 
 /// Where nodes define parameters, whether they have rows.
 fn parameter_nodes_toggle(app: &mut PlexureApp, ui: &mut Ui) {
-    if app
-        .snapshot
-        .graph
-        .parameters()
-        .iter()
-        .all(|p| p.source.is_none())
-    {
+    if app.snapshot.graph.parameters().iter().all(|p| p.source.is_none()) {
         return;
     }
     let shown = !app.hide_parameter_nodes;
@@ -424,11 +418,7 @@ fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamSta
     let current = state.text.as_deref();
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
-        for (value, text) in [
-            (None, "unset"),
-            (Some("true"), "true"),
-            (Some("false"), "false"),
-        ] {
+        for (value, text) in [(None, "unset"), (Some("true"), "true"), (Some("false"), "false")] {
             let response = ui.selectable_label(current == value, text);
             if value == Some("true") {
                 rect = response.rect;
@@ -534,9 +524,7 @@ fn text_input(
         rect = response.rect;
         edited |= response.changed();
         // A path is often longer than the field: all of it, first.
-        let whole = (ty == ValueType::Path)
-            .then(|| state.text.clone())
-            .flatten();
+        let whole = (ty == ValueType::Path).then(|| state.text.clone()).flatten();
         let hint = [whole, limits.describe()];
         let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
         if !hint.is_empty() {
@@ -655,34 +643,31 @@ fn recent_button(
                 if submitted && !filter.trim().is_empty() {
                     picked = matches.first().map(|&(i, _)| recent[i].clone());
                 }
-                egui::ScrollArea::vertical()
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        for (i, matched) in &matches {
-                            let value = &recent[*i];
-                            ui.horizontal(|ui| {
-                                let remove =
-                                    ui.small_button("✖").on_hover_text("Forget this value");
-                                remove.widget_info(|| {
-                                    let what = format!("forget {value} of {label}");
-                                    egui::WidgetInfo::labeled(egui::Role::Button, true, what)
-                                });
-                                if remove.clicked() {
-                                    forgotten = Some(value.clone());
-                                }
-                                let on = state.text.as_deref() == Some(value);
-                                let text = pick_list::marked(ui, value, matched);
-                                let row = ui.add(egui::Button::selectable(on, text).truncate());
-                                row.widget_info(|| {
-                                    let what = format!("{label}: {value}");
-                                    egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
-                                });
-                                if row.on_hover_text(value).clicked() {
-                                    picked = Some(value.clone());
-                                }
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for (i, matched) in &matches {
+                        let value = &recent[*i];
+                        ui.horizontal(|ui| {
+                            let remove = ui.small_button("✖").on_hover_text("Forget this value");
+                            remove.widget_info(|| {
+                                let what = format!("forget {value} of {label}");
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, what)
                             });
-                        }
-                    });
+                            if remove.clicked() {
+                                forgotten = Some(value.clone());
+                            }
+                            let on = state.text.as_deref() == Some(value);
+                            let text = pick_list::marked(ui, value, matched);
+                            let row = ui.add(egui::Button::selectable(on, text).truncate());
+                            row.widget_info(|| {
+                                let what = format!("{label}: {value}");
+                                egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
+                            });
+                            if row.on_hover_text(value).clicked() {
+                                picked = Some(value.clone());
+                            }
+                        });
+                    }
+                });
                 if picked.is_some() {
                     ui.close();
                 }
@@ -723,16 +708,11 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let gap = ui.spacing().item_spacing.x;
     let nodes = app.snapshot.graph.nodes().iter();
     let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
-    let listed = app
-        .snapshot
-        .graph
-        .nodes()
-        .iter()
-        .filter(|n| rows.contains(&n.id));
+    let listed = app.snapshot.graph.nodes().iter().filter(|n| rows.contains(&n.id));
     let longest = listed.fold(0.0_f32, |longest, node| {
-        let name =
-            ui.painter()
-                .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
+        let name = ui
+            .painter()
+            .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
         longest.max(name.size().x.ceil() + padding)
     });
     let buttons = 2.0 * (BUTTON_WIDTH + gap);
@@ -748,7 +728,9 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             let stripe = ui.visuals().faint_bg_color;
             ui.painter().rect_filled(row, 0.0, stripe);
         }
-        let columns = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
+        let columns = |left: f32, right: f32| {
+            Rect::from_x_y_ranges(left..=right, row.y_range())
+        };
         let more = columns(row.right() - BUTTON_WIDTH, row.right());
         let show = columns(more.left() - gap - BUTTON_WIDTH, more.left() - gap);
         let named = columns(row.left(), row.left() + name_width);
@@ -981,10 +963,7 @@ pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
 /// shown one came from, and how they are kept.
 pub(crate) fn results_info(app: &PlexureApp, id: NodeId) -> Option<String> {
     let node = app.snapshot.graph.node(id).filter(|n| n.storage.any())?;
-    let mut lines: Vec<String> = origin_text(app, id)
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
+    let mut lines: Vec<String> = origin_text(app, id).map(str::to_owned).into_iter().collect();
     if let Some(info) = database_info(app, id) {
         lines.push(info);
         if let Some(database) = &app.snapshot.storing.database {
@@ -1089,9 +1068,7 @@ fn cancel_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let button = ui.add_enabled(enabled, egui::Button::new(icons::CANCEL));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     let button = button.on_disabled_hover_text("Cancelling…");
-    if button
-        .on_hover_text("Cancel: ask the node to stop")
-        .clicked()
+    if button.on_hover_text("Cancel: ask the node to stop").clicked()
         && let Some(backend) = &mut app.backend
     {
         backend.cancel(ui.ctx(), run);
@@ -1159,9 +1136,7 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         let short = first_line(&text);
         let cut = short != text || {
             let font = TextStyle::Body.resolve(ui.style());
-            let galley = ui
-                .painter()
-                .layout_no_wrap(short, font, Color32::PLACEHOLDER);
+            let galley = ui.painter().layout_no_wrap(short, font, Color32::PLACEHOLDER);
             galley.size().x > width
         };
         if cut {
@@ -1238,7 +1213,9 @@ pub(crate) fn progress_bar(ui: &mut Ui, progress: &Progress, since: f64, width: 
         }
         None => ui.add(egui::Label::new(&text).truncate()),
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text)
+    });
 }
 
 /// The value of a node, or why there is none.

@@ -233,26 +233,14 @@ pub enum Event {
         browser: Option<Box<BrowserSources>>,
     },
     /// Importing failed; sent first, after which the worker exits.
-    LoadError {
-        error: String,
-    },
+    LoadError { error: String },
     /// Something was logged, at any time, also while importing.
-    Log {
-        record: LogRecord,
-    },
-    Done {
-        run: RunId,
-        output: Output,
-    },
-    Failed {
-        run: RunId,
-        failure: Failure,
-    },
+    Log { record: LogRecord },
+    Done { run: RunId, output: Output },
+    Failed { run: RunId, failure: Failure },
     /// A run which was told to stop is over; what it returned or raised is
     /// discarded.
-    Cancelled {
-        run: RunId,
-    },
+    Cancelled { run: RunId },
     /// A run says how far it is: `n` of `total`, if that is known.
     Progress {
         run: RunId,

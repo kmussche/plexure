@@ -27,10 +27,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     );
     if storing.iter().any(|n| n.storage.persist) {
         question += " Those in the database are removed for all who share it";
-        question += if storing
-            .iter()
-            .any(|n| n.storage.persist && n.stored_as.is_some())
-        {
+        question += if storing.iter().any(|n| n.storage.persist && n.stored_as.is_some()) {
             ", with their files."
         } else {
             "."

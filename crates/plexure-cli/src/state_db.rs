@@ -22,7 +22,8 @@ pub struct StateDb {
 /// `~/.local/state`. Like the XDG specification says, relative paths are ignored.
 fn path_from(state_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = absolute(state_home).or_else(|| absolute(home).map(|h| h.join(".local/state")))?;
+    let base =
+        absolute(state_home).or_else(|| absolute(home).map(|h| h.join(".local/state")))?;
     Some(base.join("plexure/state.sqlite3"))
 }
 
@@ -62,7 +63,10 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
 impl StateDb {
     /// Where the database belongs; `None` without a home directory.
     pub fn default_path() -> Option<PathBuf> {
-        path_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+        path_from(
+            std::env::var_os("XDG_STATE_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
 
     /// Opens the database at `path`, creating it (and its directory) if needed. One
@@ -135,10 +139,8 @@ impl BackgroundStore {
         let thread = std::thread::spawn(move || {
             while let Ok(first) = queue.recv() {
                 // What queued up while writing: only the latest of each is needed.
-                let latest: BTreeMap<String, String> = first
-                    .into_iter()
-                    .chain(queue.try_iter().flatten())
-                    .collect();
+                let latest: BTreeMap<String, String> =
+                    first.into_iter().chain(queue.try_iter().flatten()).collect();
                 store.write(&latest.into_iter().collect::<Vec<_>>());
             }
         });
@@ -246,10 +248,7 @@ mod tests {
         drop(store);
         // Everything is written by now, the latest of each last.
         let all: BTreeMap<String, String> = writes.try_iter().flatten().collect();
-        assert_eq!(
-            all.into_iter().collect::<Vec<_>>(),
-            [entry("a", "3"), entry("b", "1")]
-        );
+        assert_eq!(all.into_iter().collect::<Vec<_>>(), [entry("a", "3"), entry("b", "1")]);
     }
 
     #[test]
@@ -268,11 +267,9 @@ mod tests {
             assert!(contents(&path).is_empty());
             let tables: u32 = Connection::open(&path)
                 .unwrap()
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE type = 'table'",
-                    [],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'table'", [], |r| {
+                    r.get(0)
+                })
                 .unwrap();
             assert_eq!(tables, 1);
             StateDb::open(&path).unwrap().write(&[entry("a", "1")]);
@@ -284,11 +281,7 @@ mod tests {
     fn a_damaged_database_is_started_over() {
         let path = scratch("damaged");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            "this is not a database, but long enough to be noticed",
-        )
-        .unwrap();
+        std::fs::write(&path, "this is not a database, but long enough to be noticed").unwrap();
         assert!(contents(&path).is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

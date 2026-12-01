@@ -260,9 +260,7 @@ impl Table {
         }
         let geometries: Vec<Vec<Json>> = rows.iter().map(|row| geometry(&row.shape)).collect();
         for (i, &(name, _, dtype)) in geometry_columns(self.shape).iter().enumerate() {
-            let cells = geometries
-                .iter()
-                .map(|g| g.get(i).cloned().unwrap_or_default());
+            let cells = geometries.iter().map(|g| g.get(i).cloned().unwrap_or_default());
             column(name, dtype, cells.collect());
         }
         let texts: Vec<[Option<&str>; 2]> = rows
@@ -375,10 +373,7 @@ pub fn table(graph: &Graph, id: NodeId, layer: usize, script: &str) -> Result<Ta
             database::encode(&layer.name)
         ),
         params,
-        batch: node
-            .image
-            .as_ref()
-            .is_some_and(|image| image.batch.is_some()),
+        batch: node.image.as_ref().is_some_and(|image| image.batch.is_some()),
         shape: layer.shape,
         fields: layer.fields.clone(),
     })
@@ -568,11 +563,7 @@ mod tests {
         cells[5] = None;
         let (_, read) = table.annotation_of(&cells).unwrap();
         assert_eq!(read, ["true", "1.5"]);
-        assert!(
-            table
-                .cells(&shape, &["yes".to_owned(), "2".to_owned()])
-                .is_err()
-        );
+        assert!(table.cells(&shape, &["yes".to_owned(), "2".to_owned()]).is_err());
         assert!(table.cells(&shape, &[]).is_err());
         // A field named like a column of the geometry gets a number.
         let row = Row {

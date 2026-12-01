@@ -107,12 +107,8 @@ impl Highlight {
             ];
             for (_, direction, relation) in ways.into_iter().filter(|way| way.0) {
                 let (nodes, params) = graph.related(start, direction, &settings.edges);
-                highlight
-                    .nodes
-                    .extend(nodes.into_iter().map(|n| (n, relation)));
-                highlight
-                    .params
-                    .extend(params.into_iter().map(|p| (p, relation)));
+                highlight.nodes.extend(nodes.into_iter().map(|n| (n, relation)));
+                highlight.params.extend(params.into_iter().map(|p| (p, relation)));
             }
         }
         match selection {

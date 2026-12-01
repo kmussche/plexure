@@ -15,7 +15,7 @@ use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
-use plexure_core::{Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key};
+use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key, SavedSelection, Selected};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -88,10 +88,8 @@ struct Root {
 /// Generic so that it is written from references to the views.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-#[serde(bound(
-    deserialize = "T: Deserialize<'de> + Default, I: Deserialize<'de> + Default, \
-                             V: Deserialize<'de> + Default"
-))]
+#[serde(bound(deserialize = "T: Deserialize<'de> + Default, I: Deserialize<'de> + Default, \
+                             V: Deserialize<'de> + Default"))]
 #[serde(bound(serialize = "T: Serialize, I: Serialize, V: Serialize"))]
 struct File<T, I, V> {
     values: Vec<SavedValue>,
@@ -473,8 +471,6 @@ pub(crate) mod pairs {
         V: Deserialize<'de>,
         D: Deserializer<'de>,
     {
-        Ok(Vec::<(K, V)>::deserialize(deserializer)?
-            .into_iter()
-            .collect())
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?.into_iter().collect())
     }
 }

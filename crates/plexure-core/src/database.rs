@@ -7,10 +7,10 @@
 //! of the data storage, a directory beside the database; the rows then name the
 //! files.
 
+use crate::graph::Query;
 use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
-use crate::graph::Query;
-use crate::graph::{Binding, Graph, NodeId, ParamKey, PersistMode, ResultKind};
+use crate::graph::{Binding, PersistMode, Graph, NodeId, ParamKey, ResultKind};
 use crate::protocol::QueryData;
 use crate::table;
 use crate::value::{Choices, ValueType};
@@ -225,11 +225,8 @@ impl Table {
     /// The values of [`Self::columns`] for `key`; why such a result cannot be
     /// stored otherwise.
     pub fn row(&self, key: &Key) -> Result<Vec<Cell>, String> {
-        let values: BTreeMap<ParamKey, &Value> = key
-            .params
-            .iter()
-            .map(|(param, value)| (*param, value))
-            .collect();
+        let values: BTreeMap<ParamKey, &Value> =
+            key.params.iter().map(|(param, value)| (*param, value)).collect();
         self.sources
             .iter()
             .map(|source| {
@@ -341,7 +338,10 @@ pub trait Results: Debug + Send {
     /// How many rows there are.
     fn count(&mut self, table: &Table) -> Result<u64, String>;
     /// All annotations of a table, in the order of their ids.
-    fn annotations(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Row>, String>;
+    fn annotations(
+        &mut self,
+        table: &annotations::Table,
+    ) -> Result<Vec<annotations::Row>, String>;
     /// Adds `row`, or replaces the one with `id`; returns the id it has. A new
     /// one without gets one no row had before.
     fn put_annotation(
@@ -508,16 +508,10 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Node { node } => {
                     json!({"node": graph.node(node).map(|n| n.name.as_str())})
                 }
-                Binding::Query {
-                    node,
-                    what: Query::History,
-                } => {
+                Binding::Query { node, what: Query::History } => {
                     json!({"query": graph.node(node).map(|n| n.name.as_str())})
                 }
-                Binding::Query {
-                    node,
-                    what: Query::Annotations { layer, all },
-                } => json!({
+                Binding::Query { node, what: Query::Annotations { layer, all } } => json!({
                     "annotations": graph.node(node).map(|n| n.name.as_str()),
                     "layer": layer,
                     "all": all,
@@ -557,7 +551,9 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     for (&key, label) in params.iter().zip(labels) {
         let (ty, choices) = match graph.parameter_kind(key) {
             Some(crate::value::Kind::Value(ty)) => (ColumnType::of(ty), None),
-            Some(crate::value::Kind::Choice(choices)) => (ColumnType::Text, Some(choices.clone())),
+            Some(crate::value::Kind::Choice(choices)) => {
+                (ColumnType::Text, Some(choices.clone()))
+            }
             None => continue,
         };
         let column = format!("p:{}", encode(&label));
@@ -615,11 +611,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             name: format!("a:{}:{layer}{scope}", encode(name)),
             ty: ColumnType::Text,
         });
-        sources.push(Source::Data(DataSource::Annotations {
-            node: of,
-            layer,
-            all,
-        }));
+        sources.push(Source::Data(DataSource::Annotations { node: of, layer, all }));
     }
     match result {
         ResultType::Value(ty) => fields.push(Field {
@@ -742,8 +734,9 @@ fn folder_name(readable: &str, name: &str) -> String {
 pub fn parts(table: &Table, result: &Stored) -> Result<Vec<String>, String> {
     // The name plexure gave a result: 32 hexadecimal digits.
     let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    let is_file =
-        |name: &str| !name.starts_with('.') && !name.is_empty() && !name.contains(['/', '\\']);
+    let is_file = |name: &str| {
+        !name.starts_with('.') && !name.is_empty() && !name.contains(['/', '\\'])
+    };
     let outside = |path: &str| format!("a stored result names `{path}`, which is not its own");
     // `folder/id.ext`, or `folder/id/file` of a directory of its own.
     let part = |path: &str| {
@@ -873,10 +866,7 @@ mod tests {
         assert_eq!(table.result_columns(), [("result", "INTEGER")]);
         assert!(table.folder.starts_with("total@2-"), "{}", table.folder);
         assert!(table.fingerprint.contains("(1, 2)"));
-        assert_eq!(
-            unversioned(&g.clone().build().unwrap(), TOTAL),
-            [] as [&str; 0]
-        );
+        assert_eq!(unversioned(&g.clone().build().unwrap(), TOTAL), [] as [&str; 0]);
 
         let key = |scale: &str, n: &str| {
             Key::of(&g.clone().build().unwrap(), TOTAL, |param| match param {
@@ -887,11 +877,7 @@ mod tests {
         };
         assert_eq!(
             table.row(&key("1", "+3")),
-            Ok(vec![
-                Cell::Real(1.0),
-                Cell::Int(3),
-                Cell::Text("v@1".into())
-            ])
+            Ok(vec![Cell::Real(1.0), Cell::Int(3), Cell::Text("v@1".into())])
         );
         assert!(table.row(&key("nan", "3")).unwrap_err().contains("NaN"));
         let huge = table.row(&key("1", "99999999999999999999"));
@@ -901,28 +887,17 @@ mod tests {
     #[test]
     fn stored_results_have_readable_columns() {
         let named = |g: &GraphBuilder| -> Vec<(String, &str)> {
-            let fields = table(&g.clone().build().unwrap(), TOTAL, "a.py")
-                .unwrap()
-                .fields;
-            fields
-                .into_iter()
-                .map(|f| (f.name.clone(), f.dtype()))
-                .collect()
+            let fields = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap().fields;
+            fields.into_iter().map(|f| (f.name.clone(), f.dtype())).collect()
         };
         let expected = |names: [&str; 4]| -> Vec<(String, &str)> {
             let types = ["Float64", "Int64", "String", "Int64"];
             names.map(str::to_owned).into_iter().zip(types).collect()
         };
         let mut g = graph();
-        assert_eq!(
-            named(&g),
-            expected(["Scale", "n", "Load.version", "result"])
-        );
+        assert_eq!(named(&g), expected(["Scale", "n", "Load.version", "result"]));
         g.parameters[0].name = Some("result".into());
-        assert_eq!(
-            named(&g),
-            expected(["result_2", "n", "Load.version", "result"])
-        );
+        assert_eq!(named(&g), expected(["result_2", "n", "Load.version", "result"]));
         g.parameters[0].name = Some("n".into());
         assert_eq!(named(&g), expected(["n", "n_2", "Load.version", "result"]));
         g.nodes[1].returns = "numpy.ndarray".into();
@@ -933,23 +908,16 @@ mod tests {
     #[test]
     fn queries_are_found_again_by_their_data() {
         let mut g = graph();
-        let mut data = input(
-            "all",
-            "polars.DataFrame",
-            Binding::Query {
-                node: TOTAL,
-                what: Query::History,
-            },
-        );
+        let mut data = input("all", "polars.DataFrame", Binding::Query { node: TOTAL, what: Query::History });
         data.ty = "polars.DataFrame".into();
         let summary = g.add_node("summary", None, vec![data], "float").unwrap();
         g.nodes[summary.0].storage = versioned("1");
-        let table_of =
-            |g: &GraphBuilder| table(&g.clone().build().unwrap(), summary, "a.py").unwrap();
+        let table_of = |g: &GraphBuilder| table(&g.clone().build().unwrap(), summary, "a.py").unwrap();
         let of_summary = table_of(&g);
         // Nothing of what is upstream of the queried node.
-        let names =
-            |t: &Table| -> Vec<String> { t.columns.iter().map(|c| c.name.clone()).collect() };
+        let names = |t: &Table| -> Vec<String> {
+            t.columns.iter().map(|c| c.name.clone()).collect()
+        };
         assert_eq!(names(&of_summary), ["q:total"]);
         assert_eq!(of_summary.fields.len(), 1);
         assert!(of_summary.fingerprint.contains(r#"{"query":"total"}"#));
@@ -960,12 +928,7 @@ mod tests {
         let source = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap();
         let line = |n: i64| {
             let version = Cell::Text("v@1".into());
-            vec![
-                Cell::Real(f64::INFINITY),
-                Cell::Int(n),
-                version,
-                Cell::Int(2 * n),
-            ]
+            vec![Cell::Real(f64::INFINITY), Cell::Int(n), version, Cell::Int(2 * n)]
         };
         let data = source.data(&[line(1)]).unwrap();
         assert_eq!(data.columns[1].name, "n");
@@ -987,11 +950,7 @@ mod tests {
 
     #[test]
     fn the_fingerprint_is_of_names_bindings_and_fixed_defaults() {
-        let fingerprint = |g: &GraphBuilder| {
-            table(&g.clone().build().unwrap(), TOTAL, "a.py")
-                .unwrap()
-                .fingerprint
-        };
+        let fingerprint = |g: &GraphBuilder| table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap().fingerprint;
         let old = fingerprint(&graph());
         let mut g = graph();
         g.nodes[1].doc = Some("other".into());
@@ -1047,10 +1006,7 @@ mod tests {
         g.nodes[TOTAL.0].stored_as = Some(ResultKind::Array);
         let table = table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap();
         assert_eq!(table.result, ResultType::Object);
-        assert_eq!(
-            table.result_columns(),
-            [("format", "TEXT"), ("result", "BLOB")]
-        );
+        assert_eq!(table.result_columns(), [("format", "TEXT"), ("result", "BLOB")]);
         assert!(table.cell("1").is_err());
     }
 
@@ -1063,32 +1019,17 @@ mod tests {
         };
         assert_eq!(allowed("int", None, false), [true, false, true, false]);
         let frame = Some(ResultKind::Frame);
-        assert_eq!(
-            allowed("polars.DataFrame", frame, false),
-            [true, true, false, false]
-        );
+        assert_eq!(allowed("polars.DataFrame", frame, false), [true, true, false, false]);
         let array = Some(ResultKind::Array);
         assert_eq!(allowed("numpy.ndarray", array, false), [true; 4]);
-        assert_eq!(
-            allowed("numpy.ndarray", array, true),
-            [true, true, false, true]
-        );
+        assert_eq!(allowed("numpy.ndarray", array, true), [true, true, false, true]);
         let picture = Some(ResultKind::Picture);
-        assert_eq!(
-            allowed("PIL.Image.Image", picture, false),
-            [true, true, false, true]
-        );
-        assert_eq!(
-            allowed("dict", Some(ResultKind::Structured), true),
-            [true; 4]
-        );
+        assert_eq!(allowed("PIL.Image.Image", picture, false), [true, true, false, true]);
+        assert_eq!(allowed("dict", Some(ResultKind::Structured), true), [true; 4]);
         assert_eq!(allowed("object", None, false), [true; 4]);
         assert_eq!(
             check_mode("str", None, false, Compress),
-            Err(
-                "persist=\"compress\" cannot be used for a float, int, bool, str or pathlib.Path"
-                    .into()
-            )
+            Err("persist=\"compress\" cannot be used for a float, int, bool, str or pathlib.Path".into())
         );
     }
 

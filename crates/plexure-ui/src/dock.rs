@@ -14,8 +14,8 @@
 use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, table_view,
-    value_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
+    table_view, value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
@@ -311,12 +311,7 @@ impl Docking {
                 leaf.append_tab(tab.clone());
             }
         } else if !(self.split_at(&Tab::Runs, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
-            || self.split_at(
-                &Tab::Logging,
-                Split::Above,
-                1.0 - BOTTOM_HEIGHT,
-                tab.clone(),
-            )
+            || self.split_at(&Tab::Logging, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
             || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
         {
             let beside = if self.files_right {
@@ -527,9 +522,7 @@ impl TabViewer for Viewer<'_> {
 
     fn id(&mut self, tab: &mut Tab) -> Id {
         // Panels stay as they are (scrolled, opened) when another file is shown.
-        let file = tab
-            .belongs_in_main()
-            .then_some(&self.app.snapshot.graph_file);
+        let file = tab.belongs_in_main().then_some(&self.app.snapshot.graph_file);
         Id::unique(("tab", file, tab))
     }
 

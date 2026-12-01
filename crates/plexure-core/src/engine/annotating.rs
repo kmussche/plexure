@@ -2,10 +2,10 @@
 //! all rows of the database, changes them as the user says, remembers how to take
 //! that back, and computes again what depends on what changed.
 
+use crate::graph::Query;
 use super::Engine;
 use crate::annotations::{Change, Edit, Item, NodeAnnotations, Row, Table};
 use crate::database::{self, Cell};
-use crate::graph::Query;
 use crate::graph::{Binding, NodeId};
 use crate::protocol::QueryData;
 use std::collections::BTreeMap;
@@ -158,10 +158,7 @@ impl Engine {
         // What the nodes bound to the layer are given now.
         let consumers = self.consumers(node, step.layer);
         let given = |engine: &Self, binding: &Binding| match *binding {
-            Binding::Query {
-                node,
-                what: Query::Annotations { layer, all },
-            } => engine
+            Binding::Query { node, what: Query::Annotations { layer, all } } => engine
                 .annotation_data(node, layer, all)
                 .ok()
                 .flatten()
@@ -432,10 +429,7 @@ mod tests {
         graph.nodes[img.0].annotate = Some(Annotate { layers, key });
         let binding = Binding::Query {
             node: img,
-            what: Query::Annotations {
-                layer: 0,
-                all: false,
-            },
+            what: Query::Annotations { layer: 0, all: false },
         };
         let boxes = input("boxes", "list[plexure.Rectangle]", binding);
         graph.add_node("count", None, vec![boxes], "int").unwrap();
@@ -455,10 +449,7 @@ mod tests {
     fn counted(engine: &mut Engine) -> Vec<usize> {
         let mut counts = Vec::new();
         for request in engine.take_requests() {
-            if let Request::Run {
-                run, node: 1, args, ..
-            } = request
-            {
+            if let Request::Run { run, node: 1, args, .. } = request {
                 let Some(Arg::Annotations { data, .. }) = args.first() else {
                     panic!("{args:?}");
                 };

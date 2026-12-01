@@ -158,10 +158,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                     dialog.go(parent);
                     ui.ctx().request_repaint();
                 }
-                if ui
-                    .checkbox(&mut dialog.wanted.hidden, "Hidden files")
-                    .changed()
-                {
+                if ui.checkbox(&mut dialog.wanted.hidden, "Hidden files").changed() {
                     dialog.found = None;
                     ui.ctx().request_repaint();
                 }

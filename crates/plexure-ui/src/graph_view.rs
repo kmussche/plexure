@@ -51,7 +51,10 @@ fn row_rect(rect: Rect, has_doc: bool, i: usize) -> Rect {
 
 /// Text in a box. Not selectable, so that dragging it drags the box.
 fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
-    ui.put(rect, egui::Label::new(text).truncate().selectable(false));
+    ui.put(
+        rect,
+        egui::Label::new(text).truncate().selectable(false),
+    );
 }
 
 /// A box which can be clicked and dragged: whether it was clicked, and how far it
@@ -156,7 +159,9 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         match edge.kind {
             EdgeKind::Data | EdgeKind::Overlay => curve(ui, from, to, edge_stroke),
             // Dashed: not the result of the node, but all that is stored.
-            EdgeKind::Query(_) => dashed_curve(ui, from, to, edge_stroke),
+            EdgeKind::Query(_) => {
+                dashed_curve(ui, from, to, edge_stroke)
+            }
             EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
             // Dotted: from a node to what it sets.
             EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select => {
@@ -317,22 +322,23 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                         PARAM_COLOR,
                     )
                 }
-                Binding::Setter { .. } => {
-                    (format!("{}  · setter", input.name), visuals.text_color())
-                }
-                Binding::Progress => (format!("{}  · progress", input.name), visuals.text_color()),
-                Binding::Cancel => (format!("{}  · cancel", input.name), visuals.text_color()),
-                Binding::Query {
-                    what: Query::History,
-                    ..
-                } => (
+                Binding::Setter { .. } => (
+                    format!("{}  · setter", input.name),
+                    visuals.text_color(),
+                ),
+                Binding::Progress => (
+                    format!("{}  · progress", input.name),
+                    visuals.text_color(),
+                ),
+                Binding::Cancel => (
+                    format!("{}  · cancel", input.name),
+                    visuals.text_color(),
+                ),
+                Binding::Query { what: Query::History, .. } => (
                     format!("{}: {}  · history", input.name, input.ty),
                     visuals.text_color(),
                 ),
-                Binding::Query {
-                    what: Query::Annotations { .. },
-                    ..
-                } => (
+                Binding::Query { what: Query::Annotations { .. }, .. } => (
                     format!("{}: {}  · annotations", input.name, input.ty),
                     visuals.text_color(),
                 ),

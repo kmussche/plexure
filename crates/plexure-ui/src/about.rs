@@ -69,11 +69,7 @@ fn contents(about: &mut About, ui: &mut Ui, height: f32) {
         ui.selectable_value(&mut about.page, Page::License, "License");
         ui.selectable_value(&mut about.page, Page::ThirdParty, "Third-party licenses");
     });
-    if about
-        .lines
-        .as_ref()
-        .is_none_or(|(page, _)| *page != about.page)
-    {
+    if about.lines.as_ref().is_none_or(|(page, _)| *page != about.page) {
         let text = match about.page {
             Page::License => LICENSE,
             Page::ThirdParty => THIRD_PARTY,
@@ -103,10 +99,7 @@ mod tests {
 
     #[test]
     fn long_lines_are_wrapped() {
-        assert_eq!(
-            wrap("one two three\n\nfour", 8),
-            ["one two", "three", "", "four"]
-        );
+        assert_eq!(wrap("one two three\n\nfour", 8), ["one two", "three", "", "four"]);
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrap("  ab cd", 5), ["  ab", "cd"]);
         assert_eq!(wrap("ééééé", 2), ["éé", "éé", "é"]);

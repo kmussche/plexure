@@ -22,9 +22,7 @@ impl Engine {
             return Vec::new();
         };
         let values = self.recent.get(&identity(&self.graph, key));
-        values.map_or_else(Vec::new, |v| {
-            v.iter().take(keep as usize).cloned().collect()
-        })
+        values.map_or_else(Vec::new, |v| v.iter().take(keep as usize).cloned().collect())
     }
 
     /// Reads what the database has of a parameter.
@@ -58,11 +56,7 @@ impl Engine {
             return;
         };
         let identity = identity(&self.graph, key);
-        recent::add(
-            self.recent.entry(identity.clone()).or_default(),
-            &value,
-            keep,
-        );
+        recent::add(self.recent.entry(identity.clone()).or_default(), &value, keep);
         if let Some(store) = &mut self.recent_store
             && let Err(error) = store.used(&identity.0, &identity.1, &value, keep)
         {

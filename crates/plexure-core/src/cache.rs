@@ -247,11 +247,7 @@ mod tests {
     fn the_least_recently_used_makes_room() {
         let mut cache = Cache::default();
         for n in 0..2 {
-            assert!(
-                cache
-                    .insert(key(n), false, entry(n, false), Some(2))
-                    .is_empty()
-            );
+            assert!(cache.insert(key(n), false, entry(n, false), Some(2)).is_empty());
         }
         assert_eq!(cache.get(&key(0), false).unwrap().run, 0);
         assert_eq!(cache.insert(key(2), false, entry(2, false), Some(2)), [1]);

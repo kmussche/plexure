@@ -99,7 +99,9 @@ fn text(record: &LogRecord, line: usize, message: &str) -> String {
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         let clear = ui.button("🗑 Clear");
-        clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the log"));
+        clear.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the log")
+        });
         if clear.clicked() {
             app.log.records.clear();
             if let Some(backend) = &mut app.backend {
@@ -200,8 +202,7 @@ mod tests {
     fn batches_are_merged() {
         let mut log = Log::default();
         log.records.receive(batch(1, 0, &[1, 2]));
-        log.records
-            .receive(browser(vec![record(20, "b", "browser")], false));
+        log.records.receive(browser(vec![record(20, "b", "browser")], false));
         // Again, as after reconnecting.
         log.records.receive(batch(1, 0, &[1, 2, 3]));
         assert_eq!(messages(&log), ["1", "2", "browser", "3"]);
@@ -211,8 +212,7 @@ mod tests {
         // Another session.
         log.records.receive(batch(2, 0, &[1]));
         assert_eq!(messages(&log), ["browser", "1"]);
-        log.records
-            .receive(browser(vec![record(20, "b", "other file")], true));
+        log.records.receive(browser(vec![record(20, "b", "other file")], true));
         assert_eq!(messages(&log), ["1", "other file"]);
     }
 

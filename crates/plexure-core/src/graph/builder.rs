@@ -1,11 +1,11 @@
 //! Putting a [`Graph`] together, and what makes one valid.
 
+use crate::graph::Query;
 use super::traverse::reach;
 use super::{
-    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey,
-    Parameter, Vertex,
+    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
+    Vertex,
 };
-use crate::graph::Query;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -256,9 +256,7 @@ impl Graph {
         if has(|kind| kind == EdgeKind::Query(Query::History)) {
             return Err(GraphError::BrowserHistory(name()));
         }
-        if node.annotate.is_some()
-            || has(|k| matches!(k, EdgeKind::Query(Query::Annotations { .. })))
-        {
+        if node.annotate.is_some() || has(|k| matches!(k, EdgeKind::Query(Query::Annotations { .. }))) {
             return Err(GraphError::BrowserAnnotations(name()));
         }
         if has(|kind| matches!(kind, EdgeKind::Setter | EdgeKind::Select)) {
@@ -282,10 +280,7 @@ fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result
         |vertex| index.incoming(vertex),
         |kind| kind.orders(),
     );
-    match set
-        .into_iter()
-        .find(|&p| upstream.contains(&Vertex::Parameter(p)))
-    {
+    match set.into_iter().find(|&p| upstream.contains(&Vertex::Parameter(p))) {
         Some(parameter) => Err(GraphError::SelectUpstream {
             node: node.name.clone(),
             parameter: parameters[parameter.0].display_name(),

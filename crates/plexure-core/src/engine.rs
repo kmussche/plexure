@@ -3,14 +3,14 @@
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
-use crate::annotations;
-use crate::cache::DataSource;
+use crate::graph::Query;
+use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::Query;
 use crate::graph::{Binding, EdgeKind, Graph, NodeId, ParamId, ParamKey, Vertex};
-use crate::history::{Outcome, RunParam};
 use crate::progress::Tracker;
+use crate::annotations;
+use crate::cache::DataSource;
 use crate::protocol::{
     AnnotationForm, Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
 };
@@ -18,13 +18,13 @@ use crate::table::DATAFRAME;
 
 mod annotating;
 mod remembering;
-use crate::recent::RecentValues;
 use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
+use crate::recent::RecentValues;
 use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -294,11 +294,10 @@ impl Engine {
         self.held = held;
         // What the server was told to drop or compute again.
         let old = std::mem::replace(&mut self.flushes, flushes.clone());
-        let raised =
-            |new: &BTreeMap<NodeId, u64>, old: &BTreeMap<NodeId, u64>| -> BTreeSet<NodeId> {
-                let raised = new.iter().filter(|(n, count)| old.get(n) < Some(count));
-                raised.map(|(&node, _)| node).collect()
-            };
+        let raised = |new: &BTreeMap<NodeId, u64>, old: &BTreeMap<NodeId, u64>| -> BTreeSet<NodeId> {
+            let raised = new.iter().filter(|(n, count)| old.get(n) < Some(count));
+            raised.map(|(&node, _)| node).collect()
+        };
         let mut dropped = self.drop_memory(raised(&flushes.cleared, &old.cleared));
         let again = raised(&flushes.recomputed, &old.recomputed);
         let again = again.into_iter().filter(|&n| self.owns(n)).collect();
@@ -468,17 +467,19 @@ impl Engine {
                 || self.wanted.contains(&id)
                 || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
-                        EdgeKind::Data => needed[to.0] && !self.settled(to),
-                        // Drawn on something in view.
-                        EdgeKind::Overlay => self.demanded.contains(&self.graph.nodes()[to.0].name),
-                        // Neither waits for it.
-                        EdgeKind::Query(_) => false,
-                        // Not between nodes.
-                        EdgeKind::Argument
-                        | EdgeKind::Definition
-                        | EdgeKind::Setter
-                        | EdgeKind::Feedback
-                        | EdgeKind::Select => false,
+                            EdgeKind::Data => needed[to.0] && !self.settled(to),
+                            // Drawn on something in view.
+                            EdgeKind::Overlay => {
+                                self.demanded.contains(&self.graph.nodes()[to.0].name)
+                            }
+                            // Neither waits for it.
+                            EdgeKind::Query(_) => false,
+                            // Not between nodes.
+                            EdgeKind::Argument
+                            | EdgeKind::Definition
+                            | EdgeKind::Setter
+                            | EdgeKind::Feedback
+                            | EdgeKind::Select => false,
                     })
                 });
         }
@@ -557,9 +558,9 @@ impl Engine {
 
     /// Whether the node defining a parameter has no current result.
     fn pending(&self, key: ParamKey) -> bool {
-        self.graph
-            .parameter_source(key)
-            .is_some_and(|source| !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. })))
+        self.graph.parameter_source(key).is_some_and(|source| {
+            !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. }))
+        })
     }
 
     /// What functions get for a parameter, if it has a value. While what it is
@@ -827,9 +828,7 @@ impl Engine {
         rows.iter()
             .map(|row| {
                 let cells = table.fields.iter().zip(row);
-                cells
-                    .map(|(field, cell)| field.text(cell).map(Some))
-                    .collect()
+                cells.map(|(field, cell)| field.text(cell).map(Some)).collect()
             })
             .collect()
     }
@@ -1047,8 +1046,7 @@ impl Engine {
 
     /// Takes what callbacks of the plot of run `run` set.
     pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
-        let shown =
-            |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
+        let shown = |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
         // Else the plot is of a result which is gone.
         if set.is_empty() || !self.nodes.iter().any(shown) {
             return;
@@ -1070,10 +1068,7 @@ impl Engine {
     pub fn select_stored(&mut self, query: &RowQuery) {
         let node = query.table.node;
         // The rows may have changed meanwhile.
-        let current = self
-            .tables
-            .get(&node)
-            .is_some_and(|t| t.revision == query.run);
+        let current = self.tables.get(&node).is_some_and(|t| t.revision == query.run);
         if !current || !query.table.stored {
             return;
         }
@@ -1360,10 +1355,9 @@ impl Engine {
         runs.sort_unstable();
         runs.dedup();
         runs.retain(|&run| {
-            let shown = self
-                .nodes
-                .iter()
-                .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
+            let shown = self.nodes.iter().any(
+                |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
+            );
             !shown && !self.memory.values().any(|cache| cache.contains(run))
         });
         if !runs.is_empty() {
@@ -1890,11 +1884,7 @@ impl Engine {
         let mut blocked = None;
         let mut unavailable = None;
         for (i, input) in node.inputs.iter().enumerate() {
-            if let Binding::Query {
-                node: from,
-                what: Query::History,
-            } = input.binding
-            {
+            if let Binding::Query { node: from, what: Query::History } = input.binding {
                 match self.queries.get(&from) {
                     Some(Ok(data)) => args.push(Arg::History {
                         name: input.name.clone(),
@@ -2242,12 +2232,12 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::{Cell, Results, Stored, Table};
     use crate::graph::GraphBuilder;
+    use crate::database::{Cell, Results, Stored, Table};
     use crate::graph::ResultKind;
     use crate::graph::{DefaultValue, Input, Storage};
-    use crate::value::Choices;
     use std::sync::{Arc, Mutex};
+    use crate::value::Choices;
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
@@ -2472,19 +2462,16 @@ mod tests {
             "int",
         )
         .unwrap();
-        assert_eq!(
-            engine(g.build().unwrap()).node_states(),
-            [NodeState::Waiting]
-        );
+        assert_eq!(engine(g.build().unwrap()).node_states(), [NodeState::Waiting]);
     }
 
     fn with_choices(options: &[&str], multiple: bool) -> Graph {
         let mut g = GraphBuilder::new();
         let p = g.add_parameter("Color", Some("p".into()));
         g.parameters[p.0].choices = Some(Choices {
-            options: options.iter().map(|&o| o.to_owned()).collect(),
-            multiple,
-        });
+                options: options.iter().map(|&o| o.to_owned()).collect(),
+                multiple,
+            });
         let x = input("x", "Color", Binding::Parameter { parameter: p });
         g.add_node("n", None, vec![x], "int").unwrap();
         g.build().unwrap()
@@ -2800,10 +2787,7 @@ mod tests {
         // Back to the browsers: the server forgets its result.
         engine.set_without_browsers(false);
         assert_eq!(engine.node_states()[1], NodeState::Browser);
-        assert_eq!(
-            engine.take_requests(),
-            [Request::Forget { runs: vec![run] }]
-        );
+        assert_eq!(engine.take_requests(), [Request::Forget { runs: vec![run] }]);
         assert!(matches!(engine.node_states()[0], NodeState::Done { .. }));
     }
 
@@ -3066,9 +3050,9 @@ mod tests {
     fn a_browser_follows_what_the_server_was_told_to_drop() {
         let mut graph = browser_sample().to_builder();
         graph.nodes[4].storage = Storage {
-            cache: true,
-            ..Storage::default()
-        };
+                cache: true,
+                ..Storage::default()
+            };
         let mut server = Engine::new(Place::Server);
         server.set_graph(graph.clone().build().unwrap());
         let mut e = Engine::follower(graph.build().unwrap(), 100);
@@ -3151,9 +3135,7 @@ mod tests {
                 contents.last_id
             });
             contents.annotations.retain(|r| r.id != id);
-            contents
-                .annotations
-                .push(crate::annotations::Row { id, ..row.clone() });
+            contents.annotations.push(crate::annotations::Row { id, ..row.clone() });
             Ok(id)
         }
 
@@ -3267,12 +3249,7 @@ mod tests {
     /// The value the database gave for the second node, with its run.
     fn loaded(e: &mut Engine) -> Option<(RunId, Written)> {
         e.take_requests().into_iter().find_map(|r| match r {
-            Request::Load {
-                run,
-                node: 1,
-                value,
-                ..
-            } => Some((run, value)),
+            Request::Load { run, node: 1, value, .. } => Some((run, value)),
             _ => None,
         })
     }
@@ -3291,14 +3268,7 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", "float", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "float").unwrap();
-        let all = input(
-            "all",
-            "polars.DataFrame",
-            Binding::Query {
-                node: experiment,
-                what: Query::History,
-            },
-        );
+        let all = input("all", "polars.DataFrame", Binding::Query { node: experiment, what: Query::History });
         let summary = g.add_node("summary", None, vec![all], "float").unwrap();
         let s = input("s", "float", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![s], "float").unwrap();
@@ -3311,12 +3281,8 @@ mod tests {
         g.nodes[experiment.0].storage = storage(false, true);
         g.nodes[summary.0].storage = storage(true, true);
         g.nodes[report.0].storage = storage(true, false);
-        let tables = [experiment, summary].map(|n| {
-            (
-                n,
-                Ok(crate::database::table(&g.clone().build().unwrap(), n, "a.py").unwrap()),
-            )
-        });
+        let tables = [experiment, summary]
+            .map(|n| (n, Ok(crate::database::table(&g.clone().build().unwrap(), n, "a.py").unwrap())));
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
@@ -3334,9 +3300,7 @@ mod tests {
         let requests = e.take_requests().into_iter();
         requests
             .filter_map(|request| match request {
-                Request::Run {
-                    run, node, args, ..
-                } => {
+                Request::Run { run, node, args, .. } => {
                     let rows = args.iter().find_map(|arg| match arg {
                         Arg::History { data, .. } => Some(data.values[0].len()),
                         _ => None,
@@ -3437,10 +3401,7 @@ mod tests {
             panic!("{:?}", e.node_states());
         };
         assert_eq!(failure.message, "cannot query `experiment`: no");
-        assert!(matches!(
-            e.node_states()[2],
-            NodeState::UpstreamFailed { .. }
-        ));
+        assert!(matches!(e.node_states()[2], NodeState::UpstreamFailed { .. }));
     }
 
     #[test]
@@ -3475,14 +3436,11 @@ mod tests {
     #[test]
     fn what_the_database_had_is_cached_and_it_is_asked_once() {
         let fake = Fake::default();
-        both(
-            &mut {
-                let mut e = persisted(&fake, false);
-                set(&mut e, "1");
-                e
-            },
-            "10.0",
-        );
+        both(&mut {
+            let mut e = persisted(&fake, false);
+            set(&mut e, "1");
+            e
+        }, "10.0");
         let mut e = persisted(&fake, true);
         set(&mut e, "1");
         let (run, _) = loaded(&mut e).unwrap();
@@ -3612,10 +3570,7 @@ mod tests {
             .into_iter()
             .find_map(|r| match r {
                 Request::Run {
-                    run,
-                    node: 1,
-                    store,
-                    ..
+                    run, node: 1, store, ..
                 } => Some((run, store)),
                 _ => None,
             })
@@ -3640,10 +3595,7 @@ mod tests {
             Request::Load { value, data, .. } => Some((value, data)),
             _ => None,
         });
-        assert_eq!(
-            load,
-            Some((Written::File("x".into()), Some("/data".into())))
-        );
+        assert_eq!(load, Some((Written::File("x".into()), Some("/data".into()))));
     }
 
     #[test]
@@ -3688,10 +3640,7 @@ mod tests {
         // Computed again meanwhile: the run's result is not wanted.
         e.recompute(NodeId(1));
         e.done(run, written(Written::File("early".into())));
-        assert_eq!(
-            fake.0.lock().unwrap().discarded,
-            [Stored::File("early".into())]
-        );
+        assert_eq!(fake.0.lock().unwrap().discarded, [Stored::File("early".into())]);
         let (run, _) = runs(&mut e).pop().unwrap();
         e.done(run, written(Written::Error("too odd".into())));
         assert_eq!(e.warnings()[&NodeId(1)], "not stored: too odd");
@@ -3718,9 +3667,9 @@ mod tests {
         let t = input("t", "float", Binding::Parameter { parameter: p });
         let select = g.add_node("select", None, vec![t], "float").unwrap();
         g.nodes[select.0].storage = Storage {
-            cache,
-            ..Storage::default()
-        };
+                cache,
+                ..Storage::default()
+            };
         let v = input("v", "float", Binding::Node { node: select });
         g.add_node("show", None, vec![v], "float").unwrap();
         g.build().unwrap()
@@ -3915,12 +3864,7 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let p = graph.add_parameter("str", Some("p".into()));
         graph
-            .add_node(
-                "a",
-                None,
-                vec![input("x", "str", Binding::Parameter { parameter: p })],
-                "int",
-            )
+            .add_node("a", None, vec![input("x", "str", Binding::Parameter { parameter: p })], "int")
             .unwrap();
         graph.parameters[p.0].limits = Limits {
             keep_recent: Some(2),
@@ -4097,14 +4041,12 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let baseline = graph.add_parameter("float", Some("baseline".into()));
         let x = input("x", "float", Binding::Implicit);
-        let node = graph
-            .add_node("experiment", None, vec![x], "float")
-            .unwrap();
+        let node = graph.add_node("experiment", None, vec![x], "float").unwrap();
         graph.nodes[node.0].storage = Storage {
-            persist: true,
-            version: Some("1".into()),
-            ..Storage::default()
-        };
+                persist: true,
+                version: Some("1".into()),
+                ..Storage::default()
+            };
         let selector = crate::graph::Selector {
             column: "result".into(),
             parameter: baseline,
@@ -4138,12 +4080,7 @@ mod tests {
             position: 0,
         };
         e.select_stored(&query);
-        let texts = |e: &Engine| {
-            e.params()
-                .into_iter()
-                .map(|p| p.state.text)
-                .collect::<Vec<_>>()
-        };
+        let texts = |e: &Engine| e.params().into_iter().map(|p| p.state.text).collect::<Vec<_>>();
         // `baseline` gets the result of the row, and `x` is restored.
         assert_eq!(texts(&e), [Some("10.0".into()), Some("1.0".into())]);
         let page = e.stored_page(PageQuery {
@@ -4200,9 +4137,7 @@ mod tests {
         let x = input("x", "int", Binding::Implicit);
         let report = input("report", "object", Binding::Progress);
         let stop = input("stop", "object", Binding::Cancel);
-        let slow = graph
-            .add_node("slow", None, vec![x, report, stop], "int")
-            .unwrap();
+        let slow = graph.add_node("slow", None, vec![x, report, stop], "int").unwrap();
         let from = input("slow", "int", Binding::Node { node: slow });
         graph.add_node("after", None, vec![from], "int").unwrap();
         engine(graph.build().unwrap())

@@ -9,14 +9,14 @@
 //! While a result is computed again, the tree of the one before stays, until all
 //! that is open of the new one is there.
 
+use crate::spinner::spinner;
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
-use crate::spinner::spinner;
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
 use egui::{Id, Rect, RichText, Ui};
-use plexure_core::protocol::Output;
 use plexure_core::tree::{Path, VALUE_PAGE};
+use plexure_core::protocol::Output;
 use plexure_core::{Item, NodeState, ValueData, ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,6 +69,7 @@ pub(crate) struct Values {
     /// Asked for while drawing, to be requested.
     wanted: Vec<ValueQuery>,
 }
+
 
 impl Values {
     /// The answer to `query`, if it is there; else it will be asked for.
@@ -233,13 +234,7 @@ pub struct ShownValue {
 
 /// The state of the run `node` last finished.
 pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Output)> {
-    let id = app
-        .snapshot
-        .graph
-        .nodes()
-        .iter()
-        .find(|n| n.name == node)?
-        .id;
+    let id = app.snapshot.graph.nodes().iter().find(|n| n.name == node)?.id;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { run, output, .. }) => Some((*run, output)),
         _ => None,
@@ -271,7 +266,10 @@ pub(crate) fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
 
 /// The value a tab is about, once it is there: the run it belongs to and, for a
 /// value inside the result, what the tree says about it.
-pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64, Item), NotThere> {
+pub(crate) fn target_item(
+    app: &mut PlexureApp,
+    target: &Target,
+) -> Result<(u64, Item), NotThere> {
     let gone = |why: &str| NotThere::Gone(why.to_owned());
     let id = app
         .snapshot
@@ -399,7 +397,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
     // The run to draw, and whether it is an earlier one.
     let drawn = match (result, id) {
         (Some((run, true)), _) => match view.run {
-            Some(old) if old != run && !complete(&mut app.values, &view, run) => Some((old, true)),
+            Some(old) if old != run && !complete(&mut app.values, &view, run) => {
+                Some((old, true))
+            }
             _ => Some((run, false)),
         },
         (None, Some(id)) if matches!(not_done(app, id), NotThere::Computing(_)) => {
@@ -492,7 +492,14 @@ fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
 }
 
 /// The `len` children of the value at `path`, which are `depth` below the result.
-fn children(tree: &mut Tree<'_>, ui: &mut Ui, path: &Path, label: &str, len: u64, depth: usize) {
+fn children(
+    tree: &mut Tree<'_>,
+    ui: &mut Ui,
+    path: &Path,
+    label: &str,
+    len: u64,
+    depth: usize,
+) {
     if len == 0 {
         ui.weak("empty");
         return;

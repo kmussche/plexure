@@ -144,10 +144,7 @@ pub fn preview(text: &str) -> Option<&str> {
     let mut cut = if paragraph > end / 3 { paragraph } else { end };
     if cut == 0 {
         // One very long line: between words.
-        let limit = text
-            .char_indices()
-            .nth(SHOWN.1)
-            .map_or(text.len(), |(i, _)| i);
+        let limit = text.char_indices().nth(SHOWN.1).map_or(text.len(), |(i, _)| i);
         cut = text[..limit].rfind(' ').unwrap_or(limit);
     }
     // A heading without what it is of says nothing.
@@ -176,16 +173,10 @@ mod tests {
     fn finds_module_docstrings() {
         for (source, doc) in [
             ("\"\"\"Doc.\"\"\"\nimport x\n", Some("Doc.")),
-            (
-                "#!/usr/bin/env python\n# c\n\n'''\nA\n\nB\n'''\n",
-                Some("A\n\nB"),
-            ),
+            ("#!/usr/bin/env python\n# c\n\n'''\nA\n\nB\n'''\n", Some("A\n\nB")),
             ("\u{feff}\"one line\"  # said", Some("one line")),
             ("r\"\"\"a\\nb\"\"\"", Some("a\\nb")),
-            (
-                "\"\"\"a \\\"\\\"\\\" \\\n b\\d\"\"\"",
-                Some("a \"\"\"  b\\d"),
-            ),
+            ("\"\"\"a \\\"\\\"\\\" \\\n b\\d\"\"\"", Some("a \"\"\"  b\\d")),
             ("\"\"\"Doc.\"\"\"\r\nx = 1\r\n", Some("Doc.")),
             ("import x\n\"\"\"Not one.\"\"\"", None),
             ("\"{}\".format(1)", None),
@@ -204,10 +195,7 @@ mod tests {
         assert_eq!(preview("short\n\ntext"), None);
         let paragraph = "line\n".repeat(5);
         let long = [paragraph.as_str(); 6].join("\n");
-        assert_eq!(
-            preview(&long).unwrap(),
-            format!("{paragraph}\n{}", paragraph.trim_end())
-        );
+        assert_eq!(preview(&long).unwrap(), format!("{paragraph}\n{}", paragraph.trim_end()));
         let headed = format!("{paragraph}\n## Next\n\n{}", "x\n".repeat(30));
         assert_eq!(preview(&headed).unwrap(), paragraph.trim_end());
         // Not within code, unless there is nothing else.

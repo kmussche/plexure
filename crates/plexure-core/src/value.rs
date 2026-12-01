@@ -268,7 +268,9 @@ impl Limits {
         };
         // Whether it exists is not asked: it may be a file still to be written.
         // Where directories will do, their names say nothing.
-        if ty == ValueType::Path && self.path_type() == PathType::File && !self.has_extension(&text)
+        if ty == ValueType::Path
+            && self.path_type() == PathType::File
+            && !self.has_extension(&text)
         {
             return Err(format!(
                 "`{text}` does not end in {}",
@@ -281,25 +283,17 @@ impl Limits {
                 return Err(format!("it needs at least {min} characters, not {length}"));
             }
             if let Some(max) = self.max_length.filter(|&max| length > max) {
-                return Err(format!(
-                    "it can have {max} characters at most, not {length}"
-                ));
+                return Err(format!("it can have {max} characters at most, not {length}"));
             }
         }
         // NaN has no order, so is refused where there are limits.
         if let Some(min) = &self.min
-            && !matches!(
-                compare(ty, &text, min),
-                Some(Ordering::Greater | Ordering::Equal)
-            )
+            && !matches!(compare(ty, &text, min), Some(Ordering::Greater | Ordering::Equal))
         {
             return Err(format!("`{text}` is not at least {min}"));
         }
         if let Some(max) = &self.max
-            && !matches!(
-                compare(ty, &text, max),
-                Some(Ordering::Less | Ordering::Equal)
-            )
+            && !matches!(compare(ty, &text, max), Some(Ordering::Less | Ordering::Equal))
         {
             return Err(format!("`{text}` is not at most {max}"));
         }
@@ -356,8 +350,9 @@ impl Limits {
     /// The limits in words, if there are any.
     pub fn describe(&self) -> Option<String> {
         let mut parts = Vec::new();
-        let said =
-            |name: &str, value: &Option<String>| value.as_ref().map(|v| format!("{name} {v}"));
+        let said = |name: &str, value: &Option<String>| {
+            value.as_ref().map(|v| format!("{name} {v}"))
+        };
         parts.extend(said("min", &self.min));
         parts.extend(said("max", &self.max));
         parts.extend(said("step", &self.step));
@@ -380,7 +375,9 @@ impl Limits {
     /// what cannot be computed.
     pub fn stepped(&self, ty: ValueType, from: Option<&str>, up: bool) -> Option<String> {
         let step = self.step.as_deref()?;
-        let from = from.map(str::trim).filter(|text| ty.parse(text).is_ok());
+        let from = from
+            .map(str::trim)
+            .filter(|text| ty.parse(text).is_ok());
         let next = match from {
             None => {
                 let start = if up { &self.min } else { &self.max };
@@ -484,14 +481,8 @@ mod tests {
         assert_eq!(down(None), "1.0");
         assert_eq!(up(Some("x")), "0.0");
         let int = ValueType::Int;
-        assert_eq!(
-            limits("", "", "5").stepped(int, Some("3"), false),
-            Some("-2".into())
-        );
-        assert_eq!(
-            limits("", "", "5").stepped(int, None, true),
-            Some("0".into())
-        );
+        assert_eq!(limits("", "", "5").stepped(int, Some("3"), false), Some("-2".into()));
+        assert_eq!(limits("", "", "5").stepped(int, None, true), Some("0".into()));
         assert_eq!(limits("", "", "").stepped(int, Some("3"), true), None);
     }
 
