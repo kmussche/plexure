@@ -627,6 +627,29 @@ impl Backend for Mock {
                     ..Property::default()
                 }]
             }),
+            pads: query.element.as_deref().map(|path| {
+                let source = path == "source";
+                vec![plexure_core::PadInfo {
+                    name: if source { "src" } else { "sink" }.into(),
+                    source,
+                    template: Some("pad".into()),
+                    presence: Some(plexure_core::Presence::Always),
+                    template_caps: Some("ANY".into()),
+                    answers: "video/x-raw, format=(string)I420".into(),
+                    current: played.then(|| "video/x-raw, width=(int)64".into()),
+                    linked: true,
+                    peer: Some(if source { "sink.sink" } else { "source.src" }.into()),
+                }]
+            }),
+            templates: query.element.is_some().then(|| {
+                vec![plexure_core::PadTemplate {
+                    name: "src_%u".into(),
+                    source: true,
+                    presence: plexure_core::Presence::Request,
+                    caps: "ANY".into(),
+                    pads: 0,
+                }]
+            }),
             messages: if played {
                 vec![Message {
                     severity: Severity::Error,
@@ -5029,6 +5052,39 @@ fn pipelines_are_played_and_their_properties_set() {
     };
     let queries = mock.0.borrow().pipeline_queries.clone();
     assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+}
+
+#[test]
+fn the_pads_of_an_element_say_what_they_promise_and_what_they_answer() {
+    use plexure_core::PipelineInfo;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    harness.get_by_label("element source").click_accesskit();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("src: not negotiated · narrower than its template").click();
+    steps(&mut harness);
+    harness.get_by_label("Answers now");
+    harness.get_by_label("Template pad");
+    harness.get_by_label("linked to sink.sink");
+    // What is not there yet is told of too.
+    harness.get_by_label("Pad templates").click();
+    steps(&mut harness);
+    harness.get_by_label("source src_%u: on request: 0 now");
 }
 
 #[test]

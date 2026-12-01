@@ -220,6 +220,64 @@ def negotiation(source: Any, sink: Any) -> dict:
     }
 
 
+def _presence(value: Any) -> str:
+    return value.value_nick
+
+
+def _pads(element: Any) -> list[dict]:
+    """The pads of an element: what their template promises, what they answer
+    to a query now (which follows the properties of the element and what is
+    linked), and what was negotiated."""
+    Gst = _gst()
+    found = []
+    for pad in element.iterate_pads():
+        template = pad.get_pad_template()
+        current = pad.get_current_caps()
+        peer = pad.get_peer()
+        other = peer.get_parent_element() if peer is not None else None
+        found.append(
+            {
+                "name": pad.get_name(),
+                "source": pad.direction == Gst.PadDirection.SRC,
+                "template": template.name_template if template else None,
+                "presence": _presence(template.presence) if template else None,
+                "template_caps": template.get_caps().to_string() if template else None,
+                "answers": pad.query_caps(None).to_string(),
+                "current": current.to_string() if current is not None else None,
+                "linked": peer is not None,
+                "peer": f"{other.get_name()}.{peer.get_name()}"
+                if peer is not None and other is not None
+                else None,
+            }
+        )
+    return sorted(found, key=lambda p: (p["source"], p["name"]))
+
+
+def _templates(element: Any) -> list[dict]:
+    """The pad templates of an element's factory, with how many pads there are
+    of each: those which only come when needed (``sometimes``, ``request``) are
+    not pads yet, which is why an element can lack one."""
+    factory = element.get_factory()
+    if factory is None:
+        return []
+    Gst = _gst()
+    made: dict[str, int] = {}
+    for pad in element.iterate_pads():
+        template = pad.get_pad_template()
+        if template is not None:
+            made[template.name_template] = made.get(template.name_template, 0) + 1
+    return [
+        {
+            "name": template.name_template,
+            "source": template.direction == Gst.PadDirection.SRC,
+            "presence": _presence(template.presence),
+            "caps": template.get_caps().to_string(),
+            "pads": made.get(template.name_template, 0),
+        }
+        for template in factory.get_static_pad_templates()
+    ]
+
+
 def _value_text(value: Any) -> str | None:
     Gst = _gst()
     GObject = _repository("GObject")
@@ -485,7 +543,7 @@ class PipelineView:
         leaves = list(_leaves(self.pipeline))
         index = {leaf: i for i, (_, leaf) in enumerate(leaves)}
         elements, links = [], []
-        properties = None
+        properties = pad_infos = templates = None
         for i, (path, leaf) in enumerate(leaves):
             pads = list(leaf.iterate_pads())
             sinks = [p.get_name() for p in pads if p.direction == Gst.PadDirection.SINK]
@@ -517,6 +575,7 @@ class PipelineView:
                 )
             if path == element:
                 properties = _properties(leaf)
+                pad_infos, templates = _pads(leaf), _templates(leaf)
         _, state, pending = self.pipeline.get_state(0)
         found_position, position = self.pipeline.query_position(Gst.Format.TIME)
         found_duration, duration = self.pipeline.query_duration(Gst.Format.TIME)
@@ -528,6 +587,8 @@ class PipelineView:
             "elements": elements,
             "links": links,
             "properties": properties,
+            "pads": pad_infos,
+            "templates": templates,
             "messages": list(self.messages),
             "position": position / Gst.SECOND if found_position else None,
             # Live sources say zero, or -1 for none.

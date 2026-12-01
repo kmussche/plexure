@@ -14,8 +14,8 @@ use crate::{PlexureApp, Request};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use plexure_core::{
-    Link, LinkStatus, Message, Pipeline, PipelineAction, PipelineData, PipelineQuery,
-    PipelineState, Property, PropertyKind, Severity, caps_lines, caps_summary,
+    Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineData, PipelineQuery,
+    PipelineState, Presence, Property, PropertyKind, Severity, caps_lines, caps_summary,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -134,7 +134,7 @@ impl PipelineView {
                 }
                 // Those of another element, which was selected meanwhile.
                 if data.query.element != self.selected {
-                    pipeline.properties = None;
+                    pipeline.forget_element();
                     self.asked_at = None;
                 }
                 self.pipeline = Some(pipeline);
@@ -153,7 +153,7 @@ impl PipelineView {
         }
         self.drafts.clear();
         if let Some(pipeline) = &mut self.pipeline {
-            pipeline.properties = None;
+            pipeline.forget_element();
         }
         // To be asked about right away.
         self.asked_at = None;
@@ -747,6 +747,104 @@ fn draw(
     (clicked, clicked_link)
 }
 
+fn view_button(ui: &mut Ui, path: &str, pad: &str) -> bool {
+    let button = ui.button("View");
+    button.widget_info(|| {
+        let label = format!("view {path}.{pad}");
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    button.on_hover_text("View the buffers").clicked()
+}
+
+/// Caps, a structure to a line, in a collapsed section titled `title`.
+fn caps_section(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    title: impl Into<egui::WidgetText>,
+    caps: &str,
+) {
+    egui::CollapsingHeader::new(title)
+        .id_salt(Id::unique(id))
+        .default_open(caps.len() < 300)
+        .show(ui, |ui| {
+            for line in caps_lines(caps) {
+                let text = RichText::new(line.replace(", ", ",\n")).monospace();
+                ui.add(egui::Label::new(text).wrap());
+                ui.add_space(2.0);
+            }
+        });
+}
+
+/// A pad of the selected element: what it was promised, what it answers now and
+/// what was negotiated. Returns whether its buffers are to be looked at.
+fn pad_row(ui: &mut Ui, path: &str, pad: &PadInfo) -> bool {
+    let mut look = false;
+    ui.horizontal_top(|ui| {
+        look = view_button(ui, path, &pad.name);
+        let summary = match &pad.current {
+            Some(caps) => caps_summary(caps).join(", "),
+            None if pad.linked => "not negotiated".to_owned(),
+            None => "not linked".to_owned(),
+        };
+        ui.vertical(|ui| {
+            let mut title = format!("{}: {summary}", pad.name);
+            if pad.narrowed() {
+                title.push_str(" · narrower than its template");
+            }
+            egui::CollapsingHeader::new(title)
+                .id_salt(("pad", path, &pad.name))
+                .show(ui, |ui| {
+                    if let Some(peer) = &pad.peer {
+                        ui.weak(format!("linked to {peer}"));
+                    }
+                    if let Some(caps) = &pad.current {
+                        caps_section(ui, ("pad-current", path, &pad.name), "Negotiated", caps);
+                    }
+                    let id = ("pad-answers", path, &pad.name);
+                    caps_section(ui, id, "Answers now", &pad.answers);
+                    if let Some(caps) = &pad.template_caps {
+                        let kind = match pad.presence {
+                            Some(Presence::Sometimes) => ", sometimes",
+                            Some(Presence::Request) => ", on request",
+                            _ => "",
+                        };
+                        let title = format!(
+                            "Template {}{kind}",
+                            pad.template.as_deref().unwrap_or_default()
+                        );
+                        caps_section(ui, ("pad-template", path, &pad.name), &title, caps);
+                    }
+                });
+        });
+    });
+    look
+}
+
+/// The pad templates of the element: which pads there can be, including those
+/// which are not there yet.
+fn templates_list(ui: &mut Ui, path: &str, templates: &[PadTemplate]) {
+    egui::CollapsingHeader::new("Pad templates")
+        .id_salt(("pad-templates", path))
+        .show(ui, |ui| {
+            for template in templates {
+                let kind = if template.source { "source" } else { "sink" };
+                let when = match template.presence {
+                    Presence::Always => "always".to_owned(),
+                    Presence::Sometimes if template.pads == 0 => "sometimes: none yet".to_owned(),
+                    Presence::Sometimes => format!("sometimes: {} now", template.pads),
+                    Presence::Request => format!("on request: {} now", template.pads),
+                };
+                let title = RichText::new(format!("{kind} {}: {when}", template.name));
+                let title = if template.pending() {
+                    title.color(ui.visuals().warn_fg_color)
+                } else {
+                    title
+                };
+                caps_section(ui, ("template", path, &template.name), title, &template.caps);
+            }
+        });
+}
+
 /// The pads with their caps and the properties of the selected element. Returns
 /// the pad whose buffers are to be looked at, if asked for.
 fn element(
@@ -768,37 +866,32 @@ fn element(
     ui.heading(&element.path);
     ui.weak(&element.factory);
     let mut look = None;
-    for pad in element.sinks.iter().chain(&element.sources) {
-        let caps = pipeline.links.iter().find_map(|l| {
-            let here = (l.from == index && l.from_pad == *pad)
-                || (l.to == index && l.to_pad == *pad);
-            here.then_some(l.caps.as_ref()?)
-        });
-        ui.horizontal_top(|ui| {
-            let button = ui.button("View");
-            button.widget_info(|| {
-                let label = format!("view {path}.{pad}");
-                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    if let Some(pads) = &pipeline.pads {
+        for pad in pads {
+            if pad_row(ui, path, pad) {
+                look = Some(pad.name.clone());
+            }
+        }
+        if let Some(templates) = &pipeline.templates {
+            templates_list(ui, path, templates);
+        }
+    } else {
+        for pad in element.sinks.iter().chain(&element.sources) {
+            let caps = pipeline.links.iter().find_map(|l| {
+                let here = (l.from == index && l.from_pad == *pad)
+                    || (l.to == index && l.to_pad == *pad);
+                here.then_some(l.caps.as_ref()?)
             });
-            if button.on_hover_text("View the buffers").clicked() {
-                look = Some(pad.clone());
-            }
-            match caps {
-                Some(caps) => {
-                    egui::CollapsingHeader::new(format!(
-                        "{pad}: {}",
-                        caps_summary(caps).join(", ")
-                    ))
-                    .id_salt(("pad-caps", pad))
-                    .show(ui, |ui| {
-                        ui.monospace(caps.replace(", ", "\n"));
-                    });
+            ui.horizontal_top(|ui| {
+                if view_button(ui, path, pad) {
+                    look = Some(pad.clone());
                 }
-                None => {
-                    ui.label(pad);
-                }
-            }
-        });
+                ui.label(match caps {
+                    Some(caps) => format!("{pad}: {}", caps_summary(caps).join(", ")),
+                    None => pad.clone(),
+                });
+            });
+        }
     }
     ui.separator();
     let Some(properties) = &pipeline.properties else {

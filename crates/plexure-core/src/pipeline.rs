@@ -118,6 +118,68 @@ pub struct Link {
     pub conflicts: Vec<Conflict>,
 }
 
+/// When the pads of a pad template exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    Always,
+    /// When the element knows what it is given, such as those of `decodebin`.
+    Sometimes,
+    /// When asked for, such as those of `tee`.
+    Request,
+}
+
+/// A pad of the element asked about: what its template promises, what it
+/// answers to a caps query now, and what was negotiated.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadInfo {
+    pub name: String,
+    /// A source pad, else a sink pad.
+    pub source: bool,
+    /// The name of its template, such as `src_%u`.
+    #[serde(default)]
+    pub template: Option<String>,
+    #[serde(default)]
+    pub presence: Option<Presence>,
+    #[serde(default)]
+    pub template_caps: Option<String>,
+    /// The caps it says it can have now: those of the template narrowed by the
+    /// properties of the element and by what is linked to it.
+    pub answers: String,
+    /// What was negotiated, once it is.
+    #[serde(default)]
+    pub current: Option<String>,
+    pub linked: bool,
+    /// The pad it is linked to, as `element.pad`.
+    #[serde(default)]
+    pub peer: Option<String>,
+}
+
+impl PadInfo {
+    /// The pad answers with less than its template promises.
+    pub fn narrowed(&self) -> bool {
+        self.template_caps.as_ref().is_some_and(|t| *t != self.answers)
+    }
+}
+
+/// A pad template of an element's factory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadTemplate {
+    pub name: String,
+    pub source: bool,
+    pub presence: Presence,
+    pub caps: String,
+    /// How many pads the element has of it.
+    pub pads: u32,
+}
+
+impl PadTemplate {
+    /// Pads which come later and are not there yet.
+    pub fn pending(&self) -> bool {
+        self.presence != Presence::Always && self.pads == 0
+    }
+}
+
 /// How a property is entered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +300,11 @@ pub struct Pipeline {
     /// Those of [`PipelineQuery::element`], if it is there.
     #[serde(default)]
     pub properties: Option<Vec<Property>>,
+    /// Likewise its pads, and the pad templates of its factory.
+    #[serde(default)]
+    pub pads: Option<Vec<PadInfo>>,
+    #[serde(default)]
+    pub templates: Option<Vec<PadTemplate>>,
     /// What its bus said, oldest first: errors, warnings, information and the end
     /// of the stream. Those of an earlier play are gone.
     #[serde(default)]
@@ -253,6 +320,13 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    /// Drops what was asked of one element, which is another now.
+    pub fn forget_element(&mut self) {
+        self.properties = None;
+        self.pads = None;
+        self.templates = None;
+    }
+
     /// The worst thing the bus said of the element at `path` (or of what is
     /// inside it, if it is a bin): a warning or an error.
     pub fn worst(&self, path: &str) -> Option<Severity> {
@@ -664,6 +738,28 @@ mod tests {
     fn caps_come_in_lines() {
         assert_eq!(caps_lines("a/b, x=(int)1; c/d, y={ 1, 2 }"), ["a/b, x=(int)1", "c/d, y={ 1, 2 }"]);
         assert_eq!(caps_lines("EMPTY"), ["EMPTY"]);
+    }
+
+    #[test]
+    fn pads_answer_with_less_than_their_template() {
+        let pad = |template: &str, answers: &str| PadInfo {
+            template_caps: Some(template.into()),
+            answers: answers.into(),
+            ..PadInfo::default()
+        };
+        assert!(!pad("ANY", "ANY").narrowed());
+        assert!(pad("ANY", "video/x-raw").narrowed());
+        assert!(!PadInfo::default().narrowed());
+        let template = |presence, pads| PadTemplate {
+            name: "src_%u".into(),
+            source: true,
+            presence,
+            caps: "ANY".into(),
+            pads,
+        };
+        assert!(template(Presence::Sometimes, 0).pending());
+        assert!(!template(Presence::Request, 2).pending());
+        assert!(!template(Presence::Always, 0).pending());
     }
 
     #[test]

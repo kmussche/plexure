@@ -1854,7 +1854,15 @@ from PyPI.
   elements inside it, if it is a bin). Messages are read on a thread of their own,
   whether a UI looks or not; a message which cannot be read is told as an error rather
   than stopping that.
-- Clicking an element lists the caps of its linked pads and its properties. Writable ones
+- Clicking an element lists its pads and its properties. Of each pad, it says what the
+  template promised (`ANY` or a list of formats), what the pad answers to a caps query
+  now (which follows the properties of the element and what is linked to it, and is
+  marked "narrower than its template" if it differs), what was negotiated, and what it
+  is linked to. "Pad templates" lists those of the factory with how many pads each has:
+  pads which `decodebin` or `tee` make later (`sometimes`, `request`) are not there
+  until they are, which is why an element can lack one; those not there yet are
+  yellow.
+- Clicking an element also lists its properties. Writable ones
   of types which can be written as text can be changed, also while playing (whether that
   has an effect is up to the element). A value which is not one is refused. `name` cannot
   be changed.

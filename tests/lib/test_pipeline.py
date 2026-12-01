@@ -474,3 +474,51 @@ def test_negotiated_and_pending_links_are_told_apart(pipelines):
     content = wait_for(pipelines, 1, lambda c: c["state"] == "playing")
     assert [l["status"] for l in content["links"]] == ["negotiated", "negotiated"]
     assert all("conflicts" not in l or not l["conflicts"] for l in content["links"])
+
+
+def test_pads_say_what_their_template_promises_and_what_they_answer(pipelines):
+    run(pipelines, 1, 0, BUFFERS)
+    content = ask(pipelines, 1, "source")["Ok"]
+    (pad,) = content["pads"]
+    assert (pad["name"], pad["source"], pad["presence"]) == ("src", True, "always")
+    assert pad["linked"] and pad["peer"].endswith(".sink")
+    assert pad["current"] is None and pad["template_caps"] == pad["answers"]
+    (template,) = content["templates"]
+    assert (template["name"], template["pads"]) == ("src", 1)
+    # The template of a capsfilter promises anything; what it answers is the
+    # caps it was told to pass.
+    content = ask(pipelines, 1, "capsfilter0")["Ok"]
+    sink, src = content["pads"]
+    assert (sink["template_caps"], src["template_caps"]) == ("ANY", "ANY")
+    assert "width=(int)64" in sink["answers"] and "width=(int)64" in src["answers"]
+
+
+def test_request_and_sometimes_pads_are_told_before_they_exist(start):
+    require("gi")
+    worker, _ = start(
+        """
+import plexure
+
+@plexure.node()
+@plexure.pipeline()
+def forked() -> str:
+    return "videotestsrc ! tee name=t ! queue ! fakesink t. ! queue ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
+def decoding() -> str:
+    return "fakesrc ! oggdemux name=d ! fakesink"
+"""
+    )
+    run(worker, 1, 0)
+    run(worker, 2, 1)
+    tee = ask(worker, 1, "t")["Ok"]
+    templates = {t["name"]: t for t in tee["templates"]}
+    assert templates["src_%u"]["presence"] == "request"
+    assert templates["src_%u"]["pads"] == 2
+    assert [p["name"] for p in tee["pads"] if p["source"]] == ["src_0", "src_1"]
+    # `oggdemux` makes its pads only once it knows what it is given.
+    decoder = ask(worker, 2, "d")["Ok"]
+    templates = {t["name"]: t for t in decoder["templates"]}
+    (later,) = [t for t in templates.values() if t["source"]]
+    assert (later["presence"], later["pads"]) == ("sometimes", 0)

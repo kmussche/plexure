@@ -58,7 +58,7 @@ pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
 };
 pub use pipeline::{
-    Conflict, Element, GST_PIPELINE, Link, LinkStatus, Message, Pipeline, PipelineAction, PipelineData, PipelineInfo,
+    Conflict, Element, PadInfo, PadTemplate, Presence, GST_PIPELINE, Link, LinkStatus, Message, Pipeline, PipelineAction, PipelineData, PipelineInfo,
     PipelineQuery, PipelineState, Property, PropertyKind, Severity, caps_lines, caps_summary, MetaSection, Tap,
     TapData, TapPicture, TapQuery,
 };
