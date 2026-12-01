@@ -104,6 +104,8 @@ pub(crate) struct ImageView {
     overlays: BTreeMap<String, Overlay>,
     #[serde(skip)]
     hide_overlays: bool,
+    /// The tooltip of the pixel under the pointer is off.
+    hide_tooltip: bool,
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
@@ -483,6 +485,17 @@ fn contents(
                 egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
             });
             view.hide_overlays = !show;
+        }
+        if !info.figure {
+            let mut show = !view.hide_tooltip;
+            let checkbox = ui
+                .checkbox(&mut show, "Tooltip")
+                .on_hover_text("The pixel under the pointer, in a tooltip");
+            checkbox.widget_info(|| {
+                let label = format!("pixel tooltip of {node}");
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
+            });
+            view.hide_tooltip = !show;
         }
         if !info.figure {
             let hint = egui::RichText::new("scroll to zoom, drag to pan").weak();
@@ -1141,7 +1154,7 @@ fn canvas(
             egui::StrokeKind::Outside,
         );
     }
-    if let Some(text) = &hover {
+    if let Some(text) = hover.as_ref().filter(|_| !view.hide_tooltip) {
         egui::Tooltip::always_open(
             ui.ctx().clone(),
             ui.layer_id(),

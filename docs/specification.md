@@ -1509,7 +1509,8 @@ image. Several can be open at once.
   click shows the whole image again. Zoomed in, pixels are sharp squares.
 - Hovering over a pixel shows a tooltip with its position (`x`, `y`), for arrays its
   index in the array, and the exact values (before applying `vmin` and `vmax`; for 16 bit
-  floating point numbers, as the same number in 32 bits).
+  floating point numbers, as the same number in 32 bits). The "Tooltip" checkbox of the
+  tab's bar turns it off.
 
 Only the image in view is transferred to the UI; the data stays in the Python worker.
 A large one is prepared for drawing over several frames, so that the UI keeps responding;
