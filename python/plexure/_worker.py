@@ -1319,6 +1319,8 @@ class Worker:
             self.interact(request)
         elif op == "pipeline":
             self.pipeline(request)
+        elif op == "pipelines":
+            self.spawn(self.send_pipelines, request)
         elif op == "tap":
             self.tap(request)
         elif op == "export":
@@ -1740,6 +1742,39 @@ class Worker:
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
         self.send({"event": "pipeline", "id": request["id"], "content": result})
+
+    def send_pipelines(self, request: dict) -> None:
+        """Does what a list of the pipelines of all runs asks, if it asks for
+        something, then lists them."""
+        refused = None
+        try:
+            control = request.get("action")
+            if control is not None:
+                found = self.pipelines.get(control["run"])
+                if found is None:
+                    raise LookupError("this result is no longer available")
+                node, view = found
+                action = control["action"]
+                refused = view.query(None, action)["refused"]
+                if action["do"] != "set" and not refused:
+                    states = {"play": "playing", "pause": "paused", "stop": "null"}
+                    self.wanted_states[node] = states[action["do"]]
+            result = {
+                "Ok": [
+                    {
+                        **view.summary(),
+                        "run": run,
+                        "node": node,
+                        "refused": refused
+                        if control is not None and control["run"] == run
+                        else None,
+                    }
+                    for run, (node, view) in sorted(self.pipelines.items())
+                ]
+            }
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "pipelines", "id": request["id"], "content": result})
 
     def tap(self, request: dict) -> None:
         """Answers on a thread: it waits for a buffer."""

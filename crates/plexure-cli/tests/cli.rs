@@ -1648,3 +1648,90 @@ fn nodes_say_what_their_parameters_are_like() {
     };
     assert!(failure.message.contains("returned Parameter[float]"), "{failure:?}");
 }
+
+const VIDEO: &str = r#"
+import plexure
+
+@plexure.node()
+@plexure.pipeline()
+def video() -> str:
+    return "videotestsrc is-live=true ! fakesink sync=true"
+"#;
+
+const AUDIO: &str = r#"
+import plexure
+
+@plexure.node()
+@plexure.pipeline()
+def audio() -> str:
+    return "audiotestsrc is-live=true ! fakesink sync=true"
+"#;
+
+fn has_gstreamer() -> bool {
+    let python = std::process::Command::new("python3")
+        .args(["-c", "import gi; gi.require_version('Gst', '1.0')"])
+        .output();
+    python.is_ok_and(|o| o.status.success())
+}
+
+/// The pipelines of all files, after doing `control`.
+fn listed(
+    session: &Session,
+    control: Option<(String, plexure_core::PipelineControl)>,
+) -> Vec<plexure_core::RunningPipeline> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    session.pipelines(plexure_core::PipelineListQuery { control }, move |list| {
+        let _ = sender.send(list);
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(20))
+        .expect("an answer")
+        .content
+        .expect("a list")
+}
+
+#[test]
+fn pipelines_of_files_which_are_not_shown_are_listed_and_controlled() {
+    use plexure_core::{PipelineAction, PipelineControl, PipelineState};
+    if !has_gstreamer() {
+        return;
+    }
+    let root = tempdir();
+    std::fs::write(root.join("a.py"), VIDEO).unwrap();
+    std::fs::write(root.join("b.py"), AUDIO).unwrap();
+    let session = Session::new(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    wait_until(&session, |s| finished(s, "video"));
+    let play = |run| PipelineControl {
+        run,
+        action: PipelineAction::Play,
+    };
+    let first = listed(&session, None);
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].file.as_str(), first[0].node.as_str()), ("a.py", "video"));
+    assert!(first[0].shown && first[0].summary.state == PipelineState::Null);
+    let control = Some(("a.py".to_owned(), play(first[0].summary.run)));
+    listed(&session, control);
+
+    session.open("b.py");
+    session.wait_loaded();
+    wait_until(&session, |s| finished(s, "audio"));
+    // The one of the file which is not shown goes on, and is listed with the other.
+    let all = listed(&session, None);
+    let files: Vec<_> = all.iter().map(|p| (p.file.as_str(), p.shown)).collect();
+    assert_eq!(files, [("a.py", false), ("b.py", true)], "{all:?}");
+    let parked = &all[0];
+    assert_eq!(parked.node, "video");
+    assert!(
+        parked.summary.state == PipelineState::Playing || parked.summary.pending.is_some(),
+        "{parked:?}"
+    );
+    // And can be stopped from there.
+    let stop = PipelineControl {
+        run: parked.summary.run,
+        action: PipelineAction::Stop,
+    };
+    let after = listed(&session, Some(("a.py".to_owned(), stop)));
+    assert_eq!(after[0].summary.state, PipelineState::Null);
+    assert_eq!(after[1].summary.state, PipelineState::Null);
+}

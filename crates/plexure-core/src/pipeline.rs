@@ -677,6 +677,58 @@ pub fn caps_summary(caps: &str) -> Vec<String> {
     lines
 }
 
+/// Something to do with the pipeline a run returned, from the list of all.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PipelineControl {
+    pub run: RunId,
+    pub action: PipelineAction,
+}
+
+/// How a pipeline is, as the list of all of them says; of the worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineSummary {
+    pub run: RunId,
+    /// The node which returned it, by its number in the graph.
+    pub node: usize,
+    pub state: PipelineState,
+    #[serde(default)]
+    pub pending: Option<PipelineState>,
+    pub elements: u32,
+    /// How many errors and warnings its bus said.
+    pub errors: u32,
+    pub warnings: u32,
+    /// Why what it was asked to do was refused.
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
+/// A pipeline of one of the files a session keeps, shown or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningPipeline {
+    /// The name of the file, as the sessions are named.
+    pub file: String,
+    /// The file is the one shown, so that its tabs can be opened.
+    pub shown: bool,
+    pub node: String,
+    #[serde(flatten)]
+    pub summary: PipelineSummary,
+}
+
+/// Asks for the pipelines of all files, after doing something with one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PipelineListQuery {
+    /// The file whose pipeline it is for, with what to do with it.
+    #[serde(default)]
+    pub control: Option<(String, PipelineControl)>,
+}
+
+/// The answer to a [`PipelineListQuery`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineList {
+    pub query: PipelineListQuery,
+    pub content: Result<Vec<RunningPipeline>, String>,
+}
+
 /// The answer to a [`PipelineQuery`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineData {

@@ -8,7 +8,7 @@ use plexure_core::command::{self, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
-    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, PipelineData, PipelineQuery, TapData, TapQuery, Listing, LogBatch, Search, SearchQuery, search,
+    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, PipelineControl, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, PipelineSummary, RunningPipeline, TapData, TapQuery, Listing, LogBatch, Search, SearchQuery, search,
     PathListing, PathQuery, RecentValues,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
@@ -184,6 +184,11 @@ enum Query {
     Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
     Pipeline(PipelineQuery, Box<dyn FnOnce(PipelineData) + Send>),
+    /// The pipelines of one file, after doing something with one of them.
+    Pipelines(
+        Option<PipelineControl>,
+        Box<dyn FnOnce(Result<Vec<PipelineSummary>, String>) + Send>,
+    ),
     Tap(TapQuery, Box<dyn FnOnce(TapData) + Send>),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
     /// A row which was selected, with the columns wanted.
@@ -212,6 +217,10 @@ impl Query {
             Self::Pipeline(query, _) => Request::Pipeline {
                 id,
                 query: query.clone(),
+            },
+            Self::Pipelines(action, _) => Request::Pipelines {
+                id,
+                action: action.clone(),
             },
             Self::Tap(query, _) => Request::Tap {
                 id,
@@ -248,6 +257,7 @@ impl Query {
                 query,
                 content: Err(error.into()),
             }),
+            Self::Pipelines(_, reply) => reply(Err(error.into())),
             Self::Tap(query, reply) => reply(TapData {
                 query,
                 content: Err(error.into()),
@@ -1121,6 +1131,97 @@ impl Session {
         self.ask(Query::Pipeline(query, Box::new(reply)));
     }
 
+    /// The pipelines of all files kept, also those which are not shown, whose
+    /// workers go on. With `query.control` first does something with one.
+    pub fn pipelines(
+        &self,
+        query: PipelineListQuery,
+        reply: impl FnOnce(PipelineList) + Send + 'static,
+    ) {
+        /// What the answers of the workers add up to.
+        struct Gathered {
+            rows: Vec<RunningPipeline>,
+            waiting: usize,
+            errors: Vec<String>,
+            reply: Option<Box<dyn FnOnce(PipelineList) + Send>>,
+            query: PipelineListQuery,
+        }
+        impl Gathered {
+            fn finish(&mut self) {
+                let Some(reply) = self.reply.take() else {
+                    return;
+                };
+                self.rows.sort_by(|a, b| {
+                    (&a.file, a.summary.run).cmp(&(&b.file, b.summary.run))
+                });
+                let content = match self.errors.first() {
+                    Some(error) if self.rows.is_empty() => Err(error.clone()),
+                    _ => Ok(std::mem::take(&mut self.rows)),
+                };
+                reply(PipelineList {
+                    query: self.query.clone(),
+                    content,
+                });
+            }
+        }
+        let mut state = self.lock();
+        let files: Vec<_> = state
+            .sessions()
+            .into_iter()
+            .filter_map(|(name, computed)| {
+                let nodes: Vec<String> =
+                    computed.engine.graph().nodes().iter().map(|n| n.name.clone()).collect();
+                let shown = std::ptr::eq(computed, &state.shown);
+                let worker = computed.worker.as_ref()?;
+                Some((name, shown, nodes, worker.id, worker.requests.clone()))
+            })
+            .collect();
+        let gathered = Arc::new(Mutex::new(Gathered {
+            rows: Vec::new(),
+            waiting: files.len(),
+            errors: Vec::new(),
+            reply: Some(Box::new(reply)),
+            query: query.clone(),
+        }));
+        if files.is_empty() {
+            gathered.lock().unwrap_or_else(|e| e.into_inner()).finish();
+        }
+        for (file, shown, nodes, worker, requests) in files {
+            let action = query
+                .control
+                .as_ref()
+                .filter(|(named, _)| *named == file)
+                .map(|(_, control)| control.clone());
+            let gathered = gathered.clone();
+            let answer = move |content: Result<Vec<PipelineSummary>, String>| {
+                let mut gathered = gathered.lock().unwrap_or_else(|e| e.into_inner());
+                match content {
+                    Ok(summaries) => gathered.rows.extend(summaries.into_iter().map(|summary| {
+                        RunningPipeline {
+                            file: file.clone(),
+                            shown,
+                            node: nodes.get(summary.node).cloned().unwrap_or_default(),
+                            summary,
+                        }
+                    })),
+                    Err(error) => gathered.errors.push(format!("{file}: {error}")),
+                }
+                gathered.waiting -= 1;
+                if gathered.waiting == 0 {
+                    gathered.finish();
+                }
+            };
+            state.next_query += 1;
+            let id = state.next_query;
+            let asked = Query::Pipelines(action, Box::new(answer));
+            if requests.send(asked.request(id)).is_ok() {
+                state.queries.insert(id, (worker, asked));
+            } else {
+                asked.fail("the Python worker is not running");
+            }
+        }
+    }
+
     /// Looks at a buffer of a pipeline, like [`Self::page`] does at rows.
     pub fn tap(&self, query: TapQuery, reply: impl FnOnce(TapData) + Send + 'static) {
         self.ask(Query::Tap(query, Box::new(reply)));
@@ -1644,6 +1745,12 @@ impl Inner {
             Some(Ok(Event::Pipeline { id: asked, content })) if running => {
                 if let Some(Query::Pipeline(query, reply)) = state.answered(asked) {
                     reply(PipelineData { query, content });
+                }
+                return;
+            }
+            Some(Ok(Event::Pipelines { id: asked, content })) if running => {
+                if let Some(Query::Pipelines(_, reply)) = state.answered(asked) {
+                    reply(content);
                 }
                 return;
             }

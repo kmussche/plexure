@@ -6,7 +6,7 @@ use crate::graph::{GraphBuilder, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
-use crate::pipeline::{Pipeline, PipelineInfo, PipelineQuery, Tap, TapQuery};
+use crate::pipeline::{Pipeline, PipelineControl, PipelineInfo, PipelineQuery, PipelineSummary, Tap, TapQuery};
 use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
@@ -161,6 +161,13 @@ pub enum Request {
     /// Look at, and do something with, the pipeline a run returned; answered with
     /// [`Event::Pipeline`].
     Pipeline { id: u64, query: PipelineQuery },
+    /// List all pipelines, after doing something with one if asked to; answered
+    /// with [`Event::Pipelines`].
+    Pipelines {
+        id: u64,
+        #[serde(default)]
+        action: Option<PipelineControl>,
+    },
     /// Look at a buffer passing a pad of a pipeline; answered with
     /// [`Event::Tap`].
     Tap { id: u64, query: TapQuery },
@@ -300,6 +307,11 @@ pub enum Event {
     Pipeline {
         id: u64,
         content: Result<Pipeline, String>,
+    },
+    /// The answer to [`Request::Pipelines`].
+    Pipelines {
+        id: u64,
+        content: Result<Vec<PipelineSummary>, String>,
     },
     /// The answer to [`Request::Tap`]. The values of its picture follow it,
     /// `bytes` of them.

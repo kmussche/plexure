@@ -728,6 +728,21 @@ class PipelineView:
         Gst = _gst()
         return (state if pending == Gst.State.VOID_PENDING else pending).value_nick
 
+    def summary(self) -> dict:
+        """How it is, in a few numbers: for a list of all pipelines."""
+        _, state, pending = self.pipeline.get_state(0)
+        Gst = _gst()
+        kinds = [m["severity"] for m in list(self.messages)]
+        return {
+            "state": state.value_nick,
+            "pending": None
+            if pending == Gst.State.VOID_PENDING
+            else pending.value_nick,
+            "elements": self.count(),
+            "errors": kinds.count("error"),
+            "warnings": kinds.count("warning"),
+        }
+
     def change(self, state: str) -> None:
         Gst = _gst()
         target = {
