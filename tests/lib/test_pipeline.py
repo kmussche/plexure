@@ -570,3 +570,116 @@ def test_the_latency_of_a_live_pipeline_is_told(start):
     assert latency["min"] >= 0 and (
         latency["max"] is None or latency["max"] >= latency["min"]
     )
+
+
+MISTAKES = """
+import plexure
+
+def described(text):
+    return text
+
+@plexure.node()
+@plexure.pipeline()
+def missing() -> str:
+    return "videotestsrc ! x264enc ! vidoeconvert ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
+def typo() -> str:
+    return "videotestsrc name=a num_buffer=3 ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
+def value() -> str:
+    return "videotestsrc pattern=cat ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
+def unlinkable() -> str:
+    return "audiotestsrc ! video/x-raw,format=I420 ! fakesink name=sink"
+
+@plexure.node()
+@plexure.pipeline()
+def mismatch() -> str:
+    return "audiotestsrc ! videoconvert ! fakesink"
+
+@plexure.node()
+@plexure.pipeline()
+def twice() -> str:
+    return "videotestsrc ! video/x-raw,format=I420 ! video/x-raw,format=RGBA ! fakesink"
+"""
+
+
+def test_a_wrong_description_says_what_is_wrong_with_it(start):
+    require("gi")
+    worker, loaded = start(MISTAKES)
+    assert loaded["event"] == "loaded", loaded
+
+    def findings(node):
+        output = run(worker, node, node)
+        assert "pipeline" not in output
+        return output["pipeline_findings"]
+
+    # Every element which is missing, and what may have been meant or is where.
+    missing = findings(0)
+    assert [f["severity"] for f in missing] == ["error", "error"]
+    assert (
+        "x264enc" in missing[0]["message"] and "gst-plugins-ugly" in missing[0]["hint"]
+    )
+    assert "videoconvert" in missing[1]["hint"]
+
+    (typo,) = findings(1)
+    assert typo["hint"] == "did you mean num-buffers?"
+
+    (value,) = findings(2)
+    assert "pattern" in value["message"] and "smpte" in value["hint"]
+
+    (unlinkable,) = findings(3)
+    assert "format" in unlinkable["message"] or "media type" in unlinkable["message"]
+
+    (mismatch,) = findings(4)
+    assert "media type" in mismatch["message"]
+    assert "decode or encode" in mismatch["hint"]
+
+    (twice,) = findings(5)
+    assert "two caps filters" in twice["message"]
+
+
+def test_pads_which_are_linked_to_nothing_are_warned_of(start):
+    require("gi")
+    worker, _ = start(
+        """
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+
+import plexure
+
+@plexure.node()
+def forgotten() -> Gst.Pipeline:
+    pipeline = Gst.Pipeline.new("forgotten")
+    source = Gst.ElementFactory.make("videotestsrc", "source")
+    convert = Gst.ElementFactory.make("videoconvert", "convert")
+    sink = Gst.ElementFactory.make("fakesink", "sink")
+    for element in (source, convert, sink):
+        pipeline.add(element)
+    source.link(convert)
+    return pipeline
+
+@plexure.node()
+@plexure.pipeline()
+def fine() -> str:
+    return "videotestsrc ! tee name=t ! queue ! fakesink t. ! queue ! fakesink"
+"""
+    )
+    run(worker, 1, 0)
+    run(worker, 2, 1)
+    found = ask(worker, 1)["Ok"]["findings"]
+    assert sorted((f["severity"], f["element"]) for f in found) == [
+        ("warning", "convert"),
+        ("warning", "sink"),
+    ]
+    assert any("not linked" in f["message"] for f in found)
+    # Pads of `tee` which are made on request are no fault.
+    assert ask(worker, 2)["Ok"]["findings"] == []

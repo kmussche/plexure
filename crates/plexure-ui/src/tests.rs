@@ -5070,6 +5070,36 @@ fn pipelines_are_played_and_their_properties_set() {
 }
 
 #[test]
+fn a_description_which_is_wrong_says_what_may_have_been_meant() {
+    use plexure_core::{Finding, Severity};
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "videotestsrc ! vidoeconvert".into(),
+            ty: "str".into(),
+            pipeline_error: Some("no element \"vidoeconvert\"".into()),
+            pipeline_findings: vec![Finding {
+                severity: Severity::Error,
+                message: "there is no element 'vidoeconvert'".into(),
+                hint: Some("did you mean videoconvert?".into()),
+                element: None,
+            }],
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.state_mut().pipelines.entry("video".into()).or_default().open = true;
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label_contains("there is no element 'vidoeconvert'");
+    harness.get_by_label("did you mean videoconvert?");
+}
+
+#[test]
 fn a_change_of_state_which_hangs_says_what_it_waits_for() {
     use plexure_core::PipelineInfo;
     let mut g = GraphBuilder::new();

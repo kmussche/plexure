@@ -195,6 +195,10 @@ pub struct Output {
     /// Why a result that should be a pipeline is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_error: Option<String>,
+    /// What is wrong with the description which is no pipeline, as far as can be
+    /// said: it often names what was meant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipeline_findings: Vec<crate::pipeline::Finding>,
     /// Of a node defining a parameter: what that is like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter: Option<Box<Limits>>,

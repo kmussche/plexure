@@ -6,7 +6,10 @@ Nothing here needs a GLib main loop: GStreamer streams on threads of its own, an
 the bus is read when a UI asks.
 """
 
+import difflib
 import importlib
+import itertools
+import re
 import threading
 import time
 from collections import deque
@@ -37,17 +40,344 @@ def _gst() -> Any:
     return Gst
 
 
+class DescriptionError(Exception):
+    """A description which cannot be parsed, with what is wrong with it
+    (``findings``, in the shape of :func:`_finding`)."""
+
+    def __init__(self, message: str, findings: list[dict]) -> None:
+        super().__init__(message)
+        self.findings = findings
+
+
 def parse(description: str) -> Any:
-    """The pipeline ``description`` says, as ``gst-launch-1.0`` takes it."""
+    """The pipeline ``description`` says, as ``gst-launch-1.0`` takes it. Raises
+    :class:`DescriptionError` if it cannot."""
     Gst = _gst()
-    # Else missing links and the like are only warned about.
-    made = Gst.parse_launch_full(description, None, Gst.ParseFlags.FATAL_ERRORS)
+    GLib = _repository("GLib")
+    context = Gst.ParseContext.new()
+    try:
+        # Else missing links and the like are only warned about.
+        made = Gst.parse_launch_full(description, context, Gst.ParseFlags.FATAL_ERRORS)
+    except GLib.Error as error:
+        missing = context.get_missing_elements() or []
+        raise DescriptionError(
+            error.message, diagnose(description, error, missing)
+        ) from error
     if isinstance(made, Gst.Pipeline):
         return made
     # A single element.
     pipeline = Gst.Pipeline()
     pipeline.add(made)
     return pipeline
+
+
+def _finding(
+    severity: str, message: str, hint: str | None = None, element: str | None = None
+) -> dict:
+    return {"severity": severity, "message": message, "hint": hint, "element": element}
+
+
+# Which set of plugins has what, for elements which are not where one would
+# look: the sets are those of GStreamer's own distribution.
+_PLUGIN_SETS = {
+    "gst-plugins-ugly": ["x264enc", "a52dec", "mpeg2dec", "dvdreadsrc", "dvdsubdec"],
+    "gst-plugins-bad": [
+        "x265enc",
+        "h264parse",
+        "h265parse",
+        "srtsrc",
+        "srtsink",
+        "webrtcbin",
+        "rtmpsink",
+        "rtmp2sink",
+        "nvh264enc",
+        "nvh264dec",
+        "faac",
+        "faad",
+        "dtlsdec",
+        "dashdemux",
+        "hlsdemux",
+        "mpegtsmux",
+        "mpegtsdemux",
+    ],
+    "gst-plugins-good": [
+        "v4l2src",
+        "souphttpsrc",
+        "pulsesrc",
+        "pulsesink",
+        "jpegenc",
+        "jpegdec",
+        "vp8enc",
+        "vp9enc",
+        "matroskamux",
+        "matroskademux",
+        "mp4mux",
+        "qtdemux",
+        "flvmux",
+        "rtph264pay",
+        "rtph264depay",
+        "rtpjitterbuffer",
+        "udpsrc",
+        "udpsink",
+        "videobox",
+        "videocrop",
+        "videoflip",
+        "autoaudiosink",
+    ],
+    "gst-plugins-base": [
+        "videoconvert",
+        "videoscale",
+        "audioconvert",
+        "audioresample",
+        "playbin",
+        "decodebin",
+        "uridecodebin",
+        "videotestsrc",
+        "audiotestsrc",
+        "opusenc",
+        "opusdec",
+        "vorbisenc",
+        "vorbisdec",
+        "theoraenc",
+        "oggdemux",
+        "oggmux",
+        "appsrc",
+        "appsink",
+        "ximagesink",
+        "autovideosink",
+        "alsasrc",
+        "alsasink",
+        "textoverlay",
+        "compositor",
+        "tee",
+        "queue",
+        "capsfilter",
+    ],
+}
+
+
+def provided_by(factory: str) -> str | None:
+    """The set of plugins an element is usually part of, if it is known."""
+    if factory.startswith(("avdec_", "avenc_", "avdemux_", "avmux_")):
+        return "gst-libav"
+    for package, names in _PLUGIN_SETS.items():
+        if factory in names:
+            return package
+    return None
+
+
+def _factory_names() -> list[str]:
+    Gst = _gst()
+    found = Gst.Registry.get().get_feature_list(Gst.ElementFactory)
+    return sorted(factory.get_name() for factory in found)
+
+
+def _close(word: str, choices: list[str]) -> list[str]:
+    """What ``word`` may have been meant to be."""
+    # A hyphen for an underscore, or the other way round, is the most likely.
+    flat = {c.replace("_", "-").lower(): c for c in choices}
+    near = difflib.get_close_matches(word.replace("_", "-").lower(), list(flat), 3, 0.6)
+    return [flat[n] for n in near]
+
+
+_TOKEN = re.compile(r"""(?:[^\s"'!]|"(?:\\.|[^"\\])*"|'[^']*')+|!""")
+_NAMED = re.compile(r"^name=(?P<q>[\"']?)(?P<name>.*)(?P=q)$")
+
+
+_MEDIA = ("video", "audio", "application", "text", "image")
+
+
+def _segments(description: str) -> list[tuple[str | None, str, str | None]]:
+    """The elements of a description in order, as ``(name, factory, caps)``:
+    ``name`` is the one it was given, if any, and ``caps`` is that of a caps
+    filter such as ``video/x-raw,width=64``, which is a ``capsfilter``."""
+    found: list[tuple[str | None, str, str | None]] = []
+    segment: list[str] = []
+
+    def end() -> None:
+        tokens = [t.strip("()") for t in segment]
+        segment.clear()
+        tokens = [t for t in tokens if t and not re.fullmatch(r"[\w-]+\.[\w%-]*", t)]
+        if not tokens or "=" in tokens[0].split("/")[0]:
+            return
+        caps = None
+        factory = tokens[0]
+        if "/" in tokens[0].split("=")[0].split(",")[0]:
+            factory, caps = "capsfilter", tokens[0].strip("\"'")
+        name = None
+        for token in tokens[1:]:
+            if (named := _NAMED.match(token)) is not None:
+                name = named["name"]
+        found.append((name, factory, caps))
+
+    for token in _TOKEN.findall(description):
+        if token == "!":
+            end()
+        else:
+            segment.append(token)
+    end()
+    return found
+
+
+def _factory_of(found: list, name: str) -> str:
+    """The factory of an element named ``name``, which GStreamer may have named
+    itself (``videotestsrc0``)."""
+    for given, factory, _ in found:
+        if given == name:
+            return factory
+    return re.sub(r"\d+$", "", name)
+
+
+def _missing_element(name: str, description: str) -> dict:
+    if name in _MEDIA and f"{name}/" in description:
+        return _finding(
+            "error",
+            f"two caps filters in a row, as in {name}/..., ! {name}/..., are read as "
+            f"an element named {name!r}",
+            "merge them into one filter, or put an element such as identity between them",
+        )
+    package = provided_by(name)
+    hint = None
+    if package is not None:
+        hint = f"{name} is part of {package}, which is not available here"
+    elif near := _close(name, _factory_names()):
+        hint = "did you mean " + " or ".join(near) + "?"
+    return _finding("error", f"there is no element {name!r}", hint, None)
+
+
+def _side_caps(factory: str, caps: str | None, source: bool) -> Any:
+    """What an element of a description could produce (``source``) or accept,
+    by its templates, or the caps of a filter."""
+    Gst = _gst()
+    if caps is not None:
+        return Gst.Caps.from_string(caps)
+    wanted = Gst.PadDirection.SRC if source else Gst.PadDirection.SINK
+    made = Gst.ElementFactory.find(factory)
+    if made is None:
+        return None
+    combined = Gst.Caps.new_empty()
+    for template in made.get_static_pad_templates():
+        if template.direction == wanted:
+            combined.append(template.get_caps())
+    return combined
+
+
+_CONVERTERS = {
+    "video/x-raw": "videoconvert (for the format) or videoscale (for the size)",
+    "audio/x-raw": "audioconvert (for the format) or audioresample (for the rate)",
+}
+
+
+def _link_finding(
+    found: list, one: str, other: str, handler: str | None, filtered: str | None
+) -> dict:
+    """Why ``one`` cannot be linked to ``other``. With a caps filter between them
+    GStreamer links them with it and says which of the two cannot handle it."""
+    Gst = _gst()
+    first, second = _factory_of(found, one), _factory_of(found, other)
+    if filtered is not None and handler is not None:
+        where = f"{handler} cannot work with the caps {filtered}"
+        wanted = Gst.Caps.from_string(filtered)
+        if handler == one:
+            up, down = _side_caps(first, None, True), wanted
+        else:
+            up, down = wanted, _side_caps(second, None, False)
+    else:
+        where = f"{one} cannot be linked to {other}"
+        # Which of the pairs it is, if the factory is used more than once: the first.
+        pair = next(
+            (
+                (a, b)
+                for a, b in itertools.pairwise(found)
+                if (a[1], b[1]) == (first, second)
+            ),
+            None,
+        )
+        caps = (pair[0][2], pair[1][2]) if pair else (None, None)
+        up = _side_caps(first, caps[0], True)
+        down = _side_caps(second, caps[1], False)
+    if up is None or down is None:
+        return _finding("error", where)
+    conflicts = _conflicts(up, down) if up.intersect(down).is_empty() else []
+    if not conflicts:
+        return _finding(
+            "error", where, "their caps fit, so look at the properties around them"
+        )
+    fields = ", ".join(
+        f"{c['field']} ({c['upstream']} against {c['downstream']})" for c in conflicts
+    )
+    hint = None
+    media = {up.get_structure(0).get_name(), down.get_structure(0).get_name()}
+    if len(media) == 1 and (converter := _CONVERTERS.get(next(iter(media)))):
+        hint = f"an element in between may convert them: {converter}"
+    elif len(media) == 2:
+        hint = "they are not of the same media type: something has to decode or encode in between"
+    return _finding("error", f"{where}: {fields} differ", hint)
+
+
+def diagnose(description: str, error: Any, missing: list[str]) -> list[dict]:
+    """What is wrong with a description which cannot be parsed, as findings: for
+    each element that is not there what it may have been, for properties what
+    they are called and what values they take, and for links where the caps
+    differ. Parsing stops at the first error, so what follows it may well be
+    wrong too."""
+    Gst = _gst()
+    try:
+        code = Gst.ParseError(error.code).value_nick
+    except ValueError:
+        code = "syntax"
+    if code == "no-such-element":
+        return [_missing_element(name, description) for name in missing] or [
+            _finding("error", error.message)
+        ]
+    found = _segments(description)
+    text = error.message
+    if code in ("no-such-property", "could-not-set-property"):
+        match = re.search(r'property "(.+?)" in element "(.+?)"', text)
+        if match:
+            return [_property_finding(found, text, match[1], match[2], code)]
+    elif code == "link":
+        match = re.match(
+            r"could not link ([^\s,]+) to ([^\s,]+)"
+            r"(?:, ([^\s,]+) can't handle caps (.+))?$",
+            text,
+        )
+        if match:
+            return [_link_finding(found, *match.groups())]
+    return [_finding("error", text)]
+
+
+def _property_finding(
+    found: list, text: str, prop: str, element: str, code: str
+) -> dict:
+    GObject = _repository("GObject")
+    Gst = _gst()
+    factory = _factory_of(found, element)
+    made = Gst.ElementFactory.make(factory, None)
+    if made is None:
+        return _finding("error", text)
+    if code == "no-such-property":
+        names = [spec.name for spec in made.list_properties()]
+        near = _close(prop, names)
+        hint = (
+            "did you mean " + " or ".join(near) + "?"
+            if near
+            else f"{factory} has: " + ", ".join(names)
+        )
+        return _finding("error", text, hint)
+    spec = made.find_property(prop)
+    kind, choices = _kind(spec)
+    if kind == "choice":
+        hint = "it takes one of " + ", ".join(choices)
+    elif kind == "bool":
+        hint = "it takes true or false"
+    elif hasattr(spec, "minimum") and hasattr(spec, "maximum"):
+        hint = f"it takes a {spec.value_type.name} between {spec.minimum} and {spec.maximum}"
+    elif spec.value_type == GObject.TYPE_STRING:
+        hint = "it takes text"
+    else:
+        hint = f"it takes a value of type {spec.value_type.name}"
+    return _finding("error", text, hint)
 
 
 def is_pipeline(value: Any) -> bool:
@@ -276,6 +606,33 @@ def _templates(element: Any) -> list[dict]:
         }
         for template in factory.get_static_pad_templates()
     ]
+
+
+def _structure_findings(leaves: list[tuple[str, Any]]) -> list[dict]:
+    """What is wrong with how a pipeline is put together, which GStreamer only
+    notices when it runs: pads which are always there but linked to nothing."""
+    Gst = _gst()
+    found = []
+    for path, element in leaves:
+        for pad in element.iterate_pads():
+            template = pad.get_pad_template()
+            if template is None or template.presence != Gst.PadPresence.ALWAYS:
+                continue
+            if pad.get_peer() is not None:
+                continue
+            if pad.direction == Gst.PadDirection.SINK:
+                what = "nothing feeds it, so the element has nothing to work on"
+            else:
+                what = "what it produces goes nowhere (not-linked)"
+            found.append(
+                _finding(
+                    "warning",
+                    f"pad {pad.get_name()} of {path} is not linked: {what}",
+                    "link it, or if linking returned False look at the caps of both sides",
+                    path,
+                )
+            )
+    return found
 
 
 def _value_text(value: Any) -> str | None:
@@ -635,6 +992,7 @@ class PipelineView:
             else pending.value_nick,
             "elements": elements,
             "links": links,
+            "findings": _structure_findings(leaves),
             "lagging": _lagging(self.pipeline, pending) if changing else [],
             "waiting": time.monotonic() - self.changing_since
             if self.changing_since is not None

@@ -1817,7 +1817,7 @@ from PyPI.
 - A node annotated `-> Gst.Pipeline` returns one. With `@plexure.pipeline()` (below
   `@node()`) it can also return a description, as `gst-launch-1.0` takes it (`-> str`,
   and what is bound to the node gets the description). A description which cannot be
-  parsed is a warning, not a failure. `pipeline` does not go with `image`, `plot`,
+  parsed is a warning, not a failure, and is checked (see "Checks before running"). `pipeline` does not go with `image`, `plot`,
   `browser=True` or a node returning a `Parameter`.
 - The result has a button opening a tab with the elements and their pads, and the links
   between them, through the ghost pads of bins. Elements inside bins are named
@@ -1849,6 +1849,26 @@ from PyPI.
   yellow in the drawing. Paused or playing, the bar also shows the answer to a latency
   query of the pipeline: whether it is live, and the least and most latency its elements
   add up to (`unlimited` for no maximum).
+- **Checks before running.** What is wrong is found without starting the pipeline, and
+  shown above the drawing (or, for a description which is no pipeline, below the error)
+  as findings: a severity, what is wrong, and what to do about it.
+  - *A description which cannot be parsed.* GStreamer stops at its first error, so the
+    findings are of that error, and what follows it may be wrong too. Of an element which
+    is not there, every one that is missing is named, with the elements it is probably
+    a typo of, or the set of plugins it is part of (`gst-plugins-ugly` and so on, from a
+    short built-in list, so only for well-known elements: the set may not be installed).
+    Of a property which is not there: the properties it is probably a typo of, or all of
+    them. Of a value which is refused: what it takes (choices, a range, `true` or `false`).
+    Of a link which fails: the fields of the caps of both sides which differ, also if what
+    is wrong is a caps filter between them, and what may be missing (`videoconvert` or
+    `videoscale` between raw video, `audioconvert` or `audioresample` between raw
+    audio, a decoder or encoder between media types). Two caps filters in a row (which
+    GStreamer reads as an element named `video`) are told as that. The elements are
+    found by reading the description, so these hints can miss in odd cases.
+  - *A pipeline.* Pads which are always there and are linked to nothing are warned of
+    (a sink pad nothing feeds, a source pad which goes nowhere), with the element they
+    belong to; pads made on request or later are no fault. Those of a pipeline made in
+    Python are what shows a `link()` which returned `False`.
 - Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
   position in the stream and its duration; what the bus says is listed below.
 - **Messages.** Errors, warnings, information and the end of the stream are kept (the

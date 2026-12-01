@@ -1681,6 +1681,8 @@ class Worker:
             count = view.count()
         except Exception as error:
             output["pipeline_error"] = _failure(error)["message"]
+            if findings := getattr(error, "findings", None):
+                output["pipeline_findings"] = findings
             return output
         output["pipeline"] = {"elements": count}
         output["text"] = f"pipeline of {count} elements"

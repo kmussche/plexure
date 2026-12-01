@@ -316,6 +316,28 @@ pub struct Latency {
 /// How long a change of state is waited for before it is called stuck, seconds.
 pub const STUCK_AFTER: f64 = 2.0;
 
+/// Something wrong with a pipeline, or the description of one, found without
+/// running it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub message: String,
+    /// What may be done about it, or what was meant.
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// The element it is about, by its path.
+    #[serde(default)]
+    pub element: Option<String>,
+}
+
+impl Finding {
+    /// In a line or two.
+    pub fn display(&self) -> String {
+        let hint = self.hint.as_deref().map(|h| format!("\n  {h}")).unwrap_or_default();
+        format!("{}: {}{hint}", self.severity.name(), self.message)
+    }
+}
+
 /// What a pipeline is like now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
@@ -328,6 +350,9 @@ pub struct Pipeline {
     /// Those of [`PipelineQuery::element`], if it is there.
     #[serde(default)]
     pub properties: Option<Vec<Property>>,
+    /// What is wrong with how it is put together, such as pads linked to nothing.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
     /// While the state is changing: the elements which have not arrived at it yet.
     #[serde(default)]
     pub lagging: Vec<Lagging>,
@@ -852,6 +877,22 @@ mod tests {
         assert!(p.why_lagging(&lagging("source", "failure")).unwrap().contains("failed"));
         assert_eq!(p.why_lagging(&lagging("source", "success")), None);
         assert_eq!(p.why_lagging(&lagging("other", "async")), None);
+    }
+
+    #[test]
+    fn findings_come_with_what_to_do() {
+        let finding = Finding {
+            severity: Severity::Error,
+            message: "there is no element 'vidoeconvert'".into(),
+            hint: Some("did you mean videoconvert?".into()),
+            element: None,
+        };
+        assert_eq!(
+            finding.display(),
+            "error: there is no element 'vidoeconvert'\n  did you mean videoconvert?"
+        );
+        let plain = Finding { hint: None, ..finding };
+        assert!(!plain.display().contains('\n'));
     }
 
     #[test]

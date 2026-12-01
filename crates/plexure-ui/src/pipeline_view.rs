@@ -14,7 +14,7 @@ use crate::{PlexureApp, Request};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use plexure_core::{
-    Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineData, PipelineQuery,
+    Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineData, PipelineQuery,
     PipelineState, Presence, Property, PropertyKind, Severity, caps_lines, caps_summary,
 };
 use std::collections::{BTreeMap, VecDeque};
@@ -193,13 +193,16 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
     let Some(mut view) = app.pipelines.remove(name) else {
         return;
     };
-    let result = done(app, name).map(|(run, output)| (run, output.pipeline_error.clone()));
+    let result = done(app, name).map(|(run, output)| {
+        (run, output.pipeline_error.clone(), output.pipeline_findings.clone())
+    });
     match result {
-        Some((_, Some(error))) => {
+        Some((_, Some(error), findings)) => {
             view.unload();
             ui.colored_label(ui.visuals().error_fg_color, error);
+            findings_list(ui, &findings, &mut None);
         }
-        Some((run, None)) => {
+        Some((run, None, _)) => {
             if view.run != Some(run) {
                 // The drawing and selection stay until the new one is there.
                 view.run = Some(run);
@@ -263,6 +266,32 @@ fn state_name(state: PipelineState) -> &'static str {
 fn seconds(seconds: f64) -> String {
     let tenths = (seconds * 10.0).max(0.0) as u64;
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// What was found wrong without running it, with what to do. A finding about an
+/// element is a link to it, put in `clicked`.
+fn findings_list(ui: &mut Ui, findings: &[Finding], clicked: &mut Option<String>) {
+    for finding in findings {
+        let color = match finding.severity {
+            Severity::Error => ui.visuals().error_fg_color,
+            _ => ui.visuals().warn_fg_color,
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(color, finding.severity.name());
+            match &finding.element {
+                Some(element) if ui.link(RichText::new(element).monospace()).clicked() => {
+                    *clicked = Some(element.clone());
+                }
+                _ => {}
+            }
+            ui.label(&finding.message);
+        });
+        if let Some(hint) = &finding.hint {
+            ui.indent(("finding", &finding.message), |ui| {
+                ui.add(egui::Label::new(RichText::new(hint).weak()).wrap());
+            });
+        }
+    }
 }
 
 /// What a change of state which hangs waits for. Returns the element clicked.
@@ -397,6 +426,9 @@ fn contents(
         ui.colored_label(ui.visuals().error_fg_color, refused);
     }
     let waiting = waiting_for(ui, &pipeline);
+    let mut found = None;
+    findings_list(ui, &pipeline.findings, &mut found);
+    let waiting = waiting.or(found);
     ui.separator();
     let mut from_message = None;
     if !pipeline.messages.is_empty() {
