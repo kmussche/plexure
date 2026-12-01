@@ -43,6 +43,14 @@ pub struct SetParameter {
     pub text: Option<String>,
 }
 
+/// Removes a value from the recent ones of a parameter: the body of
+/// `POST /forget`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetRecent {
+    pub key: ParamKey,
+    pub value: String,
+}
+
 /// Chooses the dark or light theme: the body of `POST /theme`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetTheme {

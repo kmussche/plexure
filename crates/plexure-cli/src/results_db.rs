@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
 use plexure_core::annotations;
-use plexure_core::{Database, Graph, NodeId, Results};
+use plexure_core::{Database, Graph, NodeId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::ffi::OsString;
@@ -925,6 +925,122 @@ pub fn open(
     })
 }
 
+/// The table of the values used for parameters with `keep_recent`. It is made
+/// when first written to, and no other table is touched, so it needs no other
+/// [`FORMAT`].
+const RECENT: &str = "plexure_recent";
+
+/// The recent values of a script, in its database of results. The database is
+/// only opened once something is asked of it, and only made once something is
+/// to be written, as most parameters keep nothing.
+#[derive(Debug)]
+pub struct SqliteRecent {
+    location: Location,
+    connection: Option<Connection>,
+}
+
+impl SqliteRecent {
+    fn new(location: Location) -> Self {
+        Self {
+            location,
+            connection: None,
+        }
+    }
+
+    fn connection(&mut self) -> Result<&mut Connection, String> {
+        let connection = match self.connection.take() {
+            Some(connection) => connection,
+            None => {
+                let sql = |e: rusqlite::Error| e.to_string();
+                let results = SqliteResults::open(&self.location.path)?;
+                results
+                    .connection
+                    .execute_batch(&format!(
+                        "CREATE TABLE IF NOT EXISTS {RECENT} (script TEXT NOT NULL, \
+                         parameter TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL, \
+                         used INTEGER NOT NULL, PRIMARY KEY (script, parameter, type, value))"
+                    ))
+                    .map_err(sql)?;
+                results.connection
+            }
+        };
+        Ok(self.connection.insert(connection))
+    }
+}
+
+impl RecentValues for SqliteRecent {
+    fn values(&mut self, label: &str, ty: &str) -> Result<Vec<String>, String> {
+        if self.connection.is_none() && !self.location.path.exists() {
+            return Ok(Vec::new());
+        }
+        let script = self.location.script.clone();
+        let sql = |e: rusqlite::Error| e.to_string();
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT value FROM {RECENT} \
+                 WHERE script = ?1 AND parameter = ?2 AND type = ?3 ORDER BY used DESC"
+            ))
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([script.as_str(), label, ty], |row| row.get(0))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    fn used(&mut self, label: &str, ty: &str, value: &str, keep: u32) -> Result<(), String> {
+        let script = self.location.script.clone();
+        let sql = |e: rusqlite::Error| e.to_string();
+        let transaction = self
+            .connection()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let key = [script.as_str(), label, ty];
+        // Counted rather than timed, so that the order is that of use.
+        transaction
+            .execute(
+                &format!(
+                    "INSERT OR REPLACE INTO {RECENT} (script, parameter, type, value, used) \
+                     VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(used), 0) + 1 FROM {RECENT}))"
+                ),
+                [key[0], key[1], key[2], value],
+            )
+            .map_err(sql)?;
+        transaction
+            .execute(
+                &format!(
+                    "DELETE FROM {RECENT} WHERE script = ?1 AND parameter = ?2 AND type = ?3 \
+                     AND value NOT IN (SELECT value FROM {RECENT} \
+                     WHERE script = ?1 AND parameter = ?2 AND type = ?3 \
+                     ORDER BY used DESC LIMIT {keep})"
+                ),
+                key,
+            )
+            .map_err(sql)?;
+        transaction.commit().map_err(sql)
+    }
+
+    fn forget(&mut self, label: &str, ty: &str, value: &str) -> Result<(), String> {
+        let script = self.location.script.clone();
+        self.connection()?
+            .execute(
+                &format!(
+                    "DELETE FROM {RECENT} \
+                     WHERE script = ?1 AND parameter = ?2 AND type = ?3 AND value = ?4"
+                ),
+                [script.as_str(), label, ty, value],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Where the recent values of the script at `script` are kept, in the database
+/// [`open`] would use; `None` if there is nowhere.
+pub fn recent(script: &Path, explicit: Option<&Path>) -> Option<SqliteRecent> {
+    locate(script, explicit, None).ok().map(SqliteRecent::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,6 +1055,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn recent_values_are_kept_by_script_and_parameter() {
+        let dir = scratch("recent");
+        let path = dir.join("db.sqlite3");
+        let of = |script: &str| {
+            SqliteRecent::new(Location {
+                path: path.clone(),
+                script: script.into(),
+                data: Err("none".into()),
+            })
+        };
+        let mut recent = of("a.py");
+        // Reading makes nothing.
+        assert!(recent.values("p", "str").unwrap().is_empty());
+        assert!(!path.exists());
+        for value in ["1", "2", "3", "1"] {
+            recent.used("p", "str", value, 2).unwrap();
+        }
+        assert_eq!(recent.values("p", "str").unwrap(), ["1", "3"]);
+        assert!(recent.values("q", "str").unwrap().is_empty());
+        assert!(recent.values("p", "pathlib.Path").unwrap().is_empty());
+        assert!(of("b.py").values("p", "str").unwrap().is_empty());
+        recent.forget("p", "str", "1").unwrap();
+        assert_eq!(of("a.py").values("p", "str").unwrap(), ["3"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn int(n: i64) -> Stored {

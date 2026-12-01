@@ -17,12 +17,14 @@ use crate::protocol::{
 use crate::table::DATAFRAME;
 
 mod annotating;
+mod remembering;
 use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
+use crate::recent::RecentValues;
 use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -51,6 +53,9 @@ pub struct Param {
     /// The node defining it has no current result, so no value can be entered.
     #[serde(default)]
     pub pending: bool,
+    /// With `keep_recent`, the values used, the latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
 }
 
 /// Where the computation of a node stands.
@@ -177,6 +182,9 @@ pub struct Engine {
     params: BTreeMap<ParamKey, ParamState>,
     /// See [`Param::limits`]; those without any are not there.
     limits: BTreeMap<ParamKey, Limits>,
+    /// See [`Param::recent`], by what identifies parameters across reloads.
+    recent: BTreeMap<(String, String), Vec<String>>,
+    recent_store: Option<Box<dyn RecentValues>>,
     nodes: Vec<NodeState>,
     /// The selected rows of data frames.
     selected: Vec<Selected>,
@@ -542,6 +550,7 @@ impl Engine {
                 state: self.params.get(&key).cloned().unwrap_or_default(),
                 limits: self.limits.get(&key).cloned(),
                 pending: self.pending(key),
+                recent: self.recent_of(key),
             })
             .collect()
     }
@@ -595,6 +604,7 @@ impl Engine {
         // What may have been computed with meanwhile.
         let before = self.last_resolved(key);
         self.limits.insert(key, limits);
+        self.load_recent(key);
         let Some(state) = self.params.get(&key) else {
             return;
         };
@@ -648,6 +658,7 @@ impl Engine {
         self.graph = Graph::default();
         self.params.clear();
         self.limits.clear();
+        self.recent.clear();
         self.selected.clear();
         self.nodes.clear();
         self.demanded.clear();
@@ -861,6 +872,7 @@ impl Engine {
                 && self.graph.parameter_source(key).is_some()
             {
                 self.limits.entry(key).or_insert_with(|| limits.clone());
+                self.load_recent(key);
             }
             let limits = self.limits.get(&key);
             if let Some(state) = restored(&self.graph, key, limits, old.clone()) {
@@ -922,6 +934,9 @@ impl Engine {
         self.interrupt();
         self.requests.clear();
         self.broken = None;
+        for key in self.graph.parameter_keys() {
+            self.load_recent(key);
+        }
         self.forget_stored();
         self.refresh_all();
         self.schedule();
@@ -942,6 +957,7 @@ impl Engine {
         }
         let before = self.resolved(key);
         self.params.insert(key, new);
+        self.remember(key);
         if before == self.resolved(key) {
             self.prune_selections();
             return;
@@ -978,6 +994,7 @@ impl Engine {
             let before = self.resolved(key);
             let new = checked(kind, self.limits.get(&key), text);
             self.params.insert(key, new);
+            self.remember(key);
             changed.push((key, before));
         }
         // Compared once all are there: what defines one may depend on another.
@@ -2164,7 +2181,7 @@ fn checked(kind: Kind<'_>, limits: Option<&Limits>, text: Option<String>) -> Par
     let chosen = matches!(kind, Kind::Choice(_)) || limits.is_some_and(|l| l.choices.is_some());
     // An empty field is unset, except where the empty text is a value.
     let text = text.filter(|t| match kind {
-        Kind::Value(ty) => chosen || ty == ValueType::Str || !t.trim().is_empty(),
+        Kind::Value(ty) => chosen || ty.takes_empty() || !t.trim().is_empty(),
         Kind::Choice(_) => true,
     });
     let error = text.as_deref().and_then(|t| match limits {
@@ -3819,6 +3836,66 @@ mod tests {
             }),
             ..Output::default()
         }
+    }
+
+    /// Recent values kept in a list shared with the test.
+    #[derive(Debug, Default)]
+    struct Recents(Arc<Mutex<Vec<String>>>);
+
+    impl crate::recent::RecentValues for Recents {
+        fn values(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn used(&mut self, _: &str, _: &str, value: &str, keep: u32) -> Result<(), String> {
+            crate::recent::add(&mut self.0.lock().unwrap(), value, keep);
+            Ok(())
+        }
+
+        fn forget(&mut self, _: &str, _: &str, value: &str) -> Result<(), String> {
+            self.0.lock().unwrap().retain(|v| v != value);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn values_used_are_remembered() {
+        let mut graph = GraphBuilder::new();
+        let p = graph.add_parameter("str", Some("p".into()));
+        graph
+            .add_node("a", None, vec![input("x", "str", Binding::Parameter { parameter: p })], "int")
+            .unwrap();
+        graph.parameters[p.0].limits = Limits {
+            keep_recent: Some(2),
+            max_length: Some(3),
+            ..Limits::default()
+        };
+        let graph = graph.build().unwrap();
+        let stored = Arc::new(Mutex::new(vec!["old".to_owned()]));
+        let mut e = Engine::default();
+        e.set_recent_values(Some(Box::new(Recents(stored.clone()))));
+        e.set_graph(graph.clone());
+        let key = e.graph().parameter_keys()[0];
+        assert_eq!(e.params()[0].recent, ["old"]);
+        // What cannot be used is not, nor the empty text or unsetting.
+        for text in [Some("long text"), Some(""), None, Some("a"), Some("b")] {
+            e.set_parameter(key, text.map(str::to_owned));
+        }
+        assert_eq!(e.params()[0].recent, ["b", "a"]);
+        e.set_parameters(vec![(key, Some("a".into()))]);
+        assert_eq!(*stored.lock().unwrap(), ["a", "b"]);
+        e.forget_recent(key, "a");
+        assert_eq!(e.params()[0].recent, ["b"]);
+        // Another engine reads them.
+        let mut other = Engine::default();
+        other.set_recent_values(Some(Box::new(Recents(stored))));
+        other.set_graph(graph.clone());
+        assert_eq!(other.params()[0].recent, ["b"]);
+        // Without a database they last as long as the engine.
+        let mut e = engine(graph.clone());
+        e.set_parameter(key, Some("c".into()));
+        e.set_graph(graph);
+        assert_eq!(e.params()[0].recent, ["c"]);
     }
 
     #[test]

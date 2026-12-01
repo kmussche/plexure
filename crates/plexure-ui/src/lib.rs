@@ -15,6 +15,8 @@ mod docs_view;
 mod help;
 mod file_view;
 mod folder_dialog;
+mod path_dialog;
+mod pick_list;
 mod graph_view;
 mod highlight;
 mod highlight_bar;
@@ -44,7 +46,7 @@ use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{
     Edit, is_browser_run,
-    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
+    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
     PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
 };
 use persist::Persistence;
@@ -121,6 +123,15 @@ pub trait Backend {
     fn restore(&mut self, ctx: &Context, restore: Restore);
     /// Gives a parameter a value, `None` to unset it.
     fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>);
+    /// Removes a value from the recent ones of a parameter.
+    fn forget_recent(&mut self, _ctx: &Context, _key: ParamKey, _value: String) {}
+    /// Asks what there is to pick paths from in a directory; answered through
+    /// [`Backend::poll_paths`].
+    fn browse_paths(&mut self, _ctx: &Context, _query: PathQuery) {}
+    /// The answers that arrived since the last call.
+    fn poll_paths(&mut self, _ctx: &Context) -> Vec<PathListing> {
+        Vec::new()
+    }
     /// Gives all parameters their defaults again, or unsets them.
     fn reset_parameters(&mut self, _ctx: &Context) {}
     /// The latest snapshot, if it is new. Called every frame; an implementation has
@@ -317,6 +328,8 @@ pub struct PlexureApp {
     files: file_view::FileBrowser,
     /// The window choosing another root, while open.
     folder_dialog: Option<folder_dialog::FolderDialog>,
+    path_dialog: Option<path_dialog::PathDialog>,
+    list_search: Option<pick_list::ListSearch>,
     /// The roots there were, the latest first.
     recent_roots: Vec<String>,
     log: log_view::Log,
@@ -389,6 +402,8 @@ impl Default for PlexureApp {
             image_buttons: Vec::new(),
             files: file_view::FileBrowser::default(),
             folder_dialog: None,
+            path_dialog: None,
+            list_search: None,
             recent_roots: Vec::new(),
             log: log_view::Log::default(),
             runs: Default::default(),
@@ -597,6 +612,7 @@ impl PlexureApp {
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
         self.folder_dialog = None;
+        self.path_dialog = None;
         self.confirm_clear = None;
     }
 
@@ -833,6 +849,11 @@ impl PlexureApp {
         for listing in backend.poll_listings(ctx) {
             self.files.receive(listing);
         }
+        for listing in backend.poll_paths(ctx) {
+            if let Some(dialog) = &mut self.path_dialog {
+                dialog.receive(listing);
+            }
+        }
         for doc in backend.poll_file_docs(ctx) {
             self.files.receive_doc(doc);
         }
@@ -974,6 +995,7 @@ impl PlexureApp {
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
+        path_dialog::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())

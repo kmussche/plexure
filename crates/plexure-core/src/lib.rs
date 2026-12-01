@@ -21,6 +21,7 @@ pub mod logs;
 pub mod mirror;
 pub mod progress;
 pub mod protocol;
+pub mod recent;
 pub mod saved;
 pub mod search;
 pub mod select;
@@ -42,7 +43,8 @@ pub use mirror::wants_mirror;
 pub use progress::{Progress, Tracker};
 pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use doc::{DocQuery, FileDoc};
-pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing};
+pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
+pub use recent::RecentValues;
 pub use search::{Found, Search, SearchQuery};
 pub use graph::{Query, 
     Binding, PersistMode, DefaultValue, Edge, EdgeGroup, EdgeKind, Followed, Passes, Vertex, Direction, ParamOrNode, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
@@ -68,12 +70,12 @@ pub use logs::{
     Batch, Numbered,
     LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
 };
-pub use state::{ChangeRoot, Demand, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use state::{ForgetRecent, ChangeRoot, Demand, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
 pub use shapes::{Shape, parse_color};
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
-pub use value::{Choices, Kind, Limits, ValueChoice, ValueType};
+pub use value::{Choices, DEFAULT_RECENT, Kind, Limits, PATH, PathType, ValueChoice, ValueType};
 
 /// Returns the plexure version.
 pub fn version() -> &'static str {

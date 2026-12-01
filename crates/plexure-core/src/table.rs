@@ -21,7 +21,7 @@ pub fn is_supported_output(annotation: &str) -> bool {
         || annotation == PLEXURE_IMAGE
         || annotation == FIGURE
         || annotation == PLOTNINE
-        || ValueType::from_annotation(annotation).is_some()
+        || ValueType::of_result(annotation).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

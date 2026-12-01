@@ -7,7 +7,7 @@ use eframe::egui::Context;
 use plexure_core::command::SessionKind;
 use plexure_core::{
     AnnotateRequest, Edit,
-    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
+    DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
     ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
@@ -72,6 +72,7 @@ struct LocalBackend {
     searches: (Sender<Search>, Receiver<Search>),
     /// Likewise for directories to choose a root from.
     folders: Vec<Folders>,
+    paths: Vec<PathListing>,
     /// Memory use not yet handed to the app.
     stats: Option<Stats>,
     /// How much of the log the app was handed.
@@ -98,6 +99,20 @@ impl Backend for LocalBackend {
 
     fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
         self.session.set_parameter(key, text);
+    }
+
+    fn forget_recent(&mut self, _: &Context, key: ParamKey, value: String) {
+        self.session.forget_recent(key, &value);
+    }
+
+    fn browse_paths(&mut self, ctx: &Context, query: PathQuery) {
+        // The user of the native app may see all there is.
+        self.paths.push(self.session.browse(query, false));
+        ctx.request_repaint();
+    }
+
+    fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
+        std::mem::take(&mut self.paths)
     }
 
     fn reset_parameters(&mut self, _: &Context) {
@@ -383,6 +398,7 @@ pub fn run(source: Source) -> eframe::Result {
                 listings: Vec::new(),
                 file_docs: Vec::new(),
                 folders: Vec::new(),
+                paths: Vec::new(),
                 stats: None,
                 values: channel(),
                 searches: channel(),

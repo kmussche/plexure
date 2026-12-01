@@ -19,10 +19,21 @@ class Parameter(Generic[T]):
     ``min`` and ``max`` (inclusive) limit ``float`` and ``int`` values, and
     ``step`` gives them arrows adding and subtracting it. ``min_length`` and
     ``max_length`` limit the characters of a ``str``. ``choices`` (of ``float``,
-    ``int``, ``bool`` and ``str``, and not with the former) is a list of values,
+    ``int``, ``bool``, ``str`` and ``pathlib.Path``, and not with the former) is a
+    list of values,
     or a dict from what is shown to the value. ``default`` is the value until one
     is entered. ``description`` says what it is for, in Markdown: the UI shows it
     when the pointer is over its name.
+
+    A ``pathlib.Path`` has a file picker. ``extensions``, such as
+    ``[".csv", ".parquet"]``, filters the files, and ``path_type`` says whether a
+    ``"file"``, a ``"directory"`` or ``"both"`` can be picked (by default
+    ``"file"`` with extensions, else ``"both"``).
+
+    ``keep_recent`` (``str`` and ``pathlib.Path``, not with ``choices``) keeps the
+    values used in the database, to pick them again: ``True`` for the last 20, or
+    how many. ``enable_search`` adds a fuzzy search to the choices or recent
+    values, where those are strings.
 
     A node can also return one, annotated ``Parameter[T]``, to say what its
     parameter is like: ``@bind`` inputs to that node to give them the value. It
@@ -44,6 +55,10 @@ class Parameter(Generic[T]):
         choices: list[T] | tuple[T, ...] | dict[str, T] | None = None,
         default: T | None = None,
         description: str | None = None,
+        extensions: str | list[str] | tuple[str, ...] | None = None,
+        path_type: Literal["file", "directory", "both"] | None = None,
+        keep_recent: bool | int | None = None,
+        enable_search: bool = False,
     ) -> None: ...
 
 class Node(Generic[P, R]):

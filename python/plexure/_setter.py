@@ -4,6 +4,7 @@ picture (see :mod:`plexure._interact`)."""
 
 import contextlib
 import operator
+import pathlib
 import sys
 import threading
 from typing import Any
@@ -71,7 +72,9 @@ class Setter:
             return value
         if isinstance(value, bool):
             raise wrong
-        if self.ty == "str":
+        if self.ty == "pathlib.Path" and isinstance(value, pathlib.PurePath):
+            value = str(value)
+        if self.ty in ("str", "pathlib.Path"):
             if not isinstance(value, str):
                 raise wrong
             return value.encode("utf-8", "backslashreplace").decode("utf-8")

@@ -131,7 +131,7 @@ pub fn fits(dtype: &str, kind: Kind<'_>) -> bool {
         Kind::Value(ValueType::Float) => float || int,
         Kind::Value(ValueType::Int) => int,
         Kind::Value(ValueType::Bool) => base == "Boolean",
-        Kind::Value(ValueType::Str) => text,
+        Kind::Value(ValueType::Str | ValueType::Path) => text,
         // Names of enum members, or the values of a `Literal`.
         Kind::Choice(_) => text || int || float || base == "Boolean",
     }

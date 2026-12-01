@@ -8,7 +8,7 @@ use plexure_core::RunRecord;
 use plexure_core::protocol::{Failure, Output, Request};
 use plexure_core::{
     PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
-use plexure_core::{Limits, ValueChoice};
+use plexure_core::{Limits, PathListing, PathQuery, ValueChoice};
 use plexure_core::{DirQuery, DocQuery, FileDoc, Entry, Found, Listing, Search, SearchQuery};
 use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, Pixels};
@@ -78,6 +78,7 @@ struct Mock(Rc<RefCell<MockState>>);
 
 #[derive(Default)]
 struct MockState {
+    paths: Vec<PathListing>,
     engine: Engine,
     /// The runs which ended, not yet told.
     runs: Vec<RunRecord>,
@@ -270,6 +271,36 @@ impl Backend for Mock {
             };
             s.engine.select_row(row.table, row.run, picked);
         });
+    }
+    fn forget_recent(&mut self, _: &Context, key: ParamKey, value: String) {
+        self.update(|s| {
+            s.calls.push(format!("forget {value}"));
+            s.engine.forget_recent(key, &value);
+        });
+    }
+    /// `data/` with `a.csv` and `notes.txt` in the working directory `/work`.
+    fn browse_paths(&mut self, _: &Context, query: PathQuery) {
+        let below = matches!(query.dir.as_str(), "data" | "/work/data");
+        let entry = |name: &str, is_dir| plexure_core::files::Entry {
+            name: name.into(),
+            is_dir,
+        };
+        let entries = match below {
+            true => vec![entry("a.csv", false), entry("notes.txt", false)],
+            false => vec![entry("data", true), entry("b.csv", false)],
+        };
+        let listing = PathListing {
+            path: if below { "/work/data" } else { "/work" }.into(),
+            parent: Some(if below { "/work" } else { "/" }.into()),
+            prefix: if below { "data/" } else { "" }.into(),
+            entries: Ok(entries),
+            incomplete: false,
+            query,
+        };
+        self.0.borrow_mut().paths.push(listing);
+    }
+    fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
+        std::mem::take(&mut self.0.borrow_mut().paths)
     }
     fn reset_parameters(&mut self, _: &Context) {
         self.update(|s| {
@@ -3896,7 +3927,7 @@ impl plexure_core::Results for TwoRows {
                 let cell = |ty| match ty {
                     ValueType::Float => Cell::Real(row as f64 + 0.5),
                     ValueType::Int | ValueType::Bool => Cell::Int(row as i64),
-                    ValueType::Str => Cell::Text(format!("row {row}")),
+                    ValueType::Str | ValueType::Path => Cell::Text(format!("row {row}")),
                 };
                 table.fields.iter().map(|f| cell(f.ty)).collect()
             })
@@ -4533,4 +4564,106 @@ fn rows_cannot_be_selected_offline() {
     assert!(harness.query_by_label("row 3 of frame").is_none());
     set_offline(&mock, &mut harness, false);
     harness.get_by_label("row 3 of frame");
+}
+
+/// data (a csv file), name (searched recent values), size (searched choices);
+/// n(data, name, size)
+fn picking() -> Graph {
+    let mut g = GraphBuilder::new();
+    let data = g.add_parameter("pathlib.Path", Some("data".into()));
+    g.parameters[data.0].limits = Limits {
+        extensions: vec![".csv".into()],
+        ..Limits::default()
+    };
+    let name = g.add_parameter("str", Some("name".into()));
+    g.parameters[name.0].limits = Limits {
+        keep_recent: Some(5),
+        enable_search: true,
+        ..Limits::default()
+    };
+    let size = g.add_parameter("str", Some("size".into()));
+    let choice = |label: &str| ValueChoice {
+        label: label.into(),
+        value: label.into(),
+    };
+    g.parameters[size.0].limits = Limits {
+        choices: Some(["small", "medium", "large"].map(choice).into()),
+        enable_search: true,
+        ..Limits::default()
+    };
+    let inputs = [(data, "data", "pathlib.Path"), (name, "name", "str"), (size, "size", "str")]
+        .map(|(parameter, n, ty)| input(n, ty, Binding::Parameter { parameter }));
+    g.add_node("n", None, inputs.into(), "int").unwrap();
+    g.build().unwrap()
+}
+
+#[test]
+fn a_path_is_picked_among_the_files_it_may_be() {
+    let (mock, mut harness) = connected(picking());
+    harness.get_by_label("pick data").click();
+    steps(&mut harness);
+    assert!(has(&harness, "pick b.csv"));
+    harness.get_by_label("pick data/").click();
+    steps(&mut harness);
+    // Only what the parameter takes.
+    assert!(!has(&harness, "notes.txt"));
+    harness.get_by_label("pick a.csv").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "data").as_deref(), Some("data/a.csv"));
+    assert!(!has(&harness, "pick a.csv"));
+    // Where the value is, the next time.
+    harness.get_by_label("pick data").click();
+    steps(&mut harness);
+    assert!(has(&harness, "pick a.csv"));
+}
+
+#[test]
+fn recent_values_are_searched_picked_and_forgotten() {
+    let (mock, mut harness) = connected(picking());
+    for text in ["alpha", "beta", "gamma"] {
+        harness.get_by_label("value of name").focus();
+        steps(&mut harness);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        type_into(&mut harness, "name", text);
+    }
+    harness.get_by_label("recent values of name").click();
+    steps(&mut harness);
+    assert!(has(&harness, "name: alpha"));
+    harness.get_by_label("search name").type_text("bt");
+    steps(&mut harness);
+    assert!(!has(&harness, "name: alpha"));
+    harness.get_by_label("name: beta").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "name").as_deref(), Some("beta"));
+
+    // Opened again, the search starts anew.
+    harness.get_by_label("recent values of name").click();
+    steps(&mut harness);
+    harness.get_by_label("forget alpha of name").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "name: alpha"));
+    assert!(has(&harness, "name: gamma"));
+    assert_eq!(mock.calls().last().map(String::as_str), Some("forget alpha"));
+}
+
+#[test]
+fn choices_are_searched() {
+    let (mock, mut harness) = connected(picking());
+    harness.get_by_label("value of size").click();
+    steps(&mut harness);
+    harness.get_by_label("search size").type_text("md");
+    steps(&mut harness);
+    assert!(has(&harness, "size: medium"));
+    assert!(!has(&harness, "size: small"));
+    // Enter takes the best match.
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "size").as_deref(), Some("medium"));
+    assert!(!has(&harness, "size: medium"));
+
+    harness.get_by_label("value of size").click();
+    steps(&mut harness);
+    harness.get_by_label("size: large").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "size").as_deref(), Some("large"));
 }

@@ -194,6 +194,37 @@ def describe(n: int, title: str, kind: str, tolerance: float) -> str:
 - `description` says what the parameter is for, see "Documentation of nodes, parameters
   and files". It goes with any type.
 
+### Paths, recent values and searching
+
+An input annotated `pathlib.Path` is a parameter with a file picker ("📂"), and the
+function gets a `Path`.
+
+```python
+from pathlib import Path
+
+from plexure import Parameter, bind, node
+
+data = Parameter[Path]("data", extensions=[".csv", ".parquet"], keep_recent=True)
+output = Parameter[Path]("output", path_type="directory", default=Path("results"))
+query = Parameter[str]("query", keep_recent=50, enable_search=True)
+split = Parameter[str]("split", choices=["train", "val", "test"], enable_search=True)
+
+@node()
+@bind(source=data, target=output, text=query, part=split)
+def describe(source: Path, target: Path, text: str, part: str) -> str:
+    return f"{text} in {part} of {source.name}, into {target}"
+```
+
+- `extensions` (such as `".csv"`) filters the files; `path_type` is `"file"`,
+  `"directory"` or `"both"` (the default without `extensions`, else `"file"`). Existence is
+  not checked: type the name of a file to be written into the field.
+- Relative paths are relative to the directory plexure runs in. Only inputs, not outputs,
+  can be of type `Path`.
+- `keep_recent` (`str` and `Path`, not with `choices`) keeps the values used, `True` for
+  20, in the database of results; "🕘" lists them to pick or forget.
+- `enable_search` adds a fuzzy search to the dropdown of `choices` or to the recent values,
+  where those are strings (not for lists of numbers).
+
 ### Documentation of nodes, parameters and files
 
 Docstrings of nodes and files and the `description` of parameters are Markdown:
@@ -713,6 +744,7 @@ def large(values: list, least: int = 100) -> int:
 Parameters can be:
 
 - `float`, `int`, `bool` and `str`;
+- `pathlib.Path`, with a file picker (see "Paths, recent values and searching");
 - `enum.Enum` and its subclasses, chosen from a dropdown;
 - `enum.Flag`, where any number of members can be ticked;
 - `typing.Literal[...]`.

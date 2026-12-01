@@ -10,7 +10,13 @@ pub enum ValueType {
     Int,
     Bool,
     Str,
+    /// A `pathlib.Path`, entered as text. Only parameters have it: node results
+    /// of this type are not supported, see [`Self::of_result`].
+    Path,
 }
+
+/// How [`ValueType::Path`] is written in graphs.
+pub const PATH: &str = "pathlib.Path";
 
 impl ValueType {
     /// The type named by an annotation, `None` if it is not supported.
@@ -20,8 +26,19 @@ impl ValueType {
             "int" => Some(Self::Int),
             "bool" => Some(Self::Bool),
             "str" => Some(Self::Str),
+            PATH => Some(Self::Path),
             _ => None,
         }
+    }
+
+    /// Like [`Self::from_annotation`], for what a node returns.
+    pub fn of_result(annotation: &str) -> Option<Self> {
+        Self::from_annotation(annotation).filter(|&ty| ty != Self::Path)
+    }
+
+    /// Whether any text is a value, also the empty one.
+    pub fn takes_empty(self) -> bool {
+        self == Self::Str
     }
 
     /// Checks text entered for a value of this type and returns it in the form the
@@ -31,6 +48,10 @@ impl ValueType {
         let trimmed = text.trim();
         let ok = match self {
             Self::Str => return Ok(text.to_owned()),
+            // `Path("")` would be the current directory, which is not what an
+            // empty field says.
+            Self::Path if !trimmed.is_empty() => return Ok(text.to_owned()),
+            Self::Path => false,
             Self::Float => trimmed.parse::<f64>().is_ok(),
             // Python integers are unbounded, so only check the shape.
             Self::Int => {
@@ -47,6 +68,7 @@ impl ValueType {
                 Self::Int => "an int",
                 Self::Bool => "a bool",
                 Self::Str => "a str",
+                Self::Path => "a path",
             };
             Err(format!("`{text}` is not {name}"))
         }
@@ -127,6 +149,18 @@ pub struct ValueChoice {
     pub value: String,
 }
 
+/// What a path may be, for the file picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathType {
+    File,
+    Directory,
+    Both,
+}
+
+/// How many values `keep_recent=True` keeps.
+pub const DEFAULT_RECENT: u32 = 20;
+
 /// What `Parameter()` may say about its values beyond their type. Numbers are
 /// text, as Python's integers are unbounded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +186,19 @@ pub struct Limits {
     /// label).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    /// What the files of a path may end in, each starting with a dot; empty for
+    /// any file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// What a path may be; see [`Self::path_type`] for `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_type: Option<PathType>,
+    /// How many of the values used are kept to be picked again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent: Option<u32>,
+    /// The choices or recent values can be searched.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub enable_search: bool,
     /// What the parameter is for, as Markdown. It limits nothing, but comes and
     /// goes with the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,7 +230,7 @@ pub fn compare(ty: ValueType, a: &str, b: &str) -> Option<Ordering> {
                 (true, false) => Ordering::Less,
             })
         }
-        ValueType::Bool | ValueType::Str => None,
+        ValueType::Bool | ValueType::Str | ValueType::Path => None,
     }
 }
 
@@ -225,6 +272,17 @@ impl Limits {
         let Kind::Value(ty) = kind else {
             return Ok(text);
         };
+        // Whether it exists is not asked: it may be a file still to be written.
+        // Where directories will do, their names say nothing.
+        if ty == ValueType::Path
+            && self.path_type() == PathType::File
+            && !self.has_extension(&text)
+        {
+            return Err(format!(
+                "`{text}` does not end in {}",
+                self.extensions.join(" or ")
+            ));
+        }
         if ty == ValueType::Str {
             let length = text.chars().count() as u64;
             if let Some(min) = self.min_length.filter(|&min| length < min) {
@@ -268,10 +326,31 @@ impl Limits {
         };
         let same = |other: &str| match ty {
             ValueType::Float | ValueType::Int => compare(ty, other, value) == Some(Ordering::Equal),
-            ValueType::Bool | ValueType::Str => other == value,
+            ValueType::Bool | ValueType::Str | ValueType::Path => other == value,
         };
         let choice = choices.iter().find(|c| same(&c.value))?;
         Some(choice.label.clone())
+    }
+
+    /// What a path may be: what was said, else only files where their
+    /// extensions are.
+    pub fn path_type(&self) -> PathType {
+        let unsaid = match self.extensions.is_empty() {
+            true => PathType::Both,
+            false => PathType::File,
+        };
+        self.path_type.unwrap_or(unsaid)
+    }
+
+    /// Whether the name of the file at `path` ends as one of the extensions, in
+    /// whatever case; every one does if there are none.
+    pub fn has_extension(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        self.extensions.is_empty()
+            || self.extensions.iter().any(|extension| {
+                let extension = extension.to_lowercase();
+                name.len() > extension.len() && name.ends_with(&extension)
+            })
     }
 
     /// The limits in words, if there are any.
@@ -285,6 +364,14 @@ impl Limits {
         parts.extend(said("step", &self.step));
         parts.extend(self.min_length.map(|n| format!("at least {n} characters")));
         parts.extend(self.max_length.map(|n| format!("at most {n} characters")));
+        match self.path_type {
+            Some(PathType::File) => parts.push("a file".to_owned()),
+            Some(PathType::Directory) => parts.push("a directory".to_owned()),
+            Some(PathType::Both) | None => {}
+        }
+        if !self.extensions.is_empty() {
+            parts.push(format!("ending in {}", self.extensions.join(" or ")));
+        }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
@@ -327,7 +414,7 @@ impl Limits {
                         _ => format!("{next:?}"),
                     }
                 }
-                ValueType::Bool | ValueType::Str => return None,
+                ValueType::Bool | ValueType::Str | ValueType::Path => return None,
             },
         };
         let beyond = |limit: &Option<String>, way| {
@@ -421,6 +508,31 @@ mod tests {
         assert_eq!(choices.value(float, "Slow"), None);
         assert_eq!(choices.entry(ValueType::Float, "5e-1"), Some("Fast".into()));
         assert_eq!(choices.entry(ValueType::Float, "1.0"), None);
+    }
+
+    #[test]
+    fn files_have_extensions() {
+        let path = Kind::Value(ValueType::Path);
+        let limits = Limits {
+            extensions: vec![".csv".into(), ".tar.gz".into()],
+            ..Limits::default()
+        };
+        assert_eq!(limits.path_type(), PathType::File);
+        assert!(limits.parse(path, "a/b.CSV").is_ok());
+        assert!(limits.parse(path, "b.tar.gz").is_ok());
+        assert!(limits.parse(path, "b.gz").is_err());
+        // A name which is all extension is a hidden file without one.
+        assert!(limits.parse(path, "a/.csv").is_err());
+        assert!(limits.parse(path, "a.csv/b").is_err());
+        let both = Limits {
+            path_type: Some(PathType::Both),
+            ..limits
+        };
+        assert!(both.parse(path, "a/directory").is_ok());
+        assert_eq!(Limits::default().path_type(), PathType::Both);
+        assert!(path.parse(" ").is_err());
+        assert_eq!(ValueType::from_annotation(PATH), Some(ValueType::Path));
+        assert_eq!(ValueType::of_result(PATH), None);
     }
 
     #[test]

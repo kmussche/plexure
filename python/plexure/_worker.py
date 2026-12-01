@@ -63,6 +63,7 @@ CONVERT = {
     "int": int,
     "bool": lambda text: text == "true",
     "str": str,
+    "pathlib.Path": Path,
 }
 
 

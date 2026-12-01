@@ -51,7 +51,7 @@ impl Value {
                 })
             }
             ValueType::Bool => Self::Bool(text == "true"),
-            ValueType::Str => Self::Str(text),
+            ValueType::Str | ValueType::Path => Self::Str(text),
         })
     }
 }

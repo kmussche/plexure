@@ -7,7 +7,7 @@ use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    Limits, NodeId, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
+    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -78,6 +78,19 @@ struct Choice {
 }
 
 impl Choice {
+    /// Whether what is shown to choose from are strings to the user: the names of
+    /// enum members, or the values of a `Literal` which is all of them.
+    fn shows_strings(&self, py: Python<'_>) -> PyResult<bool> {
+        let enum_class = py.import("enum")?.getattr("Enum")?;
+        for value in &self.values {
+            let value = value.bind(py);
+            if !value.is_instance_of::<PyString>() && !value.is_instance(&enum_class)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn clone_values(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
         self.values.iter().map(|v| v.clone_ref(py)).collect()
     }
@@ -194,14 +207,32 @@ fn default_text(ty: &str, default: &Bound<'_, PyAny>) -> Option<String> {
             default.extract::<bool>().ok().map(|b| b.to_string())
         }
         ValueType::Str => default.extract().ok(),
+        ValueType::Path => path_text(default),
         _ => None,
     }
+}
+
+/// A path as text, given as a `str` or a `pathlib.PurePath`; `None` for anything
+/// else, or what cannot be sent.
+fn path_text(value: &Bound<'_, PyAny>) -> Option<String> {
+    if value.is_instance_of::<PyString>() {
+        return value.extract().ok();
+    }
+    let pure = value.py().import("pathlib").ok()?.getattr("PurePath").ok()?;
+    if !value.is_instance(&pure).ok()? {
+        return None;
+    }
+    value.str().ok()?.extract().ok()
 }
 
 /// Renders a type annotation as text.
 fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_none() {
         return Ok("None".into());
+    }
+    // By identity: other libraries have classes called `Path` too.
+    if obj.is(&obj.py().import("pathlib")?.getattr("Path")?) {
+        return Ok(PATH.into());
     }
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
@@ -347,6 +378,10 @@ struct Given<'a, 'py> {
     choices: Option<&'a Bound<'py, PyAny>>,
     default: Option<&'a Bound<'py, PyAny>>,
     description: Option<&'a str>,
+    extensions: Option<&'a Bound<'py, PyAny>>,
+    path_type: Option<&'a str>,
+    keep_recent: Option<&'a Bound<'py, PyAny>>,
+    enable_search: bool,
 }
 
 /// `value` of type `ty` as it would be entered; `what` names it in errors.
@@ -388,6 +423,10 @@ fn entered(ty: ValueType, value: &Bound<'_, PyAny>, what: &str) -> PyResult<Stri
             Ok(text) => text.extract(),
             Err(_) => wrong("a str"),
         },
+        ValueType::Path => match path_text(value) {
+            Some(text) => Ok(text),
+            None => wrong("a pathlib.Path or a str"),
+        },
     }
 }
 
@@ -421,7 +460,7 @@ fn value_choices(ty: ValueType, choices: &Bound<'_, PyAny>) -> PyResult<Vec<Valu
     let repr = |value: &String| -> PyResult<String> {
         let py = choices.py();
         match ty {
-            ValueType::Str => PyString::new(py, value).repr()?.extract(),
+            ValueType::Str | ValueType::Path => PyString::new(py, value).repr()?.extract(),
             ValueType::Bool => Ok(if value == "true" { "True" } else { "False" }.into()),
             ValueType::Float | ValueType::Int => Ok(value.clone()),
         }
@@ -429,7 +468,7 @@ fn value_choices(ty: ValueType, choices: &Bound<'_, PyAny>) -> PyResult<Vec<Valu
     let mut labels = values
         .iter()
         .map(|value| match ty {
-            ValueType::Str if !value.is_empty() => Ok(value.clone()),
+            ValueType::Str | ValueType::Path if !value.is_empty() => Ok(value.clone()),
             _ => repr(value),
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -443,8 +482,108 @@ fn value_choices(ty: ValueType, choices: &Bound<'_, PyAny>) -> PyResult<Vec<Valu
         .collect())
 }
 
+/// The `extensions` and `path_type` of a `pathlib.Path`.
+fn path_limits(
+    limits: &mut Limits,
+    given: &Given<'_, '_>,
+    allowed: &impl Fn(&str, &[ValueType]) -> PyResult<ValueType>,
+) -> PyResult<()> {
+    let said = [
+        ("extensions", given.extensions.is_some()),
+        ("path_type", given.path_type.is_some()),
+    ];
+    for (name, _) in said.into_iter().filter(|&(_, said)| said) {
+        allowed(name, &[ValueType::Path])?;
+        if given.choices.is_some() {
+            return Err(PyTypeError::new_err(format!(
+                "choices cannot be combined with {name}"
+            )));
+        }
+    }
+    limits.path_type = match given.path_type {
+        None => None,
+        Some("file") => Some(PathType::File),
+        Some("directory") => Some(PathType::Directory),
+        Some("both") => Some(PathType::Both),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "path_type must be \"file\", \"directory\" or \"both\", not {other:?}"
+            )));
+        }
+    };
+    let Some(extensions) = given.extensions else {
+        return Ok(());
+    };
+    let wrong = || PyTypeError::new_err("extensions must be a str or a list of them");
+    // One alone needs no list.
+    let extensions: Vec<String> = match extensions.cast::<PyString>() {
+        Ok(one) => vec![one.extract()?],
+        Err(_) => extensions
+            .try_iter()
+            .map_err(|_| wrong())?
+            .map(|e| e?.extract().map_err(|_| wrong()))
+            .collect::<PyResult<_>>()?,
+    };
+    if limits.path_type == Some(PathType::Directory) {
+        return Err(PyValueError::new_err(
+            "extensions are of files, so cannot be used with path_type=\"directory\"",
+        ));
+    }
+    for extension in extensions {
+        let bare = extension.strip_prefix('.').unwrap_or(&extension);
+        if bare.is_empty() || bare.contains(['/', '*']) {
+            return Err(PyValueError::new_err(format!(
+                "{extension:?} is not an extension, such as \".csv\""
+            )));
+        }
+        let extension = format!(".{bare}");
+        if !limits.extensions.contains(&extension) {
+            limits.extensions.push(extension);
+        }
+    }
+    if limits.extensions.is_empty() {
+        return Err(PyValueError::new_err("extensions must not be empty"));
+    }
+    Ok(())
+}
+
+/// How many values `keep_recent` asks to keep: `True` or an `int`.
+fn keep_recent(
+    given: &Given<'_, '_>,
+    allowed: &impl Fn(&str, &[ValueType]) -> PyResult<ValueType>,
+) -> PyResult<Option<u32>> {
+    let Some(keep) = given.keep_recent else {
+        return Ok(None);
+    };
+    let count = if let Ok(flag) = keep.cast::<PyBool>() {
+        if !flag.is_true() {
+            return Ok(None);
+        }
+        DEFAULT_RECENT
+    } else if keep.is_instance_of::<PyInt>() {
+        keep.extract::<u32>()
+            .ok()
+            .filter(|&count| count > 0)
+            .ok_or_else(|| PyValueError::new_err("keep_recent must be positive"))?
+    } else {
+        return Err(PyTypeError::new_err("keep_recent must be a bool or an int"));
+    };
+    allowed("keep_recent", &[ValueType::Str, ValueType::Path])?;
+    if given.choices.is_some() {
+        return Err(PyTypeError::new_err(
+            "choices cannot be combined with keep_recent",
+        ));
+    }
+    Ok(Some(count))
+}
+
 /// What `given` says about a parameter of type `ty` (as text).
-fn limits_of(ty: &str, choice: Option<&Choice>, given: &Given<'_, '_>) -> PyResult<Limits> {
+fn limits_of(
+    py: Python<'_>,
+    ty: &str,
+    choice: Option<&Choice>,
+    given: &Given<'_, '_>,
+) -> PyResult<Limits> {
     let value_type = ValueType::from_annotation(ty).filter(|_| choice.is_none());
     let ranged = [
         ("min", given.min),
@@ -472,9 +611,30 @@ fn limits_of(ty: &str, choice: Option<&Choice>, given: &Given<'_, '_>) -> PyResu
                 "choices cannot be combined with {name}"
             )));
         }
-        use ValueType::{Bool, Float, Int, Str};
-        let t = allowed("choices", &[Float, Int, Bool, Str])?;
+        use ValueType::{Bool, Float, Int, Path, Str};
+        let t = allowed("choices", &[Float, Int, Bool, Str, Path])?;
         limits.choices = Some(value_choices(t, choices)?);
+    }
+    path_limits(&mut limits, given, &allowed)?;
+    limits.keep_recent = keep_recent(given, &allowed)?;
+    if given.enable_search {
+        let strings = match (given.choices, choice) {
+            // The keys of a dict are what is shown.
+            (Some(choices), _) => {
+                choices.is_instance_of::<PyDict>()
+                    || matches!(value_type, Some(ValueType::Str | ValueType::Path))
+            }
+            (None, Some(choice)) => choice.shows_strings(py)?,
+            (None, None) => limits.keep_recent.is_some(),
+        };
+        if !strings {
+            return Err(PyTypeError::new_err(format!(
+                "enable_search needs choices which are shown as strings (those of a str, \
+                 pathlib.Path, enum, flag or str Literal, or the keys of a dict) or \
+                 keep_recent; a parameter of type {ty} has neither"
+            )));
+        }
+        limits.enable_search = true;
     }
 
     for (name, value) in ranged {
@@ -558,7 +718,8 @@ impl Parameter {
     #[staticmethod]
     #[pyo3(signature = (
         ty, name=None, *, min=None, max=None, step=None, min_length=None, max_length=None,
-        choices=None, default=None, description=None
+        choices=None, default=None, description=None, extensions=None, path_type=None,
+        keep_recent=None, enable_search=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn _of(
@@ -572,7 +733,12 @@ impl Parameter {
         choices: Option<&Bound<'_, PyAny>>,
         default: Option<&Bound<'_, PyAny>>,
         description: Option<&str>,
+        extensions: Option<&Bound<'_, PyAny>>,
+        path_type: Option<&str>,
+        keep_recent: Option<&Bound<'_, PyAny>>,
+        enable_search: bool,
     ) -> PyResult<Self> {
+        let py = ty.py();
         let choice = Choice::of(ty)?;
         let ty = annotation_text(ty)?;
         let given = Given {
@@ -584,8 +750,12 @@ impl Parameter {
             choices,
             default,
             description,
+            extensions,
+            path_type,
+            keep_recent,
+            enable_search,
         };
-        let limits = limits_of(&ty, choice.as_ref(), &given)?;
+        let limits = limits_of(py, &ty, choice.as_ref(), &given)?;
         Ok(Self {
             name,
             ty,
@@ -647,6 +817,21 @@ impl Parameter {
             parts.push(format!("choices={labels:?}"));
         }
         parts.extend(said("default", &limits.default));
+        if !limits.extensions.is_empty() {
+            parts.push(format!("extensions={:?}", limits.extensions));
+        }
+        parts.extend(limits.path_type.map(|t| {
+            let name = match t {
+                PathType::File => "file",
+                PathType::Directory => "directory",
+                PathType::Both => "both",
+            };
+            format!("path_type={name:?}")
+        }));
+        parts.extend(limits.keep_recent.map(|n| format!("keep_recent={n}")));
+        if limits.enable_search {
+            parts.push("enable_search=True".to_owned());
+        }
         format!("Parameter[{}]({})", self.ty, parts.join(", "))
     }
 }
@@ -1278,7 +1463,7 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
         ) = field.extract()?;
         let choice = Choice::of(&annotation)?;
         let ty = annotation_text(&annotation)?;
-        let value_type = ValueType::from_annotation(&ty);
+        let value_type = ValueType::of_result(&ty);
         if choice.is_none() && value_type.is_none() {
             return Err(PyTypeError::new_err(format!(
                 "field `{field}` of the annotation model {name} is {ty}, which cannot be \
@@ -1412,7 +1597,7 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
     };
     let no_history = if !found.storage.persist {
         Some("only nodes with `persist` have a history")
-    } else if ValueType::from_annotation(&found.returns).is_none() {
+    } else if ValueType::of_result(&found.returns).is_none() {
         Some("only nodes returning float, int, bool or str have a history")
     } else {
         None
@@ -1941,7 +2126,7 @@ fn register(
             Some(ResultKind::Frame | ResultKind::Structured)
         );
         // Else it applies to the table of stored results.
-        let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
+        let stored = storage.persist && ValueType::of_result(&returns).is_some();
         if !frames && !stored {
             return Err(PyTypeError::new_err(format!(
                 "node `{name}`: `select` needs a return annotation of a data frame or of a \
@@ -2156,7 +2341,7 @@ fn returned_parameter(
     let refused = || {
         Err(PyTypeError::new_err(format!(
             "node `{node}`: to return a parameter, annotate it with Parameter[T], T being \
-             float, int, bool, str, an enum, a flag or a Literal"
+             float, int, bool, str, pathlib.Path, an enum, a flag or a Literal"
         )))
     };
     if returns.is(&class) {

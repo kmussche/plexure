@@ -9,6 +9,7 @@ use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
     Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Search, SearchQuery, search,
+    PathListing, PathQuery, RecentValues,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
     RowQuery, SavedSelection, SelectRow, Unselect,
@@ -779,6 +780,17 @@ impl Session {
         files::folders(&root, home.as_deref(), query)
     }
 
+    /// What there is to pick paths from in a directory, where the node functions
+    /// run: anywhere, or with `confined` only below the root.
+    pub fn browse(&self, query: PathQuery, confined: bool) -> PathListing {
+        let root = self.lock().source.root().to_owned();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        // The workers run in the directory plexure does.
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        let root = confined.then(|| cwd.join(root));
+        files::browse(&cwd, home.as_deref(), root.as_deref(), query)
+    }
+
     /// The directories and Python files of a directory below the root.
     pub fn list_dir(&self, query: DirQuery) -> Listing {
         let root = self.lock().source.root().to_owned();
@@ -950,6 +962,13 @@ impl Session {
         let mut state = self.lock();
         state.release();
         state.shown.engine.set_parameter(key, text);
+        self.inner.publish(&mut state);
+    }
+
+    /// Removes a value from the recent ones of a parameter.
+    pub fn forget_recent(&self, key: ParamKey, value: &str) {
+        let mut state = self.lock();
+        state.shown.engine.forget_recent(key, value);
         self.inner.publish(&mut state);
     }
 
@@ -1386,18 +1405,24 @@ impl Inner {
             Some(opened) => (Some(opened.database), opened.path, opened.data),
             None => (None, None, None),
         };
+        let recent = path.as_deref().and_then(|path| {
+            results_db::recent(path, state.source.database())
+        });
+        let recent = recent.map(|r| Box::new(r) as Box<dyn RecentValues>);
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
             let old = state.shown.worker.as_ref().map(|w| w.id);
             state.drop_queries(old);
             state.graph_version += 1;
             state.shown.engine.set_database(database);
+            state.shown.engine.set_recent_values(recent);
             state.shown.engine.set_graph(graph);
         } else {
             state.park();
             state.graph_version += 1;
             let mut engine = state.new_engine();
             engine.set_database(database);
+            engine.set_recent_values(recent);
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.engine = engine;

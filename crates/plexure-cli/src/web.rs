@@ -18,7 +18,7 @@ use serde::Serialize;
 use plexure_core::{
     AnnotateRequest, InteractQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
-    Folders, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    Folders, ForgetRecent, PathQuery, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -216,6 +216,21 @@ async fn pyodide(
 /// What a directory below the root contains.
 async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> Response {
     Json(session.list_dir(query)).into_response()
+}
+
+/// What there is to pick paths from in a directory: outside the root only for
+/// those who may change it.
+async fn browse(
+    State(session): State<Session>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+    Json(query): Json<PathQuery>,
+) -> Response {
+    let confined = refusal(&session, access, &headers).is_some();
+    match tokio::task::spawn_blocking(move || session.browse(query, confined)).await {
+        Ok(listing) => Json(listing).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// The docstring of a file below the root.
@@ -457,7 +472,9 @@ async fn add_headers(mut response: Response) -> Response {
 /// another file below it, keeping the Python session of the one before, which
 /// `POST /demand` says what a UI has in view,
 /// `POST /confirm` confirms a call, `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
-/// `POST /shutdown` ends. Where allowed, `POST /folders` lists the directories of
+/// `POST /shutdown` ends. `POST /browse` lists a directory to pick a path from (outside
+/// the root only where that may be changed), `POST /forget` removes a recent value of
+/// a parameter. Where allowed, `POST /folders` lists the directories of
 /// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
 /// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
 /// browser nodes. `POST /reset` gives all
@@ -487,6 +504,16 @@ fn routes(session: Session, access: Access) -> Router {
                 },
             ),
         )
+        .route(
+            "/forget",
+            post(
+                |State(s): State<Session>, Json(body): Json<ForgetRecent>| async move {
+                    s.forget_recent(body.key, &body.value);
+                    state(&s)
+                },
+            ),
+        )
+        .route("/browse", post(browse))
         .route(
             "/reset",
             post(|State(s): State<Session>| async move {

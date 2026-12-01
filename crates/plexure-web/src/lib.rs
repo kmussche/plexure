@@ -5,7 +5,7 @@ mod web {
     use eframe::egui::Context;
     use plexure_core::{
         Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
-        Connection, FolderQuery, Folders,
+        Connection, FolderQuery, Folders, ForgetRecent, PathListing, PathQuery,
         AnnotateRequest, Edit, DataReply, DirQuery, DocQuery, Event, FileDoc, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
         InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
@@ -695,6 +695,7 @@ mod web {
         searches: Rc<RefCell<Vec<Search>>>,
         /// Directories to choose a root from, not yet handed to the app.
         folders: Rc<RefCell<Vec<Folders>>>,
+        paths: Rc<RefCell<Vec<PathListing>>>,
         /// The server's latest answer about memory, not yet handed to the app.
         stats: Rc<RefCell<Option<Stats>>>,
         /// The server answered about memory before.
@@ -1229,6 +1230,26 @@ mod web {
 
         fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
             std::mem::take(&mut *self.folders.borrow_mut())
+        }
+
+        fn browse_paths(&mut self, ctx: &Context, q: PathQuery) {
+            query(&self.server, ctx, "/browse", q, self.paths.clone(), |query, error| PathListing {
+                path: query.dir.clone(),
+                parent: None,
+                prefix: String::new(),
+                entries: Err(error),
+                incomplete: false,
+                query,
+            });
+        }
+
+        fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
+            std::mem::take(&mut *self.paths.borrow_mut())
+        }
+
+        fn forget_recent(&mut self, ctx: &Context, key: ParamKey, value: String) {
+            let body = serde_json::to_string(&ForgetRecent { key, value }).expect("serializable");
+            self.request("/forget", Some(body), ctx);
         }
 
         fn change_root(&mut self, ctx: &Context, root: String) {

@@ -299,7 +299,11 @@ explicit parameters have them.
 | `min`, `max` | `float`, `int` | the least and most a value may be, inclusive; either or both |
 | `step` | `float`, `int` | what the arrows add and subtract; positive |
 | `min_length`, `max_length` | `str` | the number of characters (Unicode code points); either or both |
-| `choices` | `float`, `int`, `bool`, `str` | what can be chosen: a list of values, or a dict from labels (`str`) to values. Not with any of the above |
+| `choices` | `float`, `int`, `bool`, `str`, `pathlib.Path` | what can be chosen: a list of values, or a dict from labels (`str`) to values. Not with any of the above |
+| `extensions` | `pathlib.Path` | what the files may end in: a `str` or a list, with or without the dot. Not with `choices` (see "Paths") |
+| `path_type` | `pathlib.Path` | `"file"`, `"directory"` or `"both"`. Not with `choices` (see "Paths") |
+| `keep_recent` | `str`, `pathlib.Path` | `True` (20) or how many values used are kept to be picked again. Not with `choices` (see "Recent values") |
+| `enable_search` | shown as strings | the choices or recent values can be searched (see "Searching") |
 | `default` | all that can be entered | the value until one is entered |
 | `description` | all | what it is for, in Markdown (see "Documentation") |
 
@@ -322,6 +326,56 @@ choices, and a `default` which the limits or choices do not allow.
   restart is the label.
 - `default` takes precedence over the Python defaults of the inputs bound to the parameter.
   A Python default which the limits or choices do not allow does not prefill.
+
+### Paths
+Inputs annotated `pathlib.Path` are parameters too, implicit and explicit ones (only the
+class itself, not other classes of that name). The function gets a `Path` of the text
+entered, as it is: relative paths are relative to the working directory of plexure, which is
+that of the functions, and `~` is not expanded. The empty text is unset. Python defaults
+(`Path` or `str`), `default` and choices prefill as for other types. Whether a path exists is
+not checked, as it may be a file still to be written. Only parameters have this type: a node
+returning a `Path` is of an unsupported output type (`Parameter[Path]` is supported).
+
+- `path_type` says what can be picked; the default is `"file"` with `extensions`, else
+  `"both"`. `extensions` with `"directory"` raises.
+- `extensions` match the end of the name, whatever the case, so `".tar.gz"` works. With
+  `"file"` a typed path ending otherwise is invalid; with `"both"` it is not, as it may be a
+  directory. They limit what files the picker lists.
+- Beside the field, "📂" opens a window to pick with. It starts in the folder of the
+  current value (the working directory if that cannot be listed), lists folders and the
+  files which fit, and has a field for the folder (absolute, relative to the working
+  directory or starting with `~`), "⬆ Up", "Hidden files" (names starting with a dot) and a
+  fuzzy filter by name, where Enter takes the best match. Clicking a folder goes into it,
+  clicking a file picks it, and "Use this folder" (unless only files can be picked) picks
+  the folder listed. A name which does not exist yet is typed into the parameter's field.
+  At most 2000 entries of a folder are listed.
+- A picked path is relative if it is below the working directory, else absolute.
+- The files are those of the machine the functions run on, also in the web UI. There, who
+  may not change the root (see "Changing the root") can only browse below the root.
+- A selected row or stored result sets a path from a text column, and `setter` takes a
+  `str` or a `pathlib.PurePath`. Databases and history data frames have paths as text.
+- Browser nodes get a `Path` too, of the browser's own file system, which does not have the
+  server's files.
+
+### Recent values
+With `keep_recent`, every usable value a parameter is given (typed, picked, selected or set
+by a plot) is kept, the latest first, without duplicates; the oldest make room. Not kept
+are defaults never entered, values restored after a restart, invalid values, the empty
+string and unsetting. "🕘" beside the field lists them: clicking one enters it, "✖" forgets
+it.
+
+They are kept in the database of results of the script (see "Database"), by the script and
+the label and type of the parameter, so they survive restarts and are shared by every UI,
+and between clones of a repository. The database is only made once there is a value to
+keep. Where it cannot be used, they last as long as the session.
+
+### Searching
+`enable_search` needs `keep_recent` or choices which are shown as strings: choices of a
+`str` or `pathlib.Path`, choices given as a dict (the keys are shown), enums, flags, and
+`Literal`s of strings and enum members only. The list of recent values, or the dropdown,
+then has a search field at the top, focused when it opens. It matches like the file
+browser's filter (fuzzy, best first, matches marked), and Enter takes the best match (for
+flags, ticks or unticks it).
 
 ### Documentation
 Users can document nodes (their docstring), explicit parameters (`description`, also of a
@@ -357,6 +411,7 @@ def threshold(frame: pl.DataFrame) -> Parameter[float]:
 def select(t: float) -> int: ...   # receives the value entered
 ```
 - The return annotation must be `Parameter[T]`, `T` being `float`, `int`, `bool`, `str`,
+  `pathlib.Path`,
   an enum, a flag or a `Literal`. The function must return a `Parameter` of that type,
   without a name; anything else fails the node. It takes all the arguments above.
 - The parameter has the name of the node. Inputs bound to the node are bound to the
@@ -547,7 +602,9 @@ way, what is upstream of a node has that node downstream.
 
 ### Input table
 Per parameter a row with its name and its input. Hovering the name shows the type in full,
-any limits and the description (see "Documentation").
+any limits and the description (see "Documentation"). Beside the input of a path is the
+button of the file picker (see "Paths"), and with `keep_recent` that of the recent values
+(see "Recent values"). Hovering a path shows all of it.
 
 "↺ Reset", at the right of the title, gives every parameter what it had before a value was
 entered: its default (of the `Parameter`, else of Python), or unset without one. A reset
@@ -1100,6 +1157,9 @@ their names) and versions `TEXT`. SQLite ignores the case of names, so in table 
 names uppercase ASCII letters are written as `%` and their hexadecimal code, as are `%`
 and `@` within a part.
 
+The values of `keep_recent` parameters (see "Recent values") are in a table of their own,
+`plexure_recent`, made when first needed; it does not change the format of the database.
+
 "Upstream" does not go through a query: the parameters, versions and nodes above a queried
 node are not upstream of the nodes querying it.
 
@@ -1313,7 +1373,7 @@ entries for:
 
 ## Supported data types
 Only `float`, `int`, `bool` and `str` and types with choices (see below) are fully
-supported, plus these node outputs:
+supported, `pathlib.Path` as parameters (see "Paths"), plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), `plexure.Image`,
 arrays of nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
 below). The graph view works with any type. In the live

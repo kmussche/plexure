@@ -27,6 +27,10 @@ pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
 
+/// Picks a file or folder.
+pub(crate) const BROWSE: &str = "📂";
+pub(crate) const RECENT: &str = "🕘";
+
 // The navigation of interactive plots.
 pub(crate) const HOME: &str = "🏠";
 pub(crate) const BACK: &str = "⬅";
@@ -45,5 +49,5 @@ pub(crate) const REDO: &str = "↪";
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNS, LOGGING, HIGHLIGHT, SETTINGS, RESET_VIEW, TABLE, PLOT, IMAGE,
     VALUE, OPEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, POINT, POLYGON, UNDO, REDO,
+    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT,
 ];

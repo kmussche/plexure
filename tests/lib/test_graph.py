@@ -1323,3 +1323,94 @@ def test_nodes_and_parameters_are_documented():
     }
     with pytest.raises(TypeError):
         Parameter[int](description=1)
+
+
+def test_path_parameters():
+    data = Parameter[Path](
+        "data", extensions=["csv", ".parquet", ".csv"], default=Path("a.csv")
+    )
+    out = Parameter[Path]("out", path_type="directory")
+
+    @node()
+    @bind(p=data, q=out)
+    def read(p: Path, q: Path, r: Path = Path("d/e"), s: str = "x") -> str:
+        return f"{p}{q}{r}{s}"
+
+    g = plexure.graph()
+    assert [i["ty"] for i in g["nodes"][0]["inputs"]] == ["pathlib.Path"] * 3 + ["str"]
+    assert g["nodes"][0]["inputs"][2]["default"]["text"] == "d/e"
+    assert [p["limits"] for p in g["parameters"]] == [
+        {"default": "a.csv", "extensions": [".csv", ".parquet"]},
+        {"path_type": "directory"},
+    ]
+
+
+def test_recent_values_and_search():
+    class Colour(enum.Enum):
+        RED = 1
+
+    parameters = [
+        Parameter[str](keep_recent=True, enable_search=True),
+        Parameter[Path](keep_recent=3, default="a"),
+        Parameter[str](keep_recent=False, choices=["a"], enable_search=True),
+        Parameter[Path](choices=[Path("a")], enable_search=True),
+        Parameter[float](choices={"fast": 1.0}, enable_search=True),
+        Parameter[Colour](enable_search=True),
+        Parameter[Literal["a", "b"]](enable_search=True),
+    ]
+    for i, parameter in enumerate(parameters):
+
+        def user(value: str) -> str:
+            return value
+
+        user.__name__ = f"user{i}"
+        node()(bind(value=parameter)(user))
+
+    limits = [p["limits"] for p in plexure.graph()["parameters"]]
+    assert limits[0] == {"keep_recent": 20, "enable_search": True}
+    assert limits[1] == {"keep_recent": 3, "default": "a"}
+    assert "keep_recent" not in limits[2]
+    assert all(found["enable_search"] for found in limits[2:])
+
+
+@pytest.mark.parametrize(
+    ("ty", "arguments", "error", "message"),
+    [
+        (str, {"extensions": [".csv"]}, TypeError, "extensions cannot be used"),
+        (str, {"path_type": "file"}, TypeError, "path_type cannot be used"),
+        (Path, {"path_type": "folder"}, ValueError, "path_type must be"),
+        (Path, {"extensions": []}, ValueError, "must not be empty"),
+        (Path, {"extensions": ["*.csv"]}, ValueError, "not an extension"),
+        (Path, {"extensions": [1]}, TypeError, "a str or a list"),
+        (
+            Path,
+            {"extensions": [".a"], "path_type": "directory"},
+            ValueError,
+            "of files",
+        ),
+        (Path, {"choices": ["a"], "path_type": "file"}, TypeError, "cannot be"),
+        (Path, {"extensions": [".a"], "default": "b"}, ValueError, "does not end in"),
+        (Path, {"default": 1}, TypeError, "a pathlib.Path or a str"),
+        (int, {"keep_recent": True}, TypeError, "keep_recent cannot be used"),
+        (str, {"keep_recent": 0}, ValueError, "must be positive"),
+        (str, {"keep_recent": "x"}, TypeError, "a bool or an int"),
+        (str, {"keep_recent": True, "choices": ["a"]}, TypeError, "cannot be"),
+        (str, {"enable_search": True}, TypeError, "enable_search needs"),
+        (float, {"choices": [1.0], "enable_search": True}, TypeError, "needs"),
+        (Literal[1, 2], {"enable_search": True}, TypeError, "needs"),
+    ],
+)
+def test_wrong_path_and_search_options_are_rejected(ty, arguments, error, message):
+    with pytest.raises(error, match=message):
+        Parameter[ty](**arguments)
+
+
+def test_other_classes_called_path_are_no_paths():
+    class Path:
+        pass
+
+    @node()
+    def f(p: Path) -> int:
+        return 1
+
+    assert plexure.graph()["nodes"][0]["inputs"][0]["ty"] != "pathlib.Path"

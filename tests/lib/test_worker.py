@@ -1986,3 +1986,30 @@ def test_annotation_models_are_built_and_drawn(start):
     run(worker, 3, 4)
     found = shapes(worker, 4)["Ok"]["overlay"]
     assert [s["type"] for s in found] == ["rectangle", "point"]
+
+
+PATHS = """
+from pathlib import Path
+
+from plexure import Parameter, node
+
+@node()
+def name(path: Path) -> str:
+    return f"{type(path).__name__} {path.name}"
+
+@node()
+def where() -> Parameter[Path]:
+    return Parameter[Path](extensions=".csv", keep_recent=2, enable_search=True)
+"""
+
+
+def test_paths_are_passed_as_paths(start):
+    worker, loaded = start(PATHS)
+    assert loaded["graph"]["nodes"][0]["inputs"][0]["ty"] == "pathlib.Path"
+    path = {"kind": "value", "name": "path", "ty": "pathlib.Path", "text": "a/b.csv"}
+    assert run(worker, 0, 1, [path])["text"] == "PosixPath b.csv"
+    assert run(worker, 1, 2)["parameter"] == {
+        "extensions": [".csv"],
+        "keep_recent": 2,
+        "enable_search": True,
+    }

@@ -48,7 +48,7 @@ impl ColumnType {
         match ty {
             ValueType::Float => Self::Real,
             ValueType::Int | ValueType::Bool => Self::Integer,
-            ValueType::Str => Self::Text,
+            ValueType::Str | ValueType::Path => Self::Text,
         }
     }
 }
@@ -80,7 +80,7 @@ pub(crate) fn dtype(ty: ValueType) -> &'static str {
         ValueType::Float => "Float64",
         ValueType::Int => "Int64",
         ValueType::Bool => "Boolean",
-        ValueType::Str => "String",
+        ValueType::Str | ValueType::Path => "String",
     }
 }
 
@@ -177,7 +177,7 @@ fn typed_text(ty: ValueType, cell: &Cell) -> Result<String, String> {
         (ValueType::Float, Cell::Real(number)) => format!("{number:?}"),
         (ValueType::Int, Cell::Int(number)) => number.to_string(),
         (ValueType::Bool, Cell::Int(number @ (0 | 1))) => (*number == 1).to_string(),
-        (ValueType::Str, Cell::Text(text)) => text.clone(),
+        (ValueType::Str | ValueType::Path, Cell::Text(text)) => text.clone(),
         _ => return Err("a stored result is not of the annotated type".into()),
     })
 }
@@ -311,7 +311,7 @@ impl Table {
                     .map_err(|_| "the result does not fit in 64 bits")?,
             ),
             ValueType::Bool => Cell::Int((text == "true").into()),
-            ValueType::Str => Cell::Text(text.into()),
+            ValueType::Str | ValueType::Path => Cell::Text(text.into()),
         })
     }
 
@@ -393,7 +393,7 @@ pub fn check_mode(
     mode: PersistMode,
 ) -> Result<(), String> {
     use PersistMode::{Auto, Compress, File, Inline};
-    let (what, allowed): (&str, &[PersistMode]) = if ValueType::from_annotation(returns).is_some() {
+    let (what, allowed): (&str, &[PersistMode]) = if ValueType::of_result(returns).is_some() {
         ("a float, int, bool or str", &[Auto, Inline])
     } else {
         match stored_as {
@@ -445,7 +445,7 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
 pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     let node = graph.node(id).ok_or("there is no such node")?;
     let version = node.storage.version.as_deref().ok_or("it has no version")?;
-    let result = match (ValueType::from_annotation(&node.returns), node.stored_as) {
+    let result = match (ValueType::of_result(&node.returns), node.stored_as) {
         (Some(ty), _) => ResultType::Value(ty),
         (None, Some(_)) => ResultType::Object,
         (None, None) => {

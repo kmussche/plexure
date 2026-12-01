@@ -6,7 +6,7 @@ use crate::dock::Tab;
 use crate::highlight::tint;
 use crate::icons;
 use crate::value_view::Target;
-use crate::{Highlight, PlexureApp, Relation, Request, Selection};
+use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
     Align, Color32, Id, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
@@ -227,7 +227,9 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                         let rect = ui
                             .horizontal(|ui| {
                                 let state = &param.state;
-                                let rect = choice_input(app, ui, key, &label, &choices, state);
+                                let search = limits.enable_search;
+                                let rect =
+                                    choice_input(app, ui, key, &label, &choices, state, search);
                                 invalid(ui, state);
                                 rect
                             })
@@ -240,7 +242,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     }
                     Some(Supported::Value(ty)) => {
                         let state = &param.state;
-                        let rect = text_input(app, ui, key, &label, ty, state, &limits);
+                        let recent = &param.recent;
+                        let rect = text_input(app, ui, key, &label, ty, state, &limits, recent);
                         app.input_rects.push((label.clone(), rect));
                     }
                 });
@@ -275,8 +278,8 @@ impl From<Kind<'_>> for Supported {
     }
 }
 
-/// A dropdown to choose from, or for flags to tick any number of. Returns where
-/// it is.
+/// A dropdown to choose from, or for flags to tick any number of; with `search`,
+/// one which can be searched. Returns where it is.
 fn choice_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -284,6 +287,7 @@ fn choice_input(
     label: &str,
     choices: &Choices,
     state: &ParamState,
+    search: bool,
 ) -> Rect {
     let selected = match state.text.as_deref() {
         None => "unset".to_owned(),
@@ -293,58 +297,103 @@ fn choice_input(
     };
     // What the user picked; the outer `None` for nothing.
     let mut picked: Option<Option<String>> = None;
-    let close = if choices.multiple {
+    // A click into the search field must not close it.
+    let close = if choices.multiple || search {
         PopupCloseBehavior::CloseOnClickOutside
     } else {
         PopupCloseBehavior::CloseOnClick
     };
     let mut entries = Vec::new();
-    let combo = egui::ComboBox::from_id_salt(("parameter-choice", key))
+    let mut searching = app.list_search.take();
+    let mut combo = egui::ComboBox::from_id_salt(("parameter-choice", key))
         .width(120.0)
         .truncate()
         .close_behavior(close)
-        .selected_text(&selected)
-        .show_ui(ui, |ui| {
-            let named = |ui: &mut Ui, response: &Response, name: &str, on: bool| {
-                let name = format!("{label}: {name}");
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &name)
-                });
+        .selected_text(&selected);
+    // The list below the search field scrolls, so that the field stays.
+    if search {
+        combo = combo.height(320.0);
+    }
+    let combo = combo.show_ui(ui, |ui| {
+        let named = |ui: &mut Ui, response: &Response, name: &str, on: bool| {
+            let name = format!("{label}: {name}");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &name)
+            });
+        };
+        let (filter, submitted) = if search {
+            ui.set_min_width(180.0);
+            pick_list::field(&mut searching, ui, key, label)
+        } else {
+            (String::new(), false)
+        };
+        let current = state.text.as_deref().and_then(|t| choices.indices(t));
+        // What choosing the option at `i`, which is `on`, makes of the value.
+        let with = |i: u32, on: bool| {
+            let mut indices = if choices.multiple {
+                current.clone().unwrap_or_default()
+            } else {
+                Vec::new()
             };
-            let unset = ui.selectable_label(state.text.is_none(), "unset");
-            named(ui, &unset, "unset", state.text.is_none());
-            entries.push(("unset".to_owned(), unset.rect));
-            if unset.clicked() {
-                picked = Some(None);
+            if choices.multiple && on {
+                indices.retain(|&c| c != i);
+            } else {
+                indices.push(i);
+                indices.sort_unstable();
             }
-            let current = state.text.as_deref().and_then(|t| choices.indices(t));
-            for (i, option) in (0..).zip(&choices.options) {
+            choices.text(&indices)
+        };
+        let matches = pick_list::matching(&filter, &choices.options);
+        let mut list = |ui: &mut Ui| {
+            if filter.trim().is_empty() {
+                let unset = ui.selectable_label(state.text.is_none(), "unset");
+                named(ui, &unset, "unset", state.text.is_none());
+                entries.push(("unset".to_owned(), unset.rect));
+                if unset.clicked() {
+                    picked = Some(None);
+                }
+            } else if matches.is_empty() {
+                ui.weak("nothing matches");
+            }
+            for (at, matched) in &matches {
+                let option = &choices.options[*at];
+                let Ok(i) = u32::try_from(*at) else { continue };
                 let on = current.as_ref().is_some_and(|c| c.contains(&i));
+                let text = pick_list::marked(ui, option, matched);
                 let response = if choices.multiple {
                     let mut ticked = on;
-                    ui.checkbox(&mut ticked, option)
+                    ui.checkbox(&mut ticked, text)
                 } else {
-                    ui.selectable_label(on, option)
+                    ui.selectable_label(on, text)
                 };
                 named(ui, &response, option, on);
                 entries.push((option.clone(), response.rect));
-                if !response.clicked() {
-                    continue;
+                if response.clicked() {
+                    picked = Some(Some(with(i, on)));
                 }
-                let mut indices = if choices.multiple {
-                    current.clone().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                if choices.multiple && on {
-                    indices.retain(|&c| c != i);
-                } else {
-                    indices.push(i);
-                    indices.sort_unstable();
-                }
-                picked = Some(Some(choices.text(&indices)));
             }
-        });
+        };
+        if search {
+            egui::ScrollArea::vertical()
+                .id_salt("choices")
+                .max_height(240.0)
+                .show(ui, list);
+        } else {
+            list(ui);
+        }
+        // The best match.
+        if submitted
+            && !filter.trim().is_empty()
+            && let Some(i) = matches.first().and_then(|&(at, _)| u32::try_from(at).ok())
+        {
+            let on = current.as_ref().is_some_and(|c| c.contains(&i));
+            picked = Some(Some(with(i, on)));
+        }
+        if search && !choices.multiple && picked.is_some() {
+            ui.close();
+        }
+    });
+    app.list_search = searching;
     combo.response.widget_info(|| {
         let mut info =
             egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("value of {label}"));
@@ -420,7 +469,10 @@ fn arrows(ui: &mut Ui, label: &str) -> Option<bool> {
 }
 
 /// A text field, committed on Enter or when it loses focus, and a button to unset.
-/// With a step, also arrows, as buttons and as keys while the field has focus.
+/// With a step, also arrows, as buttons and as keys while the field has focus. A
+/// path has a button to pick it, and with `keep_recent` there is one for what
+/// was used before.
+#[allow(clippy::too_many_arguments)]
 fn text_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
@@ -429,6 +481,7 @@ fn text_input(
     ty: ValueType,
     state: &ParamState,
     limits: &Limits,
+    recent: &[String],
 ) -> Rect {
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
@@ -470,7 +523,11 @@ fn text_input(
         });
         rect = response.rect;
         edited |= response.changed();
-        if let Some(hint) = limits.describe() {
+        // A path is often longer than the field: all of it, first.
+        let whole = (ty == ValueType::Path).then(|| state.text.clone()).flatten();
+        let hint = [whole, limits.describe()];
+        let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
+        if !hint.is_empty() {
             response = response.on_hover_text(hint);
         }
         // What an arrow steps from.
@@ -481,9 +538,9 @@ fn text_input(
             let (enter, escape) =
                 ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
             // Enter in an untouched, unset string field enters the empty string.
-            let empty_string = ty == ValueType::Str && enter && state.text.is_none();
+            let empty_string = ty.takes_empty() && enter && state.text.is_none();
             if !escape && (edited || empty_string) {
-                let value = (ty == ValueType::Str || !text.trim().is_empty()).then_some(text);
+                let value = (ty.takes_empty() || !text.trim().is_empty()).then_some(text);
                 current.clone_from(&value);
                 app.set_parameter(ui.ctx(), key, value);
             }
@@ -515,6 +572,28 @@ fn text_input(
             app.set_parameter(ui.ctx(), key, Some(next));
         }
 
+        if limits.keep_recent.is_some() {
+            recent_button(app, ui, key, label, state, recent, limits.enable_search);
+        }
+        if ty == ValueType::Path {
+            let browse = ui.add(egui::Button::new(icons::BROWSE).small());
+            browse.widget_info(|| {
+                let name = format!("pick {label}");
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
+            });
+            if browse.on_hover_text("Pick a file or folder").clicked() {
+                app.drafts.remove(&key);
+                app.path_dialog = Some(path_dialog::PathDialog::new(
+                    key,
+                    app.snapshot.graph_version,
+                    label.to_owned(),
+                    limits.clone(),
+                    state.text.as_deref(),
+                ));
+                ui.ctx().request_repaint();
+            }
+        }
+
         let unset = ui.add_enabled(state.text.is_some(), egui::Button::new("×").small());
         unset.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("unset {label}"))
@@ -526,6 +605,91 @@ fn text_input(
         invalid(ui, state);
     });
     rect
+}
+
+/// The button opening the list of the values used before, to pick one or to
+/// remove it.
+fn recent_button(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    key: ParamKey,
+    label: &str,
+    state: &ParamState,
+    recent: &[String],
+    search: bool,
+) {
+    let name = format!("recent values of {label}");
+    let enabled = !recent.is_empty() && ui.is_enabled();
+    let mut picked = None;
+    let mut forgotten = None;
+    let mut searching = app.list_search.take();
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    let response = ui
+        .add_enabled_ui(!recent.is_empty(), |ui| {
+            let button = egui::Button::new(icons::RECENT).small();
+            let menu = MenuButton::from_button(button).config(config);
+            let (response, _) = menu.ui(ui, |ui| {
+                ui.set_max_width(360.0);
+                let (filter, submitted) = if search {
+                    ui.set_min_width(220.0);
+                    pick_list::field(&mut searching, ui, key, label)
+                } else {
+                    (String::new(), false)
+                };
+                let matches = pick_list::matching(&filter, recent);
+                if matches.is_empty() {
+                    ui.weak("nothing matches");
+                }
+                if submitted && !filter.trim().is_empty() {
+                    picked = matches.first().map(|&(i, _)| recent[i].clone());
+                }
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for (i, matched) in &matches {
+                        let value = &recent[*i];
+                        ui.horizontal(|ui| {
+                            let remove = ui.small_button("✖").on_hover_text("Forget this value");
+                            remove.widget_info(|| {
+                                let what = format!("forget {value} of {label}");
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, what)
+                            });
+                            if remove.clicked() {
+                                forgotten = Some(value.clone());
+                            }
+                            let on = state.text.as_deref() == Some(value);
+                            let text = pick_list::marked(ui, value, matched);
+                            let row = ui.add(egui::Button::selectable(on, text).truncate());
+                            row.widget_info(|| {
+                                let what = format!("{label}: {value}");
+                                egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
+                            });
+                            if row.on_hover_text(value).clicked() {
+                                picked = Some(value.clone());
+                            }
+                        });
+                    }
+                });
+                if picked.is_some() {
+                    ui.close();
+                }
+            });
+            response
+        })
+        .inner;
+    app.list_search = searching;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    response
+        .on_hover_text("Recently used values")
+        .on_disabled_hover_text("No values were used yet");
+    if let Some(value) = picked {
+        app.drafts.remove(&key);
+        app.set_parameter(ui.ctx(), key, Some(value));
+    }
+    if let Some(value) = forgotten
+        && let Some(backend) = &mut app.backend
+    {
+        backend.forget_recent(ui.ctx(), key, value);
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The height of a row of the output table, and the width of its columns of
