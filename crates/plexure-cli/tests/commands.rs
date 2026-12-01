@@ -407,3 +407,73 @@ fn a_headless_session_serves_the_web_ui_too() {
     assert!(state.contains("\"text\":\"7\""), "{state}");
     project.ok(&["stop"]);
 }
+
+const PIPELINES: &str = r#"
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+
+import plexure
+
+@plexure.node()
+def refused() -> Gst.Pipeline:
+    # Linked while they accept anything, which they stop doing after.
+    pipeline = Gst.Pipeline.new("refused")
+    names = [("videotestsrc", "source"), ("capsfilter", "first"),
+             ("capsfilter", "second"), ("fakesink", "sink")]
+    elements = [Gst.ElementFactory.make(factory, name) for factory, name in names]
+    for element in elements:
+        pipeline.add(element)
+    for one, other in zip(elements, elements[1:]):
+        one.link(other)
+    source, first, second, sink = elements
+    first.set_property("caps", Gst.Caps.from_string("video/x-raw,format=I420"))
+    second.set_property("caps", Gst.Caps.from_string("video/x-raw,format=RGBA"))
+    return pipeline
+
+@plexure.node()
+@plexure.pipeline()
+def mistyped() -> str:
+    return "videotestsrc ! vidoeconvert ! fakesink"
+"#;
+
+/// Whether the worker's Python has GStreamer, which the plain cargo check has not.
+fn has_gstreamer() -> bool {
+    std::process::Command::new("python3")
+        .args(["-c", "import gi; gi.require_version('Gst', '1.0')"])
+        .envs(python_path())
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn pipelines_are_told_in_words() {
+    if !has_gstreamer() {
+        return;
+    }
+    let project = Project::new();
+    project.write(PIPELINES);
+    project.ok(&["start", "model.py"]);
+
+    // What is wrong with a description is told without a pipeline.
+    let shown = project.ok(&["show", "mistyped"]);
+    assert!(shown.contains("error: there is no element 'vidoeconvert'"), "{shown}");
+    assert!(shown.contains("did you mean videoconvert"), "{shown}");
+
+    // Where the caps of two pads are at odds, before and without playing.
+    let shown = project.ok(&["show", "refused"]);
+    assert!(shown.contains("negotiation fails at first.src -> second.sink"), "{shown}");
+    assert!(shown.contains("differ in format"), "{shown}");
+    assert!(shown.contains("not started") || shown.contains("NO COMMON CAPS"), "{shown}");
+
+    // Played, it says what the elements say, and is stopped again.
+    let shown = project.ok(&["show", "refused", "--play", "5"]);
+    assert!(shown.contains("error from"), "{shown}");
+    assert!(shown.contains("not-negotiated"), "{shown}");
+    let shown = project.ok(&["show", "refused", "--element", "first"]);
+    assert!(shown.contains("pads:") && shown.contains("pad templates:"), "{shown}");
+    assert!(shown.contains("pipeline of 4 elements, null"), "{shown}");
+
+    project.ok(&["stop"]);
+}

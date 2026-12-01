@@ -1905,6 +1905,19 @@ from PyPI.
 - plexure reads the bus of the pipelines, so user code cannot rely on getting messages
   from it. Callbacks which need a GLib main loop are not called.
 
+### From the command line
+
+`plexure show NODE` of a node returning a pipeline prints it as text, for agents and
+logs: its state, the checks (see above), where negotiation fails first (the caps the
+source pad can produce and the sink pad accepts, the fields which differ and what may
+help: `videoconvert`, `videoscale` and so on), its links with what was negotiated
+(`NO COMMON CAPS` for the failing one), and what the bus said, with the debug text.
+For a description which cannot be parsed it prints the findings. `--element PATH` adds the
+pads (with what they answer and, if that differs, the template), the pad templates and the
+properties of an element. `--play [SECONDS]` plays the pipeline first (3 s by default)
+until it plays, is stuck or has an error, then stops it again, so that what only
+runtime negotiation shows can be seen. `--json` has the same as data.
+
 ### Looking at what passes a pad
 
 Clicking the caps of a link, or "View" at a pad of the selected element (any pad, so

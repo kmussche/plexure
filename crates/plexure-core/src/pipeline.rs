@@ -90,6 +90,22 @@ pub struct Conflict {
     pub downstream: String,
 }
 
+impl Conflict {
+    /// What may be done about it, as far as the field says.
+    pub fn suggestion(&self) -> &'static str {
+        match self.field.as_str() {
+            "media type" => "something has to decode or encode between them",
+            "format" => "convert between them: videoconvert (video) or audioconvert (audio)",
+            "width" | "height" | "pixel-aspect-ratio" => "scale between them: videoscale",
+            "framerate" => "change the rate between them: videorate",
+            "rate" => "resample between them: audioresample",
+            "channels" | "channel-mask" => "convert between them: audioconvert",
+            "memory" => "move between the kinds of memory: videoconvert gives system memory",
+            _ => "change what sets it: a caps filter, or a property of one of the elements",
+        }
+    }
+}
+
 /// From a source pad to a sink pad, through the ghost pads of bins.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
@@ -893,6 +909,15 @@ mod tests {
         );
         let plain = Finding { hint: None, ..finding };
         assert!(!plain.display().contains('\n'));
+    }
+
+    #[test]
+    fn conflicts_come_with_something_to_try() {
+        let conflict = |field: &str| Conflict { field: field.into(), ..Conflict::default() };
+        assert!(conflict("format").suggestion().contains("videoconvert"));
+        assert!(conflict("width").suggestion().contains("videoscale"));
+        assert!(conflict("rate").suggestion().contains("audioresample"));
+        assert!(conflict("something-else").suggestion().contains("caps filter"));
     }
 
     #[test]

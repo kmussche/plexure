@@ -384,7 +384,7 @@ pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
     let done = view.is_some();
     // Data frames and images are not in the report, nor parts of values.
     let fetch = view.is_some_and(|view| {
-        matches!(view.as_deref(), Some("table" | "image"))
+        matches!(view.as_deref(), Some("table" | "image" | "pipeline"))
             || options.tree
             || !options.query.at.is_empty()
     });
@@ -404,6 +404,7 @@ fn content(info: &Info, options: &Show) -> Result<Shown, String> {
     match answer {
         Answer::Content(Content::Table(table)) => Ok(Shown::Table(table)),
         Answer::Content(Content::Value(part)) => Ok(Shown::Value(part)),
+        Answer::Content(Content::Pipeline(pipeline)) => Ok(Shown::Pipeline(pipeline)),
         Answer::Content(Content::Image {
             info: image,
             index,
