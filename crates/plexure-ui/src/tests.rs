@@ -2289,6 +2289,22 @@ fn documents_have_the_whole_window_with_the_button_or_the_f_key() {
 }
 
 #[test]
+fn the_pixel_tooltip_can_be_turned_off_for_all_images() {
+    let (_, mut harness) = with_open_image();
+    let shown = shown_image(&harness);
+    harness.hover_at(shown.image_rect.center());
+    steps(&mut harness);
+    assert!(shown_image(&harness).hover.is_some());
+    harness.get_by_label_contains("index [");
+    harness.get_by_label("pixel tooltip of img").click();
+    steps(&mut harness);
+    assert!(harness.state().hide_pixel_tooltip);
+    harness.hover_at(shown_image(&harness).image_rect.center());
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains("index [").is_none());
+}
+
+#[test]
 fn images_can_be_zoomed_panned_and_fitted_again() {
     let (_, mut harness) = with_open_image();
     let fitted = shown_image(&harness);
@@ -3421,6 +3437,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     choose_highlight(&mut harness, "Overlays");
     mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));
     let app = harness.state_mut();
+    app.hide_pixel_tooltip = true;
     app.moved
         .insert(node_identity(&sample(), 0), egui::pos2(-40.0, 300.0));
     app.relayout();
@@ -3441,6 +3458,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     assert_eq!(app.pyodide_mode(), PyodideMode::Two);
     assert_eq!(mock.0.borrow().restores[0].pyodide, Some(PyodideMode::Two));
     assert!(app.highlighting());
+    assert!(app.hide_pixel_tooltip);
     assert_eq!(app.highlight_settings().directions, Directions::Downstream);
     assert!(app.highlight_settings().edges.contains(&EdgeGroup::Overlay));
     assert_eq!(app.highlight(), before);

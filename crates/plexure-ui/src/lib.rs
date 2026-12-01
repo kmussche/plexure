@@ -295,6 +295,8 @@ pub struct PlexureApp {
     drafts: HashMap<ParamKey, live_view::Draft>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
+    /// Whether images leave out the tooltip of the pixel under the pointer.
+    hide_pixel_tooltip: bool,
     selection: Option<Selection>,
     /// What is highlighted, and for which selection and settings it was found.
     highlighted: Option<(HighlightKey, Rc<Highlight>)>,
@@ -383,6 +385,7 @@ impl Default for PlexureApp {
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
             hide_parameter_nodes: false,
+            hide_pixel_tooltip: false,
             drafts: HashMap::new(),
             selection: None,
             highlighted: None,

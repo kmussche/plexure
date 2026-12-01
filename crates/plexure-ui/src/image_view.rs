@@ -103,8 +103,6 @@ pub(crate) struct ImageView {
     overlays: BTreeMap<String, Overlay>,
     #[serde(skip)]
     hide_overlays: bool,
-    /// The tooltip of the pixel under the pointer is off.
-    hide_tooltip: bool,
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
@@ -492,17 +490,8 @@ fn contents(
             });
             view.hide_overlays = !show;
         }
-        if !info.figure {
-            let mut show = !view.hide_tooltip;
-            let checkbox = ui
-                .checkbox(&mut show, "Tooltip")
-                .on_hover_text("The pixel under the pointer, in a tooltip");
-            checkbox.widget_info(|| {
-                let label = format!("pixel tooltip of {node}");
-                egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
-            });
-            view.hide_tooltip = !show;
-        }
+        // For all images, and kept: it is a setting of the app.
+        pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
         if !info.figure {
             let hint = egui::RichText::new("scroll to zoom, drag to pan").weak();
             ui.add(egui::Label::new(hint).truncate());
@@ -599,7 +588,15 @@ fn contents(
             ui.colored_label(ui.visuals().error_fg_color, error);
             ui.allocate_space(ui.available_size());
         }
-        Some(_) => canvas(ui, node, view, editing.as_ref(), &others, updating),
+        Some(_) => canvas(
+            ui,
+            node,
+            view,
+            editing.as_ref(),
+            &others,
+            updating,
+            !app.hide_pixel_tooltip,
+        ),
         None => {
             ui.weak(if fetches { "loading…" } else { "offline" });
             ui.allocate_space(ui.available_size());
@@ -1004,6 +1001,20 @@ fn tile(
     (rect, ctx.load_texture("plexure-image", image, options))
 }
 
+/// The checkbox which turns the tooltip of the pixel under the pointer on or off,
+/// wherever the pointer is over pixels.
+pub(crate) fn pixel_tooltip_toggle(ui: &mut Ui, hidden: &mut bool, node: &str) {
+    let mut show = !*hidden;
+    let checkbox = ui
+        .checkbox(&mut show, "Tooltip")
+        .on_hover_text("The pixel under the pointer, in a tooltip (for all images)");
+    checkbox.widget_info(|| {
+        let label = format!("pixel tooltip of {node}");
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
+    });
+    *hidden = !show;
+}
+
 /// The tooltip of the pixel at `x`, `y` of image `index`.
 fn describe(info: &ImageInfo, pixels: &Pixels, index: u64, x: u32, y: u32) -> Option<String> {
     let values = pixels.values(x, y)?;
@@ -1030,6 +1041,7 @@ fn canvas(
     editing: Option<&annotation_view::Layer>,
     others: &[Shape],
     updating: bool,
+    tooltip: bool,
 ) {
     let Some(loaded) = &mut view.loaded else {
         return;
@@ -1199,7 +1211,7 @@ fn canvas(
             egui::StrokeKind::Outside,
         );
     }
-    if let Some(text) = hover.as_ref().filter(|_| !view.hide_tooltip) {
+    if let Some(text) = hover.as_ref().filter(|_| tooltip) {
         egui::Tooltip::always_open(
             ui.ctx().clone(),
             ui.layer_id(),

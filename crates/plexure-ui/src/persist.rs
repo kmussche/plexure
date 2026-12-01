@@ -58,6 +58,7 @@ struct Global {
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
+    hide_pixel_tooltip: bool,
     /// What the log panel shows.
     log: LogFilter,
     /// The roots there were, the latest first.
@@ -187,6 +188,7 @@ impl PlexureApp {
             self.highlighting = global.highlighting;
             self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
+            self.hide_pixel_tooltip = global.hide_pixel_tooltip;
             self.log.filter = global.log;
             self.recent_roots = global.recent_roots;
             self.note_root();
@@ -296,6 +298,7 @@ impl PlexureApp {
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
+            hide_pixel_tooltip: self.hide_pixel_tooltip,
             log: self.log.filter.clone(),
             recent_roots: self.recent_roots.clone(),
             dark: self.theme,
