@@ -435,3 +435,42 @@ def test_a_failure_of_negotiation_is_told_with_its_element(start):
     error = next(m for m in content["messages"] if m["severity"] == "error")
     assert error["negotiation"] is True
     assert error["source"] in {"source", "first", "second"}
+
+
+def test_links_which_cannot_be_negotiated_say_where_pads_differ(start):
+    require("gi")
+    worker, _ = start(NEGOTIATION)
+    run(worker, 1, 0)
+    content = ask(worker, 1)["Ok"]
+    paths = [e["path"] for e in content["elements"]]
+    links = {(paths[l["from"]], paths[l["to"]]): l for l in content["links"]}
+    # Where the caps are at odds, with the fields in which they are.
+    middle = links["first", "second"]
+    assert middle["status"] == "incompatible" and middle["caps"] is None
+    assert middle["common"] is None
+    (conflict,) = middle["conflicts"]
+    assert conflict == {
+        "field": "format",
+        "upstream": "(string)I420",
+        "downstream": "(string)RGBA",
+    }
+    assert "I420" in middle["upstream"] and "RGBA" in middle["downstream"]
+    # What is next to it is left with nothing, which is no conflict of its own.
+    for neighbour in [("source", "first"), ("second", "sink")]:
+        assert links[neighbour]["status"] == "incompatible"
+        assert links[neighbour]["conflicts"] == []
+    assert "EMPTY" in (
+        links["source", "first"]["downstream"] + links["second", "sink"]["upstream"]
+    )
+
+
+def test_negotiated_and_pending_links_are_told_apart(pipelines):
+    run(pipelines, 1, 0, BUFFERS)
+    content = ask(pipelines, 1)["Ok"]
+    assert [l["status"] for l in content["links"]] == ["pending", "pending"]
+    # Before playing, what the pads can do is what is told.
+    assert all(l["common"] and "video/x-raw" in l["common"] for l in content["links"])
+    ask(pipelines, 1, action={"do": "play"})
+    content = wait_for(pipelines, 1, lambda c: c["state"] == "playing")
+    assert [l["status"] for l in content["links"]] == ["negotiated", "negotiated"]
+    assert all("conflicts" not in l or not l["conflicts"] for l in content["links"])

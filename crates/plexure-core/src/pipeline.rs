@@ -66,6 +66,30 @@ pub struct Element {
     pub sources: Vec<String>,
 }
 
+/// How far the negotiation of a link has come.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkStatus {
+    /// Caps were settled on: [`Link::caps`].
+    Negotiated,
+    /// Not yet, and what the pads can do has something in common.
+    #[default]
+    Pending,
+    /// What the pads can do has nothing in common.
+    Incompatible,
+}
+
+/// A field in which what a source pad produces and what a sink pad accepts do not
+/// meet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    /// A field of the caps, `media type` or `memory`.
+    pub field: String,
+    /// Its value on the side of the source pad and of the sink pad, as text.
+    pub upstream: String,
+    pub downstream: String,
+}
+
 /// From a source pad to a sink pad, through the ghost pads of bins.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
@@ -77,6 +101,21 @@ pub struct Link {
     /// What was negotiated, once it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<String>,
+    #[serde(default)]
+    pub status: LinkStatus,
+    /// Until it is: what the source pad could produce and the sink pad accepts
+    /// (`ANY` for everything, `EMPTY` for nothing, which says that what comes
+    /// before or after it leaves nothing), and what they have in common.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downstream: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<String>,
+    /// Of the structures of the caps which come closest to fitting, the fields
+    /// in which they differ. Empty if one of the sides is `EMPTY` already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Conflict>,
 }
 
 /// How a property is entered.
@@ -227,6 +266,35 @@ impl Pipeline {
             })
             .map(|m| m.severity)
             .max()
+    }
+
+    /// The link where negotiation failed first: of the incompatible ones, the
+    /// earliest in the pipeline which has fields in conflict (the others only
+    /// have a neighbour which leaves nothing), else the earliest. Failing that, a
+    /// link of the element a message says negotiation failed at.
+    pub fn first_failure(&self) -> Option<usize> {
+        let columns = self.columns();
+        let rank = |&(i, l): &(usize, &Link)| (columns.get(l.from).copied(), l.from_pad.clone(), i);
+        let unmet = |l: &Link| l.status == LinkStatus::Incompatible;
+        let mut found: Vec<_> = self.links.iter().enumerate().filter(|(_, l)| unmet(l)).collect();
+        if found.iter().any(|(_, l)| !l.conflicts.is_empty()) {
+            found.retain(|(_, l)| !l.conflicts.is_empty());
+        }
+        if let Some(first) = found.iter().min_by_key(|e| rank(e)) {
+            return Some(first.0);
+        }
+        let said = self.messages.iter().find(|m| m.negotiation)?;
+        let source = said.source.as_deref()?;
+        let at = self.elements.iter().position(|e| e.path == source)?;
+        let open: Vec<_> = self
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.status != LinkStatus::Negotiated && (l.from == at || l.to == at))
+            .collect();
+        // What it pushes to, if it does, else what pushes to it.
+        let first = open.iter().find(|(_, l)| l.from == at).or(open.first())?;
+        Some(first.0)
     }
 
     /// For each element, the longest chain of links which leads to it: its
@@ -395,6 +463,11 @@ impl TapData {
     }
 }
 
+/// The structures of caps, each by itself: `ANY` and `EMPTY` stay as they are.
+pub fn caps_lines(caps: &str) -> Vec<&str> {
+    caps.split("; ").map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
 /// The gist of caps, short enough for a link in a drawing: the media type, and a
 /// line of what matters most of video or audio.
 pub fn caps_summary(caps: &str) -> Vec<String> {
@@ -545,6 +618,52 @@ mod tests {
         assert_eq!(p.worst("b"), Some(Severity::Error));
         assert_eq!(p.worst("bin"), Some(Severity::Warning));
         assert_eq!(p.worst("bi"), None);
+    }
+
+    #[test]
+    fn the_first_failure_is_where_fields_conflict() {
+        let link = |from, to, status, conflicts: Vec<Conflict>| Link {
+            from,
+            to,
+            status,
+            conflicts,
+            ..Link::default()
+        };
+        let conflict = vec![Conflict { field: "format".into(), ..Conflict::default() }];
+        // A chain of four, where only the middle link has fields which disagree and
+        // the neighbours are left with nothing.
+        let mut p = pipeline(4, &[]);
+        p.links = vec![
+            link(0, 1, LinkStatus::Incompatible, vec![]),
+            link(1, 2, LinkStatus::Incompatible, conflict),
+            link(2, 3, LinkStatus::Incompatible, vec![]),
+        ];
+        assert_eq!(p.first_failure(), Some(1));
+        // Without conflicts said, the earliest.
+        p.links[1].conflicts.clear();
+        assert_eq!(p.first_failure(), Some(0));
+        // Nothing incompatible: the message says where.
+        for l in &mut p.links {
+            l.status = LinkStatus::Pending;
+        }
+        assert_eq!(p.first_failure(), None);
+        p.messages.push(Message {
+            severity: Severity::Error,
+            source: Some("elem".into()),
+            negotiation: true,
+            ..Message::default()
+        });
+        assert_eq!(p.first_failure(), None);
+        p.elements[2].path = "elem".into();
+        assert_eq!(p.first_failure(), Some(2));
+        p.links[2].status = LinkStatus::Negotiated;
+        assert_eq!(p.first_failure(), Some(1));
+    }
+
+    #[test]
+    fn caps_come_in_lines() {
+        assert_eq!(caps_lines("a/b, x=(int)1; c/d, y={ 1, 2 }"), ["a/b, x=(int)1", "c/d, y={ 1, 2 }"]);
+        assert_eq!(caps_lines("EMPTY"), ["EMPTY"]);
     }
 
     #[test]

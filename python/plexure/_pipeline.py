@@ -133,6 +133,93 @@ def _error_kind(error: Any) -> tuple[str | None, int | None, str | None]:
     return error.domain, error.code, name
 
 
+def _only(structure: Any, field: str) -> Any:
+    """A copy of ``structure`` with nothing but ``field``."""
+    only = structure.copy()
+    for name in [only.nth_field_name(i) for i in range(only.n_fields())]:
+        if name != field:
+            only.remove_field(name)
+    return only
+
+
+def _field_text(structure: Any, field: str) -> str:
+    """The value of a field of caps, as ``gst-launch-1.0`` writes it."""
+    return _only(structure, field).to_string().rstrip(";").partition("=")[2].strip()
+
+
+def _structure_conflicts(a: Any, b: Any) -> list[dict]:
+    """What keeps two structures of caps from having anything in common."""
+    Gst = _gst()
+    if a.get_name() != b.get_name():
+        return [
+            {
+                "field": "media type",
+                "upstream": a.get_name(),
+                "downstream": b.get_name(),
+            }
+        ]
+    found = []
+    for i in range(a.n_fields()):
+        field = a.nth_field_name(i)
+        if not b.has_field(field):
+            continue
+        # Each field by itself, to say which of them it is.
+        one, other = Gst.Caps.new_empty(), Gst.Caps.new_empty()
+        one.append_structure(_only(a, field))
+        other.append_structure(_only(b, field))
+        if one.intersect(other).is_empty():
+            found.append(
+                {
+                    "field": field,
+                    "upstream": _field_text(a, field),
+                    "downstream": _field_text(b, field),
+                }
+            )
+    return found
+
+
+def _conflicts(up: Any, down: Any) -> list[dict]:
+    """Of the pair of structures which come closest to fitting, the fields in
+    which they differ. Empty if some pair fits (or either side is ``ANY``)."""
+    if up.is_any() or down.is_any():
+        return []
+    best = None
+    for i in range(up.get_size()):
+        for j in range(down.get_size()):
+            found = _structure_conflicts(up.get_structure(i), down.get_structure(j))
+            # Caps features, such as the memory type, are no field.
+            if not up.get_features(i).is_equal(down.get_features(j)):
+                found.append(
+                    {
+                        "field": "memory",
+                        "upstream": up.get_features(i).to_string(),
+                        "downstream": down.get_features(j).to_string(),
+                    }
+                )
+            if best is None or len(found) < len(best):
+                best = found
+    return best or []
+
+
+def negotiation(source: Any, sink: Any) -> dict:
+    """What the pad ``source`` could produce, what ``sink`` accepts, and how
+    those meet: the keys ``status`` (``negotiated``, ``pending`` or
+    ``incompatible``), ``upstream``, ``downstream``, ``common`` and ``conflicts``."""
+    current = source.get_current_caps()
+    if current is not None:
+        return {"status": "negotiated", "caps": current.to_string()}
+    up, down = source.query_caps(None), sink.query_caps(None)
+    common = up.intersect(down)
+    fits = not common.is_empty()
+    return {
+        "status": "pending" if fits else "incompatible",
+        "upstream": up.to_string(),
+        "downstream": down.to_string(),
+        "common": common.to_string() if fits else None,
+        "conflicts": [] if fits else _conflicts(up, down),
+    }
+
+
 def _value_text(value: Any) -> str | None:
     Gst = _gst()
     GObject = _repository("GObject")
@@ -417,14 +504,15 @@ class PipelineView:
                 other = peer.get_parent_element() if peer is not None else None
                 if peer is None or other not in index:
                     continue
-                caps = pad.get_current_caps()
+                found = negotiation(pad, peer)
                 links.append(
                     {
                         "from": i,
                         "from_pad": pad.get_name(),
                         "to": index[other],
                         "to_pad": peer.get_name(),
-                        "caps": caps.to_string() if caps is not None else None,
+                        "caps": found.pop("caps", None),
+                        **found,
                     }
                 )
             if path == element:

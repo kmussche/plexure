@@ -14,8 +14,8 @@ use crate::{PlexureApp, Request};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use plexure_core::{
-    Message, Pipeline, PipelineAction, PipelineData, PipelineQuery, PipelineState, Property,
-    PropertyKind, Severity, caps_summary,
+    Link, LinkStatus, Message, Pipeline, PipelineAction, PipelineData, PipelineQuery,
+    PipelineState, Property, PropertyKind, Severity, caps_lines, caps_summary,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -31,6 +31,24 @@ const PAD_HEIGHT: f32 = 18.0;
 /// Room for the caps between two columns.
 const COLUMN_GAP: f32 = 130.0;
 const ROW_GAP: f32 = 24.0;
+
+/// A link, found again when the pipeline is asked about anew: the path and pad
+/// of each end.
+type LinkKey = (String, String, String, String);
+
+fn link_key(pipeline: &Pipeline, link: &Link) -> Option<LinkKey> {
+    let from = pipeline.elements.get(link.from)?;
+    let to = pipeline.elements.get(link.to)?;
+    Some((from.path.clone(), link.from_pad.clone(), to.path.clone(), link.to_pad.clone()))
+}
+
+fn find_link<'a>(pipeline: &'a Pipeline, key: &LinkKey) -> Option<(usize, &'a Link)> {
+    pipeline
+        .links
+        .iter()
+        .enumerate()
+        .find(|(_, l)| link_key(pipeline, l).as_ref() == Some(key))
+}
 
 /// How the pipeline of one node is viewed.
 #[derive(Debug)]
@@ -53,6 +71,8 @@ pub(crate) struct PipelineView {
     selected: Option<String>,
     /// Texts being entered, by property.
     drafts: BTreeMap<String, String>,
+    /// The link whose negotiation is shown, by the elements and pads at its ends.
+    selected_link: Option<LinkKey>,
     /// Only the messages of the selected element are listed.
     only_selected: bool,
     /// Visible part of the drawing; a zero rect fits everything.
@@ -72,6 +92,7 @@ impl Default for PipelineView {
             asked_at: None,
             selected: None,
             drafts: BTreeMap::new(),
+            selected_link: None,
             only_selected: false,
             scene_rect: Rect::ZERO,
         }
@@ -124,6 +145,7 @@ impl PipelineView {
     }
 
     fn select(&mut self, element: String) {
+        self.selected_link = None;
         if self.selected.as_ref() == Some(&element) {
             self.selected = None;
         } else {
@@ -372,7 +394,22 @@ fn contents(
             });
     }
     let mut look = None;
-    if let Some(selected) = view.selected.clone() {
+    let failure = pipeline.first_failure();
+    let shown_link = view
+        .selected_link
+        .as_ref()
+        .and_then(|key| find_link(&pipeline, key))
+        .map(|(i, _)| i);
+    if let Some(i) = shown_link {
+        egui::Panel::right(Id::unique(("pipeline-link", name)))
+            .resizable(true)
+            .default_size(340.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| link_panel(ui, &pipeline, i, failure == Some(i)));
+            });
+    } else if let Some(selected) = view.selected.clone() {
         egui::Panel::right(Id::unique(("pipeline-element", name)))
             .resizable(true)
             .default_size(300.0)
@@ -387,17 +424,27 @@ fn contents(
             });
     }
     let mut clicked = None;
+    let mut chosen_link = None;
     egui::Scene::new()
         .zoom_range(0.1..=2.0)
         .show(ui, &mut view.scene_rect, |ui| {
-            let (element, link) = draw(ui, name, &pipeline, view.selected.as_deref());
+            let (element, link) = draw(ui, name, &pipeline, view.selected.as_deref(), failure);
             clicked = element;
             if let Some(link) = link.and_then(|i| pipeline.links.get(i)) {
-                let from = pipeline.elements.get(link.from);
-                look = from.map(|e| (e.path.clone(), link.from_pad.clone()));
+                if link.status == LinkStatus::Negotiated {
+                    let from = pipeline.elements.get(link.from);
+                    look = from.map(|e| (e.path.clone(), link.from_pad.clone()));
+                } else {
+                    chosen_link = link_key(&pipeline, link);
+                }
             }
         });
     view.pipeline = Some(pipeline);
+    if let Some(key) = chosen_link {
+        // A second click closes it.
+        view.selected_link = (view.selected_link.as_ref() != Some(&key)).then_some(key);
+        ui.ctx().request_repaint();
+    }
     // A message names the element, which stays selected if it is.
     let clicked = clicked.or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
     if let Some(path) = clicked {
@@ -453,6 +500,108 @@ fn pad_y(rect: Rect, pads: &[String], pad: &str) -> f32 {
     rect.top() + HEADER_HEIGHT + (i as f32 + 0.5) * PAD_HEIGHT
 }
 
+/// What a link without caps says, and where: nothing before the pipeline has
+/// been started. Returns the link if its label was clicked.
+fn unmet_label(
+    ui: &mut Ui,
+    name: &str,
+    pipeline: &Pipeline,
+    n: usize,
+    first: bool,
+    start: Pos2,
+    end: Pos2,
+) -> Option<usize> {
+    let link = &pipeline.links[n];
+    let visuals = ui.visuals().clone();
+    let (text, color) = match link.status {
+        LinkStatus::Incompatible => {
+            let fields: Vec<_> = link.conflicts.iter().map(|c| c.field.as_str()).collect();
+            let what = if fields.is_empty() {
+                "no common caps".to_owned()
+            } else {
+                fields.join(", ")
+            };
+            let color = if first { visuals.error_fg_color } else { visuals.warn_fg_color };
+            (format!("⚠ {what}"), color)
+        }
+        _ if pipeline.state == PipelineState::Null => return None,
+        _ => ("(none)".to_owned(), visuals.weak_text_color()),
+    };
+    let center = Pos2::new(end.x - COLUMN_GAP / 2.0, (start.y + end.y) / 2.0);
+    let galley = ui
+        .painter()
+        .layout(text.clone(), FontId::proportional(10.0), color, COLUMN_GAP - 12.0);
+    let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+    ui.painter().rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
+    ui.painter().galley(rect.min, galley, color);
+    let response = ui
+        .interact(rect, Id::unique(("unmet", name, n)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        let from = &pipeline.elements[link.from].path;
+        let to = &pipeline.elements[link.to].path;
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("negotiation from {from} to {to}: {text}"))
+    });
+    let clicked = response.clicked();
+    response.on_hover_text("Click to see what the two pads can do");
+    clicked.then_some(n)
+}
+
+/// Why a link has no caps: what the pads can do, and where they differ.
+fn link_panel(ui: &mut Ui, pipeline: &Pipeline, n: usize, first: bool) {
+    let link = &pipeline.links[n];
+    let (from, to) = (&pipeline.elements[link.from], &pipeline.elements[link.to]);
+    ui.heading(format!("{}.{} to {}.{}", from.path, link.from_pad, to.path, link.to_pad));
+    match link.status {
+        LinkStatus::Incompatible => {
+            let text = if first {
+                "Negotiation fails here: nothing the source pad can produce is accepted by the sink pad."
+            } else {
+                "The pads have no caps in common, because of what comes before or after (see the red link)."
+            };
+            ui.colored_label(ui.visuals().error_fg_color, text);
+        }
+        LinkStatus::Pending if pipeline.state == PipelineState::Null => {
+            ui.label("Not negotiated: the pipeline has not been started. The pads can work together.");
+        }
+        _ => {
+            ui.label("Not negotiated yet. The pads can work together.");
+        }
+    }
+    if !link.conflicts.is_empty() {
+        ui.add_space(4.0);
+        ui.strong("Where they differ");
+        egui::Grid::new(("conflicts", n)).striped(true).show(ui, |ui| {
+            ui.weak("field");
+            ui.weak("source pad produces");
+            ui.weak("sink pad accepts");
+            ui.end_row();
+            for conflict in &link.conflicts {
+                ui.label(&conflict.field);
+                ui.add(egui::Label::new(RichText::new(&conflict.upstream).monospace()).wrap());
+                ui.add(egui::Label::new(RichText::new(&conflict.downstream).monospace()).wrap());
+                ui.end_row();
+            }
+        });
+    }
+    for (title, caps) in [
+        (format!("Produced by {}.{}", from.path, link.from_pad), &link.upstream),
+        (format!("Accepted by {}.{}", to.path, link.to_pad), &link.downstream),
+        ("In common".to_owned(), &link.common),
+    ] {
+        let Some(caps) = caps else { continue };
+        egui::CollapsingHeader::new(title.clone())
+            .id_salt(("link-caps", n, title))
+            .default_open(caps.len() < 400)
+            .show(ui, |ui| {
+                for line in caps_lines(caps) {
+                    ui.add(egui::Label::new(RichText::new(line.replace(", ", ",\n")).monospace()).wrap());
+                    ui.add_space(2.0);
+                }
+            });
+    }
+}
+
 /// Draws the elements and links; returns the path of a clicked element, and the
 /// number of a link whose caps were clicked.
 fn draw(
@@ -460,6 +609,7 @@ fn draw(
     name: &str,
     pipeline: &Pipeline,
     selected: Option<&str>,
+    failure: Option<usize>,
 ) -> (Option<String>, Option<usize>) {
     let visuals = ui.visuals().clone();
     let rects = layout(pipeline);
@@ -486,15 +636,23 @@ fn draw(
             end - egui::vec2(dx, 0.0),
             end,
         ];
+        let stroke = match (link.status, failure == Some(n)) {
+            (LinkStatus::Incompatible, true) => Stroke::new(3.0, visuals.error_fg_color),
+            (LinkStatus::Incompatible, false) => Stroke::new(2.0, visuals.warn_fg_color),
+            _ => edge,
+        };
         ui.painter()
             .add(egui::epaint::CubicBezierShape::from_points_stroke(
                 points,
                 false,
                 Color32::TRANSPARENT,
-                edge,
+                stroke,
             ));
-        ui.painter().circle_filled(end, 3.5, edge.color);
+        ui.painter().circle_filled(end, 3.5, stroke.color);
         let Some(caps) = &link.caps else {
+            if let Some(clicked) = unmet_label(ui, name, pipeline, n, failure == Some(n), start, end) {
+                clicked_link = Some(clicked);
+            }
             continue;
         };
         // In the gap before the box it leads to, where links have fanned out.

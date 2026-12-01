@@ -81,6 +81,8 @@ struct MockState {
     /// The questions about pipelines, and their answers not yet taken.
     pipeline_queries: Vec<plexure_core::PipelineQuery>,
     pipelines: Vec<plexure_core::PipelineData>,
+    /// Its link is one the pads of which have nothing in common.
+    incompatible_pipeline: bool,
     tap_queries: Vec<plexure_core::TapQuery>,
     taps: Vec<plexure_core::TapData>,
     paths: Vec<PathListing>,
@@ -597,6 +599,25 @@ impl Backend for Mock {
                 to: 1,
                 to_pad: "sink".into(),
                 caps: played.then(|| "video/x-raw, width=(int)64, height=(int)48".into()),
+                status: if played {
+                    plexure_core::LinkStatus::Negotiated
+                } else if state.incompatible_pipeline {
+                    plexure_core::LinkStatus::Incompatible
+                } else {
+                    plexure_core::LinkStatus::Pending
+                },
+                upstream: state.incompatible_pipeline.then(|| "video/x-raw, format=(string)I420".into()),
+                downstream: state.incompatible_pipeline.then(|| "video/x-raw, format=(string)RGBA".into()),
+                conflicts: if state.incompatible_pipeline {
+                    vec![plexure_core::Conflict {
+                        field: "format".into(),
+                        upstream: "(string)I420".into(),
+                        downstream: "(string)RGBA".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Link::default()
             }],
             properties: query.element.is_some().then(|| {
                 vec![Property {
@@ -5008,6 +5029,45 @@ fn pipelines_are_played_and_their_properties_set() {
     };
     let queries = mock.0.borrow().pipeline_queries.clone();
     assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+}
+
+#[test]
+fn a_link_which_cannot_be_negotiated_says_where_the_pads_differ() {
+    use plexure_core::PipelineInfo;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    mock.0.borrow_mut().incompatible_pipeline = true;
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    // Where it fails is on the link, before anything was started.
+    harness
+        .get_by_label("negotiation from source to sink: ⚠ format")
+        .click_accesskit();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label_contains("Negotiation fails here");
+    harness.get_by_label("(string)I420");
+    harness.get_by_label("(string)RGBA");
+    // A second click closes it.
+    harness
+        .get_by_label("negotiation from source to sink: ⚠ format")
+        .click_accesskit();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains("Negotiation fails here").is_none());
 }
 
 #[test]

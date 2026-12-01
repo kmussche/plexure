@@ -1824,6 +1824,22 @@ from PyPI.
   `bin/element`; bins have no boxes of their own. A link shows what was negotiated, in
   short, and all of the caps on hovering; there are none before the pipeline is paused or
   playing.
+- **Negotiation.** A link without caps says why. Its status is `negotiated` (caps were
+  settled on), `pending` or `incompatible`, which comes from asking both pads what they
+  can do (`query_caps`, so what the element would accept now, not only its template):
+  what the source pad can produce, what the sink pad accepts, and their intersection.
+  If that is empty, the fields in which the pair of structures which come closest to
+  fitting differ are listed (`format`, `width`, `media type`, `memory` for caps
+  features), each with the values of both sides. A link next to the failing one is often
+  left with `EMPTY` on one side, because the pad of an element asks what is behind it:
+  such links are incompatible but have no conflicts of their own, and the failing link
+  is the earliest incompatible one that has (`Pipeline::first_failure`). Failing that,
+  it is a link of the element a message says negotiation failed at. The failing link is
+  red and thick, the others without caps yellow; they name the fields which differ, or
+  say `(none)` once the pipeline has been started and nothing is settled. Clicking such
+  a link opens a panel with the fields and, folded, all the caps of both pads and what
+  they have in common; clicking it again closes the panel. Links with caps still open
+  the buffers.
 - Play, Pause and Stop (the NULL state) change its state. The bar says the state, the
   position in the stream and its duration; what the bus says is listed below.
 - **Messages.** Errors, warnings, information and the end of the stream are kept (the
