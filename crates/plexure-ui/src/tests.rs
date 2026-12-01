@@ -5095,6 +5095,38 @@ fn imgui_info() -> ImageInfo {
 }
 
 #[test]
+fn pipeline_tabs_can_have_the_whole_window_too() {
+    use plexure_core::PipelineInfo;
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            pipeline: Some(PipelineInfo { elements: 2 }),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    harness.get_by_label("show pipeline of video").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("Help");
+    // The button, shown while the pointer is over the tab.
+    harness.hover_at(egui::pos2(400.0, 300.0));
+    steps(&mut harness);
+    harness.get_by_label("⛶").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("Help").is_none());
+    harness.key_press(egui::Key::F);
+    steps(&mut harness);
+    harness.get_by_label("Help");
+}
+
+#[test]
 fn pipelines_are_played_and_their_properties_set() {
     use plexure_core::{PipelineAction, PipelineInfo};
     let mut g = GraphBuilder::new();
