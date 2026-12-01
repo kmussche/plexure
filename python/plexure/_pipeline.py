@@ -539,13 +539,44 @@ def _structure_findings(leaves: list[tuple[str, Any]]) -> list[dict]:
     """What is wrong with how a pipeline is put together, which GStreamer only
     notices when it runs: pads which are always there but linked to nothing."""
     Gst = _gst()
+
+    def adds_pads(element: Any) -> bool:
+        """Whether the element makes source pads by itself, once it knows what
+        it is given (``decodebin``, demuxers): what is linked to them is not
+        there yet."""
+        factory = element.get_factory()
+        if factory is None:
+            return False
+        return any(
+            t.direction == Gst.PadDirection.SRC
+            and t.presence == Gst.PadPresence.SOMETIMES
+            for t in factory.get_static_pad_templates()
+        )
+
+    def inside_dynamic(element: Any) -> bool:
+        parent = element.get_parent()
+        while parent is not None:
+            if adds_pads(parent):
+                return True
+            parent = parent.get_parent()
+        return False
+
+    # Nothing says which element will feed a sink pad, if some can add pads.
+    dynamic = any(
+        adds_pads(element) or inside_dynamic(element) for _, element in leaves
+    )
     found = []
     for path, element in leaves:
+        # What a bin of that kind does inside is its own business.
+        if inside_dynamic(element):
+            continue
         for pad in element.iterate_pads():
             template = pad.get_pad_template()
             if template is None or template.presence != Gst.PadPresence.ALWAYS:
                 continue
             if pad.get_peer() is not None:
+                continue
+            if dynamic and pad.direction == Gst.PadDirection.SINK:
                 continue
             if pad.direction == Gst.PadDirection.SINK:
                 what = "nothing feeds it, so the element has nothing to work on"

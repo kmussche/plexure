@@ -682,10 +682,21 @@ def forgotten() -> Gst.Pipeline:
 @plexure.pipeline()
 def fine() -> str:
     return "videotestsrc ! tee name=t ! queue ! fakesink t. ! queue ! fakesink"
+
+@plexure.node()
+def dynamic() -> Gst.Pipeline:
+    pipeline = Gst.parse_launch("audiotestsrc ! wavenc ! decodebin name=d")
+    convert = Gst.ElementFactory.make("audioconvert", "convert")
+    end = Gst.ElementFactory.make("fakesink", "end")
+    pipeline.add(convert)
+    pipeline.add(end)
+    convert.link(end)
+    return pipeline
 """
     )
     run(worker, 1, 0)
     run(worker, 2, 1)
+    run(worker, 3, 2)
     found = ask(worker, 1)["Ok"]["findings"]
     assert sorted((f["severity"], f["element"]) for f in found) == [
         ("warning", "convert"),
@@ -694,3 +705,5 @@ def fine() -> str:
     assert any("not linked" in f["message"] for f in found)
     # Pads of `tee` which are made on request are no fault.
     assert ask(worker, 2)["Ok"]["findings"] == []
+    # What a `decodebin` will add, or feed, is not there yet: not a fault either.
+    assert ask(worker, 3)["Ok"]["findings"] == []
