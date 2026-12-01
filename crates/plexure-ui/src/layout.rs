@@ -82,7 +82,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plexure_core::{GraphBuilder, Binding, Input};
+    use plexure_core::{Binding, GraphBuilder, Input};
 
     #[test]
     fn columns_follow_layers_and_nothing_overlaps() {

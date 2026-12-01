@@ -12,55 +12,56 @@ mod annotation_view;
 mod clear_dialog;
 mod dock;
 mod docs_view;
-mod help;
 mod file_view;
 mod folder_dialog;
-mod path_dialog;
-mod pick_list;
 mod graph_view;
+mod help;
 mod highlight;
 mod highlight_bar;
 mod icons;
+mod image_view;
 #[cfg(feature = "imgui")]
 mod imgui_view;
-mod image_view;
-mod plot_view;
 pub mod layout;
 mod live_view;
 mod log_view;
-mod records;
-mod runs_view;
+mod path_dialog;
 mod persist;
+mod pick_list;
+mod plot_view;
 mod pyodide_icon;
+mod records;
 mod reload_settings;
+mod runs_view;
 mod spinner;
 mod status;
 mod table_view;
 mod value_view;
 
 use dock::{Docking, PANELS, Tab};
+pub use docs_view::GUIDE;
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selection};
-pub use docs_view::GUIDE;
+pub use image_view::ShownImage;
 use layout::Layout;
-use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{
-    Edit, is_browser_run,
-    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
-    PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
-};
+pub use log_view::LogUpdate;
 use persist::Persistence;
-use plexure_core::PyodideMode;
 pub use persist::{Store, Window};
+use plexure_core::PyodideMode;
+use plexure_core::{
+    DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData, Graph, ImageData,
+    ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page, PageQuery, ParamKey, PathListing,
+    PathQuery, Restore, RowQuery, Search, SearchQuery, Snapshot, Stats, TableRef, ValueData,
+    ValueQuery, file_key, is_browser_run,
+};
+use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
+pub use plot_view::ShownPlot;
+pub use runs_view::RunUpdate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-pub use image_view::ShownImage;
-pub use plot_view::ShownPlot;
-pub use log_view::LogUpdate;
-pub use runs_view::RunUpdate;
 pub use table_view::ShownTable;
 pub use value_view::ShownValue;
 use value_view::Target;
@@ -962,16 +963,21 @@ impl PlexureApp {
     pub fn show(&mut self, ui: &mut Ui) {
         self.apply_theme(ui);
         let new_snapshot = self.drive_backend(&ui.ctx().clone());
-        self.show_toolbar(ui);
+        let fullscreen = self.docking.fullscreen.is_some();
+        if !fullscreen {
+            self.show_toolbar(ui);
+        }
         let title = window_title(&self.snapshot);
         if title != self.title {
             self.title.clone_from(&title);
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
-        ui.separator();
+        if !fullscreen {
+            ui.separator();
+        }
 
-        if let Some(error) = &self.snapshot.error {
+        if let Some(error) = self.snapshot.error.as_ref().filter(|_| !fullscreen) {
             let color = ui.visuals().error_fg_color;
             ui.colored_label(
                 color,
@@ -1137,18 +1143,24 @@ impl PlexureApp {
         status::keep_up(ui.ctx());
         let mut status = std::mem::take(&mut self.status);
         // The status at the right is laid out first, so that it always has room.
-        egui::Sides::new().height(24.0).shrink_left().truncate().show(
-            ui,
-            |ui| self.show_toolbar_items(ui),
-            |ui| status::show(&mut status, ui),
-        );
+        egui::Sides::new()
+            .height(24.0)
+            .shrink_left()
+            .truncate()
+            .show(
+                ui,
+                |ui| self.show_toolbar_items(ui),
+                |ui| status::show(&mut status, ui),
+            );
         self.status = status;
     }
 
     fn show_toolbar_items(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             // Said by the name next to it.
-            ui.add(egui::Label::new(egui::RichText::new(LOGO).heading().strong()));
+            ui.add(egui::Label::new(
+                egui::RichText::new(LOGO).heading().strong(),
+            ));
             ui.heading(APP_TITLE).on_hover_text(DEFINITION);
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
@@ -1173,8 +1185,9 @@ impl PlexureApp {
             toggle.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, dark, "Dark mode")
             });
-            let toggle = toggle
-                .on_hover_text("Dark mode: switch between the dark and light theme, also for plots");
+            let toggle = toggle.on_hover_text(
+                "Dark mode: switch between the dark and light theme, also for plots",
+            );
             let dark_rect = toggle.rect;
             if toggle.clicked() {
                 self.theme = Some(!dark);
@@ -1336,10 +1349,7 @@ impl PlexureApp {
             }
             Some(Dragged::Parameter(i, delta)) => {
                 layout.parameters[i] = layout.parameters[i].translate(delta);
-                (
-                    parameter_identity(&snapshot.graph, i),
-                    layout.parameters[i],
-                )
+                (parameter_identity(&snapshot.graph, i), layout.parameters[i])
             }
         };
         moved.insert(identity, rect.min);
@@ -1351,14 +1361,18 @@ impl PlexureApp {
         let graph = &self.snapshot.graph;
         let name = |id: plexure_core::NodeId| Some(graph.node(id)?.name.clone());
         let running = self.snapshot.running.iter().filter(|run| !run.stale);
-        let progress = running.filter_map(|run| {
-            Some((name(run.node)?, Awaited::Progress(run.progress?, since)))
-        });
-        let blocked = self.snapshot.nodes.iter().enumerate().filter_map(|(i, state)| {
-            let blocked = matches!(state, NodeState::Blocked { .. });
-            let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
-            Some((name, Awaited::Confirmation))
-        });
+        let progress = running
+            .filter_map(|run| Some((name(run.node)?, Awaited::Progress(run.progress?, since))));
+        let blocked = self
+            .snapshot
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, state)| {
+                let blocked = matches!(state, NodeState::Blocked { .. });
+                let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
+                Some((name, Awaited::Confirmation))
+            });
         let overlays: BTreeMap<_, _> = progress.chain(blocked).collect();
         ui.data_mut(|data| {
             data.insert_temp(egui::Id::unique(OVERLAYS), NodeOverlays::new(overlays));
@@ -1427,7 +1441,8 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
         });
         return;
     }
-    ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
+    ui.painter_at(area)
+        .circle_filled(center, SIZE * 0.8, backdrop);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
     spinner::paint_at(ui, rect);
     if let Some(Awaited::Progress(progress, since)) = awaited {
@@ -1446,7 +1461,11 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     let id = egui::Id::unique(("updating", label, ui.scope_id()));
     let response = ui.interact(rect, id, egui::Sense::hover());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("updating {label}"))
+        egui::WidgetInfo::labeled(
+            egui::Role::ProgressIndicator,
+            true,
+            format!("updating {label}"),
+        )
     });
 }
 

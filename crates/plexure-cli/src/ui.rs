@@ -3,20 +3,18 @@
 use crate::control;
 use crate::session::Session;
 use crate::source::Source;
+use crate::state_db::{BackgroundStore, StateDb};
 use eframe::egui::Context;
 use plexure_core::command::SessionKind;
 use plexure_core::{
-    AnnotateRequest, Edit,
-    DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
-    Page, PageQuery, ParamKey, Snapshot,
-    ValueData, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    AnnotateRequest, Demand, DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData,
+    ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId, Page, PageQuery,
+    ParamKey, PathListing, PathQuery, Restore, RowQuery, Search, SearchQuery, SelectRow, Snapshot,
+    Stats, TableRef, Unselect, ValueData, ValueQuery,
 };
-use crate::state_db::{BackgroundStore, StateDb};
-use plexure_ui::{
-    Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window,
-};
-use std::collections::BTreeSet;
+use plexure_ui::{Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -86,7 +84,10 @@ impl Backend for LocalBackend {
     }
 
     fn watch(&mut self, _: &Context, on_change: OnChange) {
-        let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
+        let watched = self
+            .watcher
+            .as_ref()
+            .map_or(OnChange::Ignore, |w| w.on_change);
         if watched != on_change {
             self.watcher = (on_change != OnChange::Ignore)
                 .then(|| Watcher::start(self.session.clone(), on_change));
@@ -362,7 +363,10 @@ fn open_state() -> Option<(StateDb, BTreeMap<String, String>)> {
 pub fn run(source: Source) -> eframe::Result {
     let state = open_state();
     let mut options = eframe::NativeOptions::default();
-    if let Some(window) = state.as_ref().and_then(|(_, entries)| Window::load(entries)) {
+    if let Some(window) = state
+        .as_ref()
+        .and_then(|(_, entries)| Window::load(entries))
+    {
         let mut viewport = options.viewport.with_inner_size(window.size);
         // Not everything (Wayland) lets a program place its window.
         if let Some(position) = window.position {

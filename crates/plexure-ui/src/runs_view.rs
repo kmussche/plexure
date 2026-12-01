@@ -22,9 +22,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     }
     if ended {
         let clear = ui.small_button(format!("{} Clear", icons::CLEAR));
-        clear.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the runs")
-        });
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the runs"));
         if clear.on_hover_text("Forget the runs which ended").clicked() {
             app.runs.clear();
             if let Some(backend) = &mut app.backend {
@@ -85,7 +83,10 @@ fn blocked(app: &PlexureApp) -> Vec<(NodeId, u64)> {
 }
 
 fn node_name(app: &PlexureApp, node: NodeId) -> &str {
-    app.snapshot.graph.node(node).map_or("?", |n| n.name.as_str())
+    app.snapshot
+        .graph
+        .node(node)
+        .map_or("?", |n| n.name.as_str())
 }
 
 /// The name of the node of a row, which also says how it stands to those not
@@ -259,7 +260,11 @@ mod tests {
             name: name.into(),
             value: value.map(str::to_owned),
         };
-        let params = [param("a", Some("abcdef")), param("b", None), param("c", Some(""))];
+        let params = [
+            param("a", Some("abcdef")),
+            param("b", None),
+            param("c", Some("")),
+        ];
         assert_eq!(parameter_text(&params, 3, ", "), "a=abc…, b=unset, c=\"\"");
         assert_eq!(duration_text(0.44), "0.4 s");
         assert_eq!(duration_text(125.2), "2 min 05 s");

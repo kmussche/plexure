@@ -4,12 +4,12 @@
 //! [`Change`]s; the annotations themselves are in the snapshot.
 
 use crate::icons;
-use std::collections::BTreeMap;
 use egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use plexure_core::annotations::Item;
 use plexure_core::graph::{Layer as Declared, LayerField, ShapeKind};
 use plexure_core::value::{Kind, ValueType};
 use plexure_core::{Change, NodeAnnotations, Shape};
+use std::collections::BTreeMap;
 
 /// How near to an edge, in points, the pointer takes hold of it.
 const REACH: f32 = 6.0;
@@ -117,7 +117,11 @@ fn field_widget(ui: &mut Ui, field: &LayerField, text: &mut String, label: &str)
         Some(Kind::Choice(choices)) => {
             let mut changed = false;
             let combo = egui::ComboBox::from_id_salt(label)
-                .selected_text(if text.is_empty() { "none".to_owned() } else { text.clone() })
+                .selected_text(if text.is_empty() {
+                    "none".to_owned()
+                } else {
+                    text.clone()
+                })
                 .close_behavior(match choices.multiple {
                     true => egui::PopupCloseBehavior::CloseOnClickOutside,
                     false => egui::PopupCloseBehavior::CloseOnClick,
@@ -400,12 +404,18 @@ impl Annotator {
         {
             // A new one is selected, to be corrected or removed.
             if id.is_none() {
-                let new = layer.items.iter().find(|i| !before.iter().any(|b| b.id == i.id));
+                let new = layer
+                    .items
+                    .iter()
+                    .find(|i| !before.iter().any(|b| b.id == i.id));
                 self.selected = new.map(|i| i.id).or(self.selected);
             }
             self.sent = None;
         }
-        if self.selected.is_some_and(|id| !layer.items.iter().any(|i| i.id == id)) {
+        if self
+            .selected
+            .is_some_and(|id| !layer.items.iter().any(|i| i.id == id))
+        {
             self.selected = None;
         }
         let mut items = layer.items.clone();
@@ -537,7 +547,11 @@ impl Annotator {
         let grabbed = pointer
             .filter(|_| !fresh)
             .and_then(|p| self.grab(&shown, p, scale));
-        let handle = self.drag.as_ref().map(|d| d.handle).or(grabbed.map(|g| g.1));
+        let handle = self
+            .drag
+            .as_ref()
+            .map(|d| d.handle)
+            .or(grabbed.map(|g| g.1));
         if response.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(match handle {
                 Some(Handle::Move) => CursorIcon::Move,
@@ -728,7 +742,13 @@ impl Annotator {
     }
 
     /// The annotations as they are being dragged, the new one among them.
-    pub(crate) fn preview(&mut self, ui: &Ui, layer: &Layer, origin: Pos2, scale: f32) -> Vec<Item> {
+    pub(crate) fn preview(
+        &mut self,
+        ui: &Ui,
+        layer: &Layer,
+        origin: Pos2,
+        scale: f32,
+    ) -> Vec<Item> {
         let mut items = self.shown(layer);
         let to = ui.input(|i| i.pointer.interact_pos());
         let (Some(drag), Some(to)) = (&self.drag, to) else {
@@ -742,11 +762,7 @@ impl Annotator {
                 id: 0,
                 index: None,
                 shape,
-                values: self
-                    .drafts
-                    .get(&layer.number)
-                    .cloned()
-                    .unwrap_or_default(),
+                values: self.drafts.get(&layer.number).cloned().unwrap_or_default(),
             }),
         }
         items
@@ -787,7 +803,11 @@ impl Annotator {
                     "{hint}. Delete removes the selected one, arrows move it, Ctrl makes \
                      a new one within another. Drag with another button to pan"
                 ));
-            named(&button, &format!("{} tool", layer.name.to_lowercase()), chosen);
+            named(
+                &button,
+                &format!("{} tool", layer.name.to_lowercase()),
+                chosen,
+            );
             if button.clicked() {
                 self.tool = Tool::Draw;
                 self.layer = number;
@@ -805,8 +825,20 @@ impl Annotator {
             self.corners.clear();
         }
         for (enabled, change, name, text, hint) in [
-            (view.undo, Change::Undo, "undo", icons::UNDO, "Undo (Ctrl+Z)"),
-            (view.redo, Change::Redo, "redo", icons::REDO, "Redo (Ctrl+Shift+Z)"),
+            (
+                view.undo,
+                Change::Undo,
+                "undo",
+                icons::UNDO,
+                "Undo (Ctrl+Z)",
+            ),
+            (
+                view.redo,
+                Change::Redo,
+                "redo",
+                icons::REDO,
+                "Redo (Ctrl+Shift+Z)",
+            ),
         ] {
             let button = ui
                 .add_enabled(enabled, egui::Button::new(text))
@@ -1101,13 +1133,16 @@ mod tests {
         assert_eq!(at(15.0, 15.0, true), None);
         let size = egui::vec2(30.0, 30.0);
         let from = egui::pos2(10.0, 10.0);
-        let more = dragged(&shape, Handle::NewCorner(1), from, egui::pos2(40.0, 25.0), size);
+        let more = dragged(
+            &shape,
+            Handle::NewCorner(1),
+            from,
+            egui::pos2(40.0, 25.0),
+            size,
+        );
         let Shape::Polygon { points, .. } = more else {
             panic!();
         };
-        assert_eq!(
-            points,
-            [[0.0, 0.0], [20.0, 0.0], [30.0, 25.0], [0.0, 20.0]]
-        );
+        assert_eq!(points, [[0.0, 0.0], [20.0, 0.0], [30.0, 25.0], [0.0, 20.0]]);
     }
 }

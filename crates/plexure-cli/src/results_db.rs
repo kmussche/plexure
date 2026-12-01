@@ -5,8 +5,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
 use plexure_core::annotations;
+use plexure_core::database::{
+    self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table,
+};
 use plexure_core::{Database, Graph, NodeId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
@@ -71,8 +73,7 @@ fn repository(script: &Path) -> Option<Repository> {
 /// `~/.local/share`. Like the XDG specification says, relative paths are ignored.
 fn directory(data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
-    let base =
-        absolute(data_home).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
+    let base = absolute(data_home).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
     Some(base.join("plexure"))
 }
 
@@ -86,9 +87,7 @@ fn locate_in(
     data: Option<&Path>,
     directory: Option<PathBuf>,
 ) -> Result<Location, String> {
-    let full = script
-        .canonicalize()
-        .unwrap_or_else(|_| script.to_owned());
+    let full = script.canonicalize().unwrap_or_else(|_| script.to_owned());
     let repository = repository(&full);
     let name = repository
         .as_ref()
@@ -274,8 +273,7 @@ impl SqliteResults {
                 .map(|(name, ty)| format!("{} {ty} NOT NULL", quote(name)))
                 .collect();
             if !table.columns.is_empty() {
-                let keys: Vec<String> =
-                    table.columns.iter().map(|c| quote(&c.name)).collect();
+                let keys: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
                 definitions.push(format!("PRIMARY KEY ({})", keys.join(", ")));
             }
             let create = format!(
@@ -286,9 +284,7 @@ impl SqliteResults {
             transaction.execute(&create, []).map_err(sql)?;
             transaction
                 .execute(
-                    &format!(
-                        "INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"
-                    ),
+                    &format!("INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"),
                     [&table.name, &table.fingerprint],
                 )
                 .map_err(sql)?;
@@ -377,7 +373,12 @@ impl SqliteResults {
             .columns
             .iter()
             .map(|c| quote(&c.name))
-            .chain(table.result_columns().into_iter().map(|(name, _)| quote(name)))
+            .chain(
+                table
+                    .result_columns()
+                    .into_iter()
+                    .map(|(name, _)| quote(name)),
+            )
             .collect();
         if columns.len() != values.len() {
             return Err("the result is not of the type of the table".into());
@@ -434,7 +435,10 @@ impl SqliteResults {
         let selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
         let chosen = sort.and_then(|(column, descending)| {
             let direction = if descending { " DESC" } else { "" };
-            Some(format!("{}{direction}", quote(&table.fields.get(column)?.column)))
+            Some(format!(
+                "{}{direction}",
+                quote(&table.fields.get(column)?.column)
+            ))
         });
         let order: Vec<String> = chosen
             .into_iter()
@@ -470,9 +474,7 @@ impl SqliteResults {
 }
 
 /// Rows without values which cannot be read.
-fn complete(
-    rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>,
-) -> Result<Vec<Vec<Cell>>, String> {
+fn complete(rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>) -> Result<Vec<Vec<Cell>>, String> {
     rows.map_err(|e| e.to_string())?
         .into_iter()
         .map(|row| {
@@ -525,9 +527,8 @@ impl SqliteResults {
             // Fields of a model can come and go: a new one is added, and one
             // no longer there is left as it is.
             let field = |name: &str| name.starts_with("f:");
-            let other_type = |(name, ty): &(String, String)| {
-                found.iter().any(|(n, t)| n == name && t != ty)
-            };
+            let other_type =
+                |(name, ty): &(String, String)| found.iter().any(|(n, t)| n == name && t != ty);
             let missing: Vec<&(String, String)> = expected
                 .iter()
                 .filter(|(name, _)| !found.iter().any(|(n, _)| n == name))
@@ -539,9 +540,11 @@ impl SqliteResults {
                 || missing.iter().any(|(name, _)| !field(name))
                 || extra.into_iter().any(|(name, _)| !field(name))
             {
-                return Err("its annotations in the database are kept by other parameters \
+                return Err(
+                    "its annotations in the database are kept by other parameters \
                             or have other types; they are left as they are"
-                    .into());
+                        .into(),
+                );
             }
             for (name, ty) in missing {
                 let add = format!(
@@ -616,10 +619,7 @@ fn columns_width(table: &annotations::Table) -> usize {
 }
 
 impl Results for SqliteResults {
-    fn annotations(
-        &mut self,
-        table: &annotations::Table,
-    ) -> Result<Vec<annotations::Row>, String> {
+    fn annotations(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Row>, String> {
         let rows = self.annotation_rows(table).map_err(|e| e.to_string())?;
         // Others than plexure may have written what is no annotation.
         Ok(rows.into_iter().flatten().collect())
@@ -860,12 +860,8 @@ pub fn open(
     let path = location.as_ref().ok().map(|l| l.path.clone());
     let data = location.as_ref().ok().map(|l| l.data.clone());
     let opened = location.and_then(|location| {
-        let results = SqliteResults::open(&location.path).map_err(|e| {
-            format!(
-                "cannot open the database {}: {e}",
-                location.path.display()
-            )
-        })?;
+        let results = SqliteResults::open(&location.path)
+            .map_err(|e| format!("cannot open the database {}: {e}", location.path.display()))?;
         let results = results.with_data(location.data.ok());
         Ok((results, location.script))
     });
@@ -1104,10 +1100,10 @@ mod tests {
         };
         let f = g.add_node("F", None, vec![x], returns).unwrap();
         g.nodes[f.0].storage = Storage {
-                persist: true,
-                version: Some("1".into()),
-                ..Storage::default()
-            };
+            persist: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
         g.build().unwrap()
     }
 
@@ -1211,12 +1207,16 @@ mod tests {
         let two = row(&table, &graph, "2");
 
         let first = write(1, false);
-        results.save(&table, &one, &Stored::File(first.clone())).unwrap();
+        results
+            .save(&table, &one, &Stored::File(first.clone()))
+            .unwrap();
         let loaded = results.load(&table, &one);
         assert_eq!(loaded, Ok(Some(Stored::File(first.clone()))));
         // Replaced by a directory, which is replaced by what is in the row.
         let second = write(2, true);
-        results.save(&table, &one, &Stored::File(second.clone())).unwrap();
+        results
+            .save(&table, &one, &Stored::File(second.clone()))
+            .unwrap();
         assert!(!exists(&first) && exists(&second));
         let npy = Stored::Npy("AAEC/w==".into());
         results.save(&table, &one, &npy).unwrap();
@@ -1231,7 +1231,9 @@ mod tests {
         results.save(&table, &one, &json).unwrap();
         assert_eq!(results.load(&table, &one), Ok(Some(json)));
         let fourth = write(4, false);
-        results.save(&table, &two, &Stored::File(fourth.clone())).unwrap();
+        results
+            .save(&table, &two, &Stored::File(fourth.clone()))
+            .unwrap();
         let dropped = write(5, false);
         results.discard(&table, &Stored::File(dropped.clone()));
         assert!(!exists(&dropped) && exists(&embedded) && exists(&fourth));
@@ -1243,7 +1245,12 @@ mod tests {
         std::fs::write(dir.join("mine"), "").unwrap();
         let outside = Stored::File("../mine".into());
         results.save(&table, &one, &outside).unwrap();
-        assert!(results.load(&table, &one).unwrap_err().contains("not its own"));
+        assert!(
+            results
+                .load(&table, &one)
+                .unwrap_err()
+                .contains("not its own")
+        );
         results.clear(&table).unwrap();
         results.discard(&table, &outside);
         assert!(dir.join("mine").exists());
@@ -1265,9 +1272,11 @@ mod tests {
         assert_eq!(results.load(&table, &[]), Ok(Some(text("b"))));
         let count: i64 = results
             .connection
-            .query_row(&format!("SELECT count(*) FROM {}", quote(&table.name)), [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                &format!("SELECT count(*) FROM {}", quote(&table.name)),
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(count, 1);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1398,7 +1407,11 @@ mod tests {
         assert!(error.contains("another format"), "{error}");
 
         let path = dir.join("text.sqlite3");
-        std::fs::write(&path, "this is not a database, but long enough to be noticed").unwrap();
+        std::fs::write(
+            &path,
+            "this is not a database, but long enough to be noticed",
+        )
+        .unwrap();
         assert!(SqliteResults::open(&path).is_err());
         // Said of the nodes.
         let opened = open(&graph("int", "x"), &dir.join("a.py"), Some(&path), None).unwrap();

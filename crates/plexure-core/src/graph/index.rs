@@ -51,7 +51,11 @@ impl Index {
         &self.edges
     }
 
-    fn at<'a>(&'a self, lists: &'a [Vec<usize>], vertex: Vertex) -> impl Iterator<Item = Edge> + 'a {
+    fn at<'a>(
+        &'a self,
+        lists: &'a [Vec<usize>],
+        vertex: Vertex,
+    ) -> impl Iterator<Item = Edge> + 'a {
         let known = match vertex {
             Vertex::Node(node) => node.0 < self.nodes,
             Vertex::Parameter(_) => true,

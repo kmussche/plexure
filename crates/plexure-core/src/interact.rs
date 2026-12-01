@@ -7,8 +7,8 @@
 use crate::graph::ParamId;
 #[cfg(feature = "imgui")]
 use crate::imgui::{ImGuiFrame, TextureVersion};
-use crate::select::CellValue;
 use crate::protocol::RunId;
+use crate::select::CellValue;
 use crate::tree::Path;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,10 @@ pub const LEFT_BUTTON: u8 = 1;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlotEvent {
-    Motion { x: f32, y: f32 },
+    Motion {
+        x: f32,
+        y: f32,
+    },
     Press {
         x: f32,
         y: f32,
@@ -33,9 +36,17 @@ pub enum PlotEvent {
         #[serde(default)]
         double: bool,
     },
-    Release { x: f32, y: f32, button: u8 },
+    Release {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
     /// Positive steps are away from the user, which zooms in.
-    Scroll { x: f32, y: f32, step: f32 },
+    Scroll {
+        x: f32,
+        y: f32,
+        step: f32,
+    },
     /// A key by its matplotlib name, such as `a`, `escape` or `ctrl+z`.
     Key {
         key: String,

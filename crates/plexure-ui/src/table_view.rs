@@ -11,9 +11,7 @@ use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{
-    Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
-};
+use egui::{Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
 use serde::{Deserialize, Serialize};
@@ -23,8 +21,7 @@ const HEADER_HEIGHT: f32 = 38.0;
 const ROW_HEIGHT: f32 = 20.0;
 const SCROLL_BAR_WIDTH: f32 = 12.0;
 /// About a stored result which restoring would not find again.
-const OUTDATED: &str =
-    "Computed with other versions or data: restoring computes a new result";
+const OUTDATED: &str = "Computed with other versions or data: restoring computes a new result";
 /// Rows are fetched in multiples of this, so small scroll steps need no new ones.
 const BLOCK: u64 = 100;
 
@@ -353,8 +350,7 @@ fn contents(
         let first = first.min(info.rows.saturating_sub(in_view));
         let end = (first + in_view).min(info.rows);
         let sort = view.sort_of(info);
-        if let Some(mut query) =
-            view.missing(*run, &target.path, sort, mark.as_ref(), first, end)
+        if let Some(mut query) = view.missing(*run, &target.path, sort, mark.as_ref(), first, end)
             && let Some(backend) = &mut app.backend
         {
             if target.stored {
@@ -621,7 +617,8 @@ fn grid(
                     });
                     if response.hovered() && marked != Some(row) {
                         let color = ui.visuals().widgets.hovered.weak_bg_fill;
-                        ui.painter().rect_filled(line, 0.0, color.gamma_multiply(0.5));
+                        ui.painter()
+                            .rect_filled(line, 0.0, color.gamma_multiply(0.5));
                     }
                     let outdated = page.is_some_and(|p| p.outdated.contains(&row));
                     let response = if outdated {

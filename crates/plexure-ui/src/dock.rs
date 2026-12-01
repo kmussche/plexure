@@ -14,8 +14,8 @@
 use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
-    table_view, value_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, table_view,
+    value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
@@ -170,6 +170,8 @@ pub(crate) struct Docking {
     floating: Vec<(SurfaceIndex, Pos2, Vec2)>,
     /// The tab of the file browser is being dragged.
     dragging_files: bool,
+    /// The document which has the whole window, with no other tab, nor toolbar.
+    pub fullscreen: Option<Tab>,
 }
 
 impl Default for Docking {
@@ -180,6 +182,7 @@ impl Default for Docking {
             files_width: FILES_WIDTH,
             floating: Vec::new(),
             dragging_files: false,
+            fullscreen: None,
         }
     }
 }
@@ -308,7 +311,12 @@ impl Docking {
                 leaf.append_tab(tab.clone());
             }
         } else if !(self.split_at(&Tab::Runs, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
-            || self.split_at(&Tab::Logging, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
+            || self.split_at(
+                &Tab::Logging,
+                Split::Above,
+                1.0 - BOTTOM_HEIGHT,
+                tab.clone(),
+            )
             || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
         {
             let beside = if self.files_right {
@@ -442,6 +450,76 @@ struct Viewer<'a> {
     /// Tabs the user closed.
     closed: Vec<Tab>,
     dragging_files: bool,
+    /// The tab which is the active one of the group the user last clicked in.
+    focused: Option<Tab>,
+    /// The tab whose fullscreen button or key was pressed.
+    toggled: Option<Tab>,
+}
+
+impl Viewer<'_> {
+    /// Draws a tab, and for documents the means to give them the whole window:
+    /// a button while the pointer is over them, and the F key while it is, or the
+    /// tab has the focus and no text is being edited. Escape ends it.
+    fn tab_ui(&mut self, ui: &mut Ui, tab: &mut Tab, full: bool) {
+        let rect = ui.max_rect();
+        self.draw(ui, tab);
+        if !tab.is_document() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let area = Id::unique(("fullscreen", &*tab));
+        // Over the tab, or over its button, which lies on top of it.
+        let button_layer = egui::LayerId::new(egui::Order::Foreground, area);
+        let hovered = full
+            || ctx.pointer_hover_pos().is_some_and(|pos| {
+                rect.contains(pos)
+                    && ctx
+                        .layer_id_at(pos)
+                        .is_none_or(|layer| layer == ui.layer_id() || layer == button_layer)
+            });
+        let mut toggle = false;
+        if hovered {
+            let (icon, hint) = if full {
+                (icons::EXIT_FULLSCREEN, "Leave fullscreen (F, Escape)")
+            } else {
+                (icons::FULLSCREEN, "Fullscreen (F)")
+            };
+            let pos = rect.right_top() + egui::vec2(-30.0, 6.0);
+            egui::Area::new(area)
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos)
+                .show(&ctx, |ui| {
+                    let button = egui::Button::new(icon).small();
+                    toggle |= ui.add(button).on_hover_text(hint).clicked();
+                });
+        }
+        let focused = full || self.focused.as_ref() == Some(&*tab);
+        if (hovered || focused) && !ctx.egui_wants_keyboard_input() {
+            toggle |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F));
+            if full {
+                toggle |=
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            }
+        }
+        if toggle {
+            self.toggled = Some(tab.clone());
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui, tab: &mut Tab) {
+        let app = &mut *self.app;
+        match tab {
+            Tab::Graph => app.show_graph_tab(ui),
+            Tab::Files => file_view::show(app, ui),
+            Tab::Live => live_view::show(app, ui),
+            Tab::Runs => runs_view::show(app, ui),
+            Tab::Logging => log_view::show(app, ui),
+            Tab::Docs => docs_view::show(ui, &mut app.docs),
+            Tab::Table(target) => table_view::show(app, ui, target),
+            Tab::Image(target) => image_view::show(app, ui, target),
+            Tab::Value(node) => value_view::show(app, ui, node),
+        }
+    }
 }
 
 impl TabViewer for Viewer<'_> {
@@ -449,7 +527,9 @@ impl TabViewer for Viewer<'_> {
 
     fn id(&mut self, tab: &mut Tab) -> Id {
         // Panels stay as they are (scrolled, opened) when another file is shown.
-        let file = tab.belongs_in_main().then_some(&self.app.snapshot.graph_file);
+        let file = tab
+            .belongs_in_main()
+            .then_some(&self.app.snapshot.graph_file);
         Id::unique(("tab", file, tab))
     }
 
@@ -480,18 +560,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
-        let app = &mut *self.app;
-        match tab {
-            Tab::Graph => app.show_graph_tab(ui),
-            Tab::Files => file_view::show(app, ui),
-            Tab::Live => live_view::show(app, ui),
-            Tab::Runs => runs_view::show(app, ui),
-            Tab::Logging => log_view::show(app, ui),
-            Tab::Docs => docs_view::show(ui, &mut app.docs),
-            Tab::Table(target) => table_view::show(app, ui, target),
-            Tab::Image(target) => image_view::show(app, ui, target),
-            Tab::Value(node) => value_view::show(app, ui, node),
-        }
+        self.tab_ui(ui, tab, false);
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
@@ -524,9 +593,21 @@ impl TabViewer for Viewer<'_> {
 
 /// Draws the tabs into `ui`.
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
+    if let Some(tab) = app.docking.fullscreen.clone() {
+        if app.docking.has(&tab) {
+            show_fullscreen(app, ui, tab);
+            return;
+        }
+        // Closed, or of another file.
+        end_fullscreen(app, ui.ctx());
+    }
     // Taken out, as drawing the tabs needs the app.
     let mut state = std::mem::replace(&mut app.docking.state, DockState::new(Vec::new()));
     let before = state.clone();
+    let focused = state.focused_leaf().and_then(|path| {
+        let leaf = state.leaf(path).ok()?;
+        leaf.tabs.get(leaf.active.0).cloned()
+    });
     let splits = if app.docking.dragging_files {
         AllowedSplits::LeftRightOnly
     } else {
@@ -536,6 +617,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         app,
         closed: Vec::new(),
         dragging_files: false,
+        focused,
+        toggled: None,
     };
     let mut style = Style::from_egui(ui.style());
     // How close to the edge of what they divide separators may be dragged.
@@ -551,6 +634,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         app,
         closed,
         dragging_files,
+        toggled,
+        ..
     } = viewer;
     if !is_allowed(&state) {
         state = before;
@@ -559,10 +644,43 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     app.docking.state = state;
     app.docking.dragging_files = dragging_files;
     app.docking.note(ui.ctx());
+    if let Some(tab) = toggled {
+        begin_fullscreen(app, ui.ctx(), tab);
+    }
     for tab in closed {
         app.close(&tab);
         ui.ctx().request_repaint();
     }
+}
+
+/// Draws one document in all of the window.
+fn show_fullscreen(app: &mut PlexureApp, ui: &mut Ui, mut tab: Tab) {
+    let mut viewer = Viewer {
+        app,
+        closed: Vec::new(),
+        dragging_files: false,
+        focused: None,
+        toggled: None,
+    };
+    let id = viewer.id(&mut tab);
+    ui.push_id(id, |ui| viewer.tab_ui(ui, &mut tab, true));
+    let toggled = viewer.toggled.is_some();
+    if toggled {
+        end_fullscreen(app, ui.ctx());
+    }
+}
+
+fn begin_fullscreen(app: &mut PlexureApp, ctx: &egui::Context, tab: Tab) {
+    app.docking.fullscreen = Some(tab);
+    // The window itself too, where there is one to do it (not in a browser).
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+    ctx.request_repaint();
+}
+
+fn end_fullscreen(app: &mut PlexureApp, ctx: &egui::Context) {
+    app.docking.fullscreen = None;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+    ctx.request_repaint();
 }
 
 #[cfg(test)]

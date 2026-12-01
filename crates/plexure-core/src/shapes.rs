@@ -114,9 +114,7 @@ impl Shape {
             return Err(format!("not a {what}"));
         }
         match self.color() {
-            Some(color) if parse_color(color).is_none() => {
-                Err(format!("unknown color `{color}`"))
-            }
+            Some(color) if parse_color(color).is_none() => Err(format!("unknown color `{color}`")),
             _ => Ok(()),
         }
     }

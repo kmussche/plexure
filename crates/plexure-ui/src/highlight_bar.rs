@@ -53,9 +53,8 @@ fn toggle(app: &mut PlexureApp, ui: &mut Ui) -> Rect {
 /// The button opening the settings, and those while open.
 fn settings(app: &mut PlexureApp, ui: &mut Ui) -> Rect {
     let response = ui.button(icons::SETTINGS);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Highlight settings")
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Highlight settings"));
     let response = response.on_hover_text("Highlight settings: what is highlighted");
     egui::Popup::from_toggle_button_response(&response)
         .align(egui::RectAlign::TOP_START)
@@ -65,8 +64,18 @@ fn settings(app: &mut PlexureApp, ui: &mut Ui) -> Rect {
             let settings = &mut app.highlight_settings;
             ui.label("Direction");
             let directions = [
-                (Directions::Upstream, "Upstream", Some(UPSTREAM_COLOR), "what the selection depends on"),
-                (Directions::Downstream, "Downstream", Some(DOWNSTREAM_COLOR), "what depends on the selection"),
+                (
+                    Directions::Upstream,
+                    "Upstream",
+                    Some(UPSTREAM_COLOR),
+                    "what the selection depends on",
+                ),
+                (
+                    Directions::Downstream,
+                    "Downstream",
+                    Some(DOWNSTREAM_COLOR),
+                    "what depends on the selection",
+                ),
                 (Directions::Both, "Both", None, "both of these"),
             ];
             for (directions, name, color, hint) in directions {
@@ -102,12 +111,18 @@ fn settings(app: &mut PlexureApp, ui: &mut Ui) -> Rect {
 fn describe(group: EdgeGroup) -> (&'static str, &'static str) {
     match group {
         EdgeGroup::Data => ("Data", "from a node to those bound to its result"),
-        EdgeGroup::Parameter => ("Parameters", "from a parameter to the nodes it is an input of"),
+        EdgeGroup::Parameter => (
+            "Parameters",
+            "from a parameter to the nodes it is an input of",
+        ),
         EdgeGroup::Definition => (
             "Parameter definitions",
             "from a node to the parameter it defines",
         ),
-        EdgeGroup::History => ("History queries", "from a node to those querying its history"),
+        EdgeGroup::History => (
+            "History queries",
+            "from a node to those querying its history",
+        ),
         EdgeGroup::Annotations => (
             "Annotation queries",
             "from a node to those querying its annotations",
@@ -127,9 +142,7 @@ fn describe(group: EdgeGroup) -> (&'static str, &'static str) {
 /// Shows every box of the graph again.
 fn reset_view_button(app: &mut PlexureApp, ui: &mut Ui) {
     let response = ui.button(icons::RESET_VIEW);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset view")
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset view"));
     if response
         .on_hover_text("Reset view: show the whole graph")
         .clicked()

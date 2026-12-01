@@ -1,10 +1,10 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
-use crate::history::RunParam;
-use crate::progress::Progress;
 use crate::annotations::NodeAnnotations;
 use crate::engine::{Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
+use crate::history::RunParam;
+use crate::progress::Progress;
 use crate::select::Selected;
 use crate::table::TableInfo;
 use serde::{Deserialize, Serialize};
@@ -248,7 +248,9 @@ impl Snapshot {
         let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
         if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes().len() {
-            return Err(GraphError::Json("node states do not match the graph".into()));
+            return Err(GraphError::Json(
+                "node states do not match the graph".into(),
+            ));
         }
         Ok(snapshot)
     }

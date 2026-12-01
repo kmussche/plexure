@@ -41,20 +41,19 @@ pub use browser::{
 pub use commit::{COMMIT, COMMIT_EVENT, COMMIT_HEADER, PageAction, page_action};
 pub use connection::Connection;
 pub use database::{Database, Results};
-pub use mirror::wants_mirror;
-pub use progress::{Progress, Tracker};
-pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use doc::{DocQuery, FileDoc};
+pub use engine::{Active, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place};
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
-pub use recent::RecentValues;
-pub use search::{Found, Search, SearchQuery};
-pub use graph::{Query, 
-    Binding, PersistMode, DefaultValue, Edge, EdgeGroup, EdgeKind, Followed, Passes, Vertex, Direction, ParamOrNode, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
-    Parameter, ResultKind, Selector, Storage, ViewKind,
+pub use graph::{
+    Binding, DefaultValue, Direction, Edge, EdgeGroup, EdgeKind, Followed, Graph, GraphBuilder,
+    GraphError, Input, Node, NodeId, ParamId, ParamKey, ParamOrNode, Parameter, Passes,
+    PersistMode, Query, ResultKind, Selector, Storage, Vertex, ViewKind,
 };
-pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
-pub use select::{
-    CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
+pub use history::{MAX_RUN_ENTRIES, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord};
+pub use image::{
+    Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,
+    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution,
+    PlotSettings, RenderSize,
 };
 #[cfg(feature = "imgui")]
 pub use imgui::{DrawCommand, DrawList, IMGUI, ImGuiFrame, Texture, TextureVersion};
@@ -62,20 +61,24 @@ pub use interact::{
     AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,
     ToolMode, Transform,
 };
-pub use image::{
-    PLEXURE_IMAGE, Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE, PLOT_SIZES,
-    PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution, PlotSettings, RenderSize,
-};
-pub use protocol::{BrowserSources, Event, Request};
-pub use history::{
-    MAX_RUN_ENTRIES, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord,
-};
 pub use logs::{
-    Batch, Numbered,
-    LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
+    Batch, LOG_EVENT, LogBatch, LogBuffer, LogCursor, LogEntry, LogRecord, MAX_LOG_ENTRIES,
+    Numbered,
 };
-pub use state::{ForgetRecent, ChangeRoot, Demand, RunAction, NodeAction, StoredTable, Storing, OpenFile, OpenSession, PyodideMode, Shutdown, Run, SetPyodide, SetParameter, SetTheme, Snapshot};
+pub use mirror::wants_mirror;
+pub use progress::{Progress, Tracker};
+pub use protocol::{BrowserSources, Event, Request};
+pub use recent::RecentValues;
+pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
+pub use search::{Found, Search, SearchQuery};
+pub use select::{
+    CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
+};
 pub use shapes::{Shape, parse_color};
+pub use state::{
+    ChangeRoot, Demand, ForgetRecent, NodeAction, OpenFile, OpenSession, PyodideMode, Run,
+    RunAction, SetParameter, SetPyodide, SetTheme, Shutdown, Snapshot, StoredTable, Storing,
+};
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

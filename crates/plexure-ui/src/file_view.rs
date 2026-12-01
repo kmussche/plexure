@@ -8,9 +8,12 @@ use crate::{PlexureApp, folder_dialog, help};
 use egui::collapsing_header::CollapsingState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    CollapsingHeader, Color32, Key, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, WidgetText,
+    CollapsingHeader, Color32, Key, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
+    WidgetText,
 };
-use plexure_core::{DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery, format_bytes, fuzzy};
+use plexure_core::{
+    DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery, format_bytes, fuzzy,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How many matches are listed at most.
@@ -193,9 +196,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         // It forgets what there is, to ask again.
         let refresh = ui.add_enabled(!offline, egui::Button::new("🔃 Refresh"));
-        refresh.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, !offline, "Refresh")
-        });
+        refresh.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !offline, "Refresh"));
         if refresh.clicked() {
             browser.refresh();
         }
@@ -339,11 +340,10 @@ fn directory(
         };
         if entry.is_dir {
             // The way to the current file starts out open.
-            let default_open = browser
-                .dirs_open
-                .get(&child)
-                .copied()
-                .unwrap_or_else(|| current.is_some_and(|c| c.starts_with(&format!("{child}/"))));
+            let default_open =
+                browser.dirs_open.get(&child).copied().unwrap_or_else(|| {
+                    current.is_some_and(|c| c.starts_with(&format!("{child}/")))
+                });
             let header = CollapsingHeader::new(format!("{}/", entry.name))
                 .id_salt(("files", &child))
                 .default_open(default_open)
@@ -382,9 +382,8 @@ fn filter_field(browser: &mut FileBrowser, ui: &mut Ui) -> bool {
             .hint_text("Filter by name")
             .desired_width(f32::INFINITY);
         let response = ui.add(edit);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Filter files")
-        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Filter files"));
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         if clear || escaped {
             browser.filter.clear();
@@ -496,7 +495,9 @@ fn path_text(ui: &Ui, found: &fuzzy::Match) -> LayoutJob {
     let plain = |color| TextFormat::simple(font.clone(), color);
     let mut text = LayoutJob::default();
     // Where the name starts, in characters.
-    let (dir, name) = found.path.split_at(found.path.rfind('/').map_or(0, |i| i + 1));
+    let (dir, name) = found
+        .path
+        .split_at(found.path.rfind('/').map_or(0, |i| i + 1));
     let start = dir.chars().count();
     let parts = [
         (name, start, Color32::PLACEHOLDER, 0.0),
@@ -535,9 +536,8 @@ fn file_row(
             if let Some(memory) = sessions.get(&path) {
                 let right = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(right, |ui| {
-                    let button = ui.add_enabled_ui(!browser.offline, |ui| {
-                        shutdown_button(ui, &path, memory)
-                    });
+                    let button = ui
+                        .add_enabled_ui(!browser.offline, |ui| shutdown_button(ui, &path, memory));
                     if button.inner.clicked() {
                         actions.shutdown = Some(path.clone());
                     }

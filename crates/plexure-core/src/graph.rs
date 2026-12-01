@@ -23,8 +23,8 @@ pub use traverse::{Direction, ParamOrNode};
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, Limits, ValueType};
-use serde::{Deserialize, Serialize};
 use index::Index;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -451,7 +451,10 @@ impl fmt::Display for GraphError {
                 "node `{node}` cannot query a history: a browser node has no database"
             ),
             Self::BrowserSelect(node) => {
-                write!(f, "node `{node}` cannot set parameters: it is a browser node")
+                write!(
+                    f,
+                    "node `{node}` cannot set parameters: it is a browser node"
+                )
             }
             Self::SelectUpstream { node, parameter } => write!(
                 f,
@@ -513,7 +516,9 @@ impl Graph {
 
     /// The parameters the annotations of `node` are kept by.
     pub fn annotation_key(&self, node: NodeId) -> BTreeSet<ParamKey> {
-        let given = self.node(node).and_then(|n| n.annotate.as_ref()?.key.as_ref());
+        let given = self
+            .node(node)
+            .and_then(|n| n.annotate.as_ref()?.key.as_ref());
         match given {
             Some(key) => key.iter().copied().collect(),
             None => self.parameter_set(node).clone(),
@@ -566,7 +571,13 @@ impl Graph {
     /// and documentation may be written differently, as by another version of
     /// Python.
     pub fn same_shape(&self, other: &Graph) -> bool {
-        let sources = |graph: &Graph| graph.parameters.iter().map(|p| p.source).collect::<Vec<_>>();
+        let sources = |graph: &Graph| {
+            graph
+                .parameters
+                .iter()
+                .map(|p| p.source)
+                .collect::<Vec<_>>()
+        };
         sources(self) == sources(other)
             && self.nodes.len() == other.nodes.len()
             && self.nodes.iter().zip(other.nodes.iter()).all(|(a, b)| {
@@ -684,7 +695,9 @@ impl Graph {
                 (None, own)
             }
         };
-        let used = explicit.into_iter().flat_map(|p| self.outgoing(Vertex::Parameter(p)));
+        let used = explicit
+            .into_iter()
+            .flat_map(|p| self.outgoing(Vertex::Parameter(p)));
         let used = used.filter(|e| e.kind == EdgeKind::Argument);
         let used = used.filter_map(|e| Some((e.to.node()?, e.input?)));
         used.chain(implicit)
@@ -699,12 +712,15 @@ impl Graph {
     /// The nodes affected by a parameter.
     pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
         let ids = self.nodes.iter().map(|n| n.id);
-        ids.filter(|&id| self.parameter_set(id).contains(&key)).collect()
+        ids.filter(|&id| self.parameter_set(id).contains(&key))
+            .collect()
     }
 
     /// All nodes whose history some node queries.
     pub fn queried(&self) -> BTreeSet<NodeId> {
-        let queries = self.edges().filter(|e| e.kind == EdgeKind::Query(Query::History));
+        let queries = self
+            .edges()
+            .filter(|e| e.kind == EdgeKind::Query(Query::History));
         queries.filter_map(|e| e.from.node()).collect()
     }
 
@@ -814,7 +830,10 @@ mod tests {
         let a = uses(&mut graph, "a", Binding::Parameter { parameter: q });
         let b = uses(&mut graph, "b", Binding::Parameter { parameter: p });
         let refused = |graph: &GraphBuilder| {
-            matches!(graph.clone().build(), Err(GraphError::SelectUpstream { .. }))
+            matches!(
+                graph.clone().build(),
+                Err(GraphError::SelectUpstream { .. })
+            )
         };
         let mut own = graph.clone();
         own.nodes[a.0].select = vec![selector(q)];
@@ -861,7 +880,13 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "int").unwrap();
-        let query = input("all", Binding::Query { node: experiment, what: Query::History });
+        let query = input(
+            "all",
+            Binding::Query {
+                node: experiment,
+                what: Query::History,
+            },
+        );
         let summary = g.add_node("summary", None, vec![query], "int").unwrap();
         let from = input("s", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![from], "int").unwrap();
@@ -874,7 +899,10 @@ mod tests {
         assert_eq!(g.history_set(report), BTreeSet::from([experiment]));
         assert!(g.history_set(experiment).is_empty());
         assert_eq!(g.queried(), BTreeSet::from([experiment]));
-        assert_eq!(g.history_dependents(experiment), BTreeSet::from([summary, report]));
+        assert_eq!(
+            g.history_dependents(experiment),
+            BTreeSet::from([summary, report])
+        );
         assert_eq!(g.layers(), [0, 1, 2]);
         assert_eq!(g.input_parameter(summary, 0), None);
         assert_eq!(g.parameter_keys().len(), 1);
@@ -902,7 +930,10 @@ mod tests {
         g.nodes[image.0].annotate = Some(rectangles());
         let annotations = Binding::Query {
             node: image,
-            what: Query::Annotations { layer: 0, all: false },
+            what: Query::Annotations {
+                layer: 0,
+                all: false,
+            },
         };
         let marked = node(&mut g, "marked", &[annotations]);
         let bounds = node(&mut g, "bounds", &[data(marked)]);
@@ -910,7 +941,14 @@ mod tests {
         g.parameters[p.0].source = Some(bounds);
         let bound = Binding::Parameter { parameter: p };
         let last = node(&mut g, "last", &[bound]);
-        let all = node(&mut g, "all", &[Binding::Query { node: last, what: Query::History }]);
+        let all = node(
+            &mut g,
+            "all",
+            &[Binding::Query {
+                node: last,
+                what: Query::History,
+            }],
+        );
 
         let g = g.build().unwrap();
         let ids = [drawn, image, cropped, marked, bounds, last, all];
@@ -926,7 +964,10 @@ mod tests {
             }
         }
         let through = |from| related(from, Direction::Downstream, &every);
-        assert_eq!(through(image), BTreeSet::from([cropped, marked, bounds, last, all]));
+        assert_eq!(
+            through(image),
+            BTreeSet::from([cropped, marked, bounds, last, all])
+        );
         // What is only drawn on an image is not part of what is computed from it.
         assert_eq!(through(drawn), BTreeSet::from([image]));
         let up = related(cropped, Direction::Upstream, &every);
@@ -934,10 +975,16 @@ mod tests {
 
         // Only what is chosen is followed.
         let data = BTreeSet::from([EdgeGroup::Data]);
-        assert_eq!(related(image, Direction::Downstream, &data), BTreeSet::from([cropped]));
+        assert_eq!(
+            related(image, Direction::Downstream, &data),
+            BTreeSet::from([cropped])
+        );
         assert!(related(drawn, Direction::Downstream, &data).is_empty());
         let history = BTreeSet::from([EdgeGroup::History]);
-        assert_eq!(related(all, Direction::Upstream, &history), BTreeSet::from([last]));
+        assert_eq!(
+            related(all, Direction::Upstream, &history),
+            BTreeSet::from([last])
+        );
     }
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).
@@ -979,7 +1026,10 @@ mod tests {
     fn builds_and_validates() {
         let g = sample();
         let between_nodes: Vec<_> = g.edges().filter_map(|e| e.nodes()).collect();
-        assert_eq!(between_nodes, [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]);
+        assert_eq!(
+            between_nodes,
+            [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]
+        );
         // The other two: the parameter `p` as `bar` and `baz` get it.
         assert_eq!(g.edges().count(), 4);
         assert_eq!(
@@ -1003,8 +1053,20 @@ mod tests {
                 None,
                 vec![
                     input("data", Binding::Node { node: a }),
-                    input("query", Binding::Query { node: a, what: Query::History }),
-                    input("drawn", Binding::Query { node: a, what: Query::Annotations { layer, all: true } }),
+                    input(
+                        "query",
+                        Binding::Query {
+                            node: a,
+                            what: Query::History,
+                        },
+                    ),
+                    input(
+                        "drawn",
+                        Binding::Query {
+                            node: a,
+                            what: Query::Annotations { layer, all: true },
+                        },
+                    ),
                     input("p", Binding::Parameter { parameter: p }),
                     input("set", Binding::Setter { parameter: q }),
                     input("own", Binding::Implicit),
@@ -1016,7 +1078,10 @@ mod tests {
             .unwrap();
         g.nodes[b.0].overlays = vec![a];
         let column = "x".into();
-        g.nodes[b.0].select = vec![Selector { column, parameter: q }];
+        g.nodes[b.0].select = vec![Selector {
+            column,
+            parameter: q,
+        }];
 
         let g = g.build().unwrap();
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));

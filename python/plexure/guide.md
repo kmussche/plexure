@@ -1104,6 +1104,8 @@ def answer(question: float) -> float:
 - When the web UI cannot reach its server, as while that restarts, the toolbar says
   "OFFLINE" and what needs the server is disabled; what the page already shows can still be
   looked at. It reconnects by itself.
+- Tables, images, plots and values have a ⛶ button (while the pointer is over them) and the
+  F key to fill the whole window; 🗕, F or Escape go back.
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
 - Values, node positions, the layout, open tabs and plot settings are remembered per

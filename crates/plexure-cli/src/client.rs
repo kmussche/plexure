@@ -102,7 +102,10 @@ fn describe(info: &Info) -> String {
 }
 
 fn listed(sessions: &[Info]) -> String {
-    let lines: Vec<String> = sessions.iter().map(|s| format!("  {}", describe(s))).collect();
+    let lines: Vec<String> = sessions
+        .iter()
+        .map(|s| format!("  {}", describe(s)))
+        .collect();
     lines.join("\n")
 }
 
@@ -130,11 +133,18 @@ fn find(target: &Target) -> Result<Info, String> {
                 "there is no session of {0}: `plexure start {0}` makes one",
                 script.display()
             );
-            (all.iter().filter(|s| shows(s, &file)).cloned().collect(), none)
+            (
+                all.iter().filter(|s| shows(s, &file)).cloned().collect(),
+                none,
+            )
         }
         None => {
             let here = canonical(Path::new("."));
-            let below = |s: &&Info| s.file.as_deref().is_some_and(|f| Path::new(f).starts_with(&here));
+            let below = |s: &&Info| {
+                s.file
+                    .as_deref()
+                    .is_some_and(|f| Path::new(f).starts_with(&here))
+            };
             let mut none: String = "there is no session of a file below this directory: \
                                     `plexure start FILE` makes one"
                 .into();
@@ -243,7 +253,13 @@ pub fn start(options: &Start, json: bool) -> Result<u8, String> {
         }
         None => spawn(options)?,
     };
-    let report = report_of(&info, Command::Wait { node: None, wait: options.wait })?;
+    let report = report_of(
+        &info,
+        Command::Wait {
+            node: None,
+            wait: options.wait,
+        },
+    )?;
     if !json {
         print(&format!("session {}\n", info.id));
         if let Some(log) = &info.log {
@@ -317,7 +333,10 @@ pub fn assignment(text: &str) -> Result<Assignment, String> {
 /// `1.0`, a path into a structured result.
 pub fn path(text: &str) -> Result<Vec<u64>, String> {
     text.split('.')
-        .map(|part| part.parse().map_err(|_| format!("`{text}` is not a path such as `1.0`")))
+        .map(|part| {
+            part.parse()
+                .map_err(|_| format!("`{text}` is not a path such as `1.0`"))
+        })
         .collect()
 }
 
@@ -392,7 +411,11 @@ pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
         report.content = Some(content(&info, options)?);
     }
     let code = conclude(&report, json, |r| command::render_result(r, options.full));
-    Ok(if code == 0 && !done { UNAVAILABLE } else { code })
+    Ok(if code == 0 && !done {
+        UNAVAILABLE
+    } else {
+        code
+    })
 }
 
 /// Fetches part of a result, writing an image to a file.
@@ -439,9 +462,8 @@ fn write_image(
     content: &ImageContent,
     file: PathBuf,
 ) -> Result<(PathBuf, usize), String> {
-    let failed = |file: &Path, e: &dyn std::fmt::Display| {
-        format!("cannot write {}: {e}", file.display())
-    };
+    let failed =
+        |file: &Path, e: &dyn std::fmt::Display| format!("cannot write {}: {e}", file.display());
     match content {
         ImageContent::Raster(pixels) => {
             pixels.validate()?;
@@ -557,7 +579,10 @@ pub fn list(json: bool) -> Result<u8, String> {
     } else if all.is_empty() {
         eprintln!("there are no sessions");
     } else {
-        print(&format!("{}\n", listed(&all).trim_start().replace("\n  ", "\n")));
+        print(&format!(
+            "{}\n",
+            listed(&all).trim_start().replace("\n  ", "\n")
+        ));
     }
     Ok(0)
 }

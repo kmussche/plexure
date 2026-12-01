@@ -15,8 +15,7 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{
-    AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PLOT_SIZES, PlotEvent,
-    ToolMode,
+    AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PLOT_SIZES, PlotEvent, ToolMode,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};

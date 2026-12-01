@@ -123,7 +123,10 @@ impl LogCursor {
             // Another log, even an empty one, replaces what was shown.
             || (!same && self.source != 0);
         if news {
-            let after = batch.entries.last().map_or(self.after(batch.source), |e| e.seq);
+            let after = batch
+                .entries
+                .last()
+                .map_or(self.after(batch.source), |e| e.seq);
             *self = Self {
                 source: batch.source,
                 after,

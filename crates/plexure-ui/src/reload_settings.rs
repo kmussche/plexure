@@ -29,7 +29,10 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     // The session's to choose, unlike what a changed file does.
     let reachable = app.connected();
     // Only where browser nodes are computed in the browser.
-    let browser = app.backend.as_ref().is_some_and(|b| b.computes_in_browser())
+    let browser = app
+        .backend
+        .as_ref()
+        .is_some_and(|b| b.computes_in_browser())
         && !app.snapshot.computes_browser_nodes;
     let mut open = true;
     egui::Window::new("Reload settings")

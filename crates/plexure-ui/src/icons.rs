@@ -18,6 +18,10 @@ pub(crate) const VALUE: &str = "🔍";
 /// For text which does not fit where it is.
 pub(crate) const OPEN: &str = "🗗";
 
+/// Gives a document the whole window, and ends that.
+pub(crate) const FULLSCREEN: &str = "⛶";
+pub(crate) const EXIT_FULLSCREEN: &str = "🗕";
+
 pub(crate) const RECOMPUTE: &str = "🔄";
 /// Runs what was stopped, or not run yet.
 pub(crate) const RUN: &str = "▶";
@@ -47,7 +51,38 @@ pub(crate) const REDO: &str = "↪";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    FILES, GRAPH, LIVE, RUNS, LOGGING, HIGHLIGHT, SETTINGS, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, OPEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT,
+    FILES,
+    GRAPH,
+    LIVE,
+    RUNS,
+    LOGGING,
+    HIGHLIGHT,
+    SETTINGS,
+    RESET_VIEW,
+    TABLE,
+    PLOT,
+    IMAGE,
+    VALUE,
+    OPEN,
+    FULLSCREEN,
+    EXIT_FULLSCREEN,
+    RECOMPUTE,
+    RUN,
+    CONFIRM,
+    CANCEL,
+    CLEAR,
+    MORE,
+    STORED,
+    HOME,
+    BACK,
+    FORWARD,
+    PAN,
+    ZOOM,
+    RECTANGLE,
+    POINT,
+    POLYGON,
+    UNDO,
+    REDO,
+    BROWSE,
+    RECENT,
 ];

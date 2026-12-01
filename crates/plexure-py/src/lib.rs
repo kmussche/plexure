@@ -3,19 +3,19 @@
 //! `node`, `bind`, `image`, `plot` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
-use plexure_core::table::DATAFRAME;
 #[cfg(feature = "imgui")]
 use plexure_core::IMGUI;
-use plexure_core::{
-    Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
-    Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
-    ValueChoice, ValueType,
-};
-use plexure_core::database::check_mode;
-use plexure_core::Query as Queried;
 use plexure_core::ParamKey;
+use plexure_core::Query as Queried;
+use plexure_core::database::check_mode;
 use plexure_core::graph::{Annotate as AnnotateSpec, Layer, LayerField, ShapeKind};
+use plexure_core::table::DATAFRAME;
+use plexure_core::{
+    Binding, Choices, DEFAULT_RECENT, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError,
+    ImageSpec, Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE,
+    PLOTNINE, ParamId, Parameter as GraphParameter, PathType, PersistMode, PlotSettings,
+    ResultKind, Selector, Storage, ValueChoice, ValueType, ViewKind,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
@@ -220,7 +220,12 @@ fn path_text(value: &Bound<'_, PyAny>) -> Option<String> {
     if value.is_instance_of::<PyString>() {
         return value.extract().ok();
     }
-    let pure = value.py().import("pathlib").ok()?.getattr("PurePath").ok()?;
+    let pure = value
+        .py()
+        .import("pathlib")
+        .ok()?
+        .getattr("PurePath")
+        .ok()?;
     if !value.is_instance(&pure).ok()? {
         return None;
     }
@@ -239,7 +244,10 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
         // Told apart from other libraries' data frames, images and figures.
-        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui") {
+        if matches!(
+            name.as_str(),
+            "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui"
+        ) {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
@@ -595,11 +603,7 @@ fn limits_of(
     given: &Given<'_, '_>,
 ) -> PyResult<Limits> {
     let value_type = ValueType::from_annotation(ty).filter(|_| choice.is_none());
-    let ranged = [
-        ("min", given.min),
-        ("max", given.max),
-        ("step", given.step),
-    ];
+    let ranged = [("min", given.min), ("max", given.max), ("step", given.step)];
     let lengths = [
         ("min_length", given.min_length),
         ("max_length", given.max_length),
@@ -655,7 +659,8 @@ fn limits_of(
             "min" => limits.min = Some(text),
             "max" => limits.max = Some(text),
             _ => {
-                let positive = plexure_core::value::compare(t, &text, "0") == Some(Ordering::Greater);
+                let positive =
+                    plexure_core::value::compare(t, &text, "0") == Some(Ordering::Greater);
                 if !positive || text == "inf" {
                     return Err(PyValueError::new_err("step must be positive"));
                 }
@@ -680,7 +685,11 @@ fn limits_of(
             _ => limits.max_length = Some(length),
         }
     }
-    if limits.min_length.zip(limits.max_length).is_some_and(|(a, b)| a > b) {
+    if limits
+        .min_length
+        .zip(limits.max_length)
+        .is_some_and(|(a, b)| a > b)
+    {
         return Err(PyValueError::new_err(
             "min_length must not be more than max_length",
         ));
@@ -782,7 +791,10 @@ impl Parameter {
         cls: &Bound<'py, PyType>,
         item: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let alias = cls.py().import("plexure._alias")?.getattr("ParameterAlias")?;
+        let alias = cls
+            .py()
+            .import("plexure._alias")?
+            .getattr("ParameterAlias")?;
         alias.call1((cls, item))
     }
 
@@ -814,9 +826,8 @@ impl Parameter {
         let mut parts: Vec<String> = Vec::new();
         parts.extend(self.name.as_ref().map(|name| format!("{name:?}")));
         let limits = &self.limits;
-        let said = |name: &str, value: &Option<String>| {
-            value.as_ref().map(|v| format!("{name}={v}"))
-        };
+        let said =
+            |name: &str, value: &Option<String>| value.as_ref().map(|v| format!("{name}={v}"));
         parts.extend(said("min", &limits.min));
         parts.extend(said("max", &limits.max));
         parts.extend(said("step", &limits.step));
@@ -1353,7 +1364,10 @@ fn image(
     annotate: Option<&Bound<'_, PyAny>>,
     annotation_key: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ImageDecorator> {
-    let layers = annotate.map(annotation_layers).transpose()?.unwrap_or_default();
+    let layers = annotate
+        .map(annotation_layers)
+        .transpose()?
+        .unwrap_or_default();
     let key = annotation_key.map(key_entries).transpose()?;
     if key.is_some() && layers.is_empty() {
         return Err(PyTypeError::new_err("`annotation_key` needs `annotate`"));
@@ -1365,7 +1379,9 @@ fn image(
             return Err(PyTypeError::new_err("vmin and vmax need dims"));
         }
         None if overlays.is_empty() && layers.is_empty() => {
-            return Err(PyTypeError::new_err("`image` needs dims, overlay or annotate"));
+            return Err(PyTypeError::new_err(
+                "`image` needs dims, overlay or annotate",
+            ));
         }
         None => None,
     };
@@ -1596,9 +1612,7 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
         )));
     };
     let of = node.get();
-    let refused = |why: &str| {
-        PyValueError::new_err(format!("`query({})`: {why}", of.name))
-    };
+    let refused = |why: &str| PyValueError::new_err(format!("`query({})`: {why}", of.name));
     let g = global();
     if of.epoch != g.epoch {
         return Err(refused("the node is from before `clear_graph`"));
@@ -1647,7 +1661,9 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
             if layers.is_empty() {
                 return Err(refused("the node has no `@image(annotate=...)`"));
             }
-            let found = classes.iter().position(|c| c.class.bind(wanted.py()).is(wanted));
+            let found = classes
+                .iter()
+                .position(|c| c.class.bind(wanted.py()).is(wanted));
             let Some(layer) = found else {
                 return Err(refused("the node is not annotated with that shape"));
             };
@@ -1656,7 +1672,9 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
     };
     let said = match what {
         Queried::History if all => {
-            return Err(refused("`all` is only for annotations: a history has all results"));
+            return Err(refused(
+                "`all` is only for annotations: a history has all results",
+            ));
         }
         Queried::History => "\"history\"".to_owned(),
         Queried::Annotations { layer, all } => {
@@ -1765,9 +1783,8 @@ fn plot(
             })?);
         }
     }
-    let settings =
-        PlotSettings::new(backend, name.as_deref(), size, interactive)
-            .map_err(PyValueError::new_err)?;
+    let settings = PlotSettings::new(backend, name.as_deref(), size, interactive)
+        .map_err(PyValueError::new_err)?;
     Ok(PlotDecorator { settings })
 }
 
@@ -1934,9 +1951,11 @@ fn annotation_key(
 ) -> PyResult<Vec<ParamKey>> {
     let upstream = graph.parameter_set(this.id);
     let label = |key: ParamKey| match key {
-        ParamKey::Implicit { node, input } if node == this.id => {
-            this.inputs.get(input).map(|i| i.name.clone()).unwrap_or_default()
-        }
+        ParamKey::Implicit { node, input } if node == this.id => this
+            .inputs
+            .get(input)
+            .map(|i| i.name.clone())
+            .unwrap_or_default(),
         _ => graph.parameter_label(key),
     };
     entries
@@ -2022,8 +2041,13 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        if let Some((_, Source::Query { node, what: Queried::Annotations { layer, all } })) =
-            bindings.iter().find(|(n, _)| *n == pname)
+        if let Some((
+            _,
+            Source::Query {
+                node,
+                what: Queried::Annotations { layer, all },
+            },
+        )) = bindings.iter().find(|(n, _)| *n == pname)
         {
             let g = global();
             let of = node.get();
@@ -2082,8 +2106,8 @@ fn register(
                 None => (None, Choice::of(&annotation)?),
             },
         };
-        let fillable = choice.is_some()
-            || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
+        let fillable =
+            choice.is_some() || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
         let default = param.getattr("default")?;
         let default = if default.is(&empty) {
             None
@@ -2136,10 +2160,7 @@ fn register(
         None => annotation_text(&returns)?,
     };
     if !decorations.select.is_empty() {
-        let frames = matches!(
-            stored_as,
-            Some(ResultKind::Frame | ResultKind::Structured)
-        );
+        let frames = matches!(stored_as, Some(ResultKind::Frame | ResultKind::Structured));
         // Else it applies to the table of stored results.
         let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
         if !frames && !stored {
@@ -2337,10 +2358,14 @@ fn defined(py: Python<'_>, node: &Node, parameter: ParamId) -> Option<(String, O
     }
     let found = g.graph.parameter(parameter)?;
     let values = g.parameter_values.get(parameter.0)?.as_ref();
-    let choice = found.choices.clone().zip(values).map(|(choices, values)| Choice {
-        choices,
-        values: values.iter().map(|v| v.clone_ref(py)).collect(),
-    });
+    let choice = found
+        .choices
+        .clone()
+        .zip(values)
+        .map(|(choices, values)| Choice {
+            choices,
+            values: values.iter().map(|v| v.clone_ref(py)).collect(),
+        });
     Some((found.ty.clone(), choice))
 }
 

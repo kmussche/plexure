@@ -7,17 +7,16 @@ use crate::stats::{self, Gpu};
 use plexure_core::command::{self, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    AnnotateRequest,
-    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, Listing, LogBatch, Search, SearchQuery, search,
-    PathListing, PathQuery, RecentValues,
-    RunBatch, RunBuffer, RunRecord,
-    Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
-    RowQuery, SavedSelection, SelectRow, Unselect,
-    SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
+    AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FolderQuery,
+    Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer,
+    NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, PathListing, PathQuery, Place,
+    PyodideMode, RecentValues, Restore, RowQuery, Run, RunBatch, RunBuffer, RunRecord,
+    SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats,
+    Storing, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -990,7 +989,10 @@ impl Session {
             let node = action.row.table.node;
             let targets = plexure_core::select::targets(state.shown.engine.graph(), node);
             self.inner.publish(&mut state);
-            targets.into_iter().map(|(column, _)| column).collect::<Vec<_>>()
+            targets
+                .into_iter()
+                .map(|(column, _)| column)
+                .collect::<Vec<_>>()
         };
         if !columns.is_empty() {
             self.ask(Query::Row(action.row, columns));
@@ -1100,9 +1102,13 @@ impl Session {
     /// The encoded result of a run, for a browser to compute with.
     pub fn export(&self, run: RunId, reply: impl FnOnce(DataReply) + Send + 'static) {
         // Only what is current: anything else is about to be replaced.
-        let current = self.lock().shown.engine.node_states().iter().any(
-            |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
-        );
+        let current = self
+            .lock()
+            .shown
+            .engine
+            .node_states()
+            .iter()
+            .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
         if current {
             self.ask(Query::Export(run, Box::new(reply)));
         } else {
@@ -1263,10 +1269,7 @@ impl Session {
             flushes: shown.engine.flushes().clone(),
             storing: Storing {
                 database: shown.database.as_ref().map(|p| p.display().to_string()),
-                data_storage: shown
-                    .data_storage
-                    .as_ref()
-                    .map(|p| p.display().to_string()),
+                data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
                 disabled: shown.engine.disabled(),
                 warnings: {
                     let mut warnings = shown.engine.warnings().clone();
@@ -1405,9 +1408,9 @@ impl Inner {
             Some(opened) => (Some(opened.database), opened.path, opened.data),
             None => (None, None, None),
         };
-        let recent = path.as_deref().and_then(|path| {
-            results_db::recent(path, state.source.database())
-        });
+        let recent = path
+            .as_deref()
+            .and_then(|path| results_db::recent(path, state.source.database()));
         let recent = recent.map(|r| Box::new(r) as Box<dyn RecentValues>);
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
@@ -1492,7 +1495,11 @@ impl Inner {
         {
             state = self.wind_down(state, id);
         }
-        if state.retiring.iter().any(|c| c.worker.as_ref().is_some_and(|w| w.id == id)) {
+        if state
+            .retiring
+            .iter()
+            .any(|c| c.worker.as_ref().is_some_and(|w| w.id == id))
+        {
             return self.retired(&mut state, id, event);
         }
         let is = |worker: &Option<Worker>| worker.as_ref().is_some_and(|w| w.id == id);
@@ -1604,7 +1611,9 @@ impl Inner {
                 if set.is_empty() {
                     return;
                 }
-                computed(&mut state, &parked).engine.set_by_plot(query.run, set);
+                computed(&mut state, &parked)
+                    .engine
+                    .set_by_plot(query.run, set);
             }
             Some(Ok(Event::Value { id: value, page })) if running => {
                 if let Some(Query::Value(query, reply)) = state.answered(value) {

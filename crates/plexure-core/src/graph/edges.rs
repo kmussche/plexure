@@ -15,11 +15,11 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
+use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 use crate::graph::Query;
 #[cfg(feature = "imgui")]
 use crate::imgui::IMGUI;
 use serde::{Deserialize, Serialize};
-use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
 /// part of their node, so no edge leads to or from one.

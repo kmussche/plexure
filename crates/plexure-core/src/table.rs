@@ -3,9 +3,9 @@
 //! [`PageQuery`], so the number of rows does not matter to it.
 
 use crate::graph::NodeId;
+use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
 #[cfg(feature = "imgui")]
 use crate::imgui::IMGUI;
-use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
 use crate::select::Mark;
 use crate::tree::Path;

@@ -3,16 +3,17 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use std::io::Read;
-use plexure_cli::source::Source;
 use plexure_cli::session::Session;
+use plexure_cli::source::Source;
 use plexure_cli::web;
-use plexure_core::{Outcome, RUNS_EVENT};
-use plexure_core::{Demand, NodeAction, NodeId, Origin};
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, Search, SearchQuery, NodeState, OpenFile, ParamKey, Restore, SavedValue, SetParameter, Snapshot,
+    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState,
+    OpenFile, ParamKey, Restore, SavedValue, Search, SearchQuery, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
+use plexure_core::{Demand, NodeAction, NodeId, Origin};
+use plexure_core::{Outcome, RUNS_EVENT};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -168,7 +169,12 @@ fn wait_until(session: &Session, ready: impl Fn(&Snapshot) -> bool) -> Snapshot 
 }
 
 fn names(snapshot: &Snapshot) -> Vec<&str> {
-    snapshot.graph.nodes().iter().map(|n| n.name.as_str()).collect()
+    snapshot
+        .graph
+        .nodes()
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect()
 }
 
 fn node<'a>(snapshot: &'a Snapshot, name: &str) -> &'a NodeState {
@@ -229,7 +235,10 @@ fn exceptions_have_details_and_stop_downstream_nodes() {
     let NodeState::Failed { failure } = node(&snapshot, "fails") else {
         panic!("{snapshot:#?}");
     };
-    assert!(failure.message.starts_with("ZeroDivisionError"), "{failure:?}");
+    assert!(
+        failure.message.starts_with("ZeroDivisionError"),
+        "{failure:?}"
+    );
     assert!(failure.details.contains("nodebook.py"), "{failure:?}");
     assert!(!failure.details.contains("_worker.py"), "{failure:?}");
     assert!(matches!(
@@ -355,7 +364,10 @@ fn reload_shutdown_and_exit_let_runs_stop() {
             _ => session.close(),
         }
         while !stopped.exists() {
-            assert!(begin.elapsed() < Duration::from_secs(5), "not stopped: {end}");
+            assert!(
+                begin.elapsed() < Duration::from_secs(5),
+                "not stopped: {end}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         std::fs::remove_file(&stopped).unwrap();
@@ -513,7 +525,12 @@ async fn the_bundle_is_gzipped_for_who_takes_that_and_not_sent_twice() {
     let accept = (header::ACCEPT_ENCODING, "br, gzip;q=0.8");
     let (gzipped, body) = get(std::slice::from_ref(&accept)).await;
     assert_eq!(gzipped.headers[header::CONTENT_ENCODING], "gzip");
-    assert!(gzipped.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(
+        gzipped.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
     let mut decompressed = Vec::new();
     flate2::read::GzDecoder::new(&*body)
         .read_to_end(&mut decompressed)
@@ -545,7 +562,10 @@ async fn reload_and_check_load_again() {
     let post = |path| request("POST", path);
 
     // Nothing changed: checking does not reload, reloading does.
-    assert_eq!(send(&router, post("/check")).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&router, post("/check")).await.0,
+        StatusCode::NO_CONTENT
+    );
     assert!(!session.snapshot().loading);
     send(&router, post("/reload")).await;
     session.wait_loaded();
@@ -553,7 +573,10 @@ async fn reload_and_check_load_again() {
 
     let bigger = format!("{SAMPLE}\n@plexure.node()\ndef other() -> int:\n    return 1\n");
     std::fs::write(&path, bigger).unwrap();
-    assert_eq!(send(&router, post("/changes")).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&router, post("/changes")).await.0,
+        StatusCode::NO_CONTENT
+    );
     assert!(session.snapshot().changed);
     send(&router, post("/check")).await;
     session.wait_loaded();
@@ -565,7 +588,11 @@ async fn reload_and_check_load_again() {
 async fn next_event(body: &mut Body) -> Option<(String, String)> {
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(60), body.frame()).await;
-        let data = frame.expect("an event in time")?.unwrap().into_data().unwrap();
+        let data = frame
+            .expect("an event in time")?
+            .unwrap()
+            .into_data()
+            .unwrap();
         let text = String::from_utf8(data.to_vec()).unwrap();
         let field = |name: &str| {
             let lines = text.lines().filter_map(|l| l.strip_prefix(name));
@@ -614,7 +641,10 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
     let session = session(&script(MATHS));
     let router = web::router(session.clone());
     let response = router.oneshot(request("GET", "/events")).await.unwrap();
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
     let mut body = response.into_body();
     assert_eq!(
         next_event(&mut body).await,
@@ -637,7 +667,12 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
     set(&session, "double.x", "4");
     let changed = snapshot(&mut body).await;
     assert!(changed.revision > first.revision);
-    assert!(changed.params.iter().any(|p| p.state.text.as_deref() == Some("4")));
+    assert!(
+        changed
+            .params
+            .iter()
+            .any(|p| p.state.text.as_deref() == Some("4"))
+    );
 
     session.end_subscriptions();
     // What is on its way may still arrive.
@@ -890,7 +925,12 @@ async fn the_web_lists_and_opens_files() {
     let (status, _, body) = send(&router, post_json("/files", &query)).await;
     assert_eq!(status, StatusCode::OK);
     let listing: Listing = serde_json::from_slice(&body).unwrap();
-    let found: Vec<_> = listing.entries.unwrap().into_iter().map(|e| e.name).collect();
+    let found: Vec<_> = listing
+        .entries
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     assert_eq!(found, ["sub", "a.py"]);
 
     let query = SearchQuery {
@@ -925,7 +965,9 @@ async fn the_root_is_only_changed_by_whom_it_is_allowed() {
     };
     let from = |host: &str| {
         let mut request = post_json("/root", &change);
-        request.headers_mut().insert(header::HOST, host.parse().unwrap());
+        request
+            .headers_mut()
+            .insert(header::HOST, host.parse().unwrap());
         request
     };
     let status = |request| async { send(&router, request).await.0 };
@@ -1005,7 +1047,13 @@ async fn parts_of_structured_results_can_be_fetched() {
     let (status, _, body) = send(&router, post_json("/value", &query)).await;
     assert_eq!(status, StatusCode::OK);
     let data: ValueData = serde_json::from_slice(&body).unwrap();
-    let children: Vec<_> = data.page.unwrap().children.into_iter().map(|c| c.text).collect();
+    let children: Vec<_> = data
+        .page
+        .unwrap()
+        .children
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
     assert_eq!(children, ["1", "2"]);
 }
 
@@ -1024,13 +1072,15 @@ fn the_memory_of_plexure_and_its_worker_is_measured() {
     assert!(session.stats().python.unwrap() > 1 << 20);
 }
 
-
 #[test]
 fn agent_setup_installs_the_documentation_as_a_skill() {
     let dir = tempdir();
     let setup = |args: &[&str]| {
         let mut command = Command::cargo_bin("plexure").unwrap();
-        command.current_dir(&dir).args(["agent", "setup"]).args(args);
+        command
+            .current_dir(&dir)
+            .args(["agent", "setup"])
+            .args(args);
         command.output().unwrap()
     };
     for (agent, path) in [
@@ -1118,7 +1168,10 @@ def compute() -> int:
         .iter()
         .map(|e| (e.record.message.as_str(), e.record.node.as_deref()))
         .collect();
-    assert_eq!(records, [("importing", None), ("computing", Some("compute"))]);
+    assert_eq!(
+        records,
+        [("importing", None), ("computing", Some("compute"))]
+    );
     assert_eq!(session.logs(1).entries.len(), 1);
     session.clear_logs();
     let cleared = session.logs(0);
@@ -1235,9 +1288,8 @@ fn a_file_without_nodes_gets_no_session() {
     session.wait_loaded();
     session.open("empty.py");
     session.wait_loaded();
-    let files = |s: &Snapshot| -> Vec<String> {
-        s.sessions.iter().map(|s| s.file.clone()).collect()
-    };
+    let files =
+        |s: &Snapshot| -> Vec<String> { s.sessions.iter().map(|s| s.file.clone()).collect() };
     let snapshot = session.snapshot();
     assert_eq!(snapshot.error, None);
     assert_eq!(snapshot.graph_file.as_deref(), Some("empty.py"));
@@ -1291,9 +1343,10 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
          def after(value: str) -> str:\n    return value\n",
     ));
     let shows = |expected: &str| {
-        wait_until(&session, |s| {
-            matches!(node(s, "after"), NodeState::Done { output, .. } if output.text == expected)
-        })
+        wait_until(
+            &session,
+            |s| matches!(node(s, "after"), NodeState::Done { output, .. } if output.text == expected),
+        )
     };
     let origin = || match node(&session.snapshot(), "count") {
         NodeState::Done { origin, .. } => *origin,
@@ -1342,9 +1395,7 @@ fn queries_give_the_stored_results_as_a_data_frame() {
     session.wait_loaded();
     // What `summary` says once it ends like this.
     let summary = |end: &str| {
-        let ends = |s: &Snapshot| {
-            matches!(node(s, "summary"), NodeState::Done { output, .. } if output.text.ends_with(end))
-        };
+        let ends = |s: &Snapshot| matches!(node(s, "summary"), NodeState::Done { output, .. } if output.text.ends_with(end));
         let snapshot = wait_until(&session, ends);
         let NodeState::Done { output, .. } = node(&snapshot, "summary") else {
             unreachable!();
@@ -1410,7 +1461,10 @@ fn results_of_db_nodes_survive_the_session() {
     assert_eq!(origin(&first, "constant").1, Origin::Computed);
     origin(&first, "wrong");
     let snapshot = first.snapshot();
-    assert_eq!(snapshot.storing.database, Some(database.display().to_string()));
+    assert_eq!(
+        snapshot.storing.database,
+        Some(database.display().to_string())
+    );
     let said = |map: &std::collections::BTreeMap<NodeId, String>, id| {
         map.get(&NodeId(id)).cloned().unwrap_or_default()
     };
@@ -1421,7 +1475,10 @@ fn results_of_db_nodes_survive_the_session() {
 
     // Without calling anything; a float stays one.
     let second = start();
-    assert_eq!(origin(&second, "constant"), ("True".into(), Origin::Database));
+    assert_eq!(
+        origin(&second, "constant"),
+        ("True".into(), Origin::Database)
+    );
     set(&second, "count.x", "01");
     assert_eq!(origin(&second, "count"), ("1 0".into(), Origin::Database));
     assert_eq!(origin(&second, "length"), ("3.0".into(), Origin::Database));
@@ -1431,7 +1488,13 @@ fn results_of_db_nodes_survive_the_session() {
         node: NodeId(1),
     });
     let snapshot = wait_until(&second, |s| {
-        matches!(node(s, "length"), NodeState::Done { origin: Origin::Computed, .. })
+        matches!(
+            node(s, "length"),
+            NodeState::Done {
+                origin: Origin::Computed,
+                ..
+            }
+        )
     });
     assert!(snapshot.running.is_empty());
     // Also after a reload.
@@ -1439,7 +1502,6 @@ fn results_of_db_nodes_survive_the_session() {
     second.wait_loaded();
     assert_eq!(origin(&second, "count").1, Origin::Database);
 }
-
 
 #[test]
 fn other_results_of_db_nodes_survive_the_session() {
@@ -1493,9 +1555,15 @@ fn other_results_of_db_nodes_survive_the_session() {
     assert_eq!((kept.1, inline.1), (Origin::Computed, Origin::Computed));
     shown(&first, "odd");
     let snapshot = first.snapshot();
-    assert_eq!(snapshot.storing.data_storage, Some(data.display().to_string()));
+    assert_eq!(
+        snapshot.storing.data_storage,
+        Some(data.display().to_string())
+    );
     let why = &snapshot.storing.warnings[&NodeId(2)];
-    assert!(why.starts_with("not stored: ") && why.contains("set"), "{why}");
+    assert!(
+        why.starts_with("not stored: ") && why.contains("set"),
+        "{why}"
+    );
     assert_eq!(snapshot.storing.warnings.len(), 1, "{snapshot:#?}");
     // Only the one which is not in the database has a file.
     assert_eq!(files().len(), 1);
@@ -1512,7 +1580,13 @@ fn other_results_of_db_nodes_survive_the_session() {
     let old = files();
     second.recompute(action());
     wait_until(&second, |s| {
-        matches!(node(s, "kept"), NodeState::Done { origin: Origin::Computed, .. })
+        matches!(
+            node(s, "kept"),
+            NodeState::Done {
+                origin: Origin::Computed,
+                ..
+            }
+        )
     });
     assert_eq!(files().len(), 1);
     assert_ne!(files(), old);
@@ -1523,7 +1597,13 @@ fn other_results_of_db_nodes_survive_the_session() {
     let third = start();
     assert_eq!(shown(&third, "inline").1, Origin::Database);
     let snapshot = wait_until(&third, |s| {
-        matches!(node(s, "kept"), NodeState::Done { origin: Origin::Computed, .. })
+        matches!(
+            node(s, "kept"),
+            NodeState::Done {
+                origin: Origin::Computed,
+                ..
+            }
+        )
     });
     let why = &snapshot.storing.warnings[&NodeId(0)];
     assert!(why.starts_with("cannot load the stored result: "), "{why}");
@@ -1561,14 +1641,22 @@ fn arrays_frames_and_images_survive_the_session() {
     let first = Session::new(source());
     first.wait_loaded();
     // Without the libraries there is nothing to test; the nix check has them.
-    if first.snapshot().error.is_some_and(|e| e.contains("ModuleNotFoundError")) {
+    if first
+        .snapshot()
+        .error
+        .is_some_and(|e| e.contains("ModuleNotFoundError"))
+    {
         return;
     }
     let names = ["array", "inline", "shown", "picture", "frame"];
     let done = |session: &Session, name: &str, origin: Origin| {
         let snapshot = wait_until(session, |s| finished(s, name));
         match node(&snapshot, name) {
-            NodeState::Done { output, origin: from, .. } => {
+            NodeState::Done {
+                output,
+                origin: from,
+                ..
+            } => {
                 assert_eq!(*from, origin, "{name}: {:?}", snapshot.storing);
                 output.clone()
             }
@@ -1576,7 +1664,11 @@ fn arrays_frames_and_images_survive_the_session() {
         }
     };
     let computed = names.map(|name| done(&first, name, Origin::Computed));
-    assert!(first.snapshot().storing.warnings.is_empty(), "{:?}", first.snapshot().storing);
+    assert!(
+        first.snapshot().storing.warnings.is_empty(),
+        "{:?}",
+        first.snapshot().storing
+    );
     drop(first);
 
     let second = Session::new(source());
@@ -1620,15 +1712,17 @@ fn nodes_say_what_their_parameters_are_like() {
     assert_eq!(result(&session, "select"), ("10.0".into(), false));
 
     set(&session, "mode", "Half");
-    wait_until(&session, |s| {
-        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "2.5")
-    });
+    wait_until(
+        &session,
+        |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "2.5"),
+    );
 
     // The value stays within what the node says.
     set(&session, "threshold", "8");
-    wait_until(&session, |s| {
-        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0")
-    });
+    wait_until(
+        &session,
+        |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0"),
+    );
     set(&session, "size.n", "6");
     let snapshot = wait_until(&session, |s| {
         *node(s, "select") == NodeState::Waiting && finished(s, "threshold")
@@ -1638,13 +1732,17 @@ fn nodes_say_what_their_parameters_are_like() {
     assert!(param.state.error.is_some(), "{param:?}");
     // The cached limits of the earlier size allow it again.
     set(&session, "size.n", "10");
-    wait_until(&session, |s| {
-        matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0")
-    });
+    wait_until(
+        &session,
+        |s| matches!(node(s, "select"), NodeState::Done { output, .. } if output.text == "4.0"),
+    );
 
     let snapshot = wait_until(&session, |s| finished(s, "wrong"));
     let NodeState::Failed { failure } = node(&snapshot, "wrong") else {
         panic!("{snapshot:#?}");
     };
-    assert!(failure.message.contains("returned Parameter[float]"), "{failure:?}");
+    assert!(
+        failure.message.contains("returned Parameter[float]"),
+        "{failure:?}"
+    );
 }

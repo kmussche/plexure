@@ -12,9 +12,9 @@
 
 use crate::engine::{Engine, NodeState};
 use crate::graph::{Graph, NodeId};
+use crate::history::{MAX_RUN_ENTRIES, RunRecord};
 use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
-use crate::history::{MAX_RUN_ENTRIES, RunRecord};
 use crate::logs::{LogRecord, MAX_LOG_ENTRIES};
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
 use crate::state::{PyodideMode, Run, Snapshot};
@@ -229,7 +229,12 @@ impl Follower {
             self.switch(same_session);
         }
         // The server has ended some sessions, or replaced their graphs.
-        let kept: BTreeSet<u64> = self.server.sessions.iter().map(|s| s.graph_version).collect();
+        let kept: BTreeSet<u64> = self
+            .server
+            .sessions
+            .iter()
+            .map(|s| s.graph_version)
+            .collect();
         self.drop_parked(|version| kept.contains(&version));
         // The names of files depend on the root.
         for following in self.parked.values_mut().chain(&mut self.following) {
@@ -356,7 +361,11 @@ impl Follower {
         let replaced = had.is_some();
         if let Some(mut following) = had {
             let version = following.graph_version;
-            let open = self.server.sessions.iter().any(|s| s.graph_version == version);
+            let open = self
+                .server
+                .sessions
+                .iter()
+                .any(|s| s.graph_version == version);
             // Only once it has the sources: the server only gives those of the
             // graph it shows.
             if same_session && !off && open && following.imported_sources {
@@ -483,7 +492,10 @@ impl Follower {
         }
         match event {
             Ok(Event::Loaded { graph, .. }) => {
-                if graph.build().is_ok_and(|graph| graph.same_shape(&following.graph)) {
+                if graph
+                    .build()
+                    .is_ok_and(|graph| graph.same_shape(&following.graph))
+                {
                     following.interpreter = Interpreter::Ready;
                 } else {
                     let error = "the file defines other nodes in the browser than on the server";
@@ -842,9 +854,7 @@ impl Follower {
                 query,
                 content: Err(GONE.into()),
             }),
-            Query::Interact(query) => self
-                .frames
-                .push(FrameData::new(&query, Err(GONE.into()))),
+            Query::Interact(query) => self.frames.push(FrameData::new(&query, Err(GONE.into()))),
             Query::Value(query) => self.values.push(ValueData {
                 query,
                 page: Err(GONE.into()),
@@ -908,11 +918,11 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::GraphBuilder;
-    use crate::state::OpenSession;
     use crate::engine::Place;
+    use crate::graph::GraphBuilder;
     use crate::graph::{Binding, Input, ParamId, ParamKey};
     use crate::protocol::Output;
+    use crate::state::OpenSession;
 
     const P: ParamKey = ParamKey::Explicit {
         parameter: ParamId(0),
@@ -1035,7 +1045,10 @@ mod tests {
             output: Output::default(),
         };
         follower.event(1, Ok(done), 0.0);
-        assert!(matches!(follower.snapshot(3.0).nodes[1], NodeState::Done { .. }));
+        assert!(matches!(
+            follower.snapshot(3.0).nodes[1],
+            NodeState::Done { .. }
+        ));
 
         // A new value replaces the old one.
         let new = server.compute("2");
@@ -1063,7 +1076,10 @@ mod tests {
         assert!(follower.take_actions(0.0).is_empty());
         let new = server.compute("2");
         follower.follow(server.snapshot(), 0.0);
-        assert_eq!(summary(follower.take_actions(0.0)), [format!("fetch {new}")]);
+        assert_eq!(
+            summary(follower.take_actions(0.0)),
+            [format!("fetch {new}")]
+        );
         assert_eq!(follower.snapshot(0.0).running.len(), 1);
 
         // While one runs, newer ones wait, and only the newest runs.
@@ -1285,16 +1301,19 @@ mod tests {
         follower.event(1, Ok(logged("meanwhile")), 0.0);
         assert_eq!(follower.take_logs(), None);
         follower.event(2, Ok(loaded()), 0.0);
-        assert_eq!(
-            follower.workers(),
-            [("2.py".into(), 2), ("1.py".into(), 1)]
-        );
+        assert_eq!(follower.workers(), [("2.py".into(), 2), ("1.py".into(), 1)]);
 
         // Back: nothing is started, and the result is still there.
         follower.follow(showing(&mut server, 1, &[1, 2]), 0.0);
         let actions = summary(follower.take_actions(0.0));
-        assert!(!actions.iter().any(|a| a.starts_with("start")), "{actions:?}");
-        assert!(matches!(follower.snapshot(0.0).nodes[1], NodeState::Done { .. }));
+        assert!(
+            !actions.iter().any(|a| a.starts_with("start")),
+            "{actions:?}"
+        );
+        assert!(matches!(
+            follower.snapshot(0.0).nodes[1],
+            NodeState::Done { .. }
+        ));
         assert_eq!(
             messages(follower.take_logs()),
             (true, vec!["one".into(), "meanwhile".into()])
@@ -1389,4 +1408,3 @@ mod tests {
         assert_eq!(follower.snapshot(0.0).nodes[1], NodeState::Pending);
     }
 }
-

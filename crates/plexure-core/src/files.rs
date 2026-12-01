@@ -190,9 +190,7 @@ pub fn browse(
                         })
                     })
                     .collect();
-                entries.sort_by_cached_key(|e| {
-                    (!e.is_dir, e.name.to_lowercase(), e.name.clone())
-                });
+                entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.name.clone()));
                 incomplete = entries.len() > MAX_PATHS;
                 entries.truncate(MAX_PATHS);
                 entries
@@ -296,11 +294,17 @@ mod tests {
         let here = ask(Some(&cwd), "", false);
         assert_eq!(names(&here), ["data", "b.csv"]);
         assert_eq!((here.prefix.as_str(), here.parent), ("", None));
-        assert_eq!(names(&ask(Some(&cwd), "", true)), [".hidden", "data", "b.csv"]);
+        assert_eq!(
+            names(&ask(Some(&cwd), "", true)),
+            [".hidden", "data", "b.csv"]
+        );
         assert_eq!(ask(Some(&cwd), "data", false).prefix, "data/");
         assert_eq!(ask(Some(&cwd), "data/..", false).prefix, "");
         for outside in ["..", "data/../..", "/", "~"] {
-            assert!(ask(Some(&cwd), outside, false).entries.is_err(), "{outside}");
+            assert!(
+                ask(Some(&cwd), outside, false).entries.is_err(),
+                "{outside}"
+            );
         }
         let anywhere = ask(None, "../else", false);
         assert_eq!(anywhere.prefix, format!("{}/", top.join("else").display()));
@@ -308,7 +312,10 @@ mod tests {
         assert_eq!(ask(None, "/", false).prefix, "/");
         // A root which the working directory is not in: start there.
         let else_ = top.join("else");
-        assert_eq!(ask(Some(&else_), "", false).path, else_.display().to_string());
+        assert_eq!(
+            ask(Some(&else_), "", false).path,
+            else_.display().to_string()
+        );
         std::fs::remove_dir_all(top).unwrap();
     }
 

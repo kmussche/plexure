@@ -565,7 +565,13 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   run (see "Runs").
 - The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
-- A tab per opened data frame, image, plot or structured value.
+- A tab per opened data frame, image, plot or structured value. Such a tab (a
+  "document") has a fullscreen button (⛶, shown while the pointer is over it; 🗕 ends it) in its
+  top right corner, and the F key does the same while the pointer is over it or it is the
+  active tab of the group last clicked in, unless text is being edited. Escape ends it too.
+  Fullscreen shows only that document, over the whole window with no toolbar, and in the
+  native app makes the window fullscreen. A browser cannot do that without a gesture on
+  the page, so the web UI fills the page. It is not remembered, and ends when the tab closes.
 
 The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
 Runs (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
