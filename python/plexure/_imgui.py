@@ -7,7 +7,6 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ImGui:
     """A view drawn with Dear ImGui (needs ``imgui-bundle`` and ``numpy``).
-    Experimental.
 
     ``draw`` makes the widgets of one frame with ``imgui_bundle.imgui`` (and
     ``implot``) and is called whenever the user does something with the view, in

@@ -1,4 +1,4 @@
-"""Views drawn with Dear ImGui (experimental): `plexure.ImGui`.
+"""Views drawn with Dear ImGui: `plexure.ImGui`.
 
 Needs `imgui-bundle` and `numpy`. The function of a view runs in plexure's Python
 process once for every frame; there is no window of its own, the UI paints what it

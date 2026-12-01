@@ -112,6 +112,7 @@ struct MockState {
     frame_error: Option<String>,
     timer_ms: Option<u32>,
     /// Answer frames with this instead of a picture.
+    #[cfg(feature = "imgui")]
     imgui_frame: Option<(plexure_core::ImGuiFrame, Vec<u8>)>,
     history: (bool, bool),
     image_queries: Vec<ImageQuery>,
@@ -381,6 +382,7 @@ impl Backend for Mock {
         }
         state.frame_queries.push(query.clone());
         let (width, height) = (query.width, query.height);
+        #[cfg(feature = "imgui")]
         if let Some((imgui, data)) = state.imgui_frame.clone() {
             let frame = Frame {
                 width,
@@ -412,6 +414,7 @@ impl Backend for Mock {
             timer_ms: state.timer_ms,
             back: state.history.0,
             forward: state.history.1,
+            #[cfg(feature = "imgui")]
             imgui: None,
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
@@ -1632,6 +1635,7 @@ fn data_frame_parameters_are_unsupported() {
 
 fn batch_info() -> ImageInfo {
     ImageInfo {
+        #[cfg(feature = "imgui")]
         imgui: false,
         dims: Some("BxHxWx3".into()),
         batch: Some(5),
@@ -1676,6 +1680,7 @@ fn large_images_are_converted_over_several_frames() {
         text: "batch of 5 images".into(),
         ty: "ndarray".into(),
         image: Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             width: 2500,
             height: 1100,
@@ -1787,6 +1792,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
@@ -1960,6 +1966,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
@@ -2083,6 +2090,7 @@ fn annotations_of_models_have_widgets_for_their_fields() {
     let run = mock.run_of(0);
     mock.update(|s| {
         let image = Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             batch: None,
             dims: Some("HxWx3".into()),
@@ -2664,6 +2672,7 @@ fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
     };
     let picture = Item {
         image: Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             dims: None,
             batch: None,
@@ -2986,6 +2995,7 @@ fn finish_plot(mock: &Mock, run: u64) {
                 text: "plot · 4 × 2 pixels".into(),
                 ty: "Figure".into(),
                 image: Some(Box::new(ImageInfo {
+                    #[cfg(feature = "imgui")]
                     imgui: false,
                     dims: None,
                     batch: None,
@@ -4690,6 +4700,7 @@ fn choices_are_searched() {
 }
 
 /// One white triangle with a texture of one pixel.
+#[cfg(feature = "imgui")]
 fn triangle() -> (plexure_core::ImGuiFrame, Vec<u8>) {
     let frame = plexure_core::ImGuiFrame {
         textures: vec![plexure_core::Texture {
@@ -4726,6 +4737,7 @@ fn triangle() -> (plexure_core::ImGuiFrame, Vec<u8>) {
 }
 
 #[test]
+#[cfg(feature = "imgui")]
 fn imgui_views_are_painted_and_keep_drags_across_runs() {
     let mut g = GraphBuilder::new();
     g.add_node("plot", None, vec![], plexure_core::IMGUI)
@@ -4798,6 +4810,7 @@ fn imgui_views_are_painted_and_keep_drags_across_runs() {
     assert_eq!(released(&mock), [again]);
 }
 
+#[cfg(feature = "imgui")]
 fn imgui_info() -> ImageInfo {
     ImageInfo {
         imgui: true,

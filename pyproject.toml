@@ -23,6 +23,7 @@ image = [ "numpy>=1.24", "pillow>=10.1", "tifffile>=2023.7" ]
 pydantic = [ "pydantic>=2" ]
 plot = [ "matplotlib>=3.8" ]
 plotnine = [ "plotnine>=0.15" ]
+imgui = [ "imgui-bundle>=1.93", "numpy>=1.24" ]
 
 [project.scripts]
 plexure = "plexure._cli:main"

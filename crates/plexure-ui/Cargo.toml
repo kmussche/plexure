@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = [ "imgui" ]
+# Painting the views drawn with Dear ImGui (`plexure.ImGui`).
+imgui = [ "plexure-core/imgui" ]
+
 [dependencies]
 eframe = { version = "0.37.0", default-features = false }
 # The emoji fonts have the icons of buttons.

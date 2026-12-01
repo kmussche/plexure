@@ -20,6 +20,7 @@ OPTIONAL = {
     "polars": "polars",
     "matplotlib": "matplotlib",
     "plotnine": "plotnine",
+    "imgui_bundle": "imgui_bundle",
 }
 
 

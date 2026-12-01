@@ -1,7 +1,8 @@
-//! Views drawn with Dear ImGui (`plexure.ImGui`), a spike. The node's function
-//! runs in the Python worker, which has no window: it sends what Dear ImGui wants
-//! drawn as triangles, and the UI paints them. This goes the way of interactive
-//! plots (see [`crate::interact`]), with an [`ImGuiFrame`] instead of a picture.
+//! Views drawn with Dear ImGui (`plexure.ImGui`), the `imgui` feature. The node's
+//! function runs in the Python worker, which has no window: it sends what Dear
+//! ImGui wants drawn as triangles, and the UI paints them. This goes the way of
+//! interactive plots (see [`crate::interact`]), with an [`ImGuiFrame`] instead of
+//! a picture.
 
 use serde::{Deserialize, Serialize};
 

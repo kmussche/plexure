@@ -11,6 +11,11 @@ publish.workspace = true
 name = "plexure"
 path = "src/main.rs"
 
+[features]
+default = [ "imgui" ]
+# Views drawn with Dear ImGui (`plexure.ImGui`).
+imgui = [ "plexure-core/imgui", "plexure-ui/imgui" ]
+
 [dependencies]
 axum = "0.8.9"
 base64 = "0.23.1"

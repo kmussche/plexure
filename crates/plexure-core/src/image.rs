@@ -257,8 +257,9 @@ pub struct ImageInfo {
     /// It is a plot: a drawing, whose pixel values mean nothing.
     #[serde(default)]
     pub figure: bool,
-    /// It is drawn with Dear ImGui (see [`crate::imgui`]): there is no picture,
+    /// It is drawn with Dear ImGui (see the `imgui` module): there is no picture,
     /// only frames. `figure` is set too.
+    #[cfg(feature = "imgui")]
     #[serde(default)]
     pub imgui: bool,
 }
@@ -721,6 +722,7 @@ mod tests {
     #[test]
     fn finds_the_array_index() {
         let info = |dims: &str| ImageInfo {
+            #[cfg(feature = "imgui")]
             imgui: false,
             dims: Some(dims.into()),
             batch: None,

@@ -761,6 +761,7 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg(feature = "imgui")]
     fn imgui_views_may_set_what_they_show() {
         use super::*;
         let input = |name: &str, binding| Input {

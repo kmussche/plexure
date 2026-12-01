@@ -13,8 +13,8 @@ let
   # For nodes run in the browser by `plexure web`.
   pyodide = import ./plexure-pyodide.nix { inherit inputs pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
-  # Polars, numpy, Pillow, tifffile, pydantic, matplotlib and plotnine, for scripts with data frames,
-  # images, models and plots (optional for plexure itself).
+  # Polars, numpy, Pillow, tifffile, pydantic, matplotlib, plotnine and Dear ImGui Bundle, for
+  # scripts with data frames, images, models, plots and ImGui views (optional for plexure itself).
   python = common.python.withPackages (ps: [
     (import ./plexure-py.nix { inherit inputs pkgs; })
     ps.polars
@@ -24,6 +24,7 @@ let
     ps.pydantic
     ps.matplotlib
     ps.plotnine
+    (pkgs.callPackage ../imgui-bundle.nix { })
   ]);
 in
 common.craneLib.buildPackage (

@@ -16,6 +16,7 @@ pub mod fuzzy;
 pub mod graph;
 pub mod history;
 pub mod image;
+#[cfg(feature = "imgui")]
 pub mod imgui;
 pub mod interact;
 pub mod logs;
@@ -55,6 +56,7 @@ pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
 };
+#[cfg(feature = "imgui")]
 pub use imgui::{DrawCommand, DrawList, IMGUI, ImGuiFrame, Texture, TextureVersion};
 pub use interact::{
     AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,

@@ -14,5 +14,6 @@ allow-branch = [ "HEAD" ]
 push = false
 
 [workspace.dependencies]
-plexure-core = { path = "crates/plexure-core" }
-plexure-ui = { path = "crates/plexure-ui" }
+# Their features are chosen by the crates using them (see `imgui`), not here.
+plexure-core = { path = "crates/plexure-core", default-features = false }
+plexure-ui = { path = "crates/plexure-ui", default-features = false }

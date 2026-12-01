@@ -1031,7 +1031,8 @@ a tab does not stop a run underway, whose result stays until the inputs change. 
 found in memory or in the database is shown whether or not the node is needed.
 
 For a node whose result is not there, the row has the button of its tab, chosen by the
-return annotation: 📋 for Polars data frames, 📈 for matplotlib figures and plotnine plots,
+return annotation: 📋 for Polars data frames, 📈 for matplotlib figures, plotnine plots and
+ImGui views,
 🖼 for PIL images and `@image` nodes, 🔍 for dicts, lists, tuples and pydantic models. Else
 (also for `object`) it is "▶". Once computed, the button is that of what was returned.
 
@@ -1380,7 +1381,8 @@ entries for:
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see
 below) are fully supported, plus these node outputs:
 Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), `plexure.Image`,
-arrays of nodes decorated with `image`, matplotlib figures, plotnine plots and structured values (see
+arrays of nodes decorated with `image`, matplotlib figures, plotnine plots, ImGui views (see
+"ImGui views") and structured values (see
 below). The graph view works with any type. In the live
 output view, parameters and nodes of other (or unknown) types are listed grayed out with
 the message "unsupported data type: X".
@@ -1796,13 +1798,19 @@ plotnine plots are drawn once into a matplotlib figure, which is what is interac
 
 ## ImGui views
 
-**Experimental**, a spike: not in the user documentation yet.
-
 A node annotated to return `plexure.ImGui(draw, fps=None)` is a view drawn with
 [Dear ImGui Bundle](https://github.com/pthom/imgui_bundle), which is optional like
-matplotlib (as is numpy, which it needs here). It has the button and tab of a plot,
-without plot settings. `draw()` makes the widgets of one frame with `imgui`, `implot`,
-`immvision` and so on, in a window filling the tab. No application is run.
+matplotlib (`plexure[imgui]`, with numpy, which it needs here). It has the button and
+tab of a plot (📈), without plot settings. `draw()` makes the widgets of one frame with
+`imgui`, `implot`, `immvision` and so on, in a window filling the tab. No application
+is run.
+
+The whole integration is the cargo feature `imgui`, on by default in `plexure-core`,
+`plexure-ui`, `plexure-py`, `plexure-cli` and `plexure-web`; the last three turn it
+on in the first two. Without it a node annotated `plexure.ImGui` is an ordinary
+node whose value is not shown ("unsupported data type"), and the graph, engine and
+protocol know nothing of views. The Python files stay, as they are imported only when a
+view is drawn.
 
 - `draw` is called in the worker whenever the user does something with the view, and
   with `fps` that often while the tab is open. The worker sends what Dear ImGui wants
@@ -1817,7 +1825,9 @@ without plot settings. `draw()` makes the widgets of one frame with `imgui`, `im
 - What `draw` raises is shown above the view, which goes on.
 - What uploads OpenGL textures of its own, such as ImmVision, needs a context without
   a window: EGL's surfaceless platform with the system's `libEGL`, `libGL` and driver
-  (Linux). Without it such widgets raise; the others work.
+  (Linux). Without it the widgets which need it (ImmVision's `image`, `image_display`,
+  `image_display_resizable`, `inspector_add_image` and `inspector_show`) raise, and the
+  others work.
 
 Not there (yet): browser nodes, views inside structured values, `plexure show` of a
 view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.

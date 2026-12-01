@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 crate-type = [ "cdylib", "rlib" ]
 
+[features]
+default = [ "imgui" ]
+# Views drawn with Dear ImGui (`plexure.ImGui`).
+imgui = [ "plexure-core/imgui", "plexure-ui/imgui" ]
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plexure-core.workspace = true
 plexure-ui.workspace = true

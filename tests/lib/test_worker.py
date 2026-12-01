@@ -2172,3 +2172,20 @@ def test_opengl_textures_are_read_back(imgui_worker):
             return
         offset += size
     pytest.fail("no texture of ImmVision")
+
+
+def test_without_opengl_immvision_raises_and_the_view_goes_on(tmp_path, monkeypatch):
+    require("imgui_bundle")
+    # No driver for EGL to make a context with.
+    monkeypatch.setenv("__EGL_VENDOR_LIBRARY_DIRS", str(tmp_path))
+    worker = Interactive(tmp_path, IMGUI)
+    try:
+        worker.send(op="run", run=1, node=1, args=[], dark=False)
+        worker.receive()
+        for _ in range(2):
+            frame = imgui_frame(worker, 1, full=True)
+            assert "ImmVision needs OpenGL" in frame["error"]
+            assert frame["imgui"]["lists"]
+    finally:
+        worker.process.kill()
+        worker.process.wait()

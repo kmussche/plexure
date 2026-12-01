@@ -414,9 +414,13 @@ fn contents(
     view.figure = info.figure;
     let defaults = default_settings(app, &target.node);
     let settings = view.plot.unwrap_or(defaults);
-    if info.imgui || (info.figure && settings.interactive) {
+    #[cfg(feature = "imgui")]
+    let imgui = info.imgui;
+    #[cfg(not(feature = "imgui"))]
+    let imgui = false;
+    if imgui || (info.figure && settings.interactive) {
         let run = current.map(|(run, _)| run);
-        interactive(app, ui, target, view, run, info.imgui);
+        interactive(app, ui, target, view, run, imgui);
         return;
     }
     view.live = None;

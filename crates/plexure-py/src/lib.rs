@@ -4,10 +4,12 @@
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
 use plexure_core::table::DATAFRAME;
+#[cfg(feature = "imgui")]
+use plexure_core::IMGUI;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, IMGUI, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
+    DEFAULT_RECENT, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -245,6 +247,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
                 ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
                 ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
+                #[cfg(feature = "imgui")]
                 ("ImGui", Some("plexure")) => return Ok(IMGUI.into()),
                 _ => {}
             }
@@ -307,7 +310,10 @@ fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
         DATAFRAME => return Ok(Some(ResultKind::Frame)),
         PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
         // Not stored: that would lose its overlays.
-        PLEXURE_IMAGE | IMGUI => return Ok(None),
+        PLEXURE_IMAGE => return Ok(None),
+        // Not stored either: it is a function.
+        #[cfg(feature = "imgui")]
+        IMGUI => return Ok(None),
         _ => {}
     }
     // Numpy is optional: without it having been imported there are no arrays.
@@ -1890,6 +1896,7 @@ fn view_kind(
     if image || annotation_text(annotation)? == PLEXURE_IMAGE {
         return Ok(Some(ViewKind::Image));
     }
+    #[cfg(feature = "imgui")]
     if annotation_text(annotation)? == IMGUI {
         return Ok(Some(ViewKind::Plot));
     }

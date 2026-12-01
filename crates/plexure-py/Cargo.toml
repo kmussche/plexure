@@ -16,6 +16,9 @@ plexure-core.workspace = true
 pyo3 = { version = "0.28", features = [ "abi3-py311" ] }
 
 [features]
+default = [ "imgui" ]
+# Views drawn with Dear ImGui (`plexure.ImGui`), which the binding tells apart.
+imgui = [ "plexure-core/imgui" ]
 # Enabled by maturin / nix builds; disabled for `cargo test` so the test
 # binary can link against libpython.
 extension-module = [ "pyo3/extension-module" ]

@@ -3,6 +3,7 @@
 //! [`PageQuery`], so the number of rows does not matter to it.
 
 use crate::graph::NodeId;
+#[cfg(feature = "imgui")]
 use crate::imgui::IMGUI;
 use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
 use crate::protocol::RunId;
@@ -22,8 +23,19 @@ pub fn is_supported_output(annotation: &str) -> bool {
         || annotation == PLEXURE_IMAGE
         || annotation == FIGURE
         || annotation == PLOTNINE
-        || annotation == IMGUI
         || ValueType::from_annotation(annotation).is_some()
+        || is_imgui(annotation)
+}
+
+/// Whether it is a view drawn with Dear ImGui, which only this build can show.
+fn is_imgui(annotation: &str) -> bool {
+    #[cfg(feature = "imgui")]
+    return annotation == IMGUI;
+    #[cfg(not(feature = "imgui"))]
+    {
+        let _ = annotation;
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,4 +100,17 @@ pub struct Page {
     /// like [`Self::marked`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outdated: Vec<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported_output;
+
+    #[test]
+    fn imgui_views_are_shown_only_by_builds_with_the_feature() {
+        assert_eq!(
+            is_supported_output("plexure.ImGui"),
+            cfg!(feature = "imgui")
+        );
+    }
 }

@@ -168,6 +168,9 @@ SVG) and resolution. Nodes returning plots run one at a time, so they can use `p
 See `examples/interactive.py` and `examples/plots.py`; matplotlib comes with
 `plexure[plot]`, plotnine with `plexure[plotnine]`.
 
+A node annotated `-> plexure.ImGui` shows a view made with Dear ImGui (widgets, ImPlot, ImmVision),
+which can set parameters; see `examples/imgui_views.py`. It comes with `plexure[imgui]`.
+
 For AI coding agents, `plexure agent setup claude` (or `pi`) installs the documentation as
 a skill of the project in the current directory; after upgrading, `plexure agent update`
 writes the project's skills again.

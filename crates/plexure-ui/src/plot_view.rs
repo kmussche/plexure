@@ -7,6 +7,7 @@
 //! points, a drag is drawn at one pixel per point, and sharp again after it.
 
 use crate::icons;
+#[cfg(feature = "imgui")]
 use crate::imgui_view::Drawing;
 use egui::{
     Color32, ColorImage, Context, CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect,
@@ -75,6 +76,7 @@ pub(crate) struct Live {
     /// node runs again.
     pub(crate) imgui: bool,
     /// What a Dear ImGui view draws, instead of a picture.
+    #[cfg(feature = "imgui")]
     drawing: Drawing,
     /// The run shown.
     run: u64,
@@ -133,13 +135,19 @@ impl Live {
         };
         self.failed = None;
         let pixels = std::mem::take(&mut frame.data);
-        if self.imgui {
+        // The draw data of a Dear ImGui view is no picture.
+        #[cfg(feature = "imgui")]
+        let pixels = if self.imgui {
             if let Some(imgui) = frame.imgui.take() {
                 self.drawing.receive(imgui, pixels);
                 self.frames += 1;
             }
             self.stale = false;
-        } else if let Some(size) = self.sent
+            Vec::new()
+        } else {
+            pixels
+        };
+        if let Some(size) = self.sent
             && !pixels.is_empty()
         {
             let image = ColorImage::from_rgba_unmultiplied(
@@ -172,6 +180,7 @@ impl Live {
             }
             *self = Self {
                 imgui: self.imgui,
+                #[cfg(feature = "imgui")]
                 drawing: std::mem::take(&mut self.drawing),
                 run,
                 texture: self.texture.take(),
@@ -273,22 +282,7 @@ impl Live {
                 }
             }
         }
-        let preview = if self.imgui {
-            self.drawing.update(ui.ctx());
-            self.drawing.paint(&ui.painter_at(area), area);
-            if self.drawing.is_empty() && self.frames == 0 {
-                ui.painter_at(area).text(
-                    area.min,
-                    egui::Align2::LEFT_TOP,
-                    "loading…",
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().weak_text_color(),
-                );
-            }
-            false
-        } else {
-            self.paint(ui, area, size)
-        };
+        let preview = self.paint_contents(ui, area, size);
 
         if self.frame.mode == ToolMode::Pan {
             response.on_hover_and_drag_cursor(CursorIcon::Grab);
@@ -514,6 +508,27 @@ impl Live {
         }
     }
 
+    /// Paints what the view shows: the picture, or what a Dear ImGui view draws.
+    /// Whether the picture is moved ahead of the next one.
+    fn paint_contents(&mut self, ui: &Ui, area: Rect, size: Size) -> bool {
+        #[cfg(feature = "imgui")]
+        if self.imgui {
+            self.drawing.update(ui.ctx());
+            self.drawing.paint(&ui.painter_at(area), area);
+            if self.drawing.is_empty() && self.frames == 0 {
+                ui.painter_at(area).text(
+                    area.min,
+                    egui::Align2::LEFT_TOP,
+                    "loading…",
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            return false;
+        }
+        self.paint(ui, area, size)
+    }
+
     /// Paints the picture, moved ahead of the next one; whether it was.
     fn paint(&self, ui: &Ui, area: Rect, size: Size) -> bool {
         let painter = ui.painter_at(area);
@@ -635,6 +650,7 @@ impl Live {
             dpi_percent: (size.scale * 100.0).round() as u32,
             full: wanted,
             events: self.events.send(),
+            #[cfg(feature = "imgui")]
             textures: self.drawing.textures(),
         })
     }

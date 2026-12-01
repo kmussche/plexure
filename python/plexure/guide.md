@@ -36,7 +36,8 @@ are there.
   anyone who can reach the server can run any Python file of its machine.
 
 Optional dependencies: `plexure[polars]`, `plexure[image]` (numpy, Pillow, tifffile),
-`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`.
+`plexure[pydantic]`, `plexure[plot]` (matplotlib), `plexure[plotnine]`, `plexure[imgui]`
+(Dear ImGui Bundle, for views).
 
 ## Command line
 
@@ -783,6 +784,7 @@ above, these are shown:
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
   zoom and pixel values;
 - `matplotlib.figure.Figure` and `plotnine.ggplot`: "Show plot" (📈);
+- `plexure.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.
 
@@ -907,6 +909,70 @@ def wave() -> Figure:
 - Interaction changes the figure the node returned, which downstream nodes also get.
 - Computing the node again starts over.
 - Make nodes `browser=True` for interaction without a server round trip in the web UI.
+
+## ImGui views
+
+A node can return a view made with [Dear ImGui](https://github.com/pthom/imgui_bundle):
+buttons, sliders, tables, ImPlot plots, ImmVision images, and the rest of
+`imgui_bundle`. It comes with `plexure[imgui]` (which needs numpy). Annotate the node
+`-> plexure.ImGui` and return `plexure.ImGui(draw)`, where `draw()` makes the widgets of
+one frame. It runs in the Python process, with no window of its own: plexure shows what
+it draws in a tab like that of a plot ("Show plot", 📈).
+
+```python
+import numpy as np
+from imgui_bundle import imgui, implot
+import plexure
+from plexure import Parameter, SetValue, bind, node, setter
+
+frequency = Parameter[float]("frequency", min=0.5, max=10.0, default=2.0)
+
+@node()
+@bind(value=frequency, set_frequency=setter(frequency))
+def controls(value: float, set_frequency: SetValue[float]) -> plexure.ImGui:
+    def draw() -> None:
+        changed, moved = imgui.slider_float("frequency", value, 0.5, 10.0)
+        if changed:
+            set_frequency(moved)
+        if imgui.button("double"):
+            set_frequency(min(value * 2, 10.0))
+
+    return plexure.ImGui(draw)
+
+@node()
+@bind(hertz=frequency)
+def wave(hertz: float) -> plexure.ImGui:
+    t = np.linspace(0, 1, 500)
+    y = np.sin(2 * np.pi * hertz * t)
+
+    def draw() -> None:
+        if implot.begin_plot("signal", (-1, -1)):
+            implot.plot_line("sine", t, y)
+            implot.end_plot()
+
+    return plexure.ImGui(draw)
+```
+
+- `draw` is called whenever the user does something with the view. With
+  `plexure.ImGui(draw, fps=30)` it is also called that often while the tab is open, for
+  what moves on its own (`imgui.get_time()` is the time).
+- Keep the node stateless: `draw` is replaced whenever the node runs again, so what
+  should last goes into parameters. What Dear ImGui itself keeps (where windows are,
+  which headers are open, a slider being dragged) is kept per node, also across runs.
+- Inputs bound with `setter` (see above) work in `draw`. Unlike other nodes, a view may
+  set parameters it uses itself, so that its widgets can show the value they set;
+  `controls` above does. That setter does not make the view wait for the parameter's
+  node.
+- What `draw` raises is shown above the view, which goes on.
+- ImmVision (and anything else which makes OpenGL textures of its own) needs OpenGL, which
+  plexure makes without a window through EGL: on Linux with the system's `libEGL`,
+  `libGL` and a driver (Mesa renders in software). Without it such widgets raise an
+  error; other widgets work.
+- Not (yet) supported: browser nodes, views inside dicts or lists, `plexure show` of a
+  view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
+- Builds of plexure made without the cargo feature `imgui` (on by default) cannot show
+  these views: such a node is an ordinary node whose value is not shown.
+- See `examples/imgui_views.py`.
 
 ## Other functions
 

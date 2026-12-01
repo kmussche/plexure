@@ -5,6 +5,7 @@
 //! zooming are previewed by moving the picture there is ([`Events::preview`]).
 
 use crate::graph::ParamId;
+#[cfg(feature = "imgui")]
 use crate::imgui::{ImGuiFrame, TextureVersion};
 use crate::select::CellValue;
 use crate::protocol::RunId;
@@ -73,6 +74,7 @@ pub struct InteractQuery {
     pub full: bool,
     pub events: Vec<PlotEvent>,
     /// The textures the UI has of a Dear ImGui view.
+    #[cfg(feature = "imgui")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub textures: Vec<TextureVersion>,
 }
@@ -139,6 +141,7 @@ pub struct Frame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<(ParamId, CellValue)>,
     /// What to draw, for a Dear ImGui view which looks different than before.
+    #[cfg(feature = "imgui")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imgui: Option<ImGuiFrame>,
 }
@@ -146,12 +149,17 @@ pub struct Frame {
 impl Frame {
     /// Takes the pixels sent along, which have to fit.
     pub fn set_data(&mut self, data: Vec<u8>) -> Result<(), String> {
-        let expected = match &self.imgui {
-            Some(imgui) => imgui.byte_len(),
-            None => u64::from(self.width) * u64::from(self.height) * 4,
+        let expected = u64::from(self.width) * u64::from(self.height) * 4;
+        // Draw data of a Dear ImGui view has to come, empty only if there is
+        // nothing to see.
+        #[cfg(feature = "imgui")]
+        let (expected, required) = match &self.imgui {
+            Some(imgui) => (imgui.byte_len(), true),
+            None => (expected, false),
         };
-        // Draw data is empty if there is nothing to see.
-        if (!data.is_empty() || self.imgui.is_some()) && data.len() as u64 != expected {
+        #[cfg(not(feature = "imgui"))]
+        let required = false;
+        if (!data.is_empty() || required) && data.len() as u64 != expected {
             return Err(format!(
                 "a frame of {} × {} pixels came with {} bytes",
                 self.width,
@@ -505,6 +513,7 @@ mod tests {
     #[test]
     fn frames_travel_as_bytes() {
         let query = InteractQuery {
+            #[cfg(feature = "imgui")]
             textures: Vec::new(),
             run: 7,
             path: Path::default(),

@@ -42,7 +42,30 @@ def opengl() -> Any:
         except Exception as error:
             print(f"plexure: no OpenGL for ImGui views: {error}")
             _GL = False
+            _forbid_opengl_widgets(f"there is no OpenGL: {error}")
     return _GL
+
+
+# What ImmVision draws with textures of OpenGL, which it crashes the process
+# over (not even raising) if there is no context.
+OPENGL_WIDGETS = (
+    "image",
+    "image_display",
+    "image_display_resizable",
+    "inspector_add_image",
+    "inspector_show",
+)
+
+
+def _forbid_opengl_widgets(why: str) -> None:
+    """Makes what needs OpenGL raise, so that ``draw`` shows the error."""
+    from imgui_bundle import immvision
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"ImmVision needs OpenGL, and {why}")
+
+    for name in OPENGL_WIDGETS:
+        setattr(immvision, name, refuse)
 
 
 BUTTONS = {1: 0, 2: 2, 3: 1}
