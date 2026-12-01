@@ -7,6 +7,8 @@ frozen, and the metadata.
 Needs GStreamer and PyGObject, which come with plexure from nix.
 """
 
+import enum
+
 import gi
 
 import plexure
@@ -73,3 +75,37 @@ def audio(frequency: float = 440.0) -> Gst.Pipeline:
         "pad-added", lambda _, pad: pad.link(converter.get_static_pad("sink"))
     )
     return pipeline
+
+
+class Fault(enum.Enum):
+    """Ways to break a pipeline."""
+
+    NONE = "none"
+    NO_ELEMENT = "no element"
+    NO_PROPERTY = "no property"
+    WRONG_TYPE = "wrong type"
+    OUT_OF_RANGE = "out of range"
+    NO_NEGOTIATION = "no negotiation"
+
+
+@plexure.node()
+@plexure.pipeline()
+def broken(fault: Fault = Fault.NO_NEGOTIATION) -> str:
+    """A pipeline with the fault chosen, to see how errors are reported; with
+    `NONE` it works. The first four stop the description from parsing: an element
+    which does not exist, a property which does not exist, a value of the wrong type
+    for a property, a value outside what a property takes. The last one parses but
+    cannot negotiate, as two caps filters in a row do not overlap."""
+    properties = {
+        Fault.NO_PROPERTY: "no-such-property=1",
+        Fault.WRONG_TYPE: "pattern=not-a-pattern",  # an enum
+        Fault.OUT_OF_RANGE: "motion=99",  # an enum with 3 values
+    }.get(fault, "")
+    parts = [f"videotestsrc is-live=true {properties}".strip()]
+    if fault is Fault.NO_ELEMENT:
+        parts.append("no-such-element name=missing")
+    parts.append("video/x-raw,width=320,height=240")
+    if fault is Fault.NO_NEGOTIATION:
+        parts.append("capsfilter caps=video/x-raw,width=640,height=480")
+    parts.append("fakesink name=end sync=true")
+    return " ! ".join(parts)
