@@ -1,7 +1,9 @@
 //! Walking the graph: the one traversal, and what it is asked.
 
 use crate::graph::Query;
-use super::{Binding, Edge, EdgeGroup, EdgeKind, Followed, Graph, NodeId, ParamKey, Vertex};
+use super::{
+    Binding, Edge, EdgeGroup, EdgeKind, Followed, Graph, Input, MetadataId, Node, NodeId, ParamKey, Vertex,
+};
 use std::collections::BTreeSet;
 
 /// Which way edges are walked.
@@ -96,14 +98,23 @@ impl Graph {
         self.computed_from(node, |kind| kind == EdgeKind::Query(Query::History))
     }
 
-    /// The nodes computed from `binding`, a query of annotations: those bound to
-    /// it, and everything depending on them.
-    pub fn annotation_dependents(&self, binding: Binding) -> BTreeSet<NodeId> {
-        let Binding::Query { node, what: what @ Query::Annotations { .. } } = binding else {
-            return BTreeSet::new();
+    /// The nodes computed from `table`: those with an input bound to it, and
+    /// everything depending on them.
+    pub fn table_dependents(&self, table: MetadataId) -> BTreeSet<NodeId> {
+        let queries = |n: &&Node| {
+            let bound = |i: &Input| matches!(i.binding, Binding::Table { table: t, .. } if t == table);
+            n.inputs.iter().any(bound)
         };
-        let bound = EdgeKind::Query(what);
-        self.computed_from(node, |kind| kind == bound)
+        let first: BTreeSet<Vertex> = self
+            .nodes()
+            .iter()
+            .filter(queries)
+            .map(|n| Vertex::Node(n.id))
+            .collect();
+        let starts = first.iter().copied();
+        let mut found = self.reach(starts, Direction::Downstream, EdgeKind::carries_result);
+        found.extend(first);
+        nodes(&found)
     }
 
     /// The edges to `node` and to the nodes upstream of it.
@@ -120,12 +131,15 @@ impl Graph {
         queries.filter_map(|e| e.from.node()).collect()
     }
 
-    /// The annotations `node` is computed from, as `(node, layer, all)`: those
+    /// The tables of metadata `node` is computed from, as `(table, all)`: those
     /// it is bound to, or a node upstream of it is.
-    pub fn annotation_set(&self, node: NodeId) -> BTreeSet<(NodeId, usize, bool)> {
-        self.taken(node)
-            .filter_map(|edge| match edge.kind {
-                EdgeKind::Query(Query::Annotations { layer, all }) => Some((edge.from.node()?, layer, all)),
+    pub fn table_set(&self, node: NodeId) -> BTreeSet<(MetadataId, bool)> {
+        let mut upstream = self.upstream_nodes(node);
+        upstream.insert(node);
+        let inputs = upstream.into_iter().filter_map(|n| self.node(n)).flat_map(|n| &n.inputs);
+        inputs
+            .filter_map(|input| match input.binding {
+                Binding::Table { table, all } => Some((table, all)),
                 _ => None,
             })
             .collect()

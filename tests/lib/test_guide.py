@@ -41,35 +41,40 @@ def no_results(node):
     }
 
 
-def no_annotations(graph, node, layer):
-    """The columns of the annotations of ``node`` while nothing is drawn, as far as
-    the examples need: rectangles, and explicit parameters where those are said."""
+def no_records(graph, table):
+    """The columns of the records of a table of metadata while there are none, as
+    far as the examples need: the keys, the shape, and the fields."""
     types = {"float": "Float64", "int": "Int64", "bool": "Boolean", "str": "String"}
-    annotate = node["annotate"]
-    key = annotate.get("key", [])
-    keys = [graph["parameters"][k["parameter"]] for k in key]
-    columns = [(p["name"], types[p["ty"]]) for p in keys]
-    columns += [(name, "Float64") for name in "xywh"]
-    columns += [("label", "String"), ("color", "String")]
-    fields = annotate["layers"][layer].get("fields", [])
-    columns += [(f["name"], types.get(f["ty"], "String")) for f in fields]
+    table = graph["metadata"][table]
+    columns = []
+    for parameter in table["keys"]:
+        parameter = graph["parameters"][parameter]
+        columns.append((parameter["name"], types[parameter["ty"]]))
+    shape = table.get("region", {}).get("shape")
+    if shape == "rectangle":
+        columns += [(name, "Float64") for name in "xywh"]
+    elif shape == "point":
+        columns += [(name, "Float64") for name in "xy"]
+    elif shape == "polygon":
+        columns += [("points", "Points")]
+    if shape:
+        columns += [("label", "String"), ("color", "String")]
+    columns += [
+        (field["name"], types.get(field["ty"], "String"))
+        for field in table.get("fields", [])
+    ]
     return {
         "columns": [{"name": name, "dtype": dtype} for name, dtype in columns],
         "values": [[] for _ in columns],
     }
 
 
-@pytest.mark.parametrize("source", EXAMPLES)
-def test_the_example_computes_every_node(source, tmp_path):
-    for needle, module in OPTIONAL.items():
-        # Not imported here: only the worker does (see test_worker.require).
-        if needle in source and importlib.util.find_spec(module) is None:
-            pytest.skip(f"{module} is not installed")
-    script = tmp_path / "example.py"
-    script.write_text(source)
+def compute_every_node(path):
+    """Runs every node of the file in a worker, with what the examples need given
+    to their inputs; returns what the worker said of the graph."""
     env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
     worker = subprocess.Popen(
-        [sys.executable, "-m", "plexure._worker", str(script)],
+        [sys.executable, "-m", "plexure._worker", str(path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -114,17 +119,20 @@ def test_the_example_computes_every_node(source, tmp_path):
                     args.append(
                         {"kind": "history", "name": input["name"], "data": data}
                     )
-                elif binding["kind"] == "query":
-                    form = "frame" if input["ty"] == "polars.DataFrame" else "list"
-                    annotated = graph["nodes"][binding["node"]]
-                    layer = binding["what"]["annotations"]["layer"]
-                    data = no_annotations(graph, annotated, layer)
+                elif binding["kind"] == "table":
+                    table = graph["metadata"][binding["table"]]
+                    if input["ty"] == "polars.DataFrame":
+                        form = "frame"
+                    elif not table["many"]:
+                        form = "one"
+                    else:
+                        form = "list"
                     args.append(
                         {
                             "kind": "annotations",
                             "name": input["name"],
                             "form": form,
-                            "data": data,
+                            "data": no_records(graph, binding["table"]),
                         }
                     )
                 elif binding["kind"] == "parameter":
@@ -169,6 +177,26 @@ def test_the_example_computes_every_node(source, tmp_path):
             returned[node["id"]] = event["output"].get("parameter")
             assert not event["output"]["mismatch"], (node["name"], event)
             assert "image_error" not in event["output"], (node["name"], event)
+        return graph
     finally:
         worker.kill()
         worker.wait()
+
+
+@pytest.mark.parametrize("source", EXAMPLES)
+def test_the_example_computes_every_node(source, tmp_path):
+    for needle, module in OPTIONAL.items():
+        # Not imported here: only the worker does (see test_worker.require).
+        if needle in source and importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    script = tmp_path / "example.py"
+    script.write_text(source)
+    compute_every_node(script)
+
+
+@pytest.mark.parametrize("name", ["annotations.py", "proposals.py"])
+def test_the_examples_of_metadata_compute_every_node(name):
+    pytest.importorskip("numpy")
+    pytest.importorskip("polars")
+    path = Path(__file__).parents[2] / "examples" / name
+    compute_every_node(path)

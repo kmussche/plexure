@@ -2,7 +2,7 @@
 //! which of them to drop. The values themselves stay in the Python worker, under
 //! the run which computed them: this only says which runs must not be forgotten.
 
-use crate::graph::{Graph, NodeId, ParamKey};
+use crate::graph::{Graph, MetadataId, NodeId, ParamKey};
 use crate::protocol::{Output, RunId};
 use crate::value::{Kind, ValueType};
 use std::collections::HashMap;
@@ -63,7 +63,7 @@ impl Value {
 pub struct Key {
     pub params: Vec<(ParamKey, Value)>,
     /// A digest of the stored results of each node in [`Graph::history_set`], and
-    /// of the annotations in [`Graph::annotation_set`].
+    /// of the tables of metadata in [`Graph::table_set`].
     pub data: Vec<(DataSource, String)>,
 }
 
@@ -71,9 +71,8 @@ pub struct Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataSource {
     Query(NodeId),
-    Annotations {
-        node: NodeId,
-        layer: usize,
+    Table {
+        table: MetadataId,
         all: bool,
     },
 }

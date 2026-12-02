@@ -3,8 +3,8 @@
 use crate::graph::Query;
 use super::traverse::reach;
 use super::{
-    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Node, NodeId, ParamId, ParamKey, Parameter,
-    Vertex,
+    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata, MetadataId, Node, NodeId,
+    ParamId, ParamKey, Parameter, Vertex,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub struct GraphBuilder {
     pub nodes: Vec<Node>,
     pub parameters: Vec<Parameter>,
+    #[serde(default)]
+    pub metadata: Vec<Metadata>,
 }
 
 impl GraphBuilder {
@@ -41,6 +43,28 @@ impl GraphBuilder {
         ParamId(self.parameters.len())
     }
 
+    pub fn table(&self, id: MetadataId) -> Option<&Metadata> {
+        self.metadata.get(id.0)
+    }
+
+    /// Whether the images of the nodes which edit `table` are a batch.
+    pub fn table_is_batch(&self, table: MetadataId) -> bool {
+        super::edits_batch(&self.nodes, table)
+    }
+
+    /// The id the next table of metadata gets.
+    pub fn next_table(&self) -> MetadataId {
+        MetadataId(self.metadata.len())
+    }
+
+    /// Adds a table of metadata, giving it its id. Whether it is valid is for
+    /// [`Self::build`] to say.
+    pub fn push_table(&mut self, mut table: Metadata) -> MetadataId {
+        table.id = self.next_table();
+        self.metadata.push(table);
+        MetadataId(self.metadata.len() - 1)
+    }
+
     /// Adds a parameter, giving it its id.
     pub fn push_parameter(&mut self, mut parameter: Parameter) -> ParamId {
         parameter.id = self.next_parameter();
@@ -53,20 +77,26 @@ impl GraphBuilder {
         self.push_parameter(Parameter::new(ty, name))
     }
 
-    /// Adds `parameters`, numbered from [`Self::next_parameter`] on, and then
+    /// Adds `parameters`, numbered from [`Self::next_parameter`] on, the tables
+    /// of metadata `tables`, numbered from [`Self::next_table`] on, and then
     /// `node`, giving it its id: all of it, or nothing if the graph would not be
     /// valid. The node can only be bound to nodes that already exist, which keeps
     /// the graph acyclic by construction.
     pub fn try_add(
         &mut self,
         parameters: Vec<Parameter>,
+        tables: Vec<Metadata>,
         mut node: Node,
     ) -> Result<NodeId, GraphError> {
         let (nodes, before) = (self.nodes.len(), self.parameters.len());
+        let tabled = self.metadata.len();
         let id = self.next_node();
         node.id = id;
         for parameter in parameters {
             self.push_parameter(parameter);
+        }
+        for table in tables {
+            self.push_table(table);
         }
         let earlier = check_earlier(&node);
         self.nodes.push(node);
@@ -74,6 +104,7 @@ impl GraphBuilder {
         if let Err(error) = checked {
             self.nodes.truncate(nodes);
             self.parameters.truncate(before);
+            self.metadata.truncate(tabled);
             return Err(error);
         }
         Ok(id)
@@ -99,6 +130,7 @@ impl GraphBuilder {
         let graph = Graph {
             nodes: self.nodes.as_slice().into(),
             parameters: self.parameters.as_slice().into(),
+            metadata: self.metadata.as_slice().into(),
             index: Default::default(),
         };
         if let Err(error) = graph.check_references(&graph.nodes[id.0]) {
@@ -115,6 +147,7 @@ impl GraphBuilder {
         let mut graph = Graph {
             nodes: self.nodes.into(),
             parameters: self.parameters.into(),
+            metadata: self.metadata.into(),
             index: Default::default(),
         };
         graph.index = Arc::new(graph.validate()?);
@@ -150,6 +183,7 @@ impl Graph {
         GraphBuilder {
             nodes: self.nodes.to_vec(),
             parameters: self.parameters.to_vec(),
+            metadata: self.metadata.to_vec(),
         }
     }
 
@@ -168,6 +202,7 @@ impl Graph {
                 }
             }
         }
+        self.check_tables()?;
         for (i, node) in self.nodes.iter().enumerate() {
             if node.id.0 != i {
                 return Err(GraphError::BadId(format!("node {i}")));
@@ -182,7 +217,83 @@ impl Graph {
         }
         // Setting a parameter upstream of a node would be a cycle too.
         index.sort(self)?;
+        self.check_editors(&index)?;
         Ok(index)
+    }
+
+    /// That the tables of metadata are valid by themselves.
+    fn check_tables(&self) -> Result<(), GraphError> {
+        let bad = |why: String| Err(GraphError::BadMetadata(why));
+        for (i, table) in self.metadata.iter().enumerate() {
+            if table.id.0 != i {
+                return Err(GraphError::BadId(format!("table {i}")));
+            }
+            let name = &table.name;
+            if self.metadata[..i].iter().any(|t| t.name == *name) {
+                return bad(format!("two tables of metadata are named `{name}`"));
+            }
+            for (j, &key) in table.keys.iter().enumerate() {
+                if self.parameter(key).is_none() {
+                    return Err(GraphError::UnknownParameter(key));
+                }
+                if table.keys[..j].contains(&key) {
+                    return bad(format!("`{name}` is kept by a parameter more than once"));
+                }
+            }
+            let mut seen = HashSet::new();
+            let fields = table.fields.iter().map(|f| f.name.as_str());
+            let region = table.region.iter().map(|r| r.field.as_str());
+            if let Some(field) = fields.chain(region).find(|f| !seen.insert(*f)) {
+                return bad(format!("`{name}` has more than one field named `{field}`"));
+            }
+        }
+        Ok(())
+    }
+
+    /// That the nodes which edit tables of metadata are not browser nodes, edit
+    /// each table once, agree on whether their images are a batch, and have
+    /// the parameters the tables are kept by upstream.
+    fn check_editors(&self, index: &Index) -> Result<(), GraphError> {
+        for node in self.nodes.iter() {
+            let Some(annotate) = &node.annotate else { continue };
+            for (i, &table) in annotate.tables.iter().enumerate() {
+                let Some(found) = self.table(table) else {
+                    return Err(GraphError::NoSuchTable(node.name.clone()));
+                };
+                if annotate.tables[..i].contains(&table) {
+                    return Err(GraphError::BadMetadata(format!(
+                        "node `{}` is annotated with `{}` more than once",
+                        node.name, found.name
+                    )));
+                }
+                let upstream = &index.parameter_sets[node.id.0];
+                let missing = found.keys.iter().find(|&&parameter| {
+                    !upstream.contains(&ParamKey::Explicit { parameter })
+                });
+                if let Some(&parameter) = missing {
+                    return Err(GraphError::BadMetadata(format!(
+                        "node `{}` is annotated with `{}`, which is kept by `{}`, not a \
+                         parameter upstream of it",
+                        node.name,
+                        found.name,
+                        self.parameters[parameter.0].display_name()
+                    )));
+                }
+                let batch = |n: &Node| n.image.as_ref().is_some_and(|i| i.batch.is_some());
+                let other = self.nodes.iter().find(|other| {
+                    other.annotate.as_ref().is_some_and(|a| a.tables.contains(&table))
+                        && batch(other) != batch(node)
+                });
+                if let Some(other) = other {
+                    return Err(GraphError::BadMetadata(format!(
+                        "nodes `{}` and `{}` are annotated with `{}`, but only one of them \
+                         returns a batch of images",
+                        node.name, other.name, found.name
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// That what `node` refers to exists, and its input names are unique.
@@ -206,30 +317,14 @@ impl Graph {
                     _ => {}
                 }
             }
-            if let EdgeKind::Query(Query::Annotations { layer, .. }) = edge.kind
-                && let Some(of) = edge.from.node().and_then(|id| self.node(id))
-                && of.annotate.as_ref().is_none_or(|a| layer >= a.layers.len())
-            {
-                return Err(GraphError::NoSuchLayer {
-                    node: node.name.clone(),
-                    of: of.name.clone(),
-                });
-            }
         }
-        let key = node.annotate.iter().flat_map(|a| a.key.iter().flatten());
-        for &key in key {
-            match key {
-                ParamKey::Explicit { parameter } if self.parameter(parameter).is_none() => {
-                    return Err(GraphError::UnknownParameter(parameter));
-                }
-                ParamKey::Implicit { node: of, input } => {
-                    let found = self.node(of).and_then(|n| n.inputs.get(input));
-                    if found.is_none_or(|i| i.binding != Binding::Implicit) {
-                        return Err(GraphError::UnknownNode(of));
-                    }
-                }
-                ParamKey::Explicit { .. } => {}
-            }
+        let tables = node.inputs.iter().filter_map(|i| match i.binding {
+            Binding::Table { table, .. } => Some(table),
+            _ => None,
+        });
+        let annotated = node.annotate.iter().flat_map(|a| a.tables.iter().copied());
+        if tables.chain(annotated).any(|table| self.table(table).is_none()) {
+            return Err(GraphError::NoSuchTable(node.name.clone()));
         }
         Ok(())
     }
@@ -256,7 +351,8 @@ impl Graph {
         if has(|kind| kind == EdgeKind::Query(Query::History)) {
             return Err(GraphError::BrowserHistory(name()));
         }
-        if node.annotate.is_some() || has(|k| matches!(k, EdgeKind::Query(Query::Annotations { .. }))) {
+        let queries_table = node.inputs.iter().any(|i| matches!(i.binding, Binding::Table { .. }));
+        if node.annotate.is_some() || queries_table {
             return Err(GraphError::BrowserAnnotations(name()));
         }
         if has(|kind| matches!(kind, EdgeKind::Setter | EdgeKind::Select)) {

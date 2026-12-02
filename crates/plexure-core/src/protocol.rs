@@ -67,9 +67,11 @@ pub enum Arg {
 pub enum AnnotationForm {
     /// A data frame of the columns.
     Frame,
-    /// A list of shapes.
+    /// A list of records.
     List,
-    /// Of a batch: a list of shapes per image.
+    /// The record, or `None` if there is none (a table with one per key).
+    One,
+    /// Of a batch: a list of records per image.
     Nested,
 }
 

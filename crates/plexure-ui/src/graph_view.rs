@@ -159,7 +159,8 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         match edge.kind {
             EdgeKind::Data | EdgeKind::Overlay => curve(ui, from, to, edge_stroke),
             // Dashed: not the result of the node, but all that is stored.
-            EdgeKind::Query(_) => {
+            // A table of metadata is not a result of the node either.
+            EdgeKind::Query(_) | EdgeKind::Table => {
                 dashed_curve(ui, from, to, edge_stroke)
             }
             EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
@@ -338,10 +339,13 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     format!("{}: {}  · history", input.name, input.ty),
                     visuals.text_color(),
                 ),
-                Binding::Query { what: Query::Annotations { .. }, .. } => (
-                    format!("{}: {}  · annotations", input.name, input.ty),
-                    visuals.text_color(),
-                ),
+                Binding::Table { table, .. } => {
+                    let name = graph.table(table).map_or("?", |t| t.name.as_str());
+                    (
+                        format!("{}: {}  · {name}", input.name, input.ty),
+                        visuals.text_color(),
+                    )
+                }
                 _ => (
                     format!("{}: {}", input.name, input.ty),
                     visuals.text_color(),

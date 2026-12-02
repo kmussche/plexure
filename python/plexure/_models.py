@@ -1,5 +1,5 @@
-"""Custom annotation models: a ``dataclass`` or ``pydantic.BaseModel`` with one
-field which is a shape, and fields of types which can be entered."""
+"""Models of metadata: a ``dataclass`` or ``pydantic.BaseModel`` with at most
+one field which is a shape, and fields of types which can be entered."""
 
 import dataclasses
 import sys
@@ -42,20 +42,21 @@ def _fields(cls: type):
 
 
 def describe(cls: type):
-    """The name to pass the shape as, its class, and the other fields, as
-    ``(name, to pass as, annotation, default)``."""
+    """The shape of a model, if it has one, as ``(name, to pass it as, its
+    class)``, and the other fields, as ``(name, to pass as, annotation,
+    default)``."""
     shapes, others = [], []
     for name, passed, annotation, default in _fields(cls):
         if annotation in _SHAPES:
-            shapes.append((passed, annotation))
+            shapes.append((name, passed, annotation))
         else:
             others.append((name, passed, annotation, default))
-    if len(shapes) != 1:
+    if len(shapes) > 1:
         raise TypeError(
-            f"the annotation model {cls.__name__} needs exactly one field of "
-            f"plexure.Rectangle, Point or Polygon, not {len(shapes)}"
+            f"the metadata model {cls.__name__} has {len(shapes)} fields of "
+            "plexure.Rectangle, Point or Polygon, and can have one"
         )
-    return (*shapes[0], others)
+    return (shapes[0] if shapes else None), others
 
 
 def shape_field(value: object):

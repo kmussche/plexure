@@ -1,6 +1,7 @@
 //! Shapes drawn on images (overlays), in image pixels: (0, 0) is the top left
 //! corner of the first pixel. The Python classes are in `plexure/_shapes.py`.
 
+use crate::graph::ShapeKind;
 use serde::{Deserialize, Serialize};
 
 /// A shape as the worker sends it. The coordinates are finite.
@@ -118,6 +119,15 @@ impl Shape {
                 Err(format!("unknown color `{color}`"))
             }
             _ => Ok(()),
+        }
+    }
+
+    /// Which kind of shape it is.
+    pub fn kind(&self) -> ShapeKind {
+        match self {
+            Self::Rectangle { .. } => ShapeKind::Rectangle,
+            Self::Point { .. } => ShapeKind::Point,
+            Self::Polygon { .. } => ShapeKind::Polygon,
         }
     }
 

@@ -25,6 +25,24 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// What can be done to a table of metadata whose model changed.
+#[derive(Debug, Subcommand)]
+pub enum MetadataCommand {
+    /// Make what the database has fit the fields the model has now: new ones get
+    /// the default for the records there are, those which are gone are left in the
+    /// database. For other changes use `archive`.
+    Migrate {
+        /// The name of the model, the class.
+        model: String,
+    },
+    /// Put the records (and drafts) made for the old model aside in tables of
+    /// their own, which are kept, for the model to start anew.
+    Archive {
+        /// The name of the model, the class.
+        model: String,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print the user documentation: decorators, types and examples.
@@ -185,6 +203,18 @@ pub enum Command {
     /// Print what the user drew on the images of a node, for the current values.
     Annotations {
         node: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// List the tables of metadata of the file (what the user enters on images and
+    /// so on) with their records and what is not saved, and those the database
+    /// has records for which the file does not use. After a model changed, `migrate`
+    /// and `archive` deal with the records made for the old one.
+    Metadata {
+        #[command(subcommand)]
+        action: Option<MetadataCommand>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]

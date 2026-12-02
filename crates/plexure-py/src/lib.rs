@@ -5,15 +5,14 @@
 
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
-    Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
+    Binding, Choices, PersistMode, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
     DEFAULT_RECENT, Limits, PluginName, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
 use plexure_core::Query as Queried;
-use plexure_core::ParamKey;
-use plexure_core::graph::{Annotate as AnnotateSpec, Layer, LayerField, ShapeKind};
+use plexure_core::graph::{Annotate as AnnotateSpec, LayerField, Metadata, MetadataId, Region, ShapeKind};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
@@ -32,8 +31,8 @@ struct Global {
     parameter_values: Vec<Option<Vec<Py<PyAny>>>>,
     /// The same of every input of every node.
     input_values: Vec<Vec<Option<Vec<Py<PyAny>>>>>,
-    /// The classes of the layers of annotations of every node.
-    layers: Vec<Vec<LayerClass>>,
+    /// The classes of the tables of metadata, indexed like the graph's tables.
+    tables: Vec<LayerClass>,
     epoch: u64,
 }
 
@@ -41,11 +40,12 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
     graph: GraphBuilder {
         nodes: Vec::new(),
         parameters: Vec::new(),
+        metadata: Vec::new(),
     },
     functions: Vec::new(),
     parameter_values: Vec::new(),
     input_values: Vec::new(),
-    layers: Vec::new(),
+    tables: Vec::new(),
     epoch: 0,
 });
 
@@ -1032,6 +1032,8 @@ enum Source {
     Setter(Target),
     Node(Py<Node>),
     Query { node: Py<Node>, what: Queried },
+    /// What the user entered in a table of metadata.
+    Table { class: Py<PyAny>, all: bool },
     Parameter(Py<Parameter>),
 }
 
@@ -1045,6 +1047,10 @@ impl Source {
             Self::Query { node, what } => Self::Query {
                 node: node.clone_ref(py),
                 what: *what,
+            },
+            Self::Table { class, all } => Self::Table {
+                class: class.clone_ref(py),
+                all: *all,
             },
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
         }
@@ -1117,19 +1123,18 @@ struct ImageUse {
     spec: Option<ImageSpec>,
     /// The nodes whose results are drawn on them.
     overlays: Vec<Py<Node>>,
-    /// What the user can draw on them.
-    layers: Vec<(Layer, LayerClass)>,
-    /// The parameters annotations are kept by, if said.
-    key: Option<Vec<KeyEntry>>,
+    /// The classes of the tables of metadata which can be edited on them.
+    tables: Vec<Py<PyAny>>,
 }
 
-/// The Python side of a layer of annotations, which the worker makes them with.
+/// The Python side of a table of metadata, which the worker makes records with.
 struct LayerClass {
-    /// The shape or model class.
+    /// The model class.
     class: Py<PyAny>,
-    /// Of a model: what its shape is passed as, and the shape's class.
-    shape: Option<(String, Py<PyAny>)>,
-    /// Of its other fields, in the order of [`Layer::fields`]: what each is
+    /// Of a model with a shape: what the field is called, what it is passed as,
+    /// and the shape's class.
+    shape: Option<(String, String, Py<PyAny>)>,
+    /// Of its other fields, in the order of [`Metadata::fields`]: what each is
     /// passed as, and its values if it has choices.
     fields: Vec<(String, Option<Vec<Py<PyAny>>>)>,
 }
@@ -1141,7 +1146,7 @@ impl LayerClass {
             shape: self
                 .shape
                 .as_ref()
-                .map(|(name, class)| (name.clone(), class.clone_ref(py))),
+                .map(|(name, passed, class)| (name.clone(), passed.clone(), class.clone_ref(py))),
             fields: self
                 .fields
                 .iter()
@@ -1155,31 +1160,12 @@ impl LayerClass {
     }
 }
 
-/// A parameter given in `annotation_key`.
-enum KeyEntry {
-    Parameter(Py<Parameter>),
-    /// The name of an input, or of a parameter as shown (`node.input`).
-    Name(String),
-}
-
 impl ImageUse {
     fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             spec: self.spec.clone(),
             overlays: self.overlays.iter().map(|n| n.clone_ref(py)).collect(),
-            layers: self
-                .layers
-                .iter()
-                .map(|(layer, class)| (layer.clone(), class.clone_ref(py)))
-                .collect(),
-            key: self.key.as_ref().map(|key| {
-                key.iter()
-                    .map(|entry| match entry {
-                        KeyEntry::Parameter(p) => KeyEntry::Parameter(p.clone_ref(py)),
-                        KeyEntry::Name(name) => KeyEntry::Name(name.clone()),
-                    })
-                    .collect()
-            }),
+            tables: self.tables.iter().map(|c| c.clone_ref(py)).collect(),
         }
     }
 }
@@ -1348,30 +1334,26 @@ impl ImageDecorator {
 /// Shows the arrays the decorated node returns as images, e.g.
 /// `@image(dims="BxHxWx3", vmin=0, vmax=255)`, and with `overlay`, a node or a
 /// list of nodes, draws what those return on its images. Apply it below
-/// `@node()`. With `annotate`, the user can draw such shapes on them, which are
-/// kept by the parameters of `annotation_key`.
+/// `@node()`. With `annotate`, a class decorated with `metadata`, or a list of
+/// them, the user can enter what those say on them: shapes drawn on the images,
+/// and fields.
 #[pyfunction]
-#[pyo3(signature = (dims=None, vmin=None, vmax=None, *, overlay=None, annotate=None, annotation_key=None))]
+#[pyo3(signature = (dims=None, vmin=None, vmax=None, *, overlay=None, annotate=None))]
 fn image(
     dims: Option<&str>,
     vmin: Option<f64>,
     vmax: Option<f64>,
     overlay: Option<&Bound<'_, PyAny>>,
     annotate: Option<&Bound<'_, PyAny>>,
-    annotation_key: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ImageDecorator> {
-    let layers = annotate.map(annotation_layers).transpose()?.unwrap_or_default();
-    let key = annotation_key.map(key_entries).transpose()?;
-    if key.is_some() && layers.is_empty() {
-        return Err(PyTypeError::new_err("`annotation_key` needs `annotate`"));
-    }
+    let tables = annotate.map(annotation_tables).transpose()?.unwrap_or_default();
     let overlays = overlay.map(overlay_nodes).transpose()?.unwrap_or_default();
     let spec = match dims {
         Some(dims) => Some(ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?),
         None if vmin.is_some() || vmax.is_some() => {
             return Err(PyTypeError::new_err("vmin and vmax need dims"));
         }
-        None if overlays.is_empty() && layers.is_empty() => {
+        None if overlays.is_empty() && tables.is_empty() => {
             return Err(PyTypeError::new_err("`image` needs dims, overlay or annotate"));
         }
         None => None,
@@ -1380,8 +1362,7 @@ fn image(
         image: ImageUse {
             spec,
             overlays,
-            layers,
-            key,
+            tables,
         },
     })
 }
@@ -1424,8 +1405,11 @@ fn listed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     }
 }
 
-/// The layer of annotations of the class `class`: a shape, or a model with one.
-fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
+/// What a model of metadata is made of: its name, its shape if it has one, its
+/// other fields, and what the worker makes records of it with.
+fn table_of(
+    class: &Bound<'_, PyAny>,
+) -> PyResult<(String, Option<Region>, Vec<LayerField>, LayerClass)> {
     let py = class.py();
     let shapes = py.import("plexure._shapes")?;
     let kind_of = |class: &Bound<'_, PyAny>| -> PyResult<Option<ShapeKind>> {
@@ -1440,34 +1424,28 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
         }
         Ok(None)
     };
-    let name = || -> PyResult<String> { class.getattr("__name__")?.extract() };
-    if let Some(kind) = kind_of(class)? {
-        let layer = Layer {
-            name: name()?,
-            shape: kind,
-            fields: Vec::new(),
-        };
-        let class = LayerClass {
-            class: class.clone().unbind(),
-            shape: None,
-            fields: Vec::new(),
-        };
-        return Ok((layer, class));
-    }
     let models = py.import("plexure._models")?;
     if !models.call_method1("is_model", (class,))?.is_truthy()? {
         return Err(PyTypeError::new_err(format!(
-            "annotations can be plexure.Rectangle, Point or Polygon, or a dataclass or \
-             pydantic model with one of them, not {}",
+            "metadata is kept by a dataclass or a pydantic model, not {}",
             class.repr()?
         )));
     }
-    let name = name()?;
+    let name: String = class.getattr("__name__")?.extract()?;
     let described = models.call_method1("describe", (class,))?;
-    let (passed, shape, others): (String, Bound<'_, PyAny>, Bound<'_, PyList>) =
+    let (shape, others): (Option<(String, String, Bound<'_, PyAny>)>, Bound<'_, PyList>) =
         described.extract()?;
-    let Some(kind) = kind_of(&shape)? else {
-        return Err(PyTypeError::new_err(format!("{name} has no shape")));
+    let region = match &shape {
+        Some((field, _, shape)) => {
+            let kind = kind_of(shape)?.ok_or_else(|| {
+                PyTypeError::new_err(format!("{name}.{field} is not a shape"))
+            })?;
+            Some(Region {
+                field: field.clone(),
+                shape: kind,
+            })
+        }
+        None => None,
     };
     let mut fields = Vec::new();
     let mut values = Vec::new();
@@ -1480,12 +1458,13 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
         ) = field.extract()?;
         let choice = Choice::of(&annotation)?;
         let ty = annotation_text(&annotation)?;
-        // Paths are not among what can be entered for an annotation.
+        // Paths are not among what can be entered for metadata.
         let value_type = ValueType::from_annotation(&ty).filter(|&t| t != ValueType::Path);
         if choice.is_none() && value_type.is_none() {
             return Err(PyTypeError::new_err(format!(
-                "field `{field}` of the annotation model {name} is {ty}, which cannot be \
-                 entered: use float, int, bool, str, an enum, a flag or a Literal"
+                "field `{field}` of the metadata model {name} is {ty}, which cannot be \
+                 entered: use float, int, bool, str, an enum, a flag or a Literal, or one \
+                 of plexure.Rectangle, Point and Polygon for the shape"
             )));
         }
         let default = match default.iter().next() {
@@ -1500,7 +1479,7 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
                     ))
                 })?
             }
-            // What a new annotation has until something is entered.
+            // What a new record has until something is entered.
             None => match (&choice, value_type) {
                 (Some(choice), _) if choice.choices.multiple => String::new(),
                 (Some(choice), _) => choice.choices.options.first().cloned().unwrap_or_default(),
@@ -1519,93 +1498,167 @@ fn layer_of(class: &Bound<'_, PyAny>) -> PyResult<(Layer, LayerClass)> {
         });
         values.push((passed, of_choices));
     }
-    let layer = Layer {
-        name,
-        shape: kind,
-        fields,
-    };
     let class = LayerClass {
         class: class.clone().unbind(),
-        shape: Some((passed, shape.unbind())),
+        shape: shape.map(|(field, passed, shape)| (field, passed, shape.unbind())),
         fields: values,
     };
-    Ok((layer, class))
+    Ok((name, region, fields, class))
 }
 
-/// The `annotate` argument of `image`.
-fn annotation_layers(annotate: &Bound<'_, PyAny>) -> PyResult<Vec<(Layer, LayerClass)>> {
-    let mut layers: Vec<(Layer, LayerClass)> = Vec::new();
+/// Gives the model what tells the graph how it is kept (see [`metadata`]).
+#[pyclass(module = "plexure", frozen)]
+struct MetadataDecorator {
+    keys: Vec<Py<Parameter>>,
+    many: bool,
+}
+
+#[pymethods]
+impl MetadataDecorator {
+    fn __call__(&self, py: Python<'_>, class: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        // Said now, not when it is used.
+        table_of(class)?;
+        let keys = PyList::new(py, self.keys.iter().map(|k| k.clone_ref(py)))?;
+        class.setattr("__plexure_keys__", keys)?;
+        class.setattr("__plexure_many__", self.many)?;
+        Ok(class.clone().unbind())
+    }
+}
+
+/// Declares what the user enters about what nodes show, as the fields of a
+/// dataclass or pydantic model, one of which can be a shape (`Rectangle`, `Point`
+/// or `Polygon`) on an image. It is kept in the database by the values of
+/// `keys`, a list of `Parameter`s; with `many=True` there can be more than one
+/// record for the same values, else one. Edit it with `@image(annotate=...)`,
+/// read it with `query(...)`.
+#[pyfunction]
+#[pyo3(signature = (keys, many=false))]
+fn metadata(keys: &Bound<'_, PyAny>, many: bool) -> PyResult<MetadataDecorator> {
+    let mut found: Vec<Py<Parameter>> = Vec::new();
+    for key in listed(keys)? {
+        let Ok(parameter) = key.cast::<Parameter>() else {
+            return Err(PyTypeError::new_err(format!(
+                "`keys` takes parameters made with Parameter[type](name), not {}",
+                key.repr()?
+            )));
+        };
+        if parameter.get().name.is_none() {
+            return Err(PyValueError::new_err(
+                "a parameter metadata is kept by needs a name: Parameter[type](name)",
+            ));
+        }
+        if found.iter().any(|p| p.is(parameter)) {
+            return Err(PyValueError::new_err("`keys` has a parameter more than once"));
+        }
+        found.push(parameter.clone().unbind());
+    }
+    Ok(MetadataDecorator { keys: found, many })
+}
+
+/// Whether `class` itself was decorated with `metadata`: a subclass is a table of
+/// its own only if it is.
+fn decorated(class: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !class.is_instance_of::<pyo3::types::PyType>() {
+        return Ok(false);
+    }
+    class.getattr("__dict__")?.contains("__plexure_keys__")
+}
+
+/// What `annotate` of `image` says: a class decorated with `metadata`, or a list.
+fn annotation_tables(annotate: &Bound<'_, PyAny>) -> PyResult<Vec<Py<PyAny>>> {
+    let mut tables: Vec<Py<PyAny>> = Vec::new();
     for class in listed(annotate)? {
-        let layer = layer_of(&class)?;
-        // Their tables in the database are told apart by name.
-        if layers.iter().any(|(l, _)| l.name == layer.0.name) {
-            return Err(PyValueError::new_err(format!(
-                "`annotate` has {} more than once",
-                layer.0.name
+        if !decorated(&class)? {
+            return Err(PyTypeError::new_err(format!(
+                "`annotate` takes classes decorated with plexure.metadata, not {}",
+                class.repr()?
             )));
         }
-        layers.push(layer);
+        if tables.iter().any(|t| t.bind(class.py()).is(&class)) {
+            return Err(PyValueError::new_err(format!(
+                "`annotate` has {} more than once",
+                class.getattr("__name__")?
+            )));
+        }
+        tables.push(class.unbind());
     }
-    if layers.is_empty() {
+    if tables.is_empty() {
         return Err(PyTypeError::new_err("`annotate` is empty"));
     }
-    Ok(layers)
+    Ok(tables)
 }
 
-/// The `annotation_key` argument of `image`.
-fn key_entries(key: &Bound<'_, PyAny>) -> PyResult<Vec<KeyEntry>> {
-    listed(key)?
-        .into_iter()
-        .map(|entry| {
-            if let Ok(parameter) = entry.cast::<Parameter>() {
-                Ok(KeyEntry::Parameter(parameter.clone().unbind()))
-            } else if let Ok(name) = entry.extract::<String>() {
-                Ok(KeyEntry::Name(name))
-            } else {
-                Err(PyTypeError::new_err(format!(
-                    "`annotation_key` takes parameters and names of inputs, not {}",
-                    entry.repr()?
-                )))
-            }
+/// A table of metadata a node is about to be added with: what its decorator
+/// said, and what the model is made of.
+struct TableInfo {
+    class: Py<PyAny>,
+    keys: Vec<Py<Parameter>>,
+    many: bool,
+    name: String,
+    region: Option<Region>,
+    fields: Vec<LayerField>,
+    python: LayerClass,
+}
+
+impl TableInfo {
+    fn of(class: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let keys = decorated(class)?.then(|| class.getattr("__plexure_keys__")).transpose()?;
+        let Some(keys) = keys else {
+            return Err(PyTypeError::new_err(format!(
+                "{} is not a table of metadata: decorate it with plexure.metadata",
+                class.repr()?
+            )));
+        };
+        let keys = listed(&keys)?
+            .into_iter()
+            .map(|k| Ok(k.cast::<Parameter>()?.clone().unbind()))
+            .collect::<PyResult<Vec<_>>>()?;
+        let many = class.getattr("__plexure_many__")?.is_truthy()?;
+        let (name, region, fields, python) = table_of(class)?;
+        Ok(Self {
+            class: class.clone().unbind(),
+            keys,
+            many,
+            name,
+            region,
+            fields,
+            python,
         })
-        .collect()
+    }
 }
 
-/// What is queried of a node, as `query` gives it to `bind`.
+/// What is queried, as `query` gives it to `bind`.
 #[pyclass(module = "plexure", frozen)]
 struct Query {
-    node: Py<Node>,
-    what: Queried,
-    /// How `what` was said, for `repr`.
+    /// The node whose history it is.
+    node: Option<Py<Node>>,
+    /// Or the class of the table of metadata, and whether of all values.
+    table: Option<(Py<PyAny>, bool)>,
+    /// How it was said, for `repr`.
     said: String,
 }
 
 #[pymethods]
 impl Query {
     fn __repr__(&self) -> String {
-        format!("query({}, {})", self.node.get().name, self.said)
+        format!("query({})", self.said)
     }
 }
 
-/// Binds an input to what the database has of a node: `what` is `"history"`, all
-/// results of a `persist` node as a Polars data frame, or a shape of a node with
-/// `@image(annotate=...)`, what the user drew: a list of shapes, or a data frame
-/// by the annotation of the input. Those are of the current parameter values, with
-/// `all=True` (data frames only) of all. `what` can be omitted if there is only
-/// one thing to query.
+/// Binds an input to what the database has: of a node with `persist`, all its
+/// results as a Polars data frame (`query(node)`, or `query(node, "history")`);
+/// or of a class decorated with `metadata`, what the user entered, as a list of
+/// instances, an instance (or `None`) for one record per key, or a data frame
+/// by the annotation of the input. That is of the current values of the
+/// parameters it is kept by, with `all=True` (data frames only) of all.
 #[pyfunction]
-#[pyo3(signature = (node, what=None, *, all=false))]
-fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) -> PyResult<Query> {
-    let Ok(node) = node.cast::<Node>() else {
-        return Err(PyTypeError::new_err(format!(
-            "`query` takes a node, not {}",
-            node.get_type().qualname()?
-        )));
+#[pyo3(signature = (target, what=None, *, all=false))]
+fn query(target: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) -> PyResult<Query> {
+    let Ok(node) = target.cast::<Node>() else {
+        return query_table(target, what, all);
     };
     let of = node.get();
-    let refused = |why: &str| {
-        PyValueError::new_err(format!("`query({})`: {why}", of.name))
-    };
+    let refused = |why: &str| PyValueError::new_err(format!("`query({})`: {why}", of.name));
     let g = global();
     if of.epoch != g.epoch {
         return Err(refused("the node is from before `clear_graph`"));
@@ -1613,110 +1666,125 @@ fn query(node: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) ->
     let Some(found) = g.graph.node(of.id) else {
         return Err(refused("there is no such node"));
     };
-    let no_history = if !found.storage.persist {
-        Some("only nodes with `persist` have a history")
-    } else if ValueType::from_annotation(&found.returns).is_none() {
-        Some("only nodes returning float, int, bool, str or pathlib.Path have a history")
-    } else {
-        None
-    };
-    let layers = found.annotate.as_ref().map_or(&[][..], |a| &a.layers);
-    let classes = g.layers.get(of.id.0).map_or(&[][..], Vec::as_slice);
-    let what = match what {
-        None => match (no_history, layers.len()) {
-            (None, 0) => Queried::History,
-            (Some(_), 1) => Queried::Annotations { layer: 0, all },
-            (Some(why), 0) => {
-                return Err(refused(&format!(
-                    "there is nothing to query: {why}, and it has no `@image(annotate=...)`"
-                )));
-            }
-            _ => {
-                let history = no_history.is_none().then_some("\"history\"");
-                let shapes = layers.iter().map(|l| l.name.as_str());
-                let choices: Vec<&str> = history.into_iter().chain(shapes).collect();
-                return Err(refused(&format!("say what: {}", choices.join(" or "))));
-            }
-        },
-        Some(said) if said.is_instance_of::<PyString>() => {
-            if said.extract::<&str>()? != "history" {
-                return Err(refused(&format!(
-                    "what to query is \"history\" or a shape, not {}",
-                    said.repr()?
-                )));
-            }
-            if let Some(why) = no_history {
-                return Err(refused(why));
-            }
-            Queried::History
+    if let Some(said) = what {
+        let is_history = said.is_instance_of::<PyString>() && said.extract::<&str>()? == "history";
+        if !is_history {
+            return Err(refused(&format!(
+                "what to query is \"history\" (for a table of metadata, query the class), not {}",
+                said.repr()?
+            )));
         }
-        Some(wanted) => {
-            if layers.is_empty() {
-                return Err(refused("the node has no `@image(annotate=...)`"));
-            }
-            let found = classes.iter().position(|c| c.class.bind(wanted.py()).is(wanted));
-            let Some(layer) = found else {
-                return Err(refused("the node is not annotated with that shape"));
-            };
-            Queried::Annotations { layer, all }
-        }
-    };
-    let said = match what {
-        Queried::History if all => {
-            return Err(refused("`all` is only for annotations: a history has all results"));
-        }
-        Queried::History => "\"history\"".to_owned(),
-        Queried::Annotations { layer, all } => {
-            let name = layers.get(layer).map_or("", |l| l.name.as_str());
-            let all = if all { ", all=True" } else { "" };
-            format!("{name}{all}")
-        }
-    };
+    }
+    if all {
+        return Err(refused("`all` is only for tables of metadata: a history has all results"));
+    }
+    if !found.storage.persist {
+        return Err(refused("only nodes with `persist` have a history"));
+    }
+    if ValueType::from_annotation(&found.returns).is_none() {
+        return Err(refused(
+            "only nodes returning float, int, bool, str or pathlib.Path have a history",
+        ));
+    }
     Ok(Query {
-        node: node.clone().unbind(),
-        what,
+        node: Some(node.clone().unbind()),
+        table: None,
+        said: format!("{}, \"history\"", of.name),
+    })
+}
+
+/// `query(Table)`, see [`query`].
+fn query_table(
+    class: &Bound<'_, PyAny>,
+    what: Option<&Bound<'_, PyAny>>,
+    all: bool,
+) -> PyResult<Query> {
+    if !decorated(class)? {
+        return Err(PyTypeError::new_err(format!(
+            "`query` takes a node, or a class decorated with plexure.metadata, not {}",
+            class.repr()?
+        )));
+    }
+    let name: String = class.getattr("__name__")?.extract()?;
+    if what.is_some() {
+        return Err(PyTypeError::new_err(format!(
+            "`query({name})` has nothing else to say: the table is the class"
+        )));
+    }
+    let said = if all { format!("{name}, all=True") } else { name };
+    Ok(Query {
+        node: None,
+        table: Some((class.clone().unbind(), all)),
         said,
     })
 }
 
-/// That the annotation of the input `input` of `node` fits annotations of
-/// `class`; `batch` if the annotated images are a batch.
-fn check_annotated_input(
+/// That the annotation of the input `input` of `node` fits the records of the
+/// table `class`, which has `many` of them for the same values; `batch` if the
+/// annotated images are known to be a batch.
+fn check_table_input(
     node: &str,
     input: &str,
     annotation: &Bound<'_, PyAny>,
     class: &Bound<'_, PyAny>,
-    batch: bool,
+    many: bool,
+    batch: Option<bool>,
     all: bool,
 ) -> PyResult<()> {
     if annotation_text(annotation)? == DATAFRAME {
         return Ok(());
     }
-    let shape: String = class.getattr("__name__")?.extract()?;
+    let model: String = class.getattr("__name__")?.extract()?;
     let why = if all {
         "with all=True it must be annotated polars.DataFrame".to_owned()
+    } else if !many {
+        // The record, or `None`.
+        let typing = annotation.py().import("typing")?;
+        let args = typing.call_method1("get_args", (annotation,))?;
+        let none = annotation.py().get_type::<pyo3::types::PyNone>();
+        let items = args.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let optional = items.len() == 2
+            && items.iter().any(|a| a.is(class))
+            && items.iter().any(|a| a.is(&none) || a.is_none());
+        if optional && batch != Some(true) {
+            return Ok(());
+        }
+        let found = annotation_text(annotation)?.replace("plexure.", "");
+        match batch {
+            Some(true) => format!(
+                "the images are a batch, so it must be annotated polars.DataFrame, not {found}"
+            ),
+            _ => format!("it must be annotated {model} | None or polars.DataFrame, not {found}"),
+        }
     } else {
         // `list[...]`, for a batch `list[list[...]]`, of the class itself.
         let typing = annotation.py().import("typing")?;
         let list = annotation.py().get_type::<PyList>();
-        let mut inner = annotation.clone();
-        let mut fits = true;
-        for _ in 0..if batch { 2 } else { 1 } {
-            let origin = typing.call_method1("get_origin", (&inner,))?;
-            let args = typing.call_method1("get_args", (&inner,))?;
-            if !origin.is(&list) || args.len()? != 1 {
-                fits = false;
-                break;
+        let depths: &[usize] = match batch {
+            Some(true) => &[2],
+            Some(false) => &[1],
+            None => &[1, 2],
+        };
+        for &depth in depths {
+            let mut inner = annotation.clone();
+            let mut fits = true;
+            for _ in 0..depth {
+                let origin = typing.call_method1("get_origin", (&inner,))?;
+                let args = typing.call_method1("get_args", (&inner,))?;
+                if !origin.is(&list) || args.len()? != 1 {
+                    fits = false;
+                    break;
+                }
+                inner = args.get_item(0)?;
             }
-            inner = args.get_item(0)?;
+            if fits && inner.is(class) {
+                return Ok(());
+            }
         }
-        if fits && inner.is(class) {
-            return Ok(());
-        }
-        let expected = if batch {
-            format!("list[list[{shape}]]")
+        let expected = if batch == Some(true) {
+            format!("list[list[{model}]]")
         } else {
-            format!("list[{shape}]")
+            format!("list[{model}]")
         };
         let found = annotation_text(annotation)?.replace("plexure.", "");
         format!("it must be annotated {expected} or polars.DataFrame, not {found}")
@@ -1826,9 +1894,16 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Parameter(param.clone().unbind())
         } else if let Ok(query) = value.cast::<Query>() {
             let query = query.get();
-            Source::Query {
-                node: query.node.clone_ref(py),
-                what: query.what,
+            match (&query.node, &query.table) {
+                (_, Some((class, all))) => Source::Table {
+                    class: class.clone_ref(py),
+                    all: *all,
+                },
+                (Some(node), None) => Source::Query {
+                    node: node.clone_ref(py),
+                    what: Queried::History,
+                },
+                (None, None) => unreachable!("a query is of a node or a table"),
             }
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
@@ -1970,54 +2045,6 @@ struct Decorations<'a> {
     plugin_view: Option<PluginName>,
 }
 
-/// The parameters `entries` name among those upstream of `this`, the node about
-/// to be added, which `graph` has already.
-fn annotation_key(
-    graph: &Graph,
-    epoch: u64,
-    staged: &Staged<'_>,
-    this: &GraphNode,
-    entries: &[KeyEntry],
-) -> PyResult<Vec<ParamKey>> {
-    let upstream = graph.parameter_set(this.id);
-    let label = |key: ParamKey| match key {
-        ParamKey::Implicit { node, input } if node == this.id => {
-            this.inputs.get(input).map(|i| i.name.clone()).unwrap_or_default()
-        }
-        _ => graph.parameter_label(key),
-    };
-    entries
-        .iter()
-        .map(|entry| {
-            let (found, said) = match entry {
-                KeyEntry::Parameter(p) => {
-                    let p = p.get();
-                    let key = staged
-                        .found(p)
-                        .filter(|_| p.epoch == epoch)
-                        .map(|parameter| ParamKey::Explicit { parameter });
-                    let said = p.name.clone().unwrap_or_else(|| "a parameter".into());
-                    (key.filter(|key| upstream.contains(key)), said)
-                }
-                // Also an input which is bound to a parameter or node of that name.
-                KeyEntry::Name(name) => {
-                    let own = this.inputs.iter().position(|i| i.name == *name);
-                    let own = own.and_then(|i| graph.input_parameter(this.id, i));
-                    let named = || upstream.iter().copied().find(|&k| label(k) == *name);
-                    (own.or_else(named), name.clone())
-                }
-            };
-            found.ok_or_else(|| {
-                PyValueError::new_err(format!(
-                    "node `{}`: `annotation_key` has {said}, which is not a parameter \
-                     upstream of it",
-                    this.name
-                ))
-            })
-        })
-        .collect()
-}
-
 /// Inspects `func` and adds it to the global graph.
 fn register(
     py: Python<'_>,
@@ -2042,6 +2069,20 @@ fn register(
     let empty = inspect.getattr("Parameter")?.getattr("empty")?;
     let kind_var_positional = inspect.getattr("Parameter")?.getattr("VAR_POSITIONAL")?;
     let kind_var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
+
+    // The tables of metadata the node edits or queries.
+    let mut infos: Vec<TableInfo> = Vec::new();
+    let used = bindings.iter().filter_map(|(_, source)| match source {
+        Source::Table { class, .. } => Some(class),
+        _ => None,
+    });
+    let edited = decorations.image.into_iter().flat_map(|image| &image.tables);
+    for class in used.chain(edited) {
+        if !infos.iter().any(|info| info.class.bind(py).is(class.bind(py))) {
+            infos.push(TableInfo::of(class.bind(py))?);
+        }
+    }
+    let info_of = |class: &Py<PyAny>| infos.iter().find(|i| i.class.bind(py).is(class.bind(py)));
 
     let mut inputs = Vec::new();
     for (pname, param) in signature
@@ -2069,21 +2110,23 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        if let Some((_, Source::Query { node, what: Queried::Annotations { layer, all } })) =
-            bindings.iter().find(|(n, _)| *n == pname)
-        {
-            let g = global();
-            let of = node.get();
-            let found = g.graph.node(of.id).filter(|_| of.epoch == g.epoch);
-            let Some(found) = found else {
-                return Err(stale(&pname));
-            };
-            let batch = found.image.as_ref().is_some_and(|i| i.batch.is_some());
-            let class = g.layers.get(of.id.0).and_then(|l| l.get(*layer));
-            let class = class.map(|c| c.class.clone_ref(py));
-            drop(g);
-            if let Some(class) = class {
-                check_annotated_input(&name, &pname, &annotation, class.bind(py), batch, *all)?;
+        if let Some((_, Source::Table { class, all })) = bindings.iter().find(|(n, _)| *n == pname) {
+            if let Some(info) = info_of(class) {
+                // Whether the images are a batch, if that is known: of the nodes
+                // which edit the table, this one among them.
+                let editing = decorations.image.is_some_and(|image| {
+                    image.tables.iter().any(|t| t.bind(py).is(class.bind(py)))
+                });
+                let here = decorations
+                    .image
+                    .and_then(|image| image.spec.as_ref())
+                    .map(|spec| spec.batch.is_some());
+                let g = global();
+                let position = g.tables.iter().position(|t| t.class.bind(py).is(class.bind(py)));
+                let elsewhere = position.map(|i| g.graph.table_is_batch(MetadataId(i)));
+                drop(g);
+                let batch = if editing { here } else { elsewhere };
+                check_table_input(&name, &pname, &annotation, class.bind(py), info.many, batch, *all)?;
             }
         }
         let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);
@@ -2108,6 +2151,7 @@ fn register(
                 Some(
                     Source::Node(_)
                         | Source::Query { .. }
+                        | Source::Table { .. }
                         | Source::Setter(_)
                         | Source::Progress
                         | Source::Cancel
@@ -2247,6 +2291,38 @@ fn register(
     let mut g = global();
     let epoch = g.epoch;
     let mut staged = Staged::new(&g);
+    // The tables which are not in the graph yet come with the node.
+    let mut new_tables: Vec<Metadata> = Vec::new();
+    let mut new_classes: Vec<LayerClass> = Vec::new();
+    let mut table_ids: Vec<MetadataId> = Vec::new();
+    for info in &infos {
+        let existing = g.tables.iter().position(|t| t.class.bind(py).is(info.class.bind(py)));
+        if let Some(position) = existing {
+            table_ids.push(MetadataId(position));
+            continue;
+        }
+        let mut keys = Vec::new();
+        for key in &info.keys {
+            let key = key.get();
+            if key.epoch != epoch {
+                return Err(PyValueError::new_err(format!(
+                    "the metadata {} is kept by a parameter from before `clear_graph()` was called",
+                    info.name
+                )));
+            }
+            keys.push(staged.parameter(py, key));
+        }
+        table_ids.push(MetadataId(g.graph.metadata.len() + new_tables.len()));
+        let mut table = Metadata::new(info.name.clone(), keys, info.many);
+        table.region.clone_from(&info.region);
+        table.fields.clone_from(&info.fields);
+        new_tables.push(table);
+        new_classes.push(info.python.clone_ref(py));
+    }
+    let table_id = |class: &Py<PyAny>| {
+        let at = infos.iter().position(|i| i.class.bind(py).is(class.bind(py)));
+        at.and_then(|at| table_ids.get(at).copied())
+    };
     let mut graph_inputs = Vec::new();
     let mut input_values = Vec::new();
     for (iname, ty, default, choice) in inputs {
@@ -2274,6 +2350,10 @@ fn register(
                     what: *what,
                 }
             }
+            Some((_, Source::Table { class, all })) => match table_id(class) {
+                Some(table) => Binding::Table { table, all: *all },
+                None => return Err(stale(&iname)),
+            },
             // Bound below, after the other parameters.
             Some((_, Source::Setter(target))) => {
                 if target.epoch() != epoch {
@@ -2339,29 +2419,14 @@ fn register(
         }
         node.overlays.push(overlay.id);
     }
-    if let Some(image) = decorations.image.filter(|image| !image.layers.is_empty()) {
+    if let Some(image) = decorations.image.filter(|image| !image.tables.is_empty()) {
         if !browser && view != Some(ViewKind::Image) {
             return Err(PyValueError::new_err(format!(
                 "node `{name}`: `annotate` needs a node returning images"
             )));
         }
-        node.annotate = Some(AnnotateSpec {
-            layers: image.layers.iter().map(|(l, _)| l.clone()).collect(),
-            key: None,
-        });
-        if let Some(entries) = &image.key {
-            // As it will be, for what is upstream of the node.
-            let mut preview = g.graph.clone();
-            let id = preview
-                .try_add(staged.parameters.clone(), node.clone())
-                .map_err(graph_error)?;
-            let preview = preview.build().map_err(graph_error)?;
-            node.id = id;
-            let key = annotation_key(&preview, epoch, &staged, &node, entries)?;
-            if let Some(annotate) = &mut node.annotate {
-                annotate.key = Some(key);
-            }
-        }
+        let tables = image.tables.iter().filter_map(table_id).collect();
+        node.annotate = Some(AnnotateSpec { tables });
     }
     let parameter = defines.map(|(ty, choice)| {
         let mut parameter = GraphParameter::new(ty, Some(name.clone()));
@@ -2372,14 +2437,12 @@ fn register(
     // All of it, or nothing if it is refused.
     let id = g
         .graph
-        .try_add(std::mem::take(&mut staged.parameters), node)
+        .try_add(std::mem::take(&mut staged.parameters), new_tables, node)
         .map_err(graph_error)?;
     staged.commit(&mut g);
+    g.tables.extend(new_classes);
     g.functions.push(func.clone().unbind());
     g.input_values.push(input_values);
-    let classes = decorations.image.into_iter().flat_map(|i| &i.layers);
-    let classes = classes.map(|(_, class)| class.clone_ref(py)).collect();
-    g.layers.push(classes);
     Ok(Node {
         id,
         epoch,
@@ -2564,7 +2627,7 @@ fn clear_graph() {
             std::mem::take(&mut g.functions),
             std::mem::take(&mut g.parameter_values),
             std::mem::take(&mut g.input_values),
-            std::mem::take(&mut g.layers),
+            std::mem::take(&mut g.tables),
         )
     };
     // Dropped without the lock: finalizers may call back into plexure.
@@ -2599,9 +2662,9 @@ fn node_choices(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
         .collect()
 }
 
-/// For every node, how the worker makes the annotations of its inputs bound to
-/// some, by input name: the class, `None` or `(name, class)` of the shape of a
-/// model, and per other field `(name, choices or None, multiple)`.
+/// For every node, how the worker makes the records of its inputs bound to a
+/// table, by input name: the model class, `None` or `(field, passed as, class)` of
+/// its shape, and per other field `(passed as, choices or None, multiple)`.
 #[pyfunction]
 fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
     let g = global();
@@ -2611,17 +2674,11 @@ fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
         .map(|node| {
             let inputs = PyDict::new(py);
             for input in &node.inputs {
-                let Binding::Query {
-                    node: of,
-                    what: Queried::Annotations { layer, .. },
-                } = input.binding
-                else {
+                let Binding::Table { table, .. } = input.binding else {
                     continue;
                 };
-                let class = g.layers.get(of.0).and_then(|l| l.get(layer));
-                let declared = g.graph.node(of).and_then(|n| n.annotate.as_ref());
-                let declared = declared.and_then(|a| a.layers.get(layer));
-                let (Some(class), Some(declared)) = (class, declared) else {
+                let (Some(class), Some(declared)) = (g.tables.get(table.0), g.graph.table(table))
+                else {
                     continue;
                 };
                 let fields = class
@@ -2645,7 +2702,7 @@ fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
                 let shape = class
                     .shape
                     .as_ref()
-                    .map(|(name, class)| (name, class.clone_ref(py)));
+                    .map(|(name, passed, class)| (name, passed, class.clone_ref(py)));
                 let info = (class.class.clone_ref(py), shape, fields);
                 inputs.set_item(&input.name, info)?;
             }
@@ -2662,6 +2719,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node, m)?)?;
     m.add_function(wrap_pyfunction!(query, m)?)?;
     m.add_class::<Query>()?;
+    m.add_function(wrap_pyfunction!(metadata, m)?)?;
+    m.add_class::<MetadataDecorator>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(setter, m)?)?;

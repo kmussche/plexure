@@ -26,6 +26,7 @@ async fn main() -> ExitCode {
         | Command::Resume { .. }
         | Command::History { .. }
         | Command::Annotations { .. }
+        | Command::Metadata { .. }
         | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
@@ -83,6 +84,7 @@ async fn main() -> ExitCode {
         | Command::Resume { .. }
         | Command::History { .. }
         | Command::Annotations { .. }
+        | Command::Metadata { .. }
         | Command::Runs { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
@@ -237,6 +239,11 @@ fn on_session(command: Command) -> Result<u8, String> {
             target,
             output,
         } => client::annotations(&target, node, output.json),
+        Command::Metadata {
+            action,
+            target,
+            output,
+        } => client::metadata(&target, action, output.json),
         Command::Logs {
             node,
             level,

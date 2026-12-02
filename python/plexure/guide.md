@@ -117,8 +117,12 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `cancel NODE` asks its run to stop (it needs `cancel()`), `resume NODE` runs it again,
   `recompute NODE` computes it and what depends on it anew.
 - `history NODE` prints the stored results of a `persist` node, with the options of
-  `show` for data frames. `annotations NODE` prints what the user drew on its images,
-  for the current values; they cannot be changed from the command line.
+  `show` for data frames. `annotations NODE` prints the records of the tables of
+  metadata its images have, for the current values; they cannot be changed from the
+  command line. `metadata` lists the tables of metadata of the file (and those in the
+  database which it has no use for), with their records and what is not saved, and why
+  one cannot be used; `metadata migrate NAME` and `metadata archive NAME` deal with one
+  whose model changed (see "Metadata").
 
 ## Decorators
 
@@ -285,7 +289,7 @@ def above(values: list, least: float) -> int:
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
 - Not with `persist` or `browser=True`.
 
-### @image(dims=None, vmin=None, vmax=None, overlay=None, annotate=None, annotation_key=None)
+### @image(dims=None, vmin=None, vmax=None, overlay=None, annotate=None)
 
 Shows the arrays a node returns as images. It goes below `@node()`.
 
@@ -352,106 +356,113 @@ def frame() -> Image:
   takes it too. `persist` cannot store it, and it cannot be sent to browser nodes.
 - `@image(overlay=...)` also works for nodes returning PIL images, without `dims`.
 
-### Annotations: what the user draws
+### Metadata: what the user enters about what a node shows
 
-With `@image(annotate=Rectangle)` the user can draw rectangles on the images of a node.
-`query(node)` gives them to other nodes (see "query: what the database has").
-
-```python
-import numpy as np
-import polars as pl
-from plexure import Parameter, Rectangle, bind, image, node, query
-
-framenr = Parameter[int]("framenr", default=0)
-
-@node()
-@image("HxW", annotate=Rectangle, annotation_key=[framenr])
-@bind(framenr=framenr)
-def frame(framenr: int, brightness: int = 40) -> np.ndarray:
-    return np.full((64, 64), brightness, np.uint8)
-
-@node()
-@bind(rectangles=query(frame))
-def count(rectangles: list[Rectangle]) -> int:
-    return len(rectangles)
-
-@node()
-@bind(rectangles=query(frame, all=True))
-def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
-    return rectangles.group_by("framenr").len()
-```
-
-- The shapes are `Rectangle`, `Point(x, y, label=None, color=None)` and
-  `Polygon(points, label=None, color=None)` (at least three `(x, y)` corners, closed).
-  They also work as overlays. With several, `annotate=[Rectangle, Point]`, say which one
-  you want: `query(frame, Point)`. The data frame has `x` and `y` for points, and a
-  `points` column (a list of pairs) for polygons.
-- Points: click to add one. Polygons: click the corners, and close with Enter, a double
-  click or a click on the first corner; drag a corner, or the middle of an edge to add
-  one; Shift+click removes a corner. Ctrl starts a new shape within another.
-- In the image's tab, drag to draw a rectangle (give new ones a label above the image),
-  or to move or resize one. Delete removes the selected one, arrows move it (Shift: by 10
-  pixels), Ctrl+Z and Ctrl+Shift+Z undo and redo. The list at the side edits labels,
-  colors and numbers. "✋ Pan" (or dragging with another button) pans.
-- They are saved at once, in the database (see "Keeping results"; no `persist` or
-  `version` is needed), by the values of all parameters upstream of the node, here only of
-  those in `annotation_key` (parameters, or names of inputs). Without it, changing
-  `brightness` would show other rectangles.
-- `query(node)` gives those of the current values, as `list[Rectangle]` or a data
-  frame with a column per key parameter, then `x`, `y`, `w`, `h`, `label` and `color`.
-  For a batch (`B` in `dims`) it is `list[list[Rectangle]]`, a list per image, and the
-  data frame has an `index` column. With `all=True` (data frames only) it gives those of
-  all values.
-- The node using them gets the key parameters, but neither waits for the annotated node
-  nor gets its result. It runs again when they change.
-- 🗑 "Clear stored results" and a new `version` leave annotations alone. They are kept by
-  the names of the script, node and parameters: renaming one of these leaves them in the
-  database, unused.
-- Not for browser nodes.
-
-#### Your own annotation models
-
-A `dataclass` or `pydantic.BaseModel` with exactly one field which is a `Rectangle`,
-`Point` or `Polygon` can be annotated too. Its other fields get widgets: `float`, `int`,
-`bool`, `str`, enums, flags and `Literal`s.
+`@metadata` declares a table of what the user enters, as the fields of a `dataclass` or
+`pydantic.BaseModel`: a class label of an image, a rectangle drawn on it with a verdict,
+a rating of one experiment. The table is kept in the database by the values of some
+parameters, `keys`. `@image(annotate=...)` lets the user fill it in on the images of a
+node, and `query(...)` gives what was saved to other nodes (see "query: what the database
+has").
 
 ```python
 import dataclasses
 import enum
 import numpy as np
-from plexure import Rectangle, bind, image, node, query
+import polars as pl
+from plexure import Parameter, Rectangle, bind, image, metadata, node, query
 
-class Quality(enum.Enum):
-    GOOD = 1
-    BAD = 2
+framenr = Parameter[int]("framenr", min=0, max=9, default=0)
 
+class Kind(enum.Enum):
+    BLOB = 1
+    SCRATCH = 2
+
+@metadata(keys=[framenr], many=True)
 @dataclasses.dataclass
-class Review:
+class Defect:
     where: Rectangle
-    quality: Quality = Quality.GOOD
+    kind: Kind = Kind.BLOB
     comment: str = ""
 
-@node()
-@image("HxW", annotate=Review)
-def scan(size: int = 64) -> np.ndarray:
-    return np.zeros((size, size), np.uint8)
+@metadata(keys=[framenr])
+@dataclasses.dataclass
+class Verdict:
+    ok: bool = True
+    remark: str = ""
 
 @node()
-@bind(reviews=query(scan))
-def bad(reviews: list[Review]) -> list:
-    return [r.comment for r in reviews if r.quality is Quality.BAD]
+@image("HxW", annotate=[Defect, Verdict])
+@bind(framenr=framenr)
+def frame(framenr: int, brightness: int = 40) -> np.ndarray:
+    return np.full((64, 64), brightness + framenr, np.uint8)
+
+@node()
+@bind(defects=query(Defect), verdict=query(Verdict))
+def summary(defects: list[Defect], verdict: Verdict | None) -> str:
+    ok = verdict is None or verdict.ok
+    return f"{len(defects)} defects, {'ok' if ok else 'rejected'}"
+
+@node()
+@bind(defects=query(Defect, all=True))
+def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
+    return defects.group_by("framenr").len()
 ```
 
-- Set the fields of new annotations above the image, and change those of each in the list.
-  New ones have the defaults; without one `0`, `False`, `""`, the first choice or no flags.
+- **The model.** Its fields are `float`, `int`, `bool`, `str`, enums, flags and `Literal`s,
+  and at most one of `Rectangle`, `Point(x, y)` and `Polygon(points)` (at least three
+  `(x, y)` corners, closed; all with a `label` and a `color`, and as overlays too): where on
+  the image a record is. Without one, a record is about the whole image. Fields get widgets;
   `Optional` is not supported, and the UI does not know pydantic's constraints: a value
-  they refuse fails the node using it.
-- Without a label, a shape is shown with the value of the first field with choices.
-- The data frame has a column per field after the others, choices by name.
-- Adding or removing a field keeps what was drawn (older ones have the default). Changing
-  the type of a field does not: the tab says so. Renaming the class leaves its annotations
-  unused. A choice which no longer exists fails the node using it.
-- Instances also work as overlays.
+  they refuse fails the node using it. A field without a default starts as `0`, `False`,
+  `""`, the first choice or no flags.
+- **`keys`** are `Parameter`s with a name, which have to be upstream of every node which
+  edits the table. A table without them (`keys=[]`) is one for all values. The key columns
+  are not fields of the model.
+- **`many`.** With `many=True` there can be any number of records for the same values of
+  the keys (and, for a batch, the same image), else one: a form instead of a list, which
+  the node gets as `Verdict | None`.
+- **Editing.** The tab of the images shows a tool for each table with a shape, and a list
+  of the records of the image at the side (a form for a table with one record), with
+  "Add" for what has no shape. Rectangles: drag to draw one (a label for new ones is above
+  the image), or to move or resize one. Points: click to add, drag to move. Polygons: click
+  the corners, close with Enter, a double click or a click on the first corner; drag a
+  corner, or the middle of an edge to add one; Shift+click removes a corner. Ctrl starts a
+  new shape within another. Delete removes the selected one, arrows move it (Shift: by 10
+  pixels), "✋ Pan" (or dragging with another button) pans. The fields of new records are
+  above the image, and those of each in the list. With one record per image, drawing again
+  changes it.
+- **Save.** Nothing is kept for others until the user saves: 💾 "Save" (Ctrl+S) makes the
+  changes, of all values of the keys, records; "Revert" drops them. What is not saved is in
+  the database too, apart from the records, so that it is there after a restart: it is
+  marked in the list and counted next to the buttons. Ctrl+Z and Ctrl+Shift+Z undo and
+  redo what is not saved. A change does not make nodes compute again until it is saved.
+- **Reading.** `query(Defect)` gives the saved records of the current values of the keys
+  (which become parameters of the node querying it), as `list[Defect]`, for a batch (`B`
+  in `dims`) `list[list[Defect]]`, `Verdict | None` for `many=False`, or a data frame:
+  a column per key, `index` for a batch, a struct column named after the shape (`x`, `y`,
+  `w`, `h`, `label`, `color` for a rectangle; `x`, `y` and `label`, `color` for a point; `points`,
+  `label` and `color` for a polygon), then the other fields, choices by name. With
+  `all=True` (data frames only) it gives the records of all values and no parameters.
+  The node using it neither waits for the node editing the table nor gets its result; it runs
+  again when what it is given changes.
+- **Annotating with the help of nodes.** The node which edits a table can read it too, and
+  take from nodes which do. That is how to have a node propose what the user then
+  confirms: return the proposals as overlays, leaving out those already saved. Instances of
+  the table's class returned as overlays can be accepted in the tab with a click (see
+  `examples/proposals.py`).
+- **Kept** in the database of the script (see "Keeping results"; no `persist` or `version`
+  is needed), in tables of their own named after the script and the class, with a format
+  of their own. 🗑 "Clear stored results" and a new `version` leave them alone. Renaming the
+  class leaves its records in the database, unused: `plexure metadata` lists such tables.
+- **A changed model.** Plexure does not change what it kept for another model. If the
+  fields, keys, `many` or the shape of a class are not those the records were made for, that
+  table cannot be used (its editor and what queries it say so; nothing else is affected)
+  and nothing is lost. Restore the model, or: `plexure metadata migrate Defect` adds new
+  fields to the table (the records have their defaults), `plexure metadata archive Defect`
+  puts the old records aside, in tables with `@archived@` and the time in their names, to
+  start anew.
+- Not for browser nodes.
 
 ## Keeping results
 
@@ -505,11 +516,9 @@ For the database:
 
 ### query: what the database has of a node
 
-`query(node, what)` binds an input to what the database has of a node. `what` is
-`"history"`, all stored results of a `persist` node, or the shape or model of annotations
-(see "Annotations: what the user draws"). It can be omitted if there is only one thing to
-query: the history of a node without annotations, or the only layer of annotations.
-
+`query(node)` binds an input to all stored results of a `persist` node, as a data frame
+(also `query(node, "history")`). `query(Table)` binds it to what the user entered in a
+table of metadata (see "Metadata: what the user enters about what a node shows").
 
 ```python
 import polars as pl

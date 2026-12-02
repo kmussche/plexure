@@ -1,5 +1,8 @@
-"""Annotations: draw rectangles, points and polygons on images and use them in
-nodes. They are kept in the database, by frame.
+"""Metadata: what the user enters about images, kept in the database and used by
+other nodes: rectangles, points and polygons drawn on them, records with fields of
+their own, and one label for a whole image.
+
+Changes are kept apart until the user saves them (💾 Save, or Ctrl+S in the image).
 
 Run `python examples/annotations.py` to open it in the native UI, or
 `python examples/annotations.py --web` to serve it in the web UI.
@@ -20,6 +23,7 @@ from plexure import (
     Rectangle,
     bind,
     image,
+    metadata,
     node,
     query,
 )
@@ -34,7 +38,28 @@ class Quality(enum.Enum):
     WRONG = 3
 
 
-# A model of your own: one shape, and fields which get widgets.
+# Kept by frame only: changing the brightness shows the same records. Each table
+# is a class, and each of them can be edited in the same image.
+@metadata(keys=[framenr], many=True)
+@dataclasses.dataclass
+class Box:
+    where: Rectangle
+
+
+@metadata(keys=[framenr], many=True)
+@dataclasses.dataclass
+class Spot:
+    where: Point
+
+
+@metadata(keys=[framenr], many=True)
+@dataclasses.dataclass
+class Area:
+    where: Polygon
+
+
+# A model with fields, which get widgets.
+@metadata(keys=[framenr], many=True)
 @dataclasses.dataclass
 class Review:
     where: Rectangle
@@ -43,9 +68,16 @@ class Review:
     comment: str = ""
 
 
-# Kept by frame only: changing the brightness shows the same rectangles.
+# Without a shape it is about the whole image, and with `many=False` there is one.
+@metadata(keys=[framenr])
+@dataclasses.dataclass
+class FrameLabel:
+    quality: Quality = Quality.GOOD
+    description: str = ""
+
+
 @node()
-@image("HxW", annotate=[Rectangle, Point, Polygon, Review], annotation_key=[framenr])
+@image("HxW", annotate=[Box, Spot, Area, Review, FrameLabel])
 @bind(framenr=framenr, brightness=brightness)
 def frame(framenr: int, brightness: int) -> np.ndarray:
     "A square which moves with the frame: draw around it, or click on it"
@@ -56,51 +88,61 @@ def frame(framenr: int, brightness: int) -> np.ndarray:
 
 
 @node()
-@bind(rectangles=query(frame, Rectangle))
-def count(rectangles: list[Rectangle]) -> int:
-    "How many rectangles the current frame has"
-    return len(rectangles)
+@bind(boxes=query(Box))
+def count(boxes: list[Box]) -> int:
+    "How many boxes the current frame has (those which are saved)"
+    return len(boxes)
 
 
 @node()
-@bind(rectangles=query(frame, Rectangle))
-def areas(rectangles: pl.DataFrame) -> pl.DataFrame:
-    "Those of the current frame as a data frame"
-    return rectangles.with_columns(area=pl.col("w") * pl.col("h"))
+@bind(boxes=query(Box))
+def areas(boxes: pl.DataFrame) -> pl.DataFrame:
+    "Those of the current frame as a data frame: the shape is one column"
+    where = pl.col("where").struct
+    return boxes.with_columns(area=where.field("w") * where.field("h"))
 
 
 @node()
-@bind(points=query(frame, Point), polygons=query(frame, Polygon))
-def inside(points: list[Point], polygons: list[Polygon]) -> list:
-    "Which points are within which polygons"
+@bind(spots=query(Spot), areas=query(Area))
+def inside(spots: list[Spot], areas: list[Area]) -> list:
+    "Which spots are within which areas"
 
-    def contains(polygon: Polygon, point: Point) -> bool:
-        edges = zip(polygon.points, polygon.points[1:] + polygon.points[:1])
+    def contains(area: Polygon, spot: Point) -> bool:
+        edges = zip(area.points, area.points[1:] + area.points[:1])
         return (
             sum(
-                (y0 > point.y) != (y1 > point.y)
-                and point.x < x0 + (point.y - y0) / (y1 - y0) * (x1 - x0)
+                (y0 > spot.y) != (y1 > spot.y)
+                and spot.x < x0 + (spot.y - y0) / (y1 - y0) * (x1 - x0)
                 for (x0, y0), (x1, y1) in edges
             )
             % 2
             == 1
         )
 
-    return [[contains(polygon, point) for polygon in polygons] for point in points]
+    return [[contains(a.where, s.where) for a in areas] for s in spots]
 
 
 @node()
-@bind(reviews=query(frame, Review))
+@bind(reviews=query(Review))
 def to_check(reviews: list[Review]) -> list[str]:
     "The comments of what is not good"
     return [r.comment for r in reviews if r.quality is not Quality.GOOD]
 
 
 @node()
-@bind(rectangles=query(frame, Rectangle, all=True))
-def per_frame(rectangles: pl.DataFrame) -> pl.DataFrame:
+@bind(label=query(FrameLabel))
+def verdict(label: FrameLabel | None) -> str:
+    "What the frame is said to be, if anything is"
+    if label is None:
+        return "not labelled"
+    return f"{label.quality.name.lower()}: {label.description}"
+
+
+@node()
+@bind(boxes=query(Box, all=True))
+def per_frame(boxes: pl.DataFrame) -> pl.DataFrame:
     "Of all frames, for instance to export them"
-    return rectangles.group_by("framenr").len().sort("framenr")
+    return boxes.group_by("framenr").len().sort("framenr")
 
 
 if __name__ == "__main__":

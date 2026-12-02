@@ -52,6 +52,10 @@ pub enum EdgeKind {
     Query(Query),
     /// An input gets the value of a parameter ([`Binding::Parameter`]).
     Argument,
+    /// An input gets what the user has put in a table of metadata which the
+    /// node it comes from edits ([`Binding::Table`]). It orders nothing: what
+    /// edits a table may take from what queries it.
+    Table,
     /// A node is drawn on the images of another one.
     Overlay,
     /// A node says what a parameter is like.
@@ -71,8 +75,6 @@ pub enum EdgeKind {
 pub enum Passes {
     /// All which affect the node it comes from.
     All,
-    /// Those the annotations of the node it comes from are kept by.
-    AnnotationKey,
     /// The parameter it comes from.
     Itself,
     Nothing,
@@ -85,6 +87,7 @@ impl EdgeKind {
         match self {
             Self::Data => true,
             Self::Query(_)
+            | Self::Table
             | Self::Argument
             | Self::Overlay
             | Self::Definition
@@ -105,7 +108,7 @@ impl EdgeKind {
             | Self::Definition
             | Self::Setter
             | Self::Select => true,
-            Self::Feedback => false,
+            Self::Feedback | Self::Table => false,
         }
     }
 
@@ -116,7 +119,7 @@ impl EdgeKind {
             Self::Argument => EdgeGroup::Parameter,
             Self::Definition => EdgeGroup::Definition,
             Self::Query(Query::History) => EdgeGroup::History,
-            Self::Query(Query::Annotations { .. }) => EdgeGroup::Annotations,
+            Self::Table => EdgeGroup::Annotations,
             Self::Overlay => EdgeGroup::Overlay,
             Self::Setter | Self::Feedback => EdgeGroup::Setter,
             Self::Select => EdgeGroup::Select,
@@ -127,6 +130,7 @@ impl EdgeKind {
         match self {
             Self::Data
             | Self::Query(_)
+            | Self::Table
             | Self::Argument
             | Self::Definition
             | Self::Setter
@@ -139,10 +143,10 @@ impl EdgeKind {
     pub fn passes(self) -> Passes {
         match self {
             Self::Data => Passes::All,
-            Self::Query(Query::Annotations { all: false, .. }) => Passes::AnnotationKey,
             Self::Argument => Passes::Itself,
-            // All annotations, for whatever values.
-            Self::Query(Query::Annotations { all: true, .. } | Query::History)
+            // The keys of a table are found from the binding, not the edge.
+            Self::Query(Query::History)
+            | Self::Table
             | Self::Overlay
             | Self::Definition
             | Self::Setter
@@ -220,7 +224,8 @@ impl Binding {
                 (Vertex::Parameter(parameter), this, EdgeKind::Argument)
             }
             Self::Setter { parameter } => (this, Vertex::Parameter(parameter), EdgeKind::Setter),
-            Self::Progress | Self::Cancel | Self::Implicit => return None,
+            // Between the nodes which edit the table and this one, see [`declared`].
+            Self::Table { .. } | Self::Progress | Self::Cancel | Self::Implicit => return None,
         };
         Some(Edge {
             from,
@@ -263,12 +268,33 @@ impl Node {
     }
 }
 
-/// All relations: what the nodes declare, then what defines parameters.
+/// All relations: what the nodes declare, the editing of tables, then what
+/// defines parameters.
 pub(super) fn declared<'a>(
     nodes: &'a [Node],
     parameters: &'a [Parameter],
 ) -> impl Iterator<Item = Edge> + 'a {
     let declared = nodes.iter().flat_map(Node::edges);
+    // Which nodes edit what a node queries.
+    let tabled = nodes.iter().flat_map(move |node| {
+        let inputs = node.inputs.iter().enumerate();
+        inputs.flat_map(move |(input, i)| {
+            let table = match i.binding {
+                Binding::Table { table, .. } => Some(table),
+                _ => None,
+            };
+            let editors = nodes.iter().filter(move |editor| {
+                editor.id != node.id
+                    && table.is_some_and(|t| editor.annotate.as_ref().is_some_and(|a| a.tables.contains(&t)))
+            });
+            editors.map(move |editor| Edge {
+                from: Vertex::Node(editor.id),
+                to: Vertex::Node(node.id),
+                kind: EdgeKind::Table,
+                input: Some(input),
+            })
+        })
+    });
     let defined = parameters.iter().filter_map(|p| {
         Some(Edge {
             from: Vertex::Node(p.source?),
@@ -277,7 +303,7 @@ pub(super) fn declared<'a>(
             input: None,
         })
     });
-    declared.chain(defined)
+    declared.chain(tabled).chain(defined)
 }
 
 impl Graph {

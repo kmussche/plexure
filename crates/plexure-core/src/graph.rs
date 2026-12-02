@@ -39,6 +39,11 @@ pub struct NodeId(pub usize);
 #[serde(transparent)]
 pub struct ParamId(pub usize);
 
+/// Identifies a table of metadata; equal to its index in [`Graph::metadata`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MetadataId(pub usize);
+
 /// What feeds a node input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -48,6 +53,11 @@ pub enum Binding {
     /// What the database has of a node, as `what` says. It is no data
     /// dependency: the node does not wait for that one, nor get its result.
     Query { node: NodeId, what: Query },
+    /// What the user has put in a table of metadata, as a data frame, a list or
+    /// one value: that of the current values of the parameters it is kept by,
+    /// or with `all` that of all values. It is no data dependency, and it
+    /// orders nothing: the node which edits the table may query it too.
+    Table { table: MetadataId, all: bool },
     /// An explicit [`Parameter`], possibly shared with other inputs.
     Parameter { parameter: ParamId },
     /// A function which sets a parameter, for the user's actions. It is no data
@@ -68,13 +78,6 @@ pub enum Query {
     /// All results the database has of a `persist` node, as a data frame. The
     /// parameters of the node are not those of the one querying it.
     History,
-    /// The annotations the user made on the images of a node. Only the
-    /// parameters they are kept by are those of the one querying them.
-    Annotations {
-        layer: usize,
-        /// Those for all parameter values, not just the current ones.
-        all: bool,
-    },
 }
 
 /// One named input of a node.
@@ -223,24 +226,62 @@ impl LayerField {
     }
 }
 
-/// One kind of annotation of a node.
+/// Where in what is annotated a record of a table is: a shape on an image.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Layer {
+pub struct Region {
+    /// The name of the field of the model which holds the shape.
+    pub field: String,
+    pub shape: ShapeKind,
+}
+
+/// A table of metadata (`@plexure.metadata`): what the user enters about
+/// what nodes show, kept in the database by the values of some parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub id: MetadataId,
     /// The name of its Python class.
     pub name: String,
-    pub shape: ShapeKind,
-    /// Of a custom model; none for a shape of plexure's.
+    /// The parameters its records are kept by.
+    pub keys: Vec<ParamId>,
+    /// Whether there can be more than one record for the same values of the
+    /// keys (and, of images in a batch, for the same image).
+    pub many: bool,
+    /// The shape a record has, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
+    /// The other fields of the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<LayerField>,
 }
 
-/// What can be annotated on the images of a node (`@image(annotate=...)`).
+impl Metadata {
+    /// A table of this name, kept by `keys`. Its id is given by the
+    /// [`GraphBuilder`] it is added to.
+    pub fn new(name: impl Into<String>, keys: Vec<ParamId>, many: bool) -> Self {
+        Self {
+            id: MetadataId(0),
+            name: name.into(),
+            keys,
+            many,
+            region: None,
+            fields: Vec::new(),
+        }
+    }
+}
+
+/// Whether any of `nodes` which edit `table` returns a batch of images.
+pub(crate) fn edits_batch(nodes: &[Node], table: MetadataId) -> bool {
+    nodes.iter().any(|n| {
+        n.annotate.as_ref().is_some_and(|a| a.tables.contains(&table))
+            && n.image.as_ref().is_some_and(|image| image.batch.is_some())
+    })
+}
+
+/// What can be edited about what a node shows (`@image(annotate=...)`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Annotate {
-    pub layers: Vec<Layer>,
-    /// The parameters annotations are kept by; `None` for all upstream.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<Vec<ParamKey>>,
+    /// The tables, each once: the "layers" of the node.
+    pub tables: Vec<MetadataId>,
 }
 
 /// A column of the data frames of a node whose rows set a parameter when
@@ -407,11 +448,10 @@ pub enum GraphError {
         from: String,
     },
     UnknownParameter(ParamId),
-    /// A node uses annotations which the node `of` does not have.
-    NoSuchLayer {
-        node: String,
-        of: String,
-    },
+    /// A node refers to a table of metadata which is not there.
+    NoSuchTable(String),
+    /// A table of metadata, or the way a node uses it, is wrong.
+    BadMetadata(String),
     /// A node which cannot say what a parameter is like does so.
     BadSource(String),
     /// A node which runs in the browser queries the database.
@@ -443,10 +483,10 @@ impl fmt::Display for GraphError {
                  bound to browser nodes"
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
-            Self::NoSuchLayer { node, of } => write!(
-                f,
-                "node `{node}` uses annotations which `{of}` does not have"
-            ),
+            Self::NoSuchTable(node) => {
+                write!(f, "node `{node}` uses a table of metadata which does not exist")
+            }
+            Self::BadMetadata(why) => write!(f, "{why}"),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BrowserHistory(node) => write!(
                 f,
@@ -479,6 +519,7 @@ impl std::error::Error for GraphError {}
 pub struct Graph {
     nodes: Arc<[Node]>,
     parameters: Arc<[Parameter]>,
+    metadata: Arc<[Metadata]>,
     #[serde(skip)]
     index: Arc<Index>,
 }
@@ -486,13 +527,15 @@ pub struct Graph {
 impl PartialEq for Graph {
     fn eq(&self, other: &Self) -> bool {
         // The rest follows from these.
-        self.nodes == other.nodes && self.parameters == other.parameters
+        self.nodes == other.nodes
+            && self.parameters == other.parameters
+            && self.metadata == other.metadata
     }
 }
 
 impl Graph {
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.parameters.is_empty()
+        self.nodes.is_empty() && self.parameters.is_empty() && self.metadata.is_empty()
     }
 
     /// Indexed by [`NodeId`].
@@ -505,6 +548,11 @@ impl Graph {
         &self.parameters
     }
 
+    /// Indexed by [`MetadataId`].
+    pub fn metadata(&self) -> &[Metadata] {
+        &self.metadata
+    }
+
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(id.0)
     }
@@ -513,13 +561,19 @@ impl Graph {
         self.parameters.get(id.0)
     }
 
-    /// The parameters the annotations of `node` are kept by.
-    pub fn annotation_key(&self, node: NodeId) -> BTreeSet<ParamKey> {
-        let given = self.node(node).and_then(|n| n.annotate.as_ref()?.key.as_ref());
-        match given {
-            Some(key) => key.iter().copied().collect(),
-            None => self.parameter_set(node).clone(),
-        }
+    pub fn table(&self, id: MetadataId) -> Option<&Metadata> {
+        self.metadata.get(id.0)
+    }
+
+    /// The parameters the records of `table` are kept by.
+    pub fn table_key(&self, table: MetadataId) -> BTreeSet<ParamKey> {
+        let keys = self.table(table).into_iter().flat_map(|t| &t.keys);
+        keys.map(|&parameter| ParamKey::Explicit { parameter }).collect()
+    }
+
+    /// Whether the images of the nodes which edit `table` are a batch.
+    pub fn table_is_batch(&self, table: MetadataId) -> bool {
+        edits_batch(&self.nodes, table)
     }
 
     pub fn has_lazy(&self) -> bool {
@@ -570,6 +624,7 @@ impl Graph {
     pub fn same_shape(&self, other: &Graph) -> bool {
         let sources = |graph: &Graph| graph.parameters.iter().map(|p| p.source).collect::<Vec<_>>();
         sources(self) == sources(other)
+            && self.metadata == other.metadata
             && self.nodes.len() == other.nodes.len()
             && self.nodes.iter().zip(other.nodes.iter()).all(|(a, b)| {
                 a.name == b.name
@@ -643,6 +698,7 @@ impl Graph {
         match self.node(node)?.inputs.get(input)?.binding {
             Binding::Node { .. }
             | Binding::Query { .. }
+            | Binding::Table { .. }
             | Binding::Setter { .. }
             | Binding::Progress
             | Binding::Cancel => None,
@@ -806,17 +862,16 @@ mod tests {
 
     use super::*;
 
-    /// Something to annotate.
-    fn rectangles() -> Annotate {
-        let layer = Layer {
-            name: "Rectangle".into(),
+    /// A table of rectangles kept by `keys`, edited by the nodes `annotate` is
+    /// given to.
+    fn rectangles(g: &mut GraphBuilder, keys: Vec<ParamId>) -> (MetadataId, Annotate) {
+        let mut table = Metadata::new("Boxes", keys, true);
+        table.region = Some(Region {
+            field: "area".into(),
             shape: ShapeKind::Rectangle,
-            fields: Vec::new(),
-        };
-        Annotate {
-            layers: vec![layer],
-            key: None,
-        }
+        });
+        let id = g.push_table(table);
+        (id, Annotate { tables: vec![id] })
     }
 
     fn input(name: &str, binding: Binding) -> Input {
@@ -869,14 +924,13 @@ mod tests {
         };
         let data = |node| Binding::Node { node };
         let drawn = node(&mut g, "drawn", &[]);
-        let image = node(&mut g, "image", &[]);
+        let k = g.add_parameter("int", Some("k".into()));
+        let image = node(&mut g, "image", &[Binding::Parameter { parameter: k }]);
         g.nodes[image.0].overlays = vec![drawn];
         let cropped = node(&mut g, "cropped", &[data(image)]);
-        g.nodes[image.0].annotate = Some(rectangles());
-        let annotations = Binding::Query {
-            node: image,
-            what: Query::Annotations { layer: 0, all: false },
-        };
+        let (table, annotate) = rectangles(&mut g, vec![k]);
+        g.nodes[image.0].annotate = Some(annotate);
+        let annotations = Binding::Table { table, all: false };
         let marked = node(&mut g, "marked", &[annotations]);
         let bounds = node(&mut g, "bounds", &[data(marked)]);
         let p = g.add_parameter("int", None);
@@ -968,8 +1022,8 @@ mod tests {
         let p = g.add_parameter("int", None);
         let q = g.add_parameter("int", None);
         g.parameters[p.0].source = Some(a);
-        g.nodes[a.0].annotate = Some(rectangles());
-        let layer = 0;
+        let (table, annotate) = rectangles(&mut g, Vec::new());
+        g.nodes[a.0].annotate = Some(annotate);
         let b = g
             .add_node(
                 "b",
@@ -977,7 +1031,7 @@ mod tests {
                 vec![
                     input("data", Binding::Node { node: a }),
                     input("query", Binding::Query { node: a, what: Query::History }),
-                    input("drawn", Binding::Query { node: a, what: Query::Annotations { layer, all: true } }),
+                    input("drawn", Binding::Table { table, all: true }),
                     input("p", Binding::Parameter { parameter: p }),
                     input("set", Binding::Setter { parameter: q }),
                     input("own", Binding::Implicit),
@@ -995,17 +1049,17 @@ mod tests {
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));
         let (p, q) = (Vertex::Parameter(p), Vertex::Parameter(q));
         let found: Vec<_> = g.edges().map(|e| (e.from, e.to, e.kind, e.input)).collect();
-        let annotations = EdgeKind::Query(Query::Annotations { layer, all: true });
         assert_eq!(
             found,
             [
                 (a, b, EdgeKind::Data, Some(0)),
                 (a, b, EdgeKind::Query(Query::History), Some(1)),
-                (a, b, annotations, Some(2)),
                 (p, b, EdgeKind::Argument, Some(3)),
                 (b, q, EdgeKind::Setter, Some(4)),
                 (a, b, EdgeKind::Overlay, None),
                 (b, q, EdgeKind::Select, None),
+                // The editor of a table, to what queries it.
+                (a, b, EdgeKind::Table, Some(2)),
                 (a, p, EdgeKind::Definition, None),
             ]
         );
@@ -1095,36 +1149,156 @@ mod tests {
         let set = input("set", Binding::Setter { parameter: p });
         let mut node = Node::new("b", vec![bound, set], "int");
         let before = g.clone();
-        let error = g.try_add(added.clone(), node.clone()).unwrap_err();
+        let error = g.try_add(added.clone(), Vec::new(), node.clone()).unwrap_err();
         assert!(matches!(error, GraphError::SelectUpstream { .. }));
         assert_eq!(g, before);
 
         node.inputs.pop();
         node.inputs.push(input("y", Binding::Node { node: a }));
-        assert_eq!(g.try_add(added, node), Ok(NodeId(1)));
+        assert_eq!(g.try_add(added, Vec::new(), node), Ok(NodeId(1)));
         assert_eq!(g.parameters[0].id, p);
         g.build().unwrap();
     }
 
     #[test]
-    fn annotations_have_to_be_of_a_layer_there_is() {
+    fn tables_have_to_be_there() {
         let mut g = GraphBuilder::new();
-        let image = g.add_node("image", None, vec![], "int").unwrap();
-        g.nodes[image.0].annotate = Some(rectangles());
-        let binding = |layer| Binding::Query {
-            node: image,
-            what: Query::Annotations { layer, all: false },
-        };
-        g.add_node("ok", None, vec![input("x", binding(0))], "int")
+        let (table, _) = rectangles(&mut g, Vec::new());
+        let binding = |table| Binding::Table { table, all: false };
+        g.add_node("ok", None, vec![input("x", binding(table))], "int")
             .unwrap();
         let error = g
-            .add_node("bad", None, vec![input("x", binding(1))], "int")
+            .add_node("bad", None, vec![input("x", binding(MetadataId(1)))], "int")
             .unwrap_err();
-        let expected = GraphError::NoSuchLayer {
-            node: "bad".into(),
-            of: "image".into(),
+        assert_eq!(error, GraphError::NoSuchTable("bad".into()));
+        let mut bad = g.clone();
+        bad.nodes[0].annotate = Some(Annotate { tables: vec![MetadataId(7)] });
+        assert_eq!(bad.build(), Err(GraphError::NoSuchTable("ok".into())));
+    }
+
+    /// `image(k)`, edited by a table kept by `k`, and `count` which queries it.
+    fn edited() -> (GraphBuilder, MetadataId, ParamId, NodeId) {
+        let mut g = GraphBuilder::new();
+        let k = g.add_parameter("int", Some("k".into()));
+        let image = g
+            .add_node(
+                "image",
+                None,
+                vec![input("k", Binding::Parameter { parameter: k })],
+                "int",
+            )
+            .unwrap();
+        let (table, annotate) = rectangles(&mut g, vec![k]);
+        g.nodes[image.0].annotate = Some(annotate);
+        (g, table, k, image)
+    }
+
+    #[test]
+    fn what_queries_a_table_has_its_keys_as_parameters_and_no_cycle_with_its_editor() {
+        let (mut g, table, k, image) = edited();
+        let other = g.add_parameter("int", Some("other".into()));
+        let own = Binding::Table { table, all: false };
+        let all = Binding::Table { table, all: true };
+        // The editor takes from what queries the table, which is edited by it.
+        let count = g
+            .add_node("count", None, vec![input("a", own), input("o", Binding::Parameter { parameter: other })], "int")
+            .unwrap();
+        let every = g.add_node("every", None, vec![input("a", all)], "int").unwrap();
+        g.nodes[image.0].inputs.push(input("c", Binding::Node { node: count }));
+        // The editor of the table queries it too.
+        g.nodes[image.0].inputs.push(input("self", own));
+        let g = g.build().unwrap();
+        let key = |parameter| ParamKey::Explicit { parameter };
+        assert_eq!(g.parameter_set(count), &BTreeSet::from([key(k), key(other)]));
+        assert!(g.parameter_set(every).is_empty());
+        assert_eq!(g.parameter_set(image), &BTreeSet::from([key(k), key(other)]));
+        assert_eq!(g.table_dependents(table), BTreeSet::from([count, every, image]));
+        assert_eq!(g.table_set(image), BTreeSet::from([(table, false)]));
+        assert_eq!(g.table_set(every), BTreeSet::from([(table, true)]));
+        // `count` queries what `image` edits, not the other way: no edge from
+        // the node to itself, and none which orders.
+        let edges: Vec<_> = g.edges().filter(|e| e.kind == EdgeKind::Table).collect();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().all(|e| e.from == Vertex::Node(image) && e.to != e.from));
+        assert!(g.topological_order().iter().position(|&n| n == count)
+            < g.topological_order().iter().position(|&n| n == image));
+    }
+
+    #[test]
+    fn a_node_can_only_edit_tables_kept_by_its_parameters() {
+        let (mut g, table, ..) = edited();
+        let other = g.add_parameter("int", Some("other".into()));
+        g.metadata[table.0].keys.push(other);
+        let error = g.clone().build().unwrap_err();
+        let GraphError::BadMetadata(why) = error else {
+            panic!("{error:?}");
         };
-        assert_eq!(error, expected);
+        assert!(why.contains("`image`") && why.contains("`other`"), "{why}");
+        // Once it is a parameter of the node.
+        g.nodes[0].inputs.push(input("o", Binding::Parameter { parameter: other }));
+        g.build().unwrap();
+    }
+
+    #[test]
+    fn tables_are_checked_by_themselves() {
+        let (mut g, ..) = edited();
+        let again = g.metadata[0].clone();
+        g.metadata.push(Metadata { id: MetadataId(1), ..again });
+        let GraphError::BadMetadata(why) = g.clone().build().unwrap_err() else {
+            panic!();
+        };
+        assert!(why.contains("named `Boxes`"), "{why}");
+        g.metadata[1].name = "Other".into();
+        g.metadata[1].keys = vec![ParamId(0), ParamId(0)];
+        let GraphError::BadMetadata(why) = g.clone().build().unwrap_err() else {
+            panic!();
+        };
+        assert!(why.contains("more than once"), "{why}");
+        g.metadata[1].keys = vec![ParamId(9)];
+        assert_eq!(g.clone().build(), Err(GraphError::UnknownParameter(ParamId(9))));
+        g.metadata[1].keys = Vec::new();
+        g.metadata[1].fields.push(LayerField {
+            name: "area".into(),
+            ty: "str".into(),
+            choices: None,
+            default: String::new(),
+        });
+        let GraphError::BadMetadata(why) = g.clone().build().unwrap_err() else {
+            panic!();
+        };
+        assert!(why.contains("`area`"), "{why}");
+    }
+
+    #[test]
+    fn editors_of_one_table_agree_on_batches() {
+        let (mut g, table, k, image) = edited();
+        let second = g
+            .add_node("second", None, vec![input("k", Binding::Parameter { parameter: k })], "int")
+            .unwrap();
+        g.nodes[second.0].annotate = Some(Annotate { tables: vec![table] });
+        let spec = |batch: bool| {
+            let dims = if batch { "BxHxW" } else { "HxW" };
+            crate::image::ImageSpec::new(dims, None, None).unwrap()
+        };
+        g.nodes[image.0].image = Some(spec(true));
+        g.nodes[second.0].image = Some(spec(false));
+        let GraphError::BadMetadata(why) = g.clone().build().unwrap_err() else {
+            panic!();
+        };
+        assert!(why.contains("batch"), "{why}");
+        g.nodes[second.0].image = Some(spec(true));
+        let built = g.build().unwrap();
+        assert!(built.table_is_batch(table));
+    }
+
+    #[test]
+    fn a_browser_node_has_no_tables() {
+        let (mut g, table, ..) = edited();
+        let count = g
+            .add_node("count", None, vec![input("a", Binding::Table { table, all: true })], "int")
+            .unwrap();
+        g.nodes[count.0].browser = true;
+        assert_eq!(g.build(), Err(GraphError::BrowserAnnotations("count".into())));
     }
 
     #[test]
@@ -1190,10 +1364,10 @@ mod tests {
             node: "c".into(),
             from: "b".into(),
         };
-        assert_eq!(g.try_add(Vec::new(), c.clone()), Err(error));
+        assert_eq!(g.try_add(Vec::new(), Vec::new(), c.clone()), Err(error));
         assert_eq!(g.nodes.len(), 2);
         c.browser = true;
-        g.try_add(Vec::new(), c).unwrap();
+        g.try_add(Vec::new(), Vec::new(), c).unwrap();
         let g = g.build().unwrap();
 
         // How types are written does not matter, how nodes are connected does.

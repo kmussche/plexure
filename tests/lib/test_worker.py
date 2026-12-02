@@ -1830,21 +1830,30 @@ def test_overlays_of_images_and_of_nodes(start):
 
 
 ANNOTATED = """
-from plexure import Rectangle, bind, image, node, query
+import dataclasses
+from plexure import Parameter, Rectangle, bind, image, metadata, node, query
+
+frame = Parameter[int]("frame")
+
+@metadata(keys=[frame], many=True)
+@dataclasses.dataclass
+class Box:
+    where: Rectangle
 
 @node()
-@image("BxHxW", annotate=Rectangle)
-def pictures() -> object:
+@image("BxHxW", annotate=Box)
+@bind(frame=frame)
+def pictures(frame: int) -> object:
     return []
 
 @node()
-@bind(boxes=query(pictures))
-def per_image(boxes: list[list[Rectangle]]) -> str:
-    return repr([[(r.x, r.label) for r in image] for image in boxes])
+@bind(boxes=query(Box))
+def per_image(boxes: list[list[Box]]) -> str:
+    return repr([[(r.where.x, r.where.label) for r in image] for image in boxes])
 """
 
 
-def test_annotations_are_given_as_shapes(start):
+def test_records_are_given_as_instances(start):
     worker, loaded = start(ANNOTATED)
     assert loaded["event"] == "loaded", loaded
 
@@ -1852,6 +1861,7 @@ def test_annotations_are_given_as_shapes(start):
         return {"name": name, "dtype": dtype}, list(values)
 
     columns = [
+        column("frame", "Int64", 1, 1),
         column("index", "Int64", 2, 0),
         column("x", "Float64", 1.0, 5.0),
         column("y", "Float64", 0.0, 0.0),
@@ -1866,26 +1876,35 @@ def test_annotations_are_given_as_shapes(start):
     assert output["text"] == "[[(5.0, None)], [], [(1.0, 'a')]]"
 
 
-def test_annotations_of_polygons_are_given_as_polygons(start):
+def test_records_of_polygons_and_frames_have_one_column_for_the_shape(start):
     require("polars")
     source = """
+import dataclasses
 import polars as pl
-from plexure import Polygon, bind, image, node, query
+from plexure import Polygon, bind, image, metadata, node, query
+
+@metadata(keys=[])
+@dataclasses.dataclass
+class Area:
+    where: Polygon
+    note: str = ""
 
 @node()
-@image("HxW", annotate=Polygon)
+@image("HxW", annotate=Area)
 def picture() -> object:
     return []
 
 @node()
-@bind(shapes=query(picture))
-def listed(shapes: list[Polygon]) -> str:
-    return repr(shapes[0].points)
+@bind(areas=query(Area))
+def one(areas: Area | None) -> str:
+    return repr(None if areas is None else areas.where.points)
 
 @node()
-@bind(shapes=query(picture))
-def framed(shapes: pl.DataFrame) -> str:
-    return f"{shapes['points'].dtype} {shapes['points'][0].to_list()[1]}"
+@bind(areas=query(Area))
+def framed(areas: pl.DataFrame) -> str:
+    where = areas["where"]
+    corner = where[0]["points"][1]
+    return f"{areas.columns} {where.dtype.fields[0].dtype} {corner} {areas['note'][0]}"
 """
     worker, loaded = start(source)
     assert loaded["event"] == "loaded", loaded
@@ -1894,14 +1913,25 @@ def framed(shapes: pl.DataFrame) -> str:
             {"name": "points", "dtype": "Points"},
             {"name": "label", "dtype": "String"},
             {"name": "color", "dtype": "String"},
+            {"name": "note", "dtype": "String"},
         ],
-        "values": [[[[0.0, 0.0], [2.0, 0.0], [0.0, 3.0]]], [None], [None]],
+        "values": [[[[0.0, 0.0], [2.0, 0.0], [0.0, 3.0]]], [None], [None], ["n"]],
     }
-    for node, form, expected in [
-        (1, "list", "[(0.0, 0.0), (2.0, 0.0), (0.0, 3.0)]"),
-        (2, "frame", "List(List(Float64)) [2.0, 0.0]"),
+    empty = {
+        "columns": data["columns"],
+        "values": [[] for _ in data["columns"]],
+    }
+    for node, form, given, expected in [
+        (1, "one", data, "[(0.0, 0.0), (2.0, 0.0), (0.0, 3.0)]"),
+        (1, "one", empty, "None"),
+        (
+            2,
+            "frame",
+            data,
+            "['where', 'note'] List(List(Float64)) [2.0, 0.0] n",
+        ),
     ]:
-        arg = {"kind": "annotations", "name": "shapes", "form": form, "data": data}
+        arg = {"kind": "annotations", "name": "areas", "form": form, "data": given}
         assert run(worker, node, node, [arg])["text"] == expected
 
 
@@ -1911,37 +1941,50 @@ import enum
 from typing import Literal
 
 import pydantic
-from plexure import Point, Rectangle, bind, image, node, query
+from plexure import Point, Rectangle, bind, image, metadata, node, query
 
 class Access(enum.Flag):
     READ = enum.auto()
     WRITE = enum.auto()
 
+@metadata(keys=[], many=True)
 class Mark(pydantic.BaseModel):
     where: Point
     access: Access = Access.READ
     weight: float = 1.0
     kind: Literal["a", "b"] = "a"
 
+@metadata(keys=[], many=True)
 @dataclasses.dataclass
 class Box:
     rect: Rectangle
     label: str = "own"
 
+@metadata(keys=[])
+@dataclasses.dataclass
+class Whole:
+    kind: Literal["x", "y"] = "x"
+    count: int = 0
+
 @node()
-@image("HxW", annotate=[Mark, Box])
+@image("HxW", annotate=[Mark, Box, Whole])
 def picture() -> object:
     return []
 
 @node()
-@bind(marks=query(picture, Mark))
+@bind(marks=query(Mark))
 def marks(marks: list[Mark]) -> str:
     return repr([(m.where.x, m.access.value, m.weight, m.kind) for m in marks])
 
 @node()
-@bind(boxes=query(picture, Box))
+@bind(boxes=query(Box))
 def boxes(boxes: list[Box]) -> str:
     return repr([(b.rect.label, b.label) for b in boxes])
+
+@node()
+@bind(whole=query(Whole))
+def whole(whole: Whole | None) -> str:
+    return repr(whole)
 
 @node()
 def drawn() -> list:
@@ -1949,17 +1992,17 @@ def drawn() -> list:
 """
 
 
-def test_annotation_models_are_built_and_drawn(start):
+def test_record_models_are_built_and_drawn(start):
     require("pydantic")
     worker, loaded = start(ANNOTATION_MODELS)
     assert loaded["event"] == "loaded", loaded
 
-    def argument(name, columns):
+    def argument(name, columns, form="list"):
         data = {
             "columns": [{"name": n, "dtype": "String"} for n, _ in columns],
             "values": [[v] for _, v in columns],
         }
-        return {"kind": "annotations", "name": name, "form": "list", "data": data}
+        return {"kind": "annotations", "name": name, "form": form, "data": data}
 
     columns = [
         ("x", 3.0),
@@ -1977,14 +2020,18 @@ def test_annotation_models_are_built_and_drawn(start):
     columns += [("label", "shape's"), ("color", None), ("label_2", "model's")]
     output = run(worker, 2, 2, [argument("boxes", columns)])
     assert output["text"] == '[("shape\'s", "model\'s")]'
+    # Without a shape, only fields.
+    columns = [("kind", "y"), ("count", 2)]
+    output = run(worker, 3, 3, [argument("whole", columns, "one")])
+    assert output["text"] == "Whole(kind='y', count=2)"
 
     columns[-1] = ("access", "EXECUTE")
-    send(worker, op="run", run=3, node=1, args=[argument("marks", columns)])
+    send(worker, op="run", run=4, node=1, args=[argument("marks", columns)])
     assert receive(worker)["event"] == "failed"
 
     # Models are overlays by their shape.
-    run(worker, 3, 4)
-    found = shapes(worker, 4)["Ok"]["overlay"]
+    run(worker, 4, 5)
+    found = shapes(worker, 5)["Ok"]["overlay"]
     assert [s["type"] for s in found] == ["rectangle", "point"]
 
 

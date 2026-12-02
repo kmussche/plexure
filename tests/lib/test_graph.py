@@ -582,16 +582,14 @@ def test_wrong_queries_are_errors():
         query(plain)
     with pytest.raises(ValueError, match="only nodes returning float"):
         query(array)
-    with pytest.raises(TypeError, match="takes a node"):
+    with pytest.raises(TypeError, match="takes a node, or a class decorated"):
         query(len)
     with pytest.raises(ValueError, match="only nodes with `persist`"):
         query(plain, "history")
-    with pytest.raises(ValueError, match='is "history" or a shape'):
+    with pytest.raises(ValueError, match='what to query is "history"'):
         query(number, "runs")
-    with pytest.raises(ValueError, match="no `@image\\(annotate"):
-        query(number, plexure.Rectangle)
     for what in [(), ("history",)]:
-        with pytest.raises(ValueError, match="`all` is only for annotations"):
+        with pytest.raises(ValueError, match="`all` is only for tables of metadata"):
             query(number, *what, all=True)
 
     def f(all: object) -> int:
@@ -1148,52 +1146,9 @@ def test_rectangles_are_checked():
             plexure.Rectangle(*arguments)
 
 
-def test_annotations_are_declared_and_bound():
-    count = plexure.Parameter[int]("count")
-
-    @node()
-    @plexure.image("HxW", annotate=plexure.Rectangle, annotation_key=["frame"])
-    @plexure.bind(count=count)
-    def picture(frame: int, count: int) -> object:
-        raise NotImplementedError
-
-    @node()
-    @plexure.bind(boxes=plexure.query(picture))
-    def boxes(boxes: list[plexure.Rectangle]) -> int:
-        return len(boxes)
-
-    found = by_name(plexure.graph(), "picture")["annotate"]
-    assert found["layers"] == [{"name": "Rectangle", "shape": "rectangle"}]
-    assert found["key"] == [{"kind": "implicit", "node": 0, "input": 0}]
-    [bound] = by_name(plexure.graph(), "boxes")["inputs"]
-    assert bound["binding"]["what"] == {"annotations": {"layer": 0, "all": False}}
-
-    def bound_to(annotation, **arguments):
-        def use(value: annotation) -> int:
-            return 0
-
-        node()(plexure.bind(value=plexure.query(picture, **arguments))(use))
-
-    for annotation, arguments, why in [
-        (list, {}, r"annotated list\[Rectangle\]"),
-        (list[plexure.Rectangle], {"all": True}, "with all=True"),
-    ]:
-        with pytest.raises(TypeError, match=why):
-            bound_to(annotation, **arguments)
-    with pytest.raises(ValueError, match="no `@image\\(annotate"):
-        plexure.query(boxes)
-    with pytest.raises(TypeError, match="can be plexure.Rectangle"):
-        plexure.image("HxW", annotate=int)
-    with pytest.raises(ValueError, match="more than once"):
-        plexure.image("HxW", annotate=[plexure.Rectangle, plexure.Rectangle])
-    with pytest.raises(TypeError, match="needs `annotate`"):
-        plexure.image("HxW", annotation_key=[])
-    with pytest.raises(ValueError, match="not a parameter upstream"):
-
-        @node()
-        @plexure.image("HxW", annotate=plexure.Rectangle, annotation_key=[count])
-        def other(frame: int) -> object:
-            return []
+class Verdict(enum.Enum):
+    GOOD = 1
+    BAD = 2
 
 
 def test_points_and_polygons_are_checked():
@@ -1208,57 +1163,125 @@ def test_points_and_polygons_are_checked():
         with pytest.raises(ValueError, match=message):
             plexure.Polygon(points)
 
+
+def test_metadata_is_declared_attached_and_queried():
+    import polars
+
+    frame = plexure.Parameter[int]("frame")
+
+    @plexure.metadata(keys=[frame], many=True)
+    @dataclasses.dataclass
+    class Box:
+        area: plexure.Rectangle
+        verdict: Verdict = Verdict.GOOD
+        score: float = 0.5
+        seen: bool = True
+        note: "str" = ""
+
+    @plexure.metadata(keys=frame)
+    @dataclasses.dataclass
+    class Quality:
+        text: str = "fine"
+
     @node()
-    @plexure.image("HxW", annotate=[plexure.Point, plexure.Polygon])
-    def picture() -> object:
-        return []
+    @plexure.image("HxW", annotate=[Box, Quality])
+    @plexure.bind(frame=frame)
+    def picture(frame: int) -> object:
+        raise NotImplementedError
 
-    with pytest.raises(ValueError, match="say what: Point or Polygon"):
-        plexure.query(picture)
-    with pytest.raises(ValueError, match="only nodes with `persist`"):
-        plexure.query(picture, "history")
-    with pytest.raises(ValueError, match="not annotated with that shape"):
-        plexure.query(picture, plexure.Rectangle)
-    plexure.query(picture, plexure.Polygon)
-
-
-class Verdict(enum.Enum):
-    GOOD = 1
-    BAD = 2
-
-
-@dataclasses.dataclass
-class Defect:
-    rect: plexure.Rectangle
-    verdict: Verdict
-    score: float = 0.5
-    seen: bool = True
-    note: "str" = ""
-
-
-def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
-    @node()
-    @plexure.image("HxW", annotate=[plexure.Rectangle, Defect])
-    def picture() -> object:
-        return []
-
-    layers = by_name(plexure.graph(), "picture")["annotate"]["layers"]
-    assert layers[1]["name"] == "Defect"
-    assert layers[1]["shape"] == "rectangle"
-    assert [(f["name"], f["default"]) for f in layers[1]["fields"]] == [
+    # What is in the graph is what it says.
+    box, quality = plexure.graph()["metadata"]
+    assert (box["name"], box["keys"], box["many"]) == ("Box", [0], True)
+    assert box["region"] == {"field": "area", "shape": "rectangle"}
+    assert [(f["name"], f["default"]) for f in box["fields"]] == [
         ("verdict", "GOOD"),
         ("score", "0.5"),
         ("seen", "true"),
         ("note", ""),
     ]
+    assert (quality["many"], "region" in quality) == (False, False)
+    assert by_name(plexure.graph(), "picture")["annotate"] == {"tables": [0, 1]}
 
-    def use(value: list[Defect]) -> int:
-        return 0
+    @node()
+    @plexure.bind(boxes=plexure.query(Box), quality=plexure.query(Quality))
+    def count(boxes: list[Box], quality: Quality | None) -> int:
+        return len(boxes)
 
-    node()(plexure.bind(value=plexure.query(picture, Defect))(use))
+    @node()
+    @plexure.bind(boxes=plexure.query(Box, all=True))
+    def everything(boxes: polars.DataFrame) -> int:
+        return len(boxes)
+
+    nodes = {n["name"]: n for n in plexure.graph()["nodes"]}
+    [boxes, quality] = nodes["count"]["inputs"]
+    assert boxes["binding"] == {"kind": "table", "table": 0, "all": False}
+    assert quality["binding"] == {"kind": "table", "table": 1, "all": False}
+    assert nodes["everything"]["inputs"][0]["binding"]["all"] is True
+    assert repr(plexure.query(Box)) == "query(Box)"
+    assert repr(plexure.query(Box, all=True)) == "query(Box, all=True)"
+    # Only the parameter it is kept by is one, and only for what is not all.
+    assert [p["name"] for p in plexure.graph()["parameters"]] == ["frame"]
+
+    def bound_to(annotation, **arguments):
+        def use(value: annotation) -> int:
+            return 0
+
+        use.__name__ = "use" + str(len(plexure.graph()["nodes"]))
+        node()(plexure.bind(value=plexure.query(Box, **arguments))(use))
+
+    for annotation, arguments, why in [
+        (list, {}, r"annotated list\[Box\]"),
+        (list[Quality], {}, r"annotated list\[Box\]"),
+        (list[list[Box]], {}, r"annotated list\[Box\]"),
+        (list[Box], {"all": True}, "with all=True"),
+    ]:
+        with pytest.raises(TypeError, match=why):
+            bound_to(annotation, **arguments)
+    with pytest.raises(TypeError, match=r"Quality \| None or polars.DataFrame"):
+
+        @node()
+        @plexure.bind(quality=plexure.query(Quality))
+        def wrong(quality: list[Quality]) -> int:
+            return 0
+
+
+def test_a_table_queried_by_what_edits_it():
+    frame = plexure.Parameter[int]("frame")
+
+    @plexure.metadata(keys=[frame], many=True)
+    @dataclasses.dataclass
+    class Box:
+        area: plexure.Rectangle
+
+    @node()
+    @plexure.bind(frame=frame)
+    def found(frame: int) -> list[Box]:
+        return []
+
+    # Takes from what is queried, and edits what that queries: no cycle.
+    @node()
+    @plexure.image("HxW", annotate=Box)
+    @plexure.bind(mine=plexure.query(Box), found=found)
+    def picture(mine: list[Box], found: list[Box]) -> object:
+        raise NotImplementedError
+
+    g = plexure.graph()
+    assert by_name(g, "picture")["annotate"] == {"tables": [0]}
+    assert [i["binding"]["kind"] for i in by_name(g, "picture")["inputs"]] == [
+        "table",
+        "node",
+    ]
+    # The key is a parameter of the node, though nothing binds it itself.
+    assert [p["name"] for p in g["parameters"]] == ["frame"]
+
+
+def test_metadata_is_checked():
+    frame = plexure.Parameter[int]("frame")
+    other = plexure.Parameter[int]("other")
+    nameless = plexure.Parameter[int]()
 
     @dataclasses.dataclass
-    class NoShape:
+    class Plain:
         a: int
 
     @dataclasses.dataclass
@@ -1274,16 +1297,87 @@ def test_annotation_models_have_one_shape_and_fields_which_can_be_entered():
     @dataclasses.dataclass
     class WrongDefault:
         a: plexure.Point
-        b: int = None
+        b: int = None  # pyright: ignore[reportAssignmentType]
 
+    with pytest.raises(TypeError, match="dataclass or a pydantic model"):
+        plexure.metadata(keys=[frame])(int)
     for model, why in [
-        (NoShape, "exactly one field"),
-        (TwoShapes, "exactly one field"),
+        (TwoShapes, "has 2 fields of"),
         (Listed, "cannot be entered"),
         (WrongDefault, "is not a int"),
     ]:
         with pytest.raises(TypeError, match=why):
-            plexure.image("HxW", annotate=model)
+            plexure.metadata(keys=[frame])(model)
+    with pytest.raises(TypeError, match="made with Parameter"):
+        plexure.metadata(keys=["frame"])  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError, match="needs a name"):
+        plexure.metadata(keys=[nameless])
+    with pytest.raises(ValueError, match="more than once"):
+        plexure.metadata(keys=[frame, frame])
+
+    # Without keys, a table is one for all values.
+    @plexure.metadata(keys=[])
+    @dataclasses.dataclass
+    class Global:
+        a: int = 0
+
+    @plexure.metadata(keys=[frame])
+    @dataclasses.dataclass
+    class Kept:
+        a: int = 0
+
+    with pytest.raises(TypeError, match="decorated with plexure.metadata"):
+        plexure.image("HxW", annotate=Plain)
+    with pytest.raises(TypeError, match="decorated with plexure.metadata"):
+        plexure.image("HxW", annotate=int)
+    with pytest.raises(ValueError, match="more than once"):
+        plexure.image("HxW", annotate=[Kept, Kept])
+    with pytest.raises(TypeError, match="decorated with plexure.metadata"):
+        plexure.query(Plain)
+
+    # A subclass is a table of its own only once it is decorated.
+    @dataclasses.dataclass
+    class Sub(Kept):
+        b: int = 1
+
+    with pytest.raises(TypeError, match="decorated with plexure.metadata"):
+        plexure.image("HxW", annotate=Sub)
+    with pytest.raises(TypeError, match="decorated with plexure.metadata"):
+        plexure.query(Sub)
+    plexure.metadata(keys=[frame])(Sub)
+    plexure.query(Sub)
+    with pytest.raises(TypeError, match="has nothing else to say"):
+        plexure.query(Kept, "all")
+    with pytest.raises(TypeError):
+        plexure.image("HxW", annotation_key=[])  # pyright: ignore[reportCallIssue]
+
+    # The parameters it is kept by are those of the node which edits it.
+    with pytest.raises(ValueError, match="`frame`, not a parameter upstream"):
+
+        @node()
+        @plexure.image("HxW", annotate=Kept)
+        def picture() -> object:
+            return []
+
+    assert plexure.graph()["nodes"] == []
+    assert plexure.graph()["metadata"] == []
+
+    @node()
+    @plexure.image("HxW", annotate=[Global, Kept])
+    @plexure.bind(frame=frame, other=other)
+    def editable(frame: int, other: int) -> object:
+        return []
+
+    names = [t["name"] for t in plexure.graph()["metadata"]]
+    assert names == ["Global", "Kept"]
+    plexure.clear_graph()
+    with pytest.raises(ValueError, match="clear_graph"):
+
+        @node()
+        @plexure.image("HxW", annotate=Kept)
+        @plexure.bind(frame=frame)
+        def again(frame: int) -> object:
+            return []
 
 
 def test_nodes_and_parameters_are_documented():

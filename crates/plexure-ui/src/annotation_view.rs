@@ -1,13 +1,15 @@
-//! Annotating the images of a node with `@image(annotate=...)` in their tab:
-//! drawing, moving, reshaping and removing rectangles, points and polygons with
-//! the mouse and keyboard, and a list of them to edit at the side. What the user does is sent as
-//! [`Change`]s; the annotations themselves are in the snapshot.
+//! Editing the tables of metadata of a node with `@image(annotate=...)` in the
+//! tab of its images: drawing, moving, reshaping and removing rectangles,
+//! points and polygons with the mouse and keyboard, and a list of the records
+//! to edit at the side, with forms for the fields of the model. What the user
+//! does is sent as [`Change`]s; the records themselves are in the snapshot.
+//! Nothing is kept before the user saves: Save and Revert are in the bar.
 
 use crate::icons;
 use std::collections::BTreeMap;
 use egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use plexure_core::annotations::Item;
-use plexure_core::graph::{Layer as Declared, LayerField, ShapeKind};
+use plexure_core::graph::{LayerField, Metadata as Declared, ShapeKind};
 use plexure_core::value::{Kind, ValueType};
 use plexure_core::{Change, NodeAnnotations, Shape};
 
@@ -85,7 +87,10 @@ pub(crate) struct Annotator {
 pub(crate) struct Layer {
     /// Its place among the layers of the node.
     pub number: usize,
-    pub shape: ShapeKind,
+    /// What its records have on the image, if anything.
+    pub shape: Option<ShapeKind>,
+    /// More than one record for the same image.
+    pub many: bool,
     pub items: Vec<Item>,
     /// The image of the batch.
     pub index: u64,
@@ -93,18 +98,21 @@ pub(crate) struct Layer {
     pub size: Vec2,
     /// Those of a custom model.
     pub fields: Vec<LayerField>,
+    /// What other things draw on the image which the user can take over: shapes
+    /// of the kind the table has, which it has no record of.
+    pub proposals: Vec<Shape>,
 }
 
 /// What an annotation is drawn as: with the first chosen value of its model as
 /// label, if the shape has none, which also gives it a color.
-pub(crate) fn drawn(item: &Item, fields: &[LayerField]) -> Shape {
-    let mut shape = item.shape.clone();
+pub(crate) fn drawn(item: &Item, fields: &[LayerField]) -> Option<Shape> {
+    let mut shape = item.shape.clone()?;
     if shape.label().is_none() {
         let chosen = fields.iter().position(|f| f.choices.is_some());
         let value = chosen.and_then(|i| item.values.get(i));
         *shape.texts_mut().0 = value.filter(|v| !v.is_empty()).cloned();
     }
-    shape
+    Some(shape)
 }
 
 /// A widget for the value of a field; returns whether it was changed and
@@ -190,6 +198,18 @@ fn new_shape(kind: ShapeKind, label: Option<String>) -> Shape {
             label,
             color,
         },
+    }
+}
+
+/// Whether two shapes are in the same place, whatever their labels and colors.
+pub(crate) fn same_place(a: &Shape, b: &Shape) -> bool {
+    match (a, b) {
+        (Shape::Rectangle { x, y, w, h, .. }, Shape::Rectangle { x: x2, y: y2, w: w2, h: h2, .. }) => {
+            (x, y, w, h) == (x2, y2, w2, h2)
+        }
+        (Shape::Point { x, y, .. }, Shape::Point { x: x2, y: y2, .. }) => (x, y) == (x2, y2),
+        (Shape::Polygon { points, .. }, Shape::Polygon { points: other, .. }) => points == other,
+        _ => false,
     }
 }
 
@@ -438,6 +458,23 @@ impl Annotator {
     /// Sends a new annotation, or what `id` has become: `shape` with `values`,
     /// or those it has.
     fn send(&mut self, layer: &Layer, id: Option<i64>, shape: Shape, values: Option<Vec<String>>) {
+        self.send_record(layer, id, Some(shape), values);
+    }
+
+    /// Sends a new record, or what `id` has become: `shape` with `values`, or
+    /// those it has. Where a table has one record per image, what is made is
+    /// the new state of that one.
+    fn send_record(
+        &mut self,
+        layer: &Layer,
+        id: Option<i64>,
+        shape: Option<Shape>,
+        values: Option<Vec<String>>,
+    ) {
+        let id = id.or_else(|| {
+            let first = layer.items.first();
+            first.filter(|_| !layer.many).map(|i| i.id)
+        });
         let values = values.unwrap_or_else(|| {
             let found = id.and_then(|id| layer.items.iter().find(|i| i.id == id));
             match found {
@@ -464,6 +501,7 @@ impl Annotator {
             index: None,
             shape,
             values,
+            unsaved: true,
         };
         self.sent = Some((id, item, layer.items.clone()));
         self.until = None;
@@ -484,17 +522,18 @@ impl Annotator {
     fn grab(&self, items: &[Item], pointer: Pos2, scale: f32) -> Option<(i64, Handle)> {
         let reach = REACH / scale;
         let held = items.iter().filter_map(|item| {
+            let shape = item.shape.as_ref()?;
             let selected = Some(item.id) == self.selected;
-            let handle = hold(&item.shape, pointer, reach, selected)?;
-            Some((item, handle, selected))
+            let handle = hold(shape, pointer, reach, selected)?;
+            Some((item, shape, handle, selected))
         });
         // The selected one first, then the smallest, which the others would hide.
-        let first = held.min_by(|(a, _, a_selected), (b, _, b_selected)| {
+        let first = held.min_by(|(_, a, _, a_selected), (_, b, _, b_selected)| {
             b_selected
                 .cmp(a_selected)
-                .then(bounds(&a.shape).area().total_cmp(&bounds(&b.shape).area()))
+                .then(bounds(a).area().total_cmp(&bounds(b).area()))
         })?;
-        Some((first.0.id, first.1))
+        Some((first.0.id, first.2))
     }
 
     /// Makes a polygon of the corners drawn, if there are enough.
@@ -524,6 +563,9 @@ impl Annotator {
         origin: Pos2,
         scale: f32,
     ) -> bool {
+        let Some(kind) = layer.shape else {
+            return false;
+        };
         if self.tool == Tool::Pan {
             return false;
         }
@@ -565,18 +607,18 @@ impl Annotator {
                     handle,
                     start,
                     id: Some(id),
-                    original: item.shape.clone(),
+                    original: item.shape.clone()?,
                 })
             });
             self.selected = found.as_ref().and_then(|d| d.id);
             // Polygons are drawn by clicking.
-            let draws = layer.shape != ShapeKind::Polygon && whole.contains(start);
+            let draws = kind != ShapeKind::Polygon && whole.contains(start);
             self.drag = found.or_else(|| {
                 draws.then(|| Drag {
                     handle: Handle::New,
                     start,
                     id: None,
-                    original: new_shape(layer.shape, self.new_label()),
+                    original: new_shape(kind, self.new_label()),
                 })
             });
         }
@@ -584,7 +626,7 @@ impl Annotator {
             && let Some(at) = response.interact_pointer_pos().map(image)
         {
             response.request_focus();
-            self.click(layer, &shown, at, grabbed, modifiers, scale);
+            self.click(layer, kind, &shown, at, grabbed, modifiers, scale);
         }
         if response.double_clicked() {
             self.close(layer);
@@ -602,7 +644,8 @@ impl Annotator {
                 Shape::Rectangle { w, h, .. } => id.is_none() && (*w < 1.0 || *h < 1.0),
                 _ => false,
             };
-            if !slip && !shown.iter().any(|i| Some(i.id) == id && i.shape == shape) {
+            let same = |i: &Item| Some(i.id) == id && i.shape.as_ref() == Some(&shape);
+            if !slip && !shown.iter().any(same) {
                 self.send(layer, id, shape, None);
             }
         }
@@ -611,9 +654,11 @@ impl Annotator {
     }
 
     /// A click at `at`, in image pixels.
+    #[allow(clippy::too_many_arguments)]
     fn click(
         &mut self,
         layer: &Layer,
+        kind: ShapeKind,
         shown: &[Item],
         at: Pos2,
         grabbed: Option<(i64, Handle)>,
@@ -628,8 +673,8 @@ impl Annotator {
             if modifiers.shift
                 && let Handle::Corner(i) = handle
                 && let Some(item) = shown.iter().find(|item| item.id == id)
+                && let Some(mut shape) = item.shape.clone()
             {
-                let mut shape = item.shape.clone();
                 if let Shape::Polygon { points, .. } = &mut shape
                     && points.len() > 3
                     && i < points.len()
@@ -641,7 +686,7 @@ impl Annotator {
             return;
         }
         self.selected = None;
-        match layer.shape {
+        match kind {
             ShapeKind::Rectangle => {}
             ShapeKind::Point if within => {
                 let shape = new_shape(ShapeKind::Point, self.new_label());
@@ -686,6 +731,9 @@ impl Annotator {
         } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.changes.push(Change::Undo);
         }
+        if pressed(Modifiers::COMMAND, Key::S) {
+            self.changes.push(Change::Save);
+        }
         // Of the polygon being drawn.
         if !self.corners.is_empty() {
             if pressed(Modifiers::NONE, Key::Enter) {
@@ -721,8 +769,9 @@ impl Annotator {
         }
         if by != Vec2::ZERO
             && let Some(item) = self.shown(layer).into_iter().find(|i| i.id == id)
+            && let Some(shape) = &item.shape
         {
-            let shape = moved(&item.shape, by, layer.size);
+            let shape = moved(shape, by, layer.size);
             self.send(layer, Some(id), shape, None);
         }
     }
@@ -737,22 +786,24 @@ impl Annotator {
         let to = ((to - origin) / scale).to_pos2();
         let shape = dragged(&drag.original, drag.handle, drag.start, to, layer.size);
         match items.iter_mut().find(|i| Some(i.id) == drag.id) {
-            Some(item) => item.shape = shape,
+            Some(item) => item.shape = Some(shape),
             None => items.push(Item {
                 id: 0,
                 index: None,
-                shape,
+                shape: Some(shape),
                 values: self
                     .drafts
                     .get(&layer.number)
                     .cloned()
                     .unwrap_or_default(),
+                unsaved: true,
             }),
         }
         items
     }
 
-    /// The tools, in the bar of the tab: one to draw each layer, and panning.
+    /// The tools, in the bar of the tab: one to draw each layer which has
+    /// shapes, panning, undo and redo, and saving what was changed.
     pub(crate) fn toolbar(
         &mut self,
         ui: &mut Ui,
@@ -766,8 +817,13 @@ impl Annotator {
                 egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label)
             });
         };
+        let mut shapes = false;
         for (number, layer) in layers.iter().enumerate() {
-            let (icon, hint) = match layer.shape {
+            let Some(region) = &layer.region else {
+                continue;
+            };
+            shapes = true;
+            let (icon, hint) = match region.shape {
                 ShapeKind::Rectangle => (
                     icons::RECTANGLE,
                     "Drag to draw a rectangle, or to move or resize one",
@@ -794,15 +850,17 @@ impl Annotator {
                 self.drag = None;
             }
         }
-        let panning = self.tool == Tool::Pan;
-        let pan = ui
-            .selectable_label(panning, format!("{} Pan", icons::PAN))
-            .on_hover_text("Drag to pan");
-        named(&pan, "pan tool", panning);
-        if pan.clicked() {
-            self.tool = Tool::Pan;
-            self.drag = None;
-            self.corners.clear();
+        if shapes {
+            let panning = self.tool == Tool::Pan;
+            let pan = ui
+                .selectable_label(panning, format!("{} Pan", icons::PAN))
+                .on_hover_text("Drag to pan");
+            named(&pan, "pan tool", panning);
+            if pan.clicked() {
+                self.tool = Tool::Pan;
+                self.drag = None;
+                self.corners.clear();
+            }
         }
         for (enabled, change, name, text, hint) in [
             (view.undo, Change::Undo, "undo", icons::UNDO, "Undo (Ctrl+Z)"),
@@ -816,7 +874,34 @@ impl Annotator {
                 self.changes.push(change);
             }
         }
-        if let Some(declared) = layers.get(self.layer) {
+        let unsaved: usize = view.unsaved.iter().sum();
+        let save = ui
+            .add_enabled(unsaved > 0, egui::Button::new(format!("{} Save", icons::STORED)))
+            .on_hover_text("Save the changes of all values of the parameters (Ctrl+S)");
+        named(&save, "save", false);
+        if save.clicked() {
+            self.changes.push(Change::Save);
+        }
+        let revert = ui
+            .add_enabled(unsaved > 0, egui::Button::new(format!("{} Revert", icons::RESET_VIEW)))
+            .on_hover_text("Drop all changes which are not saved");
+        named(&revert, "revert", false);
+        if revert.clicked() {
+            self.changes.push(Change::Revert);
+        }
+        if unsaved > 0 {
+            let text = egui::RichText::new(format!("{unsaved} not saved")).color(ui.visuals().warn_fg_color);
+            ui.label(text).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("unsaved of {node}"))
+            });
+        }
+        for (layer, why) in layers.iter().zip(&view.unusable) {
+            if let Some(why) = why {
+                let text = format!("{}: cannot be used: {why}", layer.name);
+                ui.colored_label(ui.visuals().error_fg_color, text);
+            }
+        }
+        if let Some(declared) = layers.get(self.layer).filter(|l| l.region.is_some()) {
             for (i, field) in declared.fields.iter().enumerate() {
                 ui.label(format!("{}:", field.name));
                 let label = format!("new {} of {node}", field.name);
@@ -827,20 +912,22 @@ impl Annotator {
                 }
             }
         }
-        ui.label("Label:");
-        let field = egui::TextEdit::singleline(&mut self.label)
-            .desired_width(100.0)
-            .hint_text("none");
-        ui.add(field)
-            .on_hover_text("The label of what you draw")
-            .widget_info(|| {
-                let label = format!("new label of {node}");
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, label)
-            });
+        if shapes {
+            ui.label("Label:");
+            let field = egui::TextEdit::singleline(&mut self.label)
+                .desired_width(100.0)
+                .hint_text("none");
+            ui.add(field)
+                .on_hover_text("The label of what you draw")
+                .widget_info(|| {
+                    let label = format!("new label of {node}");
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, label)
+                });
+        }
     }
 
-    /// All annotations of the image of the layer, to select, edit and remove
-    /// them, with a tab per layer.
+    /// All records of the image of the layer, to select, edit and remove them,
+    /// with a tab per layer.
     pub(crate) fn list(
         &mut self,
         ui: &mut Ui,
@@ -866,15 +953,89 @@ impl Annotator {
                 }
             });
         } else if let Some(declared) = layers.first() {
-            ui.strong(format!("{}s ({})", declared.name, layer.items.len()));
+            ui.strong(format!("{} ({})", declared.name, layer.items.len()));
+        }
+        // A table without shapes has its records made here.
+        let name = layers.get(layer.number).map_or("", |l| l.name.as_str());
+        let addable = layer.shape.is_none() && (layer.many || items.is_empty());
+        if addable {
+            let button = ui.button("Add").on_hover_text(format!("Add a {name} for this image"));
+            button.widget_info(|| {
+                let label = format!("add {} of {node}", name.to_lowercase());
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+            });
+            if button.clicked() {
+                self.send_record(layer, None, None, None);
+            }
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                self.proposals(ui, node, layer);
                 // New ones which the database has not given an id yet are left out.
                 for (number, item) in items.iter().filter(|i| i.id != 0).enumerate() {
                     ui.separator();
                     self.row(ui, node, layer, number + 1, item);
+                }
+            });
+    }
+
+    /// A proposal as a record has it: without the color which sets it apart, and
+    /// with the label of new ones unless it has one.
+    fn taken(&self, proposal: &Shape) -> Shape {
+        let mut shape = proposal.clone();
+        let (label, color) = shape.texts_mut();
+        *color = None;
+        if label.is_none() {
+            *label = self.new_label();
+        }
+        shape
+    }
+
+    /// What is drawn on the image which has no record, to take over as it is.
+    fn proposals(&mut self, ui: &mut Ui, node: &str, layer: &Layer) {
+        if layer.proposals.is_empty() {
+            return;
+        }
+        let name = |shape: &Shape| {
+            let bounds = bounds(shape);
+            let place = format!("{:.0}, {:.0}", bounds.left(), bounds.top());
+            match shape.label() {
+                Some(label) => format!("{label} at {place}"),
+                None => format!("at {place}"),
+            }
+        };
+        let header = format!("Proposals ({})", layer.proposals.len());
+        egui::CollapsingHeader::new(header)
+            .id_salt(("proposals", layer.number))
+            .default_open(true)
+            .show(ui, |ui| {
+                let all = ui
+                    .button("Accept all")
+                    .on_hover_text("Make records of all of them, with the fields of new ones");
+                all.widget_info(|| {
+                    let label = format!("accept all proposals of {node}");
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                });
+                if all.clicked() {
+                    for shape in &layer.proposals {
+                        let shape = self.taken(shape);
+                        self.send(layer, None, shape, None);
+                    }
+                }
+                for (number, shape) in layer.proposals.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let button = ui.button("Accept");
+                        button.widget_info(|| {
+                            let label = format!("accept proposal {} of {node}", number + 1);
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                        });
+                        if button.clicked() {
+                            let shape = self.taken(shape);
+                            self.send(layer, None, shape, None);
+                        }
+                        ui.label(name(shape));
+                    });
                 }
             });
     }
@@ -887,9 +1048,12 @@ impl Annotator {
         };
         let mut shape = item.shape.clone();
         let mut values = item.values.clone();
-        let (mut label, mut color) = {
-            let (label, color) = shape.texts_mut();
-            (label.clone(), color.clone())
+        let (mut label, mut color) = match &mut shape {
+            Some(shape) => {
+                let (label, color) = shape.texts_mut();
+                (label.clone(), color.clone())
+            }
+            None => (None, None),
         };
         // Whether a field is done with.
         let mut commit = false;
@@ -902,60 +1066,68 @@ impl Annotator {
         let mut remove = false;
         ui.horizontal(|ui| {
             let chosen = self.selected == Some(id);
-            let button = ui.selectable_label(chosen, format!("{number}"));
+            let mark = if item.unsaved { "*" } else { "" };
+            let button = ui.selectable_label(chosen, format!("{mark}{number}"));
             named(&button, egui::Role::Button, "selection");
             select = button.clicked();
-            let mut text = label.clone().unwrap_or_default();
-            let field = egui::TextEdit::singleline(&mut text)
-                .desired_width(110.0)
-                .hint_text("label");
-            let response = ui.add(field);
-            named(&response, egui::Role::TextInput, "label");
-            watch(&response);
-            label = Some(text).filter(|t| !t.is_empty());
-            let mut text = color.clone().unwrap_or_default();
-            let valid = text.is_empty() || plexure_core::parse_color(&text).is_some();
-            let field = egui::TextEdit::singleline(&mut text)
-                .desired_width(64.0)
-                .text_color_opt((!valid).then_some(ui.visuals().error_fg_color))
-                .hint_text("color");
-            let response = ui.add(field).on_hover_text("#rrggbb or a name such as red");
-            named(&response, egui::Role::TextInput, "color");
-            watch(&response);
-            color = Some(text).filter(|t| !t.is_empty());
+            if item.unsaved {
+                button.on_hover_text("Not saved");
+            }
+            if shape.is_some() {
+                let mut text = label.clone().unwrap_or_default();
+                let field = egui::TextEdit::singleline(&mut text)
+                    .desired_width(110.0)
+                    .hint_text("label");
+                let response = ui.add(field);
+                named(&response, egui::Role::TextInput, "label");
+                watch(&response);
+                label = Some(text).filter(|t| !t.is_empty());
+                let mut text = color.clone().unwrap_or_default();
+                let valid = text.is_empty() || plexure_core::parse_color(&text).is_some();
+                let field = egui::TextEdit::singleline(&mut text)
+                    .desired_width(64.0)
+                    .text_color_opt((!valid).then_some(ui.visuals().error_fg_color))
+                    .hint_text("color");
+                let response = ui.add(field).on_hover_text("#rrggbb or a name such as red");
+                named(&response, egui::Role::TextInput, "color");
+                watch(&response);
+                color = Some(text).filter(|t| !t.is_empty());
+            }
             let button = ui.button(icons::CLEAR).on_hover_text("Remove");
             named(&button, egui::Role::Button, "removal");
             remove = button.clicked();
         });
         let size = layer.size;
-        ui.horizontal(|ui| {
-            let fields = match &mut shape {
-                Shape::Rectangle { x, y, w, h, .. } => vec![
-                    ("x", x, size.x),
-                    ("y", y, size.y),
-                    ("w", w, size.x),
-                    ("h", h, size.y),
-                ],
-                Shape::Point { x, y, .. } => vec![("x", x, size.x), ("y", y, size.y)],
-                Shape::Polygon { points, .. } => {
-                    ui.weak(format!("{} corners", points.len()));
-                    Vec::new()
+        if let Some(shape) = &mut shape {
+            ui.horizontal(|ui| {
+                let fields = match shape {
+                    Shape::Rectangle { x, y, w, h, .. } => vec![
+                        ("x", x, size.x),
+                        ("y", y, size.y),
+                        ("w", w, size.x),
+                        ("h", h, size.y),
+                    ],
+                    Shape::Point { x, y, .. } => vec![("x", x, size.x), ("y", y, size.y)],
+                    Shape::Polygon { points, .. } => {
+                        ui.weak(format!("{} corners", points.len()));
+                        Vec::new()
+                    }
+                };
+                for (name, value, most) in fields {
+                    ui.label(name);
+                    let drag = egui::DragValue::new(value)
+                        .range(0.0..=f64::from(most))
+                        .max_decimals(1)
+                        .update_while_editing(false);
+                    let response = ui.add(drag);
+                    named(&response, egui::Role::SpinButton, name);
+                    watch(&response);
                 }
-            };
-            for (name, value, most) in fields {
-                ui.label(name);
-                let drag = egui::DragValue::new(value)
-                    .range(0.0..=f64::from(most))
-                    .max_decimals(1)
-                    .update_while_editing(false);
-                let response = ui.add(drag);
-                named(&response, egui::Role::SpinButton, name);
-                watch(&response);
-            }
-        });
-        let texts = shape.texts_mut();
-        *texts.0 = label;
-        *texts.1 = color;
+            });
+            let texts = shape.texts_mut();
+            *texts.0 = label;
+            *texts.1 = color;
+        }
         for (field, text) in layer.fields.iter().zip(&mut values) {
             ui.horizontal(|ui| {
                 ui.label(&field.name);
@@ -987,14 +1159,16 @@ impl Annotator {
         {
             self.editing = None;
             let before = layer.items.iter().find(|i| i.id == id);
-            let valid = edited.shape.validate().is_ok()
+            let valid = edited.shape.as_ref().is_none_or(|s| s.validate().is_ok())
                 && layer
                     .fields
                     .iter()
                     .zip(&edited.values)
                     .all(|(f, text)| f.kind().is_some_and(|k| k.parse(text).is_ok()));
-            if before.is_some_and(|i| *i != edited) && valid {
-                self.send(layer, Some(id), edited.shape, Some(edited.values));
+            if before.is_some_and(|i| i.shape != edited.shape || i.values != edited.values)
+                && valid
+            {
+                self.send_record(layer, Some(id), edited.shape, Some(edited.values));
             }
         }
     }

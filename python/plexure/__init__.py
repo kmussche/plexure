@@ -6,7 +6,8 @@ stored results of one, with :func:`query`), set parameters by selecting rows wit
 computations report :func:`progress` and be told to :func:`cancel` (the inputs of
 these are annotated :class:`SetValue`, :class:`SetProgress` and
 :class:`ShouldStop`), show arrays
-with :func:`image`, have the user draw on them and :func:`query` what was drawn,
+with :func:`image`, have the user enter :func:`metadata` about them (draw on them)
+and :func:`query` what was saved,
 and choose how plots are drawn with :func:`plot`, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
@@ -29,6 +30,7 @@ from ._plexure import (
     clear_graph,
     graph_json,
     image,
+    metadata,
     node,
     plot,
     progress,
@@ -59,6 +61,7 @@ __all__ = [
     "clear_graph",
     "graph",
     "image",
+    "metadata",
     "node",
     "plot",
     "progress",

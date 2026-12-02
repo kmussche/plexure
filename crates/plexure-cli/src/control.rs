@@ -286,7 +286,9 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         | Command::Reload { wait } => seconds(wait),
         // Only for the file to be imported.
         Command::Status => STATUS_LOAD_WAIT,
-        Command::Content(_) | Command::Annotations { .. } => ANSWER_WAIT,
+        Command::Content(_) | Command::Annotations { .. } | Command::Metadata { .. } => {
+            ANSWER_WAIT
+        }
         Command::Hello
         | Command::Stop
         | Command::Serve { .. }
@@ -306,6 +308,10 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     }
     if let Command::Annotations { node } = &command {
         return command::annotations_report(&loaded, node).map(Answer::Annotations);
+    }
+    if let Command::Metadata { action } = &command {
+        still_shows(session, file)?;
+        return session.metadata(action);
     }
     if let Command::Content(query) = &command {
         return content(session, &loaded, query).map(Answer::Content);

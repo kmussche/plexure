@@ -153,7 +153,8 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `resume NODE` | Runs a cancelled node after all. |
 | `recompute NODE` | As in the UI. |
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
-| `annotations NODE` | Prints the annotations of its images for the current parameter values. Read only. |
+| `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
+| `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings, return type and state, with the parameters a waiting one misses. |
 | `reload` | Imports the file again. |
 | `sessions` | Lists the sessions: id, kind and file. |
@@ -222,8 +223,8 @@ commands. `--host` (default 127.0.0.1) and `--port` (default 8080) are as for `w
   end for being idle.
 - What a web UI keeps (see "Keeping state") is not restored into a headless session.
 
-Not possible from the command line: clearing stored results, changing annotations,
-selecting rows and plot events.
+Not possible from the command line: clearing stored results, changing, saving or reverting
+metadata, selecting rows and plot events.
 
 ## Creating the compute graph
 The compute graph is a directed graph where nodes represent operations and edges
@@ -339,7 +340,7 @@ Nodes can return a `Path` too, which is shown as its text. As an output it is li
 wherever this specification says `float`, `int`, `bool` and `str` of results (the database,
 `persist`, history, stored results), `pathlib.Path` is one of them, kept as text and given back
 as a `Path`. A result which is not a `Path` (such as a `str`) gets the type warning and is
-not stored. Fields of annotation models cannot be paths.
+not stored. Fields of models of metadata cannot be paths.
 
 - `path_type` says what can be picked; the default is `"file"` with `extensions`, else
   `"both"`. `extensions` with `"directory"` raises.
@@ -601,7 +602,7 @@ The settings are:
   - "Parameter definitions": from a node to the parameter it defines (see "Parameters
     defined by nodes").
   - "History queries": from a node to those querying its history.
-  - "Annotation queries": from a node to those querying its annotations.
+  - "Metadata queries": from a node which edits a table of metadata to those querying it.
   - "Overlays": from an overlay node to the images it is drawn on. It is only followed at
     one end: those images are downstream of the overlay node, but what is computed from
     them is not.
@@ -828,7 +829,7 @@ in the toolbar. It then only tries to connect again, less and less often (at mos
 apart), and asks nothing else.
 
 What needs the server is disabled: the parameters and "Reset", "⟳ Reload", the choice for
-browser nodes, computing, confirming and cancelling, selecting rows, drawing annotations,
+browser nodes, computing, confirming and cancelling, selecting rows, editing and saving metadata,
 choosing files and roots, ending sessions, and showing or clearing stored results.
 
 What the page already has stays usable: the graph (panning, zooming, moving boxes,
@@ -1310,16 +1311,15 @@ Without the entry, persistence is disabled for the node (see above) or its type 
 shown. Clicking a row restores its parameter values (see "Selecting from results").
 
 ### Queries
-`query(node, what=None, *, all=False)` is the one way to bind an input to what the database
-has of a node. `what` says what of it:
-- `"history"`: all results of a `persist` node returning `float`, `int`, `bool` or `str`;
-- a shape or model of `@image(annotate=...)`: those annotations, see "Annotations".
+`query(target, what=None, *, all=False)` is the one way to bind an input to what the database
+has. `target` is:
+- a node: `query(node)` or `query(node, "history")`, all results of a `persist` node
+  returning `float`, `int`, `bool` or `str`;
+- a class decorated with `@metadata`: what the user entered, see "Metadata". It has nothing
+  else to say, and `all=True` is for it.
 
-It can be omitted if there is only one thing to query, that is for a node with a history
-and for one with a single layer of annotations. (No node has both: a history needs a
-primitive result, annotations an image.) Otherwise leaving it out fails the import, as do
-asking for something the node does not have, any other string, and `all=True` with
-`"history"`, which always has all results.
+`all=True` with a node, any other string than `"history"` and any other `target` fail the
+import.
 
 #### History
 An input can be bound to all results the database has of a node:
@@ -1367,8 +1367,8 @@ A node querying one whose persistence is disabled fails, saying why; so does one
 cannot be read. All rows are read after each change and given to the node whole, which is
 meant for thousands of rows rather than millions.
 
-The graph view draws the edge of a query dashed, and says `history` or `annotations` at the
-input.
+The graph view draws the edge of a query dashed, and says `history` or the name of the
+table at the input.
 
 ### Origin, recomputing and clearing
 In the output table, the menu of a node with `cache` or `persist` says whether the shown
@@ -1567,51 +1567,50 @@ hides them. While an overlay node is computed again, what it drew before stays; 
 failed, waits or returned something else, the tab says so above the image, which is
 shown all the same. Plots have no overlays.
 
-### Annotations
-Annotations are shapes the user draws on the images of a node, which are saved and can be
-used by other nodes. The shapes are those of "Overlays": `Rectangle`, `Point` and
-`Polygon`.
+### Metadata
+Metadata is what the user enters about what nodes show: a class label for an image, a
+rectangle drawn on it with a verdict, a rating. It is a **table**, declared once, which is
+**edited** on the images of the nodes which say so, kept in the database, and **queried** by
+other nodes. The shapes are those of "Overlays": `Rectangle`, `Point` and `Polygon`.
 
-**Declaring.** `@image(..., annotate=Rectangle)` (or a list of shape classes, each once:
-the "layers") on a node whose return annotation makes it an image: an array with `dims`, a
-PIL image or `plexure.Image`. `annotation_key` lists the parameters annotations are kept
-by, each upstream of the node: `Parameter` objects, or names of the node's inputs or of
-parameters as shown (`load.x`). Without it, all parameters upstream; an empty list keeps
-one set. Browser nodes and nodes returning a `Parameter` cannot be annotated.
+**Declaring.** `@metadata(keys, many=False)` on a `dataclass` or `pydantic.BaseModel`:
+```python
+@metadata(keys=[frame], many=True)
+@dataclasses.dataclass
+class Defect:
+    where: Rectangle
+    quality: Quality = Quality.GOOD
+    comment: str = ""
+```
+- `keys` is a `Parameter`, or a list of them: the table is kept by their values (a record
+  is of the values of all of them). They need a name (`Parameter[T]("name")`). An empty list
+  makes one table for all values. The key columns are not fields of the model.
+- `many=True`: any number of records for the same values of the keys, and for a batch of
+  images (`B` in `dims`) of the same image, else one: the table has a unique key for that.
+- The fields are `float`, `int`, `bool`, `str`, enums, flags and `Literal`s (`pathlib.Path`
+  and `Optional` are not entered), and at most one is a `Rectangle`, `Point` or `Polygon`:
+  where on the image a record is. A model without one is about the whole image. A default is
+  of the type, and without one a field starts as `0.0`, `0`, `False`, `""`, the first choice
+  or no flags. Fields are called by name, so pydantic validates and aliases work; the
+  constraints of pydantic are not known to the UI: a value a model refuses fails what
+  queries it.
+- The class is the table's name: two with the same name in a file fail the import, and
+  renaming one leaves its records in the database, unused. A subclass is a table of its own
+  only if it is decorated.
+- The table is added to the graph when a node edits or queries it, with the parameters it is
+  kept by. Browser nodes cannot edit or query tables.
 
-**Custom models.** A layer can also be a `dataclass` or `pydantic.BaseModel` with exactly
-one field annotated `Rectangle`, `Point` or `Polygon`. Every other field (of a dataclass
-those of `__init__`) is `float`, `int`, `bool`, `str`, an enum, a flag or a `Literal`;
-anything else, `Optional` among them, fails the import, as does a default which is not of
-the type. A field without a default starts as `0.0`, `0`, `False`, `""`, the first choice,
-or no flags. The layer has the class's name (each once). Consumers get instances, built by
-calling the class (so pydantic validates; constraints the UI does not know about can fail
-them), or data frame columns named after the fields after `color` (choices by name, flags
-joined by `|`, a taken name getting a number). A stored choice which is not one (any more)
-fails consumers of the list. Overlay nodes and `Image.overlays` can hold instances of any
-such class, drawn as their shape.
+**Editing.** `@image(annotate=Table)` (or a list of tables, each once) on a node returning
+images (`@image` with `dims`, or `plexure.Image`). Each parameter a table is kept by is
+upstream of the node, or the import fails; so is a table whose class is not decorated, and
+nodes editing one table which do and do not return a batch. Only the node's own result is
+edited, not images inside structured values. A table can be edited by several nodes, each
+showing its records for its own values of the keys.
 
-**Using them.** `@bind(x=query(node, shape, all=False))` (see "Queries"); `shape` can be
-omitted if the node has one layer. The input is annotated `polars.DataFrame`, or `list[S]` for the layer's shape `S`,
-for a batch `list[list[S]]` (a list per image, up to the last one with any).
-Anything else, and `all=True` with other than a data frame, fails the import, as do browser
-nodes. The data frame has a column per key parameter which can be given a value (the
-node's own inputs by their names, others as shown; choices by name), `index` for a batch,
-the geometry (`x`, `y`, `w`, `h` of a rectangle and `x`, `y` of a point, `Float64`; `points`
-of a polygon, `List(List(Float64))`), `label` and `color` (`String`, can be null); a
-parameter with such a name gets a number. Rows are in the order they were made. Without
-`all`, it holds those of the current values of the key parameters.
-
-The binding is **no data dependency** on the annotated node: the consumer does not wait for
-it, does not get its result and is not affected by 🔄 of it. Without `all`, the key
-parameters are parameters of the consumer (it waits for them, and a change of one runs it
-again). It runs again when what it is given changes. `cache` and `persist` keep results of
-nodes using annotations by a digest of the data, as for queries.
-
-**Editing.** The image tab of an annotated node has a tool per layer (the first is the
-default) and "Pan", Undo and Redo, a label for new shapes, and a list of the image's
-shapes of the chosen layer beside it, with a tab per layer if there are several. Only the
-chosen layer can be changed; the others are drawn too.
+The image tab has a tool for each table with a shape (the first is the default) and "Pan",
+Undo and Redo, a label and the fields for new records, and at the side a list of the records
+of the image of the chosen table, with a tab per table if there are several. The tools are
+those of shapes:
 - Rectangles: dragging on empty space draws; on one, its inside moves and its edges and
   corners resize it.
 - Points: a click (or releasing a drag) on empty space adds one; dragging one moves it.
@@ -1628,32 +1627,92 @@ chosen layer can be changed; the others are drawn too.
 - Delete or Backspace removes the selected one, arrows move it by a pixel (Shift: 10),
   Escape stops a drag or deselects, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes.
 - The list edits `label`, `color` (an unknown one is shown in the error color and not
-  saved) and the numbers of rectangles and points, and removes.
-- Fields of a custom model are set for new annotations above the image (and kept for the
-  next one) and edited per annotation in the list: a checkbox, a dropdown (any number for
-  flags) or a text field, invalid text being marked and not saved. A shape without a label
-  is drawn with the value of the first field with choices, and colored by it. A field is saved when left.
-- Every change is saved at once. Undo and redo are per node and key values, up to 200
-  steps, until a reload.
-- Nothing can be changed while the image is computed again, or while a key parameter has
-  no value. Only the node's own result is annotated, not images inside structured values.
-- A change made for key values which are no longer current is dropped. Several UIs see
-  each other's changes.
-- The tab of a batch shows and edits the annotations of the image shown.
+  changed) and the numbers of rectangles and points, the fields (a checkbox, a dropdown,
+  any number for flags, or a text field, invalid text being marked and not changed; a field
+  is changed when left), and removes. Fields of new records are set above the image and kept
+  for the next one. A shape without a label is drawn with the value of the first field with
+  choices, and colored by it.
+- A table without a shape has no tool: "Add" makes a record in the list, which is a form.
+  Where there is one record per key, "Add" is only there while there is none, and
+  drawing again changes the record.
+- The tab of a batch shows and edits the records of the image shown.
+- Without a connection to the session the records can only be looked at.
+- Editing goes on while the image is computed again (what is seen is the previous result),
+  but needs values for the parameters the table is kept by, as does everything but saving.
+  A change made for other values than those of the node by now is dropped.
+
+**Proposals.** Shapes which other things draw on the image (overlays of nodes, of the image)
+and which are of the kind of the chosen table's shape, and are not where a record is, are
+listed at the side as "Proposals", each with "Accept" and with "Accept all": a new record with
+that shape, without its color, with its label or else the label of new ones, and the fields of
+new ones. Nothing else is taken from an overlay. So a node can pre-annotate, and the node which
+edits the table can leave out what was taken over, as it can read the table (see below).
+
+**Saving.** What the user changes is not kept for others until they save it: the 💾 "Save"
+button (Ctrl+S in the image) makes records of all changes of the tables of the node, whatever
+values the keys have, "Revert" drops them all. Until then they are kept apart in the database
+(see "Storage"), so that they are there again after a restart or a reload. The tab marks
+them (`*` in the list) and counts them next to the buttons. Undo and redo are per node and
+values of the keys, up to 200 steps, until a reload; they are over what is not saved, and end
+with saving or reverting, as the ids of records change. A change which brings a record back to
+what is saved is no change. Several UIs show the same changes: they are not per UI.
+
+**Querying.** `query(Table, all=False)` binds an input to the **saved** records: those not
+saved are not given to nodes, and what is given changes only when the user saves.
+- Without `all`, those of the current values of the keys. The keys are parameters of the
+  node using them (it waits for them, and a change runs it again).
+- Annotated `list[Model]`; for a batch (`B` in `dims`) `list[list[Model]]`, a list per image up
+  to the last one which has any; for `many=False` `Model | None`, the record or none (not for a
+  batch, which is a data frame); or `polars.DataFrame`. Anything else, and `all=True` with other
+  than a data frame, fails the import. The models are made by calling the class with the fields
+  by name, with the shape of the record as the field of the shape.
+- The data frame has a column per key (the parameter's name; two keys of the same name make the
+  table unusable), `index` for a batch, a **struct** column named after the shape field
+  (`x`, `y`, `w`, `h`, `label`, `color` of a rectangle; `x`, `y`, `label`, `color` of a point;
+  `points` (a list of pairs), `label`, `color` of a polygon), and a column per other field,
+  after those, choices by name. A model without a shape has no struct column. Rows are in the
+  order they were made. With `all=True` it gives the records of all values and the keys are no
+  parameters of the node.
+- It is no data dependency, as for "Queries": the node does not wait for the nodes which edit
+  the table, nor gets their result, and 🔄 and 🗑 do not pass the edge. It runs again when what
+  it is given changes (also of `cache` and `persist` keys, by a digest of the data). Because
+  nothing orders them, **a node can edit a table and query it**, and take from nodes which
+  query it, without a cycle: it is computed again after each save. The graph has an edge from
+  every node which edits the table to those which query it (not to itself), which orders
+  nothing; it is dashed in the graph view and followed by highlighting "Metadata queries".
 
 **Storage.** In the SQLite database of the script (see "Database"), read and written by
-plexure, also for scripts without `persist` nodes. One table per node and layer, named
-`<script>@<node>@annotations@<Shape>`, with an `id` (never used again), a `p:<name>` column
-per key parameter, `index` (null without a batch), the geometry (`points` as JSON text),
-`label`, `color` and an `f:<name>` column per field of a custom model. A field which is
-new is added to the table (earlier annotations have its default); the column of one which
-is gone is left as it is. Another type of a field makes the table unusable, like another
-key.
-No `persist` or `version` is involved: annotations survive reloads, restarts, version
-changes and "Clear stored results". Renaming the script, node, shape or a key parameter
-leaves them unused. If the table has other columns than the node now needs (the key or
-batch changed), or the database cannot be used, the tab says so, nothing is changed, and
-nodes using them fail.
+plexure, also for scripts without `persist` nodes. For every table, two tables named
+`<script>@metadata@<Class>` and `…@draft`: the first has an `id` (never used again), a
+`p:<name>` column per key, `index` (null without a batch), the geometry (`points` as JSON
+text), `label` and `color`, and an `f:<name>` column per field; with `many=False` a unique
+index over the keys and the image. The second has the same columns, an `id` of its own, and
+`replaces` (the id of the record a draft changes or removes) and `deleted`: what the user
+changes is a row of it, which is written at once. A record which is not saved has the id
+`-id` of its draft in the UI; one which is has its own.
+- **Save** is one transaction: it removes what is removed, changes what is changed, adds what
+  is new, and empties the drafts; if any of that fails nothing changes and the drafts stay.
+  **Revert** empties the drafts.
+- No `persist` or `version` is involved: records survive reloads, restarts, version changes
+  and "Clear stored results".
+- The format of the tables of metadata is kept apart (`plexure_metadata_format`), from that of
+  the database (`PRAGMA user_version`), so that changing one does not make the other unusable.
+  What each table was made for (columns, keys, `many`, whether it has a shape, whether the
+  images are a batch) is in `plexure_metadata`.
+- **A table is never changed or thrown away behind the user's back.** If what it was made for
+  is not what the model says, because a field, a key, `many`, the shape or whether the images
+  are a batch changed (also an added field, also a database of another format of metadata),
+  or because a table of that name is there which plexure did not make, **that table cannot be
+  used**: its editors say why in the toolbar and cannot change it, what queries it fails with
+  the reason, `plexure metadata` and `annotations` say it; the other tables, results and nodes
+  are not affected, and neither are its records and drafts. It is as before when the model is
+  as it was. Otherwise `plexure metadata migrate NAME` gives the tables a column for each new
+  field (the records have its default; a column which an earlier model of the field left has
+  its values again) and leaves in them those of fields which are gone; it refuses any other
+  change. `plexure metadata archive NAME` renames the records and drafts to
+  `…@archived@<time>` and `…@draft…`, which are kept, and forgets them, so that the model gets
+  tables of its own. `plexure metadata` also lists tables of records the file has no model
+  for (renamed or removed). The tables of earlier versions (`…@annotations@…`) are not used.
 
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure`, or a

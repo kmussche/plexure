@@ -7,9 +7,8 @@ use crate::graph::Query;
 use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::{Binding, EdgeKind, Graph, NodeId, ParamId, ParamKey, Vertex};
+use crate::graph::{Binding, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey, Vertex};
 use crate::progress::Tracker;
-use crate::annotations;
 use crate::cache::DataSource;
 use crate::protocol::{
     AnnotationForm, Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
@@ -227,8 +226,9 @@ pub struct Engine {
     queries: BTreeMap<NodeId, Result<QueryData, String>>,
     /// Digests of those, see [`Key::data`].
     digests: BTreeMap<NodeId, String>,
-    /// All annotations of the database by node and layer, or why there are none.
-    annotations: BTreeMap<(NodeId, usize), Result<Vec<annotations::Row>, String>>,
+    /// All records and drafts of the tables of metadata of the database, or why
+    /// there are none.
+    annotations: BTreeMap<MetadataId, Result<annotating::Records, String>>,
     /// What can be taken back, by node and parameter values.
     history: BTreeMap<(NodeId, String), annotating::History>,
     /// The revision given to those last; apart between engines, like run ids.
@@ -473,7 +473,7 @@ impl Engine {
                                 self.demanded.contains(&self.graph.nodes()[to.0].name)
                             }
                             // Neither waits for it.
-                            EdgeKind::Query(_) => false,
+                            EdgeKind::Query(_) | EdgeKind::Table => false,
                             // Not between nodes.
                             EdgeKind::Argument
                             | EdgeKind::Definition
@@ -1402,17 +1402,13 @@ impl Engine {
             let digest = self.digests.get(&queried)?.clone();
             key.data.push((DataSource::Query(queried), digest));
         }
-        for (of, layer, all) in self.graph.annotation_set(node) {
+        for (of, all) in self.graph.table_set(node) {
             // A browser does not have them.
             if self.place == Place::Browser {
                 return None;
             }
-            let (data, _) = self.annotation_data(of, layer, all).ok()??;
-            let source = DataSource::Annotations {
-                node: of,
-                layer,
-                all,
-            };
+            let (data, _) = self.annotation_data(of, all).ok()??;
+            let source = DataSource::Table { table: of, all };
             key.data.push((source, database::digest(&data)));
         }
         Some(key)
@@ -1901,14 +1897,10 @@ impl Engine {
                 }
                 continue;
             }
-            if let Binding::Query {
-                node: from,
-                what: Query::Annotations { layer, all },
-            } = input.binding
-            {
+            if let Binding::Table { table, all } = input.binding {
                 let key = match all {
                     true => Default::default(),
-                    false => self.graph.annotation_key(from),
+                    false => self.graph.table_key(table),
                 };
                 for key in key {
                     if self.graph.parameter_kind(key).is_none()
@@ -1922,22 +1914,22 @@ impl Engine {
                         _ => waiting = true,
                     }
                 }
-                match self.annotation_data(from, layer, all) {
-                    Ok(Some((data, batch))) => args.push(Arg::Annotations {
+                match self.annotation_data(table, all) {
+                    Ok(Some((data, found))) => args.push(Arg::Annotations {
                         name: input.name.clone(),
-                        form: match (input.ty == DATAFRAME, batch) {
-                            (true, _) => AnnotationForm::Frame,
-                            (false, false) => AnnotationForm::List,
-                            (false, true) => AnnotationForm::Nested,
+                        form: match (input.ty == DATAFRAME, found.many, found.batch) {
+                            (true, ..) => AnnotationForm::Frame,
+                            (false, false, _) => AnnotationForm::One,
+                            (false, true, false) => AnnotationForm::List,
+                            (false, true, true) => AnnotationForm::Nested,
                         },
                         data,
                     }),
                     // A missing value, which is waited for above.
                     Ok(None) => {}
                     Err(why) => {
-                        let name = &self.graph.nodes()[from.0].name;
-                        unavailable =
-                            Some(format!("cannot read the annotations of `{name}`: {why}"));
+                        let name = self.graph.table(table).map_or("", |t| t.name.as_str());
+                        unavailable = Some(format!("cannot read the records of `{name}`: {why}"));
                     }
                 }
                 continue;
@@ -3101,8 +3093,7 @@ mod tests {
         discarded: Vec<Stored>,
         loads: usize,
         broken: bool,
-        annotations: Vec<crate::annotations::Row>,
-        last_id: i64,
+        memory: crate::annotations::Memory,
     }
 
     impl Fake {
@@ -3120,31 +3111,38 @@ mod tests {
             &mut self,
             _: &crate::annotations::Table,
         ) -> Result<Vec<crate::annotations::Row>, String> {
-            Ok(self.0.lock().unwrap().annotations.clone())
+            Ok(self.0.lock().unwrap().memory.saved.clone())
         }
 
-        fn put_annotation(
+        fn drafts(
             &mut self,
             _: &crate::annotations::Table,
-            id: Option<i64>,
-            row: &crate::annotations::Row,
+        ) -> Result<Vec<crate::annotations::Draft>, String> {
+            Ok(self.0.lock().unwrap().memory.drafts.clone())
+        }
+
+        fn put_draft(
+            &mut self,
+            _: &crate::annotations::Table,
+            draft: &crate::annotations::Draft,
         ) -> Result<i64, String> {
-            let mut contents = self.0.lock().unwrap();
-            let id = id.unwrap_or_else(|| {
-                contents.last_id += 1;
-                contents.last_id
-            });
-            contents.annotations.retain(|r| r.id != id);
-            contents.annotations.push(crate::annotations::Row { id, ..row.clone() });
-            Ok(id)
+            Ok(self.0.lock().unwrap().memory.put_draft(draft))
         }
 
-        fn remove_annotation(
+        fn remove_draft(&mut self, _: &crate::annotations::Table, id: i64) -> Result<(), String> {
+            self.0.lock().unwrap().memory.remove_draft(id);
+            Ok(())
+        }
+
+        fn save_drafts(
             &mut self,
             _: &crate::annotations::Table,
-            id: i64,
-        ) -> Result<(), String> {
-            self.0.lock().unwrap().annotations.retain(|r| r.id != id);
+        ) -> Result<Vec<crate::annotations::Row>, String> {
+            Ok(self.0.lock().unwrap().memory.save_drafts())
+        }
+
+        fn revert_drafts(&mut self, _: &crate::annotations::Table) -> Result<(), String> {
+            self.0.lock().unwrap().memory.drafts.clear();
             Ok(())
         }
 
@@ -3230,6 +3228,7 @@ mod tests {
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(1), Ok(table))].into(),
             data: None,
@@ -3286,6 +3285,7 @@ mod tests {
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(fake.clone()),
             tables: tables.into(),
             data: None,
@@ -3392,6 +3392,7 @@ mod tests {
         let graph = e.graph().clone();
         e.set_database(Some(Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(0), Err("no".into()))].into(),
             data: None,
@@ -3546,6 +3547,7 @@ mod tests {
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(NodeId(1), Ok(table))].into(),
             data: Some("/data".into()),
@@ -4056,6 +4058,7 @@ mod tests {
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(fake.clone()),
             tables: [(node, Ok(table))].into(),
             data: None,

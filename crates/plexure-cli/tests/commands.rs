@@ -303,9 +303,15 @@ fn data_frames_images_values_logs_and_runs_are_shown() {
 }
 
 const ACTIONS: &str = "
+import dataclasses
 import time
 import numpy
-from plexure import Rectangle, bind, cancel, image, node
+from plexure import Rectangle, bind, cancel, image, metadata, node
+
+@metadata(keys=[], many=True)
+@dataclasses.dataclass
+class Box:
+    area: Rectangle
 
 @node(confirm=True)
 def costly(x: int = 2) -> int:
@@ -336,7 +342,7 @@ def kept(n: int) -> int:
     return n * n
 
 @node()
-@image('HxW', annotate=Rectangle)
+@image('HxW', annotate=Box)
 def drawn_on() -> numpy.ndarray:
     return numpy.zeros((4, 5))
 ";
@@ -373,8 +379,109 @@ fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     assert!(history.contains("of 2 (") && history.contains("16"), "{history}");
     assert!(project.run(&["history", "after"]).2.contains("not a `persist` node"));
 
-    assert_eq!(project.ok(&["annotations", "drawn_on"]), "Rectangle: 0\n");
+    assert_eq!(project.ok(&["annotations", "drawn_on"]), "Box: 0\n");
     assert!(project.run(&["annotations", "after"]).2.contains("cannot be annotated"));
+    assert_eq!(
+        project.ok(&["metadata"]),
+        "Box: kept by all values; many per key, rectangle; 0 saved; edited in drawn_on\n"
+    );
+}
+
+const BOXES: &str = "
+import dataclasses
+import numpy
+from plexure import Rectangle, bind, image, metadata, node, query
+
+@metadata(keys=[], many=True)
+@dataclasses.dataclass
+class Box:
+    area: Rectangle
+    EXTRA
+
+@node()
+@image('HxW', annotate=Box)
+def drawn_on() -> numpy.ndarray:
+    return numpy.zeros((4, 5))
+
+@node()
+@bind(boxes=query(Box))
+def counted(boxes: list[Box]) -> int:
+    return len(boxes)
+";
+
+#[test]
+fn a_model_which_changed_is_disabled_until_it_is_migrated_or_put_aside() {
+    let project = Project::new();
+    let database = project.dir.join("results.sqlite");
+    let database = database.to_str().unwrap();
+    let boxes = |extra: &str| BOXES.replace("EXTRA", extra);
+    project.write(&boxes("note: str = 'none'"));
+    project.ok(&["start", "model.py", "--database", database]);
+    assert_eq!(project.ok(&["show", "counted"]), "0\n");
+    project.ok(&["stop"]);
+
+    // A record, as the UI saves them, made while no session is there.
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let table: String = connection
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%@metadata@%' AND name NOT LIKE '%draft'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let insert = format!(
+        "INSERT INTO \"{table}\" (\"index\", x, y, w, h, \"f:note\") VALUES (NULL, 1, 2, 3, 4, 'a note')"
+    );
+    connection.execute(&insert, []).unwrap();
+    drop(connection);
+
+    // The same model: its record is there.
+    project.ok(&["start", "model.py", "--database", database]);
+    assert_eq!(project.ok(&["show", "counted"]), "1\n");
+    let listed = project.ok(&["annotations", "drawn_on"]);
+    assert!(listed.contains("Box: 1") && listed.contains("note=\"a note\""), "{listed}");
+    project.ok(&["stop"]);
+
+    // Another model: nothing is lost, and nothing which needs it works.
+    project.write(&boxes("note: str = 'none'\n    more: int = 7"));
+    // Starts, with a node which failed.
+    assert_eq!(project.run(&["start", "model.py", "--database", database]).0, 3);
+    let (code, out, error) = project.run(&["show", "counted"]);
+    assert_ne!(code, 0);
+    let text = format!("{out}{error}");
+    assert!(text.contains("cannot read the records") && text.contains("another model"), "{text}");
+    let status = project.ok(&["metadata"]);
+    assert!(status.contains("cannot be used") && status.contains("added: more"), "{status}");
+    assert!(status.contains("plexure metadata migrate Box"), "{status}");
+    let listed = project.ok(&["annotations", "drawn_on"]);
+    assert!(listed.contains("cannot be used"), "{listed}");
+    assert!(project.run(&["metadata", "migrate", "Nothing"]).2.contains("no table of metadata"));
+
+    // Migrated: the record is there, with the default.
+    let said = project.ok(&["metadata", "migrate", "Box"]);
+    assert!(said.contains("added the fields more"), "{said}");
+    assert_eq!(project.ok(&["show", "counted"]), "1\n");
+    let listed = project.ok(&["annotations", "drawn_on"]);
+    assert!(listed.contains("more=\"7\"") && listed.contains("note=\"a note\""), "{listed}");
+    assert!(!project.ok(&["metadata"]).contains("cannot be used"));
+
+    // Put aside: it starts anew, and the old records are in the database.
+    project.write(&boxes("kind: str = 'x'"));
+    assert_eq!(project.run(&["reload"]).0, 3);
+    assert!(project.ok(&["metadata"]).contains("cannot be used"));
+    let said = project.ok(&["metadata", "archive", "Box"]);
+    assert!(said.contains("@archived@"), "{said}");
+    assert_eq!(project.ok(&["show", "counted"]), "0\n");
+    assert!(project.ok(&["metadata"]).contains("Box: kept by all values; many per key, rectangle; 0 saved"));
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let old: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE '%@archived@%' AND name NOT LIKE '%draft%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 1);
 }
 
 /// What a server answers a `GET` with.

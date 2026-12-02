@@ -1118,18 +1118,16 @@ fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
 #[test]
 fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     use plexure_core::annotations::{Item, NodeAnnotations};
-    use plexure_core::graph::{Annotate, Layer, ShapeKind};
+    use plexure_core::graph::{Annotate, Metadata, Region, ShapeKind};
     use plexure_core::{Change, Edit};
 
     let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
     g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
-    let layers = vec![Layer {
-        name: "Rectangle".into(),
-        shape: ShapeKind::Rectangle,
-        fields: Vec::new(),
-    }];
-    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    let mut table = Metadata::new("Rectangle", Vec::new(), true);
+    table.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+    let table = g.push_table(table);
+    g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
@@ -1198,7 +1196,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
         layer: 0,
         index: Some(0),
         values: Vec::new(),
-        shape: added.clone(),
+        shape: Some(added.clone()),
     };
     assert_eq!(edits(&mock), [expected]);
     // Shown before it is there.
@@ -1210,7 +1208,8 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
             id: 7,
             index: None,
             values: Vec::new(),
-            shape: added,
+            shape: Some(added),
+            unsaved: false,
         }],
     );
     steps(&mut harness);
@@ -1221,7 +1220,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let moved = Change::Update {
         layer: 0,
         id: 7,
-        shape: rectangle(11.0, 10.0, 30.0, 20.0),
+        shape: Some(rectangle(11.0, 10.0, 30.0, 20.0)),
         values: Vec::new(),
     };
     assert_eq!(edits(&mock), [moved]);
@@ -1237,7 +1236,8 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
                     id: 7,
                     index: None,
                     values: Vec::new(),
-                    shape,
+                    shape: Some(shape),
+                    unsaved: false,
                 }],
             );
             steps(harness);
@@ -1252,7 +1252,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let update = |shape| Change::Update {
         layer: 0,
         id: 7,
-        shape,
+        shape: Some(shape),
         values: Vec::new(),
     };
     assert_eq!(
@@ -1287,22 +1287,22 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
 #[test]
 fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
     use plexure_core::annotations::NodeAnnotations;
-    use plexure_core::graph::{Annotate, Layer, ShapeKind};
+    use plexure_core::graph::{Annotate, Metadata, Region, ShapeKind};
     use plexure_core::Change;
 
     let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
     g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
-    let layer = |name: &str, shape| Layer {
-        name: name.into(),
-        shape,
-        fields: Vec::new(),
+    let mut layer = |name: &str, shape| {
+        let mut table = Metadata::new(name, Vec::new(), true);
+        table.region = Some(Region { field: "where".into(), shape });
+        g.push_table(table)
     };
-    let layers = vec![
+    let tables = vec![
         layer("Point", ShapeKind::Point),
         layer("Polygon", ShapeKind::Polygon),
     ];
-    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    g.nodes[img.0].annotate = Some(Annotate { tables });
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
@@ -1366,7 +1366,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
             layer: 0,
             index: Some(0),
             values: Vec::new(),
-            shape: point
+            shape: Some(point)
         }]
     );
 
@@ -1393,7 +1393,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
             layer: 1,
             index: Some(0),
             values: Vec::new(),
-            shape: polygon
+            shape: Some(polygon)
         }]
     );
     harness.get_by_label("point list of img");
@@ -1402,7 +1402,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
 #[test]
 fn annotations_of_models_have_widgets_for_their_fields() {
     use plexure_core::annotations::{Item, NodeAnnotations};
-    use plexure_core::graph::{Annotate, Layer, LayerField, ShapeKind};
+    use plexure_core::graph::{Annotate, LayerField, Metadata, Region, ShapeKind};
     use plexure_core::{Change, Choices};
 
     let mut g = GraphBuilder::new();
@@ -1417,15 +1417,14 @@ fn annotations_of_models_have_widgets_for_their_fields() {
         }),
         default: default.into(),
     };
-    let layers = vec![Layer {
-        name: "Defect".into(),
-        shape: ShapeKind::Point,
-        fields: vec![
-            field("verdict", "Verdict", Some(&["GOOD", "BAD"]), "GOOD"),
-            field("seen", "bool", None, "false"),
-        ],
-    }];
-    g.nodes[img.0].annotate = Some(Annotate { layers, key: None });
+    let mut table = Metadata::new("Defect", Vec::new(), true);
+    table.region = Some(Region { field: "where".into(), shape: ShapeKind::Point });
+    table.fields = vec![
+        field("verdict", "Verdict", Some(&["GOOD", "BAD"]), "GOOD"),
+        field("seen", "bool", None, "false"),
+    ];
+    let table = g.push_table(table);
+    g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
@@ -1453,8 +1452,9 @@ fn annotations_of_models_have_widgets_for_their_fields() {
         let item = Item {
             id: 3,
             index: None,
-            shape: shape.clone(),
+            shape: Some(shape.clone()),
             values: vec!["BAD".into(), "false".into()],
+            unsaved: false,
         };
         let annotations = NodeAnnotations {
             at: Some("here".into()),
@@ -1480,10 +1480,267 @@ fn annotations_of_models_have_widgets_for_their_fields() {
         [Change::Update {
             layer: 0,
             id: 3,
-            shape,
+            shape: Some(shape),
             values: vec!["BAD".into(), "true".into()],
         }]
     );
+}
+
+/// An app showing the annotated image of a node `img` whose tables are the
+/// first of `tables` (each made with `table`), with an overlay node `boxes` if
+/// asked, and a function which says what the session says of its records.
+fn annotated(
+    tables: Vec<plexure_core::graph::Metadata>,
+    overlay: bool,
+) -> (Mock, Harness<'static, PlexureApp>, NodeId) {
+    use plexure_core::graph::Annotate;
+    let mut g = GraphBuilder::new();
+    let boxes = overlay.then(|| g.add_node("boxes", None, vec![], "list").unwrap());
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
+    g.nodes[img.0].overlays = boxes.into_iter().collect();
+    let tables = tables.into_iter().map(|t| g.push_table(t)).collect();
+    g.nodes[img.0].annotate = Some(Annotate { tables });
+    let (mock, harness) = connected(g.build().unwrap());
+    let requests = mock.0.borrow_mut().engine.take_requests();
+    let run_of = |node: usize| {
+        requests.iter().find_map(|r| match r {
+            Request::Run { run, node: n, .. } if *n == node => Some(*run),
+            _ => None,
+        })
+    };
+    let run = run_of(img.0).expect("the image is computed");
+    mock.update(|s| {
+        let image = Some(Box::new(ImageInfo {
+            source: None,
+            batch: None,
+            dims: Some("HxWx3".into()),
+            width: 100,
+            height: 50,
+            ..batch_info()
+        }));
+        s.engine.done(run, Output { image, ..Output::default() })
+    });
+    if let Some(boxes) = boxes.and_then(|b| run_of(b.0)) {
+        mock.update(|s| s.engine.done(boxes, Output::default()));
+    }
+    mock.0.borrow_mut().image_size = Some((100, 50));
+    (mock, harness, img)
+}
+
+fn rectangles_table(name: &str, many: bool) -> plexure_core::graph::Metadata {
+    use plexure_core::graph::{Metadata, Region, ShapeKind};
+    let mut table = Metadata::new(name, Vec::new(), many);
+    table.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+    table
+}
+
+fn taken_edits(mock: &Mock) -> Vec<plexure_core::Change> {
+    let edits = std::mem::take(&mut mock.0.borrow_mut().edits);
+    edits.into_iter().map(|e| e.change).collect()
+}
+
+#[test]
+fn what_is_not_saved_is_marked_and_saved_or_dropped_by_the_user() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+    use plexure_core::Change;
+
+    let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], false);
+    let rectangle = Shape::Rectangle { x: 1.0, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let show = |mock: &Mock, unsaved: usize| {
+        let item = Item {
+            id: if unsaved > 0 { -1 } else { 4 },
+            index: None,
+            shape: Some(rectangle.clone()),
+            values: Vec::new(),
+            unsaved: unsaved > 0,
+        };
+        let annotations = NodeAnnotations {
+            at: Some("here".into()),
+            layers: vec![vec![item]],
+            unsaved: vec![unsaved],
+            unusable: vec![None],
+            ..NodeAnnotations::default()
+        };
+        mock.update(|s| s.annotations = [(img, annotations)].into());
+    };
+    show(&mock, 0);
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    // Nothing to save.
+    assert!(disabled(&harness, "save of img"));
+    assert!(disabled(&harness, "revert of img"));
+    assert!(harness.query_by_label("unsaved of img").is_none());
+
+    show(&mock, 2);
+    steps(&mut harness);
+    assert!(!disabled(&harness, "save of img"));
+    assert!(!disabled(&harness, "revert of img"));
+    harness.get_by_label("unsaved of img");
+    harness.get_by_label("save of img").click();
+    steps(&mut harness);
+    harness.get_by_label("revert of img").click();
+    steps(&mut harness);
+    assert_eq!(taken_edits(&mock), [Change::Save, Change::Revert]);
+
+    // Also with the keyboard, over the image.
+    let shown = shown_image(&harness);
+    harness.hover_at(shown.image_rect.center());
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    steps(&mut harness);
+    assert_eq!(taken_edits(&mock), [Change::Save]);
+
+    // Without values for the parameters nothing can be drawn, but it can be saved.
+    let annotations = NodeAnnotations {
+        at: None,
+        problem: Some("editing needs values for the parameters".into()),
+        layers: vec![Vec::new()],
+        unsaved: vec![1],
+        unusable: vec![Some("editing needs values for the parameters".into())],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    harness.get_by_label("save of img").click();
+    steps(&mut harness);
+    assert_eq!(taken_edits(&mock), [Change::Save]);
+    let edit = mock.0.borrow().edits.len();
+    assert_eq!(edit, 0);
+}
+
+#[test]
+fn a_table_which_cannot_be_used_says_why_and_is_not_edited() {
+    use plexure_core::annotations::NodeAnnotations;
+
+    let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], false);
+    let why = "the records in the database were made for another model (added: kind)";
+    let annotations = NodeAnnotations {
+        at: Some("here".into()),
+        layers: vec![Vec::new()],
+        unsaved: vec![0],
+        unusable: vec![Some(why.into())],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    harness.get_by_label_contains("Box: cannot be used: the records in the database");
+    // Nothing is drawn on it, and no list of records is there.
+    let shown = shown_image(&harness);
+    let (from, to) = (shown.image_rect.min + egui::vec2(5.0, 5.0), shown.image_rect.center());
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    steps(&mut harness);
+    assert_eq!(taken_edits(&mock), []);
+    assert!(harness.query_by_label("add box of img").is_none());
+}
+
+#[test]
+fn what_is_drawn_on_the_image_can_be_taken_over_as_records() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+    use plexure_core::Change;
+
+    let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], true);
+    let annotations = NodeAnnotations {
+        at: Some("here".into()),
+        layers: vec![Vec::new()],
+        unsaved: vec![0],
+        unusable: vec![None],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations.clone())].into());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    // What the overlay draws is offered, with the label it has.
+    harness.get_by_label_contains("Proposals (1)");
+    harness.get_by_label("accept proposal 1 of img").click();
+    steps(&mut harness);
+    let taken = Shape::Rectangle {
+        x: 0.0,
+        y: 0.0,
+        w: 2.0,
+        h: 1.0,
+        label: Some("box".into()),
+        color: None,
+    };
+    let add = Change::Add { layer: 0, index: Some(0), shape: Some(taken.clone()), values: Vec::new() };
+    assert_eq!(taken_edits(&mock), [add.clone()]);
+
+    // Once there is a record of it, it is not a proposal any more.
+    let record = Item {
+        id: -1,
+        index: None,
+        shape: Some(taken),
+        values: Vec::new(),
+        unsaved: true,
+    };
+    let annotations = NodeAnnotations { layers: vec![vec![record]], unsaved: vec![1], ..annotations };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    assert!(harness.query_by_label_contains("Proposals").is_none());
+}
+
+#[test]
+fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+    use plexure_core::graph::{LayerField, Metadata};
+    use plexure_core::Change;
+
+    let field = LayerField { name: "remark".into(), ty: "str".into(), choices: None, default: "none".into() };
+    let mut once = Metadata::new("Label", Vec::new(), false);
+    once.fields = vec![field.clone()];
+    let mut many = Metadata::new("Note", Vec::new(), true);
+    many.fields = vec![field];
+    let (mock, mut harness, img) = annotated(vec![once, many], false);
+    let show = |mock: &Mock, label: Vec<Item>, notes: Vec<Item>| {
+        let annotations = NodeAnnotations {
+            at: Some("here".into()),
+            layers: vec![label, notes],
+            unsaved: vec![0, 0],
+            unusable: vec![None, None],
+            ..NodeAnnotations::default()
+        };
+        mock.update(|s| s.annotations = [(img, annotations)].into());
+    };
+    show(&mock, Vec::new(), Vec::new());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    // No shape: no tool, and nothing to draw.
+    assert!(harness.query_by_label("pan tool of img").is_none());
+    harness.get_by_label("add label of img").click();
+    steps(&mut harness);
+    let add = Change::Add { layer: 0, index: Some(0), shape: None, values: vec!["none".into()] };
+    assert_eq!(taken_edits(&mock), [add]);
+
+    // With a record, no other is added to that table: it is changed.
+    let record = |id| Item { id, index: None, shape: None, values: vec!["fine".into()], unsaved: false };
+    show(&mock, vec![record(3)], Vec::new());
+    steps(&mut harness);
+    assert!(harness.query_by_label("add label of img").is_none());
+    harness.get_by_label("removal of annotation 1 of img");
+    harness.get_by_label("remark of annotation 1 of img");
+
+    // The records of the other are a list.
+    harness.get_by_label("note list of img").click();
+    steps(&mut harness);
+    harness.get_by_label("add note of img").click();
+    steps(&mut harness);
+    show(&mock, vec![record(3)], vec![record(5)]);
+    steps(&mut harness);
+    harness.get_by_label("add note of img").click();
+    steps(&mut harness);
+    let added: Vec<_> = taken_edits(&mock);
+    assert_eq!(added.len(), 2);
+    assert!(added.iter().all(|c| matches!(c, Change::Add { layer: 1, shape: None, .. })));
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
@@ -3021,6 +3278,7 @@ fn db_nodes_say_how_they_are_kept() {
         s.database = Some("/data/results.sqlite3".into());
         s.engine.set_database(Some(plexure_core::Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::new(NoResults),
             tables: [(NodeId(1), Err(why.to_owned()))].into(),
             data: None,
@@ -3077,20 +3335,33 @@ impl plexure_core::Results for NoResults {
         Ok(Vec::new())
     }
 
-    fn put_annotation(
+    fn drafts(
         &mut self,
         _: &plexure_core::annotations::Table,
-        _: Option<i64>,
-        _: &plexure_core::annotations::Row,
+    ) -> Result<Vec<plexure_core::annotations::Draft>, String> {
+        Ok(Vec::new())
+    }
+
+    fn put_draft(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: &plexure_core::annotations::Draft,
     ) -> Result<i64, String> {
         Ok(1)
     }
 
-    fn remove_annotation(
+    fn remove_draft(&mut self, _: &plexure_core::annotations::Table, _: i64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn save_drafts(
         &mut self,
         _: &plexure_core::annotations::Table,
-        _: i64,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<plexure_core::annotations::Row>, String> {
+        Ok(Vec::new())
+    }
+
+    fn revert_drafts(&mut self, _: &plexure_core::annotations::Table) -> Result<(), String> {
         Ok(())
     }
 
@@ -3150,20 +3421,33 @@ impl plexure_core::Results for TwoRows {
         Ok(Vec::new())
     }
 
-    fn put_annotation(
+    fn drafts(
         &mut self,
         _: &plexure_core::annotations::Table,
-        _: Option<i64>,
-        _: &plexure_core::annotations::Row,
+    ) -> Result<Vec<plexure_core::annotations::Draft>, String> {
+        Ok(Vec::new())
+    }
+
+    fn put_draft(
+        &mut self,
+        _: &plexure_core::annotations::Table,
+        _: &plexure_core::annotations::Draft,
     ) -> Result<i64, String> {
         Ok(1)
     }
 
-    fn remove_annotation(
+    fn remove_draft(&mut self, _: &plexure_core::annotations::Table, _: i64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn save_drafts(
         &mut self,
         _: &plexure_core::annotations::Table,
-        _: i64,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<plexure_core::annotations::Row>, String> {
+        Ok(Vec::new())
+    }
+
+    fn revert_drafts(&mut self, _: &plexure_core::annotations::Table) -> Result<(), String> {
         Ok(())
     }
 
@@ -3248,6 +3532,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     mock.update(|s| {
         s.engine.set_database(Some(plexure_core::Database {
             annotations: Default::default(),
+            disabled: Default::default(),
             results: Box::<TwoRows>::default(),
             tables: [(node, Ok(table))].into(),
             data: None,

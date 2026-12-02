@@ -117,34 +117,58 @@ def node(
     """
 
 class _Query:
-    """What is queried of a node, to bind an input to."""
+    """What is queried, to bind an input to."""
+
+_M = TypeVar("_M", bound=type)
+
+class _MetadataDecorator:
+    def __call__(self, cls: _M) -> _M: ...
+
+def metadata(
+    keys: Parameter[Any] | list[Parameter[Any]], many: bool = False
+) -> _MetadataDecorator:
+    """Declares what the user enters about what nodes show: a dataclass or
+    pydantic model with fields of the types ``float``, ``int``, ``bool``, ``str``,
+    enums, flags and ``Literal``, and at most one of :class:`plexure.Rectangle`,
+    :class:`plexure.Point` and :class:`plexure.Polygon`, which is where on an image
+    a record is.
+
+    It is kept in the database by the values of the parameters ``keys``, each a
+    ``Parameter`` with a name. With ``many=True`` there can be more than one record
+    for the same values of them, else one.
+
+    Enter it with ``@image(annotate=...)`` and read it with :func:`query`.
+    """
 
 @overload
 def query(node: Node[..., Any], what: Literal["history"] | None = None) -> _Query:
-    """What the database has of ``node``: its history or its annotations. Bind it:
+    """What the database has: of a ``persist`` node, all its results, or of a class
+    decorated with :func:`metadata`, what the user entered. Bind it:
     ``@bind(experiments=query(experiment))``.
 
-    ``what`` says which, and can be omitted if there is only one thing to query.
-
-    ``"history"``: all results of a ``persist`` node returning ``float``, ``int``,
+    For a node: all results of a ``persist`` node returning ``float``, ``int``,
     ``bool`` or ``str``, as a Polars data frame. It has the rows of the node's current
     version: a column per parameter upstream of it, the versions of the versioned
     nodes upstream and ``result``. The parameters of ``node`` are not parameters of
     the node querying it.
-
-    A shape, for a node with ``@image(annotate=...)``: what the user drew on its
-    images for the current parameter values, as ``list[Rectangle]`` (for a batch
-    ``list[list[Rectangle]]``) or a Polars data frame by the annotation of the input.
-    With ``all=True``, data frames only, what was drawn for all values.
 
     The node querying does not wait for ``node``, and is computed again whenever
     what it is given changes.
     """
 
 @overload
-def query(
-    node: Node[..., Any], what: type | None = None, *, all: bool = False
-) -> _Query: ...
+def query(table: type, *, all: bool = False) -> _Query:
+    """What the user entered in a table (a class decorated with :func:`metadata`),
+    **saved**: what is not saved yet is not given. For the current values of the
+    parameters it is kept by (which become parameters of the node querying it),
+    as ``list[Model]`` (for a batch ``list[list[Model]]``), ``Model | None`` for a
+    table with one record per key, or a Polars data frame by the annotation of
+    the input, where a shape is one struct column. With ``all=True``, data frames
+    only, the records of all values.
+
+    The node querying does not wait for the node which edits the table, may be
+    that node, and is computed again whenever what it is given changes.
+    """
 
 class Setter:
     """A function setting a parameter, to bind an input to."""
@@ -217,7 +241,6 @@ def image(
     *,
     overlay: Node[..., Any] | list[Node[..., Any]] | None = None,
     annotate: type | list[type] | None = None,
-    annotation_key: list[Parameter[Any] | str] | None = None,
 ) -> _ImageDecorator:
     """Show the arrays a node returns as images.
 
@@ -230,9 +253,10 @@ def image(
     :class:`plexure.Rectangle`, or a list of them) on the images: it does not wait
     for that node, nor get its result. ``dims`` is only needed for arrays.
 
-    With ``annotate`` (:class:`plexure.Rectangle`) the user can draw on the images,
-    see :func:`query`. What is drawn is kept in the database by the values of
-    all parameters upstream, or of those in ``annotation_key``.
+    With ``annotate``, a class decorated with :func:`metadata` or a list of them,
+    the user can enter what it says on the images: draw its shape, fill in its fields.
+    Changes are kept apart until the user saves them; read what is saved with
+    :func:`query`. The parameters it is kept by have to be upstream of the node.
     """
 
 def _is_color(text: str) -> bool: ...

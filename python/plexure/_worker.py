@@ -96,41 +96,69 @@ def _query_frame(data: dict):
 
 
 def _annotations(data: dict, form: str, layer: tuple | None):
-    """What a node bound to annotations is given: ``data`` has their columns,
-    ``layer`` says what they are (see ``node_annotations``)."""
-    if form == "frame":
-        return _query_frame(data)
+    """What a node bound to a table of metadata is given: ``data`` has the
+    columns of the records, ``layer`` says what they are (see
+    ``node_annotations``)."""
     if layer is None:
-        raise TypeError("there are no such annotations")
+        raise TypeError("there is no such table of metadata")
     cls, shape, fields = layer
-    shape_class = cls if shape is None else shape[1]
+    if form == "frame":
+        import polars
+
+        frame = _query_frame(data)
+        if shape is None:
+            return frame
+        # What is of the shape is one column, as a struct.
+        names = {
+            plexure.Rectangle: ["x", "y", "w", "h"],
+            plexure.Point: ["x", "y"],
+            plexure.Polygon: ["points"],
+        }[shape[2]] + ["label", "color"]
+        # The fields come last; the columns before them are the rest.
+        plain = len(data["values"]) - len(fields)
+        columns = [c["name"] for c in data["columns"]][:plain]
+        first = columns.index(names[0])
+        struct = polars.struct([polars.col(name) for name in names]).alias(shape[0])
+        order = [
+            *columns[:first],
+            shape[0],
+            *[c["name"] for c in data["columns"]][plain:],
+        ]
+        return frame.with_columns(struct).drop(names).select(order)
     columns = {c["name"]: v for c, v in zip(data["columns"], data["values"])}
-    geometry = {
-        plexure.Rectangle: ["x", "y", "w", "h"],
-        plexure.Point: ["x", "y"],
-        plexure.Polygon: ["points"],
-    }[shape_class]
     # The values of the fields of a model are in the last columns; before them
     # there may be others of the same names.
     plain = data["values"][: len(data["values"]) - len(fields)]
     names = [c["name"] for c in data["columns"]][: len(plain)]
     of = dict(zip(names, plain))
-    rows = zip(*(of[name] for name in [*geometry, "label", "color"]))
-    annotations = [shape_class(*row) for row in rows]
+    count = len(data["values"][0]) if data["values"] else 0
+    shapes = None
     if shape is not None:
-        values = data["values"][len(plain) :]
-        for i, found in enumerate(annotations):
-            arguments = {shape[0]: found}
-            for (passed, choices, multiple), column in zip(fields, values):
-                arguments[passed] = _field(column[i], choices, multiple)
-            annotations[i] = cls(**arguments)
+        geometry = {
+            plexure.Rectangle: ["x", "y", "w", "h"],
+            plexure.Point: ["x", "y"],
+            plexure.Polygon: ["points"],
+        }[shape[2]]
+        rows = zip(*(of[name] for name in [*geometry, "label", "color"]))
+        shapes = [shape[2](*row) for row in rows]
+    values = data["values"][len(plain) :]
+    records = []
+    for i in range(count):
+        arguments = {}
+        if shapes is not None and shape is not None:
+            arguments[shape[1]] = shapes[i]
+        for (passed, choices, multiple), column in zip(fields, values):
+            arguments[passed] = _field(column[i], choices, multiple)
+        records.append(cls(**arguments))
+    if form == "one":
+        return records[0] if records else None
     if form == "list":
-        return annotations
+        return records
     # A list per image of the batch, up to the last one which has any.
     indices = columns["index"]
     nested = [[] for _ in range(max(indices, default=-1) + 1)]
-    for index, annotation in zip(indices, annotations):
-        nested[index].append(annotation)
+    for index, record in zip(indices, records):
+        nested[index].append(record)
     return nested
 
 

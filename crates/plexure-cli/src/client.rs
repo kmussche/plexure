@@ -1,10 +1,12 @@
 //! The commands which talk to a running session: finding it (or starting one),
 //! asking it, and printing what it says.
 
+use crate::MetadataCommand;
 use crate::control::{runtime_dir, socket};
 use plexure_core::COMMIT;
 use plexure_core::command::{
-    self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, NodeCommand, Report,
+    self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
+    NodeCommand, Report,
     SessionKind, Shown, Status,
 };
 use plexure_core::{ImageContent, ImageInfo};
@@ -511,6 +513,21 @@ pub fn annotations(target: &Target, node: String, json: bool) -> Result<u8, Stri
     match answer_of(target, Command::Annotations { node })? {
         Answer::Annotations(report) if json => print_json(&report),
         Answer::Annotations(report) => print(&command::render_annotations(&report)),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn metadata(target: &Target, action: Option<MetadataCommand>, json: bool) -> Result<u8, String> {
+    let action = match action {
+        None => MetadataAction::List,
+        Some(MetadataCommand::Migrate { model }) => MetadataAction::Migrate { model },
+        Some(MetadataCommand::Archive { model }) => MetadataAction::Archive { model },
+    };
+    match answer_of(target, Command::Metadata { action })? {
+        Answer::Metadata(status) if json => print_json(&status),
+        Answer::Metadata(status) => print(&command::render_metadata(&status)),
+        Answer::Done(said) => print(&format!("{said}\n")),
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)

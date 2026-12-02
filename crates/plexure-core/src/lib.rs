@@ -48,7 +48,7 @@ pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, Pat
 pub use recent::RecentValues;
 pub use search::{Found, Search, SearchQuery};
 pub use graph::{Query, 
-    Binding, PersistMode, DefaultValue, Edge, EdgeGroup, EdgeKind, Followed, Passes, Vertex, Direction, ParamOrNode, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
+    Binding, PersistMode, DefaultValue, Metadata, MetadataId, Region, Edge, EdgeGroup, EdgeKind, Followed, Passes, Vertex, Direction, ParamOrNode, Graph, GraphBuilder, GraphError, Input, Node, NodeId, ParamId, ParamKey,
     Parameter, ResultKind, Selector, Storage, ViewKind,
 };
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};

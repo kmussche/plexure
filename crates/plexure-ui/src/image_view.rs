@@ -522,7 +522,12 @@ fn contents(
         .find(|n| n.name == target.node)
         // Of the result of the node itself, not of images inside it.
         .filter(|_| !info.figure && target.path.is_empty())
-        .and_then(|n| Some((n.id, n.annotate.as_ref()?.layers.clone())))
+        .and_then(|n| {
+            let tables = &n.annotate.as_ref()?.tables;
+            let graph = &app.snapshot.graph;
+            let tables: Vec<_> = tables.iter().filter_map(|&t| graph.table(t).cloned()).collect();
+            Some((n.id, tables))
+        })
         .map(|(id, layers)| {
             let found = app.snapshot.annotations.get(&id).cloned();
             (id, layers, found.unwrap_or_default())
@@ -583,23 +588,21 @@ fn contents(
     if let Some((_, layers, annotations)) = &annotated {
         if let Some(problem) = &annotations.problem {
             problems.push(format!("annotations: {problem}"));
-        } else {
-            ui.add_enabled_ui(connected, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    view.annotator.toolbar(ui, node, layers, annotations)
-                });
-            });
         }
+        // Also without values for the parameters: what is there can be saved.
+        ui.add_enabled_ui(connected, |ui| {
+            ui.horizontal_wrapped(|ui| view.annotator.toolbar(ui, node, layers, annotations));
+        });
     }
     for problem in problems.drain(..) {
         ui.colored_label(ui.visuals().error_fg_color, problem);
     }
-    // Not while the image is computed again: what is annotated would be another.
+    // Also while the image is computed again: what is changed is saved or not
+    // by the user, and the previous one is the one which is seen.
     let mut others = Vec::new();
     let editing = annotated.as_ref().and_then(|(_, layers, annotations)| {
         annotations.at.as_ref()?;
         let loaded = view.loaded.as_ref()?;
-        current.as_ref().filter(|(run, _)| *run == loaded.query.run)?;
         let (width, height) = loaded.content.size()?;
         let index = loaded.query.index;
         // The layer chosen, if the list of the one before was left for another.
@@ -609,17 +612,40 @@ fn contents(
             items.filter(move |i| i.index.is_none_or(|i| i == index))
         };
         let fields_of = |layer: usize| layers.get(layer).map_or(&[][..], |l| &l.fields);
+        // The tables which cannot be used are not edited.
+        let usable = |layer: usize| {
+            annotations.unusable.get(layer).is_none_or(Option::is_none)
+        };
         let number = view.annotator.layer;
         // Without the session they can only be looked at, all of them.
         for layer in (0..layers.len()).filter(|&l| l != number || !connected) {
             let fields = fields_of(layer);
-            others.extend(of_image(layer).map(|i| annotation_view::drawn(i, fields)));
+            others.extend(of_image(layer).filter_map(|i| annotation_view::drawn(i, fields)));
         }
         let counts: Vec<usize> = (0..layers.len()).map(|l| of_image(l).count()).collect();
+        let declared = layers.get(number)?;
+        if !usable(number) {
+            return None;
+        }
+        let kind = declared.region.as_ref().map(|r| r.shape);
+        let items: Vec<_> = of_image(number).cloned().collect();
+        // What is drawn on the image and has no record, of the shape records have.
+        let proposals = match (kind, view.hide_overlays) {
+            (Some(kind), false) => {
+                let drawn = shapes_of(&view.overlays, loaded.content.pixels(), index);
+                let known = |shape: &Shape| {
+                    items.iter().filter_map(|i| i.shape.as_ref()).any(|s| annotation_view::same_place(s, shape))
+                };
+                drawn.into_iter().filter(|s| s.kind() == kind && !known(s)).collect()
+            }
+            _ => Vec::new(),
+        };
         let layer = annotation_view::Layer {
             number,
-            shape: layers.get(number)?.shape,
-            items: of_image(number).cloned().collect(),
+            shape: kind,
+            many: declared.many,
+            proposals,
+            items,
             index,
             size: egui::vec2(width as f32, height as f32),
             fields: fields_of(number).to_vec(),
@@ -681,9 +707,10 @@ fn contents(
     }
     let changes = view.annotator.take_changes();
     if let Some((id, _, annotations)) = annotated
-        && let Some(at) = annotations.at
         && let Some(backend) = &mut app.backend
     {
+        // Without values nothing can be changed, but what was can be saved.
+        let at = annotations.at.unwrap_or_default();
         for change in changes {
             let edit = Edit {
                 node: id,
@@ -1198,9 +1225,11 @@ fn canvas(
         view.annotator.preview(ui, layer, origin, zoom.scale)
     });
     let fields = editing.map_or(&[][..], |layer| &layer.fields);
+    // Records without a shape are not on the image.
+    let annotations: Vec<_> = annotations.into_iter().filter(|i| i.shape.is_some()).collect();
     let shapes: Vec<Shape> = annotations
         .iter()
-        .map(|i| annotation_view::drawn(i, fields))
+        .filter_map(|i| annotation_view::drawn(i, fields))
         .collect();
     // Those of the other layers, which are not edited.
     let others = draw_shapes(&painter, others, point_on_screen);

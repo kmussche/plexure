@@ -4,7 +4,7 @@
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
-use plexure_core::command::{self, Assignment, NodeCommand};
+use plexure_core::command::{self, Answer, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
@@ -1032,6 +1032,25 @@ impl Session {
             state.shown.engine.annotate(&action.edit);
             self.inner.publish(&mut state);
         }
+    }
+
+    /// What `plexure metadata` says: the tables of metadata, or what it did to
+    /// one.
+    pub fn metadata(&self, action: &command::MetadataAction) -> Result<Answer, String> {
+        use command::MetadataAction;
+        let mut state = self.lock();
+        state.release();
+        let answer = match action {
+            MetadataAction::List => Answer::Metadata(state.shown.engine.metadata_status()),
+            MetadataAction::Migrate { model } => {
+                Answer::Done(state.shown.engine.migrate_metadata(model)?)
+            }
+            MetadataAction::Archive { model } => {
+                Answer::Done(state.shown.engine.archive_metadata(model)?)
+            }
+        };
+        self.inner.publish(&mut state);
+        Ok(answer)
     }
 
     /// See [`Engine::reset_parameters`].

@@ -1,21 +1,28 @@
-//! What the engine does with annotations (see [`crate::annotations`]): it has
-//! all rows of the database, changes them as the user says, remembers how to take
-//! that back, and computes again what depends on what changed.
+//! What the engine does with the tables of metadata (see [`crate::annotations`]):
+//! it has all records and drafts of the database, changes the drafts as the
+//! user says, remembers how to take that back, and saves them on request; what
+//! is computed from a table is computed again when the saved records change.
+//!
+//! What the user enters is not saved at once: a change is kept in the table of
+//! drafts (so that it is there after a restart) until [`Change::Save`] makes
+//! the records of it. What nodes get from a table are the saved records.
 
-use crate::graph::Query;
 use super::Engine;
-use crate::annotations::{Change, Edit, Item, NodeAnnotations, Row, Table};
+use crate::annotations::{Change, Draft, Edit, Item, MetadataStatus, NodeAnnotations, Row, Table, TableStatus};
 use crate::database::{self, Cell};
-use crate::graph::{Binding, NodeId};
+use crate::graph::{Binding, MetadataId, NodeId};
 use crate::protocol::QueryData;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// The most changes which can be taken back, per node and parameter values.
 const UNDOS: usize = 200;
 
-/// One change to a row: what it was and what it became, `None` for not there.
+/// One change to a record: what it was and what it became, `None` for not there.
+/// A new record has the id `0` before it is written; a record which is
+/// not saved has a negative one.
 #[derive(Clone, Debug)]
 pub(super) struct Step {
+    /// Which table of the node.
     layer: usize,
     before: Option<Row>,
     after: Option<Row>,
@@ -27,8 +34,57 @@ pub(super) struct History {
     redo: Vec<Step>,
 }
 
+/// What the database has of a table.
+#[derive(Debug)]
+pub(super) struct Records {
+    saved: Vec<Row>,
+    drafts: Vec<Draft>,
+    /// The records with the drafts made: what the user sees.
+    working: Vec<Row>,
+}
+
+impl Records {
+    pub(super) fn new(saved: Vec<Row>, drafts: Vec<Draft>) -> Self {
+        let mut records = Self {
+            saved,
+            drafts,
+            working: Vec::new(),
+        };
+        records.rebuild();
+        records
+    }
+
+    fn rebuild(&mut self) {
+        let mut working = self.saved.clone();
+        for draft in &self.drafts {
+            match draft.replaces {
+                Some(id) if draft.deleted => working.retain(|r| r.id != id),
+                Some(id) => {
+                    if let Some(row) = working.iter_mut().find(|r| r.id == id) {
+                        *row = Row { id, ..draft.row.clone() };
+                    }
+                }
+                None => working.push(draft.row.clone()),
+            }
+        }
+        self.working = working;
+    }
+
+    fn draft_of(&self, id: i64) -> Option<&Draft> {
+        self.drafts.iter().find(|d| match d.replaces {
+            Some(replaced) => replaced == id,
+            None => -d.id == id,
+        })
+    }
+}
+
+/// Whether two records say the same.
+fn same(a: &Row, b: &Row) -> bool {
+    a.key == b.key && a.index == b.index && a.shape == b.shape && a.values == b.values
+}
+
 impl Engine {
-    /// Reads all annotations of the database.
+    /// Reads all records and drafts of the database.
     pub(super) fn read_annotations(&mut self) {
         self.annotations.clear();
         self.history.clear();
@@ -36,33 +92,35 @@ impl Engine {
             return;
         };
         for (&of, table) in &database.annotations {
-            let rows = match table {
+            let records = match table {
                 Err(why) => Err(why.clone()),
-                Ok(table) => database
-                    .results
-                    .annotations(table)
-                    .map_err(|error| format!("cannot read the database: {error}")),
+                Ok(table) => {
+                    let read = |error: String| format!("cannot read the database: {error}");
+                    let saved = database.results.annotations(table).map_err(read);
+                    let drafts = database.results.drafts(table).map_err(read);
+                    saved.and_then(|saved| Ok(Records::new(saved, drafts?)))
+                }
             };
-            self.annotations.insert(of, rows);
+            self.annotations.insert(of, records);
         }
     }
 
-    /// The table and rows of a layer, or why there are none.
-    fn layer(&self, node: NodeId, layer: usize) -> Result<(&Table, &[Row]), String> {
+    /// The table and records of a table of metadata, or why there are none.
+    fn records(&self, id: MetadataId) -> Result<(&Table, &Records), String> {
         let database = self.database.as_ref().ok_or("there is no database")?;
         let table = database
             .annotations
-            .get(&(node, layer))
+            .get(&id)
             .ok_or("there is no database")?
             .as_ref()?;
-        match self.annotations.get(&(node, layer)) {
-            Some(Ok(rows)) => Ok((table, rows)),
+        match self.annotations.get(&id) {
+            Some(Ok(records)) => Ok((table, records)),
             Some(Err(why)) => Err(why.clone()),
             None => Err("there is no database".into()),
         }
     }
 
-    /// What the annotations of `node` are kept by for the current values; `None`
+    /// What the records of the table are kept by for the current values; `None`
     /// while one is missing.
     fn annotation_values(&self, table: &Table) -> Result<Option<Vec<Cell>>, String> {
         table.key(&self.graph, |param| {
@@ -70,40 +128,49 @@ impl Engine {
         })
     }
 
-    /// What a node bound to a layer is given, and whether the images are a
-    /// batch; `None` while a parameter has no value.
+    /// What a node bound to a table is given, and whether the images are a
+    /// batch; `None` while a parameter has no value. These are saved records.
     pub(super) fn annotation_data(
         &self,
-        node: NodeId,
-        layer: usize,
+        table: MetadataId,
         all: bool,
-    ) -> Result<Option<(QueryData, bool)>, String> {
-        let (table, rows) = self.layer(node, layer)?;
+    ) -> Result<Option<(QueryData, &Table)>, String> {
+        let (found, records) = self.records(table)?;
         let key = match all {
             true => None,
-            false => match self.annotation_values(table)? {
+            false => match self.annotation_values(found)? {
                 Some(key) => Some(key),
                 None => return Ok(None),
             },
         };
-        Ok(Some((table.data(rows, key.as_deref())?, table.batch)))
+        Ok(Some((found.data(&records.saved, key.as_deref())?, found)))
     }
 
-    /// The current parameter values of the annotations of `node`, and a name
-    /// for them.
-    fn annotation_at(&self, node: NodeId) -> Result<(Vec<Cell>, String), String> {
-        // All layers are kept by the same.
-        let (table, _) = self.layer(node, 0)?;
-        if self.held && !self.graph.annotation_key(node).is_empty() {
-            return Err("waiting for the parameters".into());
-        }
-        let key = self.annotation_values(table)?;
-        let key = key.ok_or("annotating needs values for the parameters")?;
-        let at = format!("{key:?}");
-        Ok((key, at))
+    /// The current parameter values of the records of the tables of `node`, a
+    /// name for them all, and why a table cannot be edited.
+    fn annotation_at(
+        &self,
+        node: NodeId,
+    ) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
+        let tables = self.graph.node(node).and_then(|n| n.annotate.as_ref());
+        let keys: Vec<Result<Vec<Cell>, String>> = tables
+            .into_iter()
+            .flat_map(|a| &a.tables)
+            .map(|&id| {
+                let (table, _) = self.records(id)?;
+                if self.held && !table.params.is_empty() {
+                    return Err("waiting for the parameters".into());
+                }
+                let key = self.annotation_values(table)?;
+                key.ok_or_else(|| "editing needs values for the parameters".to_owned())
+            })
+            .collect();
+        let usable: Vec<String> = keys.iter().filter_map(|k| Some(format!("{:?}", k.as_ref().ok()?))).collect();
+        let at = (!usable.is_empty()).then(|| usable.join(";"));
+        (keys, at)
     }
 
-    /// The annotations of every node which has them, for the current values.
+    /// The records of every node which has them, for the current values.
     pub fn annotation_views(&self) -> BTreeMap<NodeId, NodeAnnotations> {
         let annotated = self.graph.nodes().iter().filter(|n| n.annotate.is_some());
         annotated
@@ -113,64 +180,76 @@ impl Engine {
 
     fn annotation_view(&self, node: NodeId) -> NodeAnnotations {
         let mut view = NodeAnnotations::default();
-        let found = self.annotation_at(node).and_then(|(key, at)| {
-            let annotate = self.graph.nodes()[node.0].annotate.as_ref();
-            let layers = annotate.map_or(0, |a| a.layers.len());
-            let items = (0..layers).map(|layer| {
-                let (_, rows) = self.layer(node, layer)?;
-                let current = rows.iter().filter(|row| row.key == key);
-                let items = current.map(|row| Item {
-                    id: row.id,
-                    index: row.index,
-                    shape: row.shape.clone(),
-                    values: row.values.clone(),
-                });
-                Ok(items.collect())
-            });
-            Ok((at, items.collect::<Result<Vec<_>, String>>()?))
-        });
-        match found {
-            Ok((at, layers)) => {
+        let (keys, at) = self.annotation_at(node);
+        let tables = self.graph.nodes()[node.0].annotate.iter().flat_map(|a| &a.tables);
+        let mut problems = Vec::new();
+        for (&id, key) in tables.zip(&keys) {
+            let (items, unsaved, unusable) = match (self.records(id), key) {
+                (Err(why), _) => (Vec::new(), 0, Some(why)),
+                (Ok(_), Err(why)) => (Vec::new(), 0, Some(why.clone())),
+                (Ok((_, records)), Ok(key)) => {
+                    let unsaved: HashSet<i64> = records.drafts.iter().map(|d| d.row.id).collect();
+                    let current = records.working.iter().filter(|row| row.key == *key);
+                    let items = current.map(|row| Item {
+                        id: row.id,
+                        index: row.index,
+                        shape: row.shape.clone(),
+                        values: row.values.clone(),
+                        unsaved: unsaved.contains(&row.id),
+                    });
+                    (items.collect(), records.drafts.len(), None)
+                }
+            };
+            // The drafts of other values are there too.
+            let unsaved = match (&unusable, self.records(id)) {
+                (Some(_), Ok((_, records))) => records.drafts.len(),
+                _ => unsaved,
+            };
+            problems.push(unusable);
+            view.layers.push(items);
+            view.unsaved.push(unsaved);
+        }
+        match at {
+            Some(at) => {
                 let history = self.history.get(&(node, at.clone()));
                 view.undo = history.is_some_and(|h| !h.undo.is_empty());
                 view.redo = history.is_some_and(|h| !h.redo.is_empty());
-                view.layers = layers;
                 view.at = Some(at);
             }
-            Err(why) => view.problem = Some(why),
+            None => {
+                view.problem = problems.iter().flatten().next().cloned();
+            }
         }
+        view.unusable = problems;
         view
     }
 
-    /// Changes annotations. Nothing happens if the parameters have other values
+    /// Changes the records. Nothing happens if the parameters have other values
     /// by now than the user saw.
     pub fn annotate(&mut self, edit: &Edit) {
         let node = edit.node;
-        let Ok((key, at)) = self.annotation_at(node) else {
-            return;
-        };
-        if at != edit.at {
+        match edit.change {
+            Change::Save => return self.save_tables(node),
+            Change::Revert => return self.revert_tables(node),
+            _ => {}
+        }
+        let (keys, at) = self.annotation_at(node);
+        if at.as_deref() != Some(edit.at.as_str()) {
             return;
         }
-        let Some(step) = self.step(node, &key, &at, &edit.change) else {
+        let Some(annotate) = self.graph.node(node).and_then(|n| n.annotate.clone()) else {
             return;
         };
-        // What the nodes bound to the layer are given now.
-        let consumers = self.consumers(node, step.layer);
-        let given = |engine: &Self, binding: &Binding| match *binding {
-            Binding::Query { node, what: Query::Annotations { layer, all } } => engine
-                .annotation_data(node, layer, all)
-                .ok()
-                .flatten()
-                .map(|(data, _)| database::digest(&data)),
-            _ => None,
+        let at = edit.at.clone();
+        let Some(step) = self.step(node, &annotate.tables, &keys, &at, &edit.change) else {
+            return;
         };
-        let before: Vec<_> = consumers.iter().map(|b| given(self, b)).collect();
-
-        let done = match self.apply_step(node, step) {
+        let table = annotate.tables[step.layer];
+        let before = self.consumed(table);
+        let done = match self.apply_step(table, step) {
             Ok(done) => done,
             Err(error) => {
-                let error = format!("cannot change the annotations: {error}");
+                let error = format!("cannot change the records: {error}");
                 self.warnings.insert(node, error);
                 return;
             }
@@ -193,70 +272,155 @@ impl Engine {
                 }
             }
         }
-        for (binding, before) in consumers.iter().zip(before) {
-            if given(self, binding) != before {
-                self.invalidate(self.graph.annotation_dependents(*binding));
+        // Only drafts changed: what is computed from the table does not.
+        debug_assert_eq!(before, self.consumed(table));
+        self.schedule();
+    }
+
+    /// What the nodes bound to `table` are given now, by the bindings.
+    fn consumed(&self, table: MetadataId) -> Vec<(bool, Option<String>)> {
+        let mut found: Vec<bool> = Vec::new();
+        for input in self.graph.nodes().iter().flat_map(|n| &n.inputs) {
+            if let Binding::Table { table: t, all } = input.binding
+                && t == table
+                && !found.contains(&all)
+            {
+                found.push(all);
+            }
+        }
+        found
+            .into_iter()
+            .map(|all| {
+                let data = self.annotation_data(table, all).ok().flatten();
+                (all, data.map(|(data, _)| database::digest(&data)))
+            })
+            .collect()
+    }
+
+    /// The tables of `node`.
+    fn tables_of(&self, node: NodeId) -> Vec<MetadataId> {
+        let annotate = self.graph.node(node).and_then(|n| n.annotate.as_ref());
+        annotate.map(|a| a.tables.clone()).unwrap_or_default()
+    }
+
+    /// Saves the changes of the tables of `node`; the nodes computed from them
+    /// are computed again if what they are given changed.
+    fn save_tables(&mut self, node: NodeId) {
+        for table in self.tables_of(node) {
+            let before = self.consumed(table);
+            let saved = match self.records(table) {
+                Ok((found, records)) if !records.drafts.is_empty() => {
+                    let found = found.clone();
+                    let database = self.database.as_mut().expect("there are records");
+                    database.results.save_drafts(&found)
+                }
+                _ => continue,
+            };
+            match saved {
+                Ok(rows) => {
+                    self.annotations.insert(table, Ok(Records::new(rows, Vec::new())));
+                    self.forget_steps(table);
+                }
+                Err(error) => {
+                    let error = format!("cannot save the records: {error}");
+                    self.warnings.insert(node, error);
+                    continue;
+                }
+            }
+            if self.consumed(table) != before {
+                self.invalidate(self.graph.table_dependents(table));
             }
         }
         self.schedule();
     }
 
-    /// The bindings to a layer, each once.
-    fn consumers(&self, node: NodeId, layer: usize) -> Vec<Binding> {
-        let inputs = self.graph.nodes().iter().flat_map(|n| &n.inputs);
-        let mut found = Vec::new();
-        for input in inputs {
-            let ours = matches!(
-                input.binding,
-                Binding::Query { node: n, what: Query::Annotations { layer: l, .. } }
-                    if n == node && l == layer
-            );
-            if ours && !found.contains(&input.binding) {
-                found.push(input.binding);
+    /// Drops the changes of the tables of `node` which are not saved.
+    fn revert_tables(&mut self, node: NodeId) {
+        for table in self.tables_of(node) {
+            let reverted = match self.records(table) {
+                Ok((found, records)) if !records.drafts.is_empty() => {
+                    let found = found.clone();
+                    let database = self.database.as_mut().expect("there are records");
+                    database.results.revert_drafts(&found)
+                }
+                _ => continue,
+            };
+            match reverted {
+                Ok(()) => {
+                    if let Some(Ok(records)) = self.annotations.get_mut(&table) {
+                        records.drafts.clear();
+                        records.rebuild();
+                    }
+                    self.forget_steps(table);
+                }
+                Err(error) => {
+                    let error = format!("cannot revert the changes: {error}");
+                    self.warnings.insert(node, error);
+                }
             }
         }
-        found
+        self.schedule();
+    }
+
+    /// What can be taken back is gone with ids which are not those any more.
+    fn forget_steps(&mut self, table: MetadataId) {
+        let editing: Vec<NodeId> = self
+            .graph
+            .nodes()
+            .iter()
+            .filter(|n| n.annotate.as_ref().is_some_and(|a| a.tables.contains(&table)))
+            .map(|n| n.id)
+            .collect();
+        self.history.retain(|(node, _), _| !editing.contains(node));
     }
 
     /// What `change` does; `None` if it does nothing.
-    fn step(&self, node: NodeId, key: &[Cell], at: &str, change: &Change) -> Option<Step> {
+    fn step(
+        &self,
+        node: NodeId,
+        tables: &[MetadataId],
+        keys: &[Result<Vec<Cell>, String>],
+        at: &str,
+        change: &Change,
+    ) -> Option<Step> {
+        let usable = |layer: usize| -> Option<(&Table, &Records, &Vec<Cell>)> {
+            let (table, records) = self.records(*tables.get(layer)?).ok()?;
+            Some((table, records, keys.get(layer)?.as_ref().ok()?))
+        };
         let row = |layer: usize, id: i64| {
-            let (_, rows) = self.layer(node, layer).ok()?;
-            rows.iter().find(|r| r.id == id && r.key == key).cloned()
+            let (_, records, key) = usable(layer)?;
+            records.working.iter().find(|r| r.id == id && r.key == *key).cloned()
         };
         let history = || self.history.get(&(node, at.to_owned()));
         Some(match change {
-            Change::Add {
-                layer,
-                index,
-                shape,
-                values,
-            } => {
-                shape.validate().ok()?;
-                let (table, _) = self.layer(node, *layer).ok()?;
-                table.cells(shape, values).ok()?;
+            Change::Add { layer, index, shape, values } => {
+                let (table, records, key) = usable(*layer)?;
+                valid(table, shape.as_ref(), values)?;
+                let index = table.batch.then(|| index.unwrap_or(0));
+                // One record for the same values: it is changed instead.
+                let taken = records
+                    .working
+                    .iter()
+                    .any(|r| r.key == *key && r.index == index);
+                if !table.many && taken {
+                    return None;
+                }
                 Step {
                     layer: *layer,
                     before: None,
                     after: Some(Row {
                         // Given by the database.
                         id: 0,
-                        key: key.to_vec(),
-                        index: table.batch.then(|| index.unwrap_or(0)),
+                        key: key.clone(),
+                        index,
                         shape: shape.clone(),
                         values: values.clone(),
                     }),
                 }
             }
-            Change::Update {
-                layer,
-                id,
-                shape,
-                values,
-            } => {
-                shape.validate().ok()?;
-                let (table, _) = self.layer(node, *layer).ok()?;
-                table.cells(shape, values).ok()?;
+            Change::Update { layer, id, shape, values } => {
+                let (table, ..) = usable(*layer)?;
+                valid(table, shape.as_ref(), values)?;
                 let before = row(*layer, *id)?;
                 if before.shape == *shape && before.values == *values {
                     return None;
@@ -279,40 +443,207 @@ impl Engine {
             },
             Change::Undo => reversed(history()?.undo.last()?.clone()),
             Change::Redo => history()?.redo.last()?.clone(),
+            Change::Save | Change::Revert => return None,
         })
     }
 
-    /// Writes a step to the database; returns it with the id a new row got.
-    fn apply_step(&mut self, node: NodeId, mut step: Step) -> Result<Step, String> {
-        let layer = (node, step.layer);
+    /// Writes a step to the drafts; returns it with the id a new record got.
+    fn apply_step(&mut self, table: MetadataId, mut step: Step) -> Result<Step, String> {
         let database = self.database.as_mut().ok_or("there is no database")?;
-        let table = database
+        let found = database
             .annotations
-            .get(&layer)
+            .get(&table)
             .ok_or("there is no database")?
             .as_ref()?;
-        let Some(Ok(rows)) = self.annotations.get_mut(&layer) else {
+        let Some(Ok(records)) = self.annotations.get_mut(&table) else {
             return Err("they could not be read".into());
         };
+        let results = &mut database.results;
         match (&step.before, &mut step.after) {
-            (before, Some(after)) => {
-                // Zero is a row which never was there.
-                let id = before.as_ref().map(|r| r.id).unwrap_or(after.id);
-                let id = (id != 0).then_some(id);
-                after.id = database.results.put_annotation(table, id, after)?;
-                match rows.binary_search_by_key(&after.id, |r| r.id) {
-                    Ok(i) => rows[i] = after.clone(),
-                    Err(i) => rows.insert(i, after.clone()),
+            (_, Some(after)) => {
+                let existing = records.draft_of(after.id).cloned();
+                let saved = (after.id > 0)
+                    .then(|| records.saved.iter().find(|r| r.id == after.id))
+                    .flatten();
+                match saved {
+                    // As it is saved: nothing to keep.
+                    Some(saved) if same(saved, after) => {
+                        if let Some(draft) = existing {
+                            results.remove_draft(found, draft.id)?;
+                            records.drafts.retain(|d| d.id != draft.id);
+                        }
+                    }
+                    _ => {
+                        // A new record has the id of its draft, negated.
+                        let wanted = if after.id < 0 { -after.id } else { 0 };
+                        let id = existing.as_ref().map_or(wanted, |d| d.id);
+                        let replaces = (after.id > 0).then_some(after.id);
+                        let draft = Draft {
+                            id,
+                            replaces,
+                            deleted: false,
+                            row: after.clone(),
+                        };
+                        let id = results.put_draft(found, &draft)?;
+                        after.id = Draft::seen_as(replaces, id);
+                        let draft = Draft {
+                            id,
+                            row: after.clone(),
+                            ..draft
+                        };
+                        match records.drafts.iter_mut().find(|d| d.id == id) {
+                            Some(found) => *found = draft,
+                            None => records.drafts.push(draft),
+                        }
+                    }
                 }
             }
             (Some(before), None) => {
-                database.results.remove_annotation(table, before.id)?;
-                rows.retain(|r| r.id != before.id);
+                let existing = records.draft_of(before.id).cloned();
+                if before.id < 0 {
+                    if let Some(draft) = existing {
+                        results.remove_draft(found, draft.id)?;
+                        records.drafts.retain(|d| d.id != draft.id);
+                    }
+                } else {
+                    let saved = records.saved.iter().find(|r| r.id == before.id);
+                    let saved = saved.ok_or("the record is not there")?.clone();
+                    let draft = Draft {
+                        id: existing.as_ref().map_or(0, |d| d.id),
+                        replaces: Some(before.id),
+                        deleted: true,
+                        row: saved,
+                    };
+                    let id = results.put_draft(found, &draft)?;
+                    let draft = Draft { id, ..draft };
+                    match records.drafts.iter_mut().find(|d| d.id == id) {
+                        Some(found) => *found = draft,
+                        None => records.drafts.push(draft),
+                    }
+                }
             }
             (None, None) => {}
         }
+        records.rebuild();
         Ok(step)
     }
+}
+
+impl Engine {
+    /// The tables of metadata and what the database has of them.
+    pub fn metadata_status(&mut self) -> MetadataStatus {
+        let mut status = MetadataStatus::default();
+        let Some(database) = &mut self.database else {
+            status.problem = Some("there is no database".into());
+            return status;
+        };
+        let mut known = Vec::new();
+        for metadata in self.graph.metadata() {
+            let table = database.annotations.get(&metadata.id);
+            let name = match table {
+                Some(Ok(table)) => Some(table.name.clone()),
+                _ => database.disabled.get(&metadata.id).map(|t| t.name.clone()),
+            };
+            known.extend(name);
+            let records = self.annotations.get(&metadata.id);
+            let (saved, unsaved) = match records {
+                Some(Ok(records)) => (records.saved.len(), records.drafts.len()),
+                _ => (0, 0),
+            };
+            let problem = match (table, records) {
+                (Some(Err(why)), _) | (_, Some(Err(why))) => Some(why.clone()),
+                (None, _) => Some("there is no database".to_owned()),
+                _ => None,
+            };
+            let label = |&parameter: &crate::graph::ParamId| {
+                self.graph.parameter(parameter).map(|p| p.display_name()).unwrap_or_default()
+            };
+            let editors = self.graph.nodes().iter().filter(|n| {
+                n.annotate.as_ref().is_some_and(|a| a.tables.contains(&metadata.id))
+            });
+            status.tables.push(TableStatus {
+                model: metadata.name.clone(),
+                keys: metadata.keys.iter().map(label).collect(),
+                many: metadata.many,
+                shape: metadata.region.as_ref().map(|r| format!("{:?}", r.shape).to_lowercase()),
+                editors: editors.map(|n| n.name.clone()).collect(),
+                saved,
+                unsaved,
+                problem,
+            });
+        }
+        match database.results.stored_tables() {
+            Ok(stored) => {
+                status.unused = stored.into_iter().filter(|n| !known.contains(n)).collect();
+            }
+            Err(why) => status.problem = Some(why),
+        }
+        status
+    }
+
+    /// The table of the model called `model`, whether it can be used or not.
+    fn model_table(&self, model: &str) -> Result<Table, String> {
+        let metadata = self.graph.metadata().iter().find(|t| t.name == model);
+        let metadata = metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
+        let database = self.database.as_ref().ok_or("there is no database")?;
+        match database.annotations.get(&metadata.id) {
+            Some(Ok(table)) => Ok(table.clone()),
+            _ => database
+                .disabled
+                .get(&metadata.id)
+                .cloned()
+                .ok_or_else(|| format!("`{model}` has no table in the database: it cannot be named")),
+        }
+    }
+
+    /// Makes what the database has of `model` fit its fields now, see
+    /// [`crate::Results::migrate_table`].
+    pub fn migrate_metadata(&mut self, model: &str) -> Result<String, String> {
+        let table = self.model_table(model)?;
+        let database = self.database.as_mut().ok_or("there is no database")?;
+        let said = database.results.migrate_table(&table)?;
+        self.metadata_changed(&table);
+        Ok(said)
+    }
+
+    /// Puts what the database has of `model` aside, see
+    /// [`crate::Results::archive_table`].
+    pub fn archive_metadata(&mut self, model: &str) -> Result<String, String> {
+        let table = self.model_table(model)?;
+        let database = self.database.as_mut().ok_or("there is no database")?;
+        let said = database.results.archive_table(&table)?;
+        self.metadata_changed(&table);
+        Ok(said)
+    }
+
+    /// Looks at the table again, and at what is computed from it.
+    fn metadata_changed(&mut self, table: &Table) {
+        let Some(database) = &mut self.database else {
+            return;
+        };
+        let usable = database.results.prepare_table(table).map(|()| table.clone());
+        match usable {
+            Ok(table) => {
+                database.disabled.remove(&table.id);
+                database.annotations.insert(table.id, Ok(table));
+            }
+            Err(why) => {
+                database.disabled.insert(table.id, table.clone());
+                database.annotations.insert(table.id, Err(why));
+            }
+        }
+        self.read_annotations();
+        self.invalidate(self.graph.table_dependents(table.id));
+        self.schedule();
+    }
+}
+
+/// Whether `shape` and `values` are those of a record of `table`.
+fn valid(table: &Table, shape: Option<&crate::shapes::Shape>, values: &[String]) -> Option<()> {
+    if let Some(shape) = shape {
+        shape.validate().ok()?;
+    }
+    table.cells(shape, values).ok().map(drop)
 }
 
 fn reversed(step: Step) -> Step {
@@ -326,40 +657,39 @@ fn reversed(step: Step) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotations;
+    use crate::annotations::{self, Memory};
     use crate::database::{Database, Results, Stored};
-    use crate::graph::{Annotate, GraphBuilder, Input, Layer, ParamKey, ShapeKind};
+    use crate::graph::{
+        Annotate, GraphBuilder, Input, Metadata, ParamId, ParamKey, Region, ShapeKind,
+    };
     use crate::protocol::{Arg, Output, Request};
     use crate::shapes::Shape;
     use crate::{Engine, Place};
+    use std::sync::{Arc, Mutex};
 
-    /// Annotations in memory, and nothing else.
-    #[derive(Debug, Default)]
-    struct Memory {
-        rows: Vec<Row>,
-        last: i64,
-    }
+    /// Records in memory, and nothing else.
+    #[derive(Clone, Debug, Default)]
+    struct Records(Arc<Mutex<Memory>>);
 
-    impl Results for Memory {
+    impl Results for Records {
         fn annotations(&mut self, _: &annotations::Table) -> Result<Vec<Row>, String> {
-            Ok(self.rows.clone())
+            Ok(self.0.lock().unwrap().saved.clone())
         }
-        fn put_annotation(
-            &mut self,
-            _: &annotations::Table,
-            id: Option<i64>,
-            row: &Row,
-        ) -> Result<i64, String> {
-            let id = id.unwrap_or_else(|| {
-                self.last += 1;
-                self.last
-            });
-            self.rows.retain(|r| r.id != id);
-            self.rows.push(Row { id, ..row.clone() });
-            Ok(id)
+        fn drafts(&mut self, _: &annotations::Table) -> Result<Vec<Draft>, String> {
+            Ok(self.0.lock().unwrap().drafts.clone())
         }
-        fn remove_annotation(&mut self, _: &annotations::Table, id: i64) -> Result<(), String> {
-            self.rows.retain(|r| r.id != id);
+        fn put_draft(&mut self, _: &annotations::Table, draft: &Draft) -> Result<i64, String> {
+            Ok(self.0.lock().unwrap().put_draft(draft))
+        }
+        fn remove_draft(&mut self, _: &annotations::Table, id: i64) -> Result<(), String> {
+            self.0.lock().unwrap().remove_draft(id);
+            Ok(())
+        }
+        fn save_drafts(&mut self, _: &annotations::Table) -> Result<Vec<Row>, String> {
+            Ok(self.0.lock().unwrap().save_drafts())
+        }
+        fn revert_drafts(&mut self, _: &annotations::Table) -> Result<(), String> {
+            self.0.lock().unwrap().drafts.clear();
             Ok(())
         }
         fn load(&mut self, _: &database::Table, _: &[Cell]) -> Result<Option<Stored>, String> {
@@ -396,10 +726,8 @@ mod tests {
     }
 
     const IMG: NodeId = NodeId(0);
-    const FRAME: ParamKey = ParamKey::Implicit {
-        node: IMG,
-        input: 0,
-    };
+    const FRAME: ParamKey = ParamKey::Explicit { parameter: ParamId(0) };
+    const TABLE: MetadataId = MetadataId(0);
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
@@ -411,38 +739,53 @@ mod tests {
         }
     }
 
-    /// img(frame, brightness), annotated by frame; count(boxes) of the current
-    /// ones.
-    fn engine() -> Engine {
+    fn rectangle(x: f64) -> Shape {
+        Shape::Rectangle {
+            x,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            label: None,
+            color: None,
+        }
+    }
+
+    /// `img(frame, brightness)`, edited with a table kept by the frame; `count`
+    /// queries its records for the frame.
+    fn engine_with(many: bool, memory: Memory) -> (Engine, Records) {
         let mut graph = GraphBuilder::new();
+        let frame = graph.add_parameter("int", Some("frame".into()));
+        let mut metadata = Metadata::new("Box", vec![frame], many);
+        metadata.region = Some(Region {
+            field: "area".into(),
+            shape: ShapeKind::Rectangle,
+        });
+        let table = graph.push_table(metadata);
         let inputs = vec![
-            input("frame", "int", Binding::Implicit),
+            input("frame", "int", Binding::Parameter { parameter: frame }),
             input("brightness", "int", Binding::Implicit),
         ];
         let img = graph.add_node("img", None, inputs, "ndarray").unwrap();
-        let layers = vec![Layer {
-            name: "Rectangle".into(),
-            shape: ShapeKind::Rectangle,
-            fields: Vec::new(),
-        }];
-        let key = Some(vec![FRAME]);
-        graph.nodes[img.0].annotate = Some(Annotate { layers, key });
-        let binding = Binding::Query {
-            node: img,
-            what: Query::Annotations { layer: 0, all: false },
-        };
-        let boxes = input("boxes", "list[plexure.Rectangle]", binding);
+        graph.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        let boxes = input("boxes", "list[Box]", Binding::Table { table, all: false });
         graph.add_node("count", None, vec![boxes], "int").unwrap();
-        let table = annotations::table(&graph.clone().build().unwrap(), img, 0, "a.py").unwrap();
+        let built = graph.build().unwrap();
+        let found = annotations::table(&built, table, "a.py").unwrap();
+        let results = Records(Arc::new(Mutex::new(memory)));
         let mut engine = Engine::new(Place::Server);
         engine.set_database(Some(Database {
-            results: Box::new(Memory::default()),
+            results: Box::new(results.clone()),
             tables: Default::default(),
-            annotations: [((img, 0), Ok(table))].into(),
+            annotations: [(table, Ok(found))].into(),
+            disabled: Default::default(),
             data: None,
         }));
-        engine.set_graph(graph.build().unwrap());
-        engine
+        engine.set_graph(built);
+        (engine, results)
+    }
+
+    fn engine() -> (Engine, Records) {
+        engine_with(true, Memory::default())
     }
 
     /// How many boxes each run of `count` was given.
@@ -460,35 +803,20 @@ mod tests {
         counts
     }
 
-    fn rectangle(x: f64) -> Shape {
-        Shape::Rectangle {
-            x,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-            label: None,
-            color: None,
-        }
-    }
-
     fn view(engine: &Engine) -> NodeAnnotations {
         engine.annotation_views().remove(&IMG).unwrap()
     }
 
     fn edit(engine: &mut Engine, change: Change) {
-        let at = view(engine).at.unwrap();
-        engine.annotate(&Edit {
-            node: IMG,
-            at,
-            change,
-        });
+        let at = view(engine).at.unwrap_or_default();
+        engine.annotate(&Edit { node: IMG, at, change });
     }
 
     fn add(engine: &mut Engine, x: f64) {
         let change = Change::Add {
             layer: 0,
             index: None,
-            shape: rectangle(x),
+            shape: Some(rectangle(x)),
             values: Vec::new(),
         };
         edit(engine, change);
@@ -499,21 +827,39 @@ mod tests {
         layers[0]
             .iter()
             .filter_map(|i| match i.shape {
-                Shape::Rectangle { x, .. } => Some(x),
+                Some(Shape::Rectangle { x, .. }) => Some(x),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn saved(results: &Records) -> Vec<f64> {
+        let saved = results.0.lock().unwrap().saved.clone();
+        saved
+            .iter()
+            .filter_map(|r| match r.shape {
+                Some(Shape::Rectangle { x, .. }) => Some(x),
                 _ => None,
             })
             .collect()
     }
 
     #[test]
-    fn consumers_get_the_current_annotations_and_wait_only_for_their_key() {
-        let mut e = engine();
+    fn consumers_get_the_saved_records_and_wait_only_for_their_key() {
+        let (mut e, results) = engine();
         assert!(view(&e).at.is_none());
+        assert!(view(&e).problem.is_some());
         assert!(counted(&mut e).is_empty());
         // The brightness is not needed, nor the image.
         e.set_parameter(FRAME, Some("1".into()));
         assert_eq!(counted(&mut e), [0]);
         add(&mut e, 5.0);
+        // Seen by the user, not saved, so not by nodes.
+        assert_eq!(xs(&e), [5.0]);
+        assert!(counted(&mut e).is_empty());
+        assert!(saved(&results).is_empty());
+        edit(&mut e, Change::Save);
+        assert_eq!(saved(&results), [5.0]);
         assert_eq!(counted(&mut e), [1]);
         // Moving to another frame and back.
         e.set_parameter(FRAME, Some("2".into()));
@@ -525,24 +871,55 @@ mod tests {
     }
 
     #[test]
+    fn changes_are_kept_apart_until_they_are_saved() {
+        let (mut e, results) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        add(&mut e, 1.0);
+        assert_eq!(view(&e).unsaved, [1]);
+        assert!(view(&e).layers[0][0].unsaved);
+        assert!(view(&e).layers[0][0].id < 0);
+        assert!(view(&e).is_unsaved());
+        // Drafts are in the database, and are there after a restart.
+        let memory = results.0.lock().unwrap().clone();
+        assert_eq!(memory.drafts.len(), 1);
+        let (mut again, _) = engine_with(true, memory);
+        again.set_parameter(FRAME, Some("1".into()));
+        assert_eq!(xs(&again), [1.0]);
+        assert_eq!(view(&again).unsaved, [1]);
+        edit(&mut e, Change::Save);
+        assert_eq!(view(&e).unsaved, [0]);
+        assert!(view(&e).layers[0][0].id > 0);
+        assert!(!view(&e).layers[0][0].unsaved);
+        assert!(results.0.lock().unwrap().drafts.is_empty());
+        // Changing a saved one, and removing another, are drafts too.
+        add(&mut e, 2.0);
+        edit(&mut e, Change::Save);
+        let [first, second] = [0, 1].map(|i| view(&e).layers[0][i].id);
+        let shape = Some(rectangle(9.0));
+        edit(&mut e, Change::Update { layer: 0, id: first, shape, values: Vec::new() });
+        edit(&mut e, Change::Remove { layer: 0, id: second });
+        assert_eq!(xs(&e), [9.0]);
+        assert_eq!(saved(&results), [1.0, 2.0]);
+        assert_eq!(view(&e).unsaved, [2]);
+        assert_eq!(view(&e).layers[0][0].id, first);
+        assert!(view(&e).layers[0][0].unsaved);
+        edit(&mut e, Change::Save);
+        assert_eq!(saved(&results), [9.0]);
+        assert_eq!(view(&e).unsaved, [0]);
+    }
+
+    #[test]
     fn changes_are_taken_back_and_made_again() {
-        let mut e = engine();
+        let (mut e, _) = engine();
         e.set_parameter(FRAME, Some("1".into()));
         add(&mut e, 1.0);
         let id = view(&e).layers[0][0].id;
-        let shape = rectangle(2.0);
+        let shape = Some(rectangle(2.0));
         let values = Vec::new();
-        edit(
-            &mut e,
-            Change::Update {
-                layer: 0,
-                id,
-                shape,
-                values,
-            },
-        );
+        edit(&mut e, Change::Update { layer: 0, id, shape, values });
         edit(&mut e, Change::Remove { layer: 0, id });
         assert!(xs(&e).is_empty());
+        assert_eq!(view(&e).unsaved, [0]);
         for expected in [vec![2.0], vec![1.0], vec![]] {
             edit(&mut e, Change::Undo);
             assert_eq!(xs(&e), expected);
@@ -559,24 +936,157 @@ mod tests {
     }
 
     #[test]
+    fn taking_back_what_changed_a_saved_record_leaves_no_draft() {
+        let (mut e, results) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        add(&mut e, 1.0);
+        edit(&mut e, Change::Save);
+        let id = view(&e).layers[0][0].id;
+        let shape = Some(rectangle(2.0));
+        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        edit(&mut e, Change::Remove { layer: 0, id });
+        assert_eq!(view(&e).unsaved, [1]);
+        // Saving ends what could be taken back.
+        assert!(view(&e).undo);
+        edit(&mut e, Change::Undo);
+        edit(&mut e, Change::Undo);
+        assert_eq!(xs(&e), [1.0]);
+        assert_eq!(view(&e).unsaved, [0]);
+        assert!(results.0.lock().unwrap().drafts.is_empty());
+        // Putting back what it was is no change either.
+        let shape = Some(rectangle(5.0));
+        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        let shape = Some(rectangle(1.0));
+        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        assert_eq!(view(&e).unsaved, [0]);
+        add(&mut e, 7.0);
+        edit(&mut e, Change::Save);
+        assert!(!view(&e).undo);
+    }
+
+    #[test]
+    fn changes_can_be_dropped() {
+        let (mut e, results) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        add(&mut e, 1.0);
+        edit(&mut e, Change::Save);
+        let id = view(&e).layers[0][0].id;
+        add(&mut e, 2.0);
+        edit(&mut e, Change::Remove { layer: 0, id });
+        assert_eq!(xs(&e), [2.0]);
+        edit(&mut e, Change::Revert);
+        assert_eq!(xs(&e), [1.0]);
+        assert_eq!(view(&e).unsaved, [0]);
+        assert!(!view(&e).undo);
+        assert!(results.0.lock().unwrap().drafts.is_empty());
+        assert_eq!(saved(&results), [1.0]);
+    }
+
+    #[test]
+    fn saving_computes_again_only_what_changed() {
+        let (mut e, _) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        assert_eq!(counted(&mut e), [0]);
+        add(&mut e, 1.0);
+        edit(&mut e, Change::Save);
+        assert_eq!(counted(&mut e), [1]);
+        // Saving nothing, or what changes nothing for it.
+        edit(&mut e, Change::Save);
+        assert!(counted(&mut e).is_empty());
+        e.set_parameter(FRAME, Some("2".into()));
+        assert_eq!(counted(&mut e), [0]);
+        add(&mut e, 1.0);
+        edit(&mut e, Change::Save);
+        // Of frame 1, which is not its frame.
+        assert_eq!(counted(&mut e), [1]);
+        e.set_parameter(FRAME, Some("3".into()));
+        assert_eq!(counted(&mut e), [0]);
+        let other = view(&e).at.clone();
+        edit(&mut e, Change::Save);
+        assert_eq!(view(&e).at, other);
+        assert!(counted(&mut e).is_empty());
+    }
+
+    #[test]
+    fn a_save_without_values_for_the_parameters_works() {
+        let (mut e, results) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        add(&mut e, 1.0);
+        e.set_parameter(FRAME, None);
+        assert!(view(&e).at.is_none());
+        // Without a value editing is not possible, saving is.
+        add(&mut e, 2.0);
+        e.annotate(&Edit { node: IMG, at: String::new(), change: Change::Save });
+        assert_eq!(saved(&results), [1.0]);
+    }
+
+    #[test]
+    fn a_table_with_one_record_per_key_has_one() {
+        let (mut e, _) = engine_with(false, Memory::default());
+        e.set_parameter(FRAME, Some("1".into()));
+        add(&mut e, 1.0);
+        // It is changed instead.
+        add(&mut e, 2.0);
+        assert_eq!(xs(&e), [1.0]);
+        e.set_parameter(FRAME, Some("2".into()));
+        add(&mut e, 3.0);
+        assert_eq!(xs(&e), [3.0]);
+        let id = view(&e).layers[0][0].id;
+        edit(&mut e, Change::Remove { layer: 0, id });
+        add(&mut e, 4.0);
+        assert_eq!(xs(&e), [4.0]);
+    }
+
+    #[test]
     fn changes_for_other_values_are_not_applied() {
-        let mut e = engine();
+        let (mut e, _) = engine();
         e.set_parameter(FRAME, Some("1".into()));
         let at = view(&e).at.unwrap();
         e.set_parameter(FRAME, Some("2".into()));
         let change = Change::Add {
             layer: 0,
             index: None,
-            shape: rectangle(1.0),
+            shape: Some(rectangle(1.0)),
             values: Vec::new(),
         };
-        e.annotate(&Edit {
-            node: IMG,
-            at,
-            change,
-        });
+        e.annotate(&Edit { node: IMG, at, change });
         assert!(xs(&e).is_empty());
         e.set_parameter(FRAME, Some("1".into()));
         assert!(xs(&e).is_empty());
+    }
+
+    #[test]
+    fn a_shape_has_to_be_what_the_model_has() {
+        let (mut e, _) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        let nothing = Change::Add { layer: 0, index: None, shape: None, values: Vec::new() };
+        edit(&mut e, nothing);
+        let point = Shape::Point { x: 1.0, y: 1.0, label: None, color: None };
+        let wrong = Change::Add { layer: 0, index: None, shape: Some(point), values: Vec::new() };
+        edit(&mut e, wrong);
+        let not_a_rectangle = Shape::Rectangle { x: 0.0, y: 0.0, w: -1.0, h: 1.0, label: None, color: None };
+        let invalid = Change::Add { layer: 0, index: None, shape: Some(not_a_rectangle), values: Vec::new() };
+        edit(&mut e, invalid);
+        assert!(view(&e).layers[0].is_empty());
+        assert_eq!(view(&e).unsaved, [0]);
+    }
+
+    #[test]
+    fn a_table_which_cannot_be_used_says_why_and_nothing_else_is_affected() {
+        let (mut e, results) = engine();
+        let table = e.database.as_ref().unwrap().annotations[&TABLE].clone();
+        let mut database = e.database.take().unwrap();
+        database.annotations.insert(TABLE, Err("its model changed".into()));
+        e.set_database(Some(database));
+        e.set_parameter(FRAME, Some("1".into()));
+        let seen = view(&e);
+        assert_eq!(seen.unusable, [Some("its model changed".to_owned())]);
+        assert!(seen.at.is_none());
+        add(&mut e, 1.0);
+        assert!(results.0.lock().unwrap().drafts.is_empty());
+        // What is computed from it says so.
+        let requests = e.take_requests();
+        assert!(requests.is_empty(), "{requests:?}");
+        drop(table);
     }
 }

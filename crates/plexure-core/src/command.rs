@@ -56,6 +56,8 @@ pub enum Command {
     Serve { host: IpAddr, port: u16 },
     /// What the user drew on the images of a node.
     Annotations { node: String },
+    /// The tables of metadata, or what is done to one.
+    Metadata { action: MetadataAction },
     /// Part of the result of a node which has one: rows of a data frame, an
     /// image, or the children of a value.
     Content(ContentQuery),
@@ -109,16 +111,35 @@ pub struct ContentQuery {
     pub options: BTreeMap<String, String>,
 }
 
-/// The annotations of one kind.
+/// What `plexure metadata` does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataAction {
+    /// Tells what there is.
+    List,
+    /// Adds the new fields of a model to what the database has of it.
+    Migrate { model: String },
+    /// Puts what the database has of a model aside.
+    Archive { model: String },
+}
+
+/// The records of one table.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerReport {
     pub name: String,
     /// The names of what they have besides their shapes.
     pub fields: Vec<String>,
     pub items: Vec<annotations::Item>,
+    /// How many changes of the table (for any parameter values) are not saved.
+    #[serde(default)]
+    pub unsaved: usize,
+    /// Why the table cannot be used, if that is so.
+    #[serde(default)]
+    pub unusable: Option<String>,
 }
 
-/// What the user drew on the images of a node, for the current parameter values.
+/// What the user entered about what a node shows, for the current parameter
+/// values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnnotationsReport {
     pub node: String,
@@ -244,6 +265,9 @@ pub enum Answer {
     Report(Report),
     Content(Content),
     Annotations(AnnotationsReport),
+    Metadata(annotations::MetadataStatus),
+    /// What was done, for what is not a question.
+    Done(String),
     /// Where the web UI of the session is.
     Serving { url: String },
     Logs(Vec<LogRecord>),
@@ -469,10 +493,10 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     node,
                     what: Query::History,
                 } => format!("{name}=history of {}", name_of(node)),
-                Binding::Query {
-                    node,
-                    what: Query::Annotations { .. },
-                } => format!("{name}=annotations of {}", name_of(node)),
+                Binding::Table { table, .. } => {
+                    let table = graph.table(table).map_or("?", |t| t.name.as_str());
+                    format!("{name}=records of {table}")
+                }
                 // Not something it is computed from.
                 Binding::Setter { .. } | Binding::Progress | Binding::Cancel => return None,
             })
@@ -880,26 +904,29 @@ fn describe_values(params: &[crate::history::RunParam]) -> String {
     described.join(", ")
 }
 
-/// The annotations of a node, those of `snapshot`.
+/// The records of the tables of a node, those of `snapshot`.
 pub fn annotations_report(snapshot: &Snapshot, node: &str) -> Result<AnnotationsReport, String> {
     let id = resolve_node(&snapshot.graph, node)?;
-    let layers = snapshot
+    let annotate = snapshot
         .graph
         .node(id)
         .and_then(|n| n.annotate.as_ref())
         .ok_or_else(|| format!("`{node}` cannot be annotated"))?;
     let current = snapshot.annotations.get(&id);
-    let layers = layers
-        .layers
+    let layers = annotate
+        .tables
         .iter()
         .enumerate()
-        .map(|(index, layer)| LayerReport {
-            name: layer.name.clone(),
-            fields: layer.fields.iter().map(|f| f.name.clone()).collect(),
-            items: current
-                .and_then(|c| c.layers.get(index))
-                .cloned()
-                .unwrap_or_default(),
+        .filter_map(|(index, &table)| {
+            let table = snapshot.graph.table(table)?;
+            let of = current.and_then(|c| c.layers.get(index));
+            Some(LayerReport {
+                name: table.name.clone(),
+                fields: table.fields.iter().map(|f| f.name.clone()).collect(),
+                items: of.cloned().unwrap_or_default(),
+                unsaved: current.and_then(|c| c.unsaved.get(index)).copied().unwrap_or(0),
+                unusable: current.and_then(|c| c.unusable.get(index)).cloned().flatten(),
+            })
         })
         .collect();
     Ok(AnnotationsReport {
@@ -910,26 +937,77 @@ pub fn annotations_report(snapshot: &Snapshot, node: &str) -> Result<Annotations
     })
 }
 
-/// A line per annotation, below the name of its kind.
+/// A line per record, below the name of its table.
 pub fn render_annotations(report: &AnnotationsReport) -> String {
     let mut text = String::new();
     if let Some(problem) = &report.problem {
         let _ = writeln!(text, "{problem}");
     }
     for layer in &report.layers {
-        let _ = writeln!(text, "{}: {}", layer.name, layer.items.len());
+        let _ = write!(text, "{}: {}", layer.name, layer.items.len());
+        if layer.unsaved > 0 {
+            let _ = write!(text, " ({} changes not saved)", layer.unsaved);
+        }
+        text.push('\n');
+        if let Some(why) = &layer.unusable {
+            let _ = writeln!(text, "  cannot be used: {why}");
+        }
         for item in &layer.items {
-            let shape = serde_json::to_string(&item.shape).expect("serializable");
             let _ = write!(text, " ");
+            if item.unsaved {
+                let _ = write!(text, "*");
+            }
             if let Some(index) = item.index {
                 let _ = write!(text, " image {index}:");
             }
-            let _ = write!(text, " {shape}");
+            if let Some(shape) = &item.shape {
+                let shape = serde_json::to_string(shape).expect("serializable");
+                let _ = write!(text, " {shape}");
+            }
             for (name, value) in layer.fields.iter().zip(&item.values) {
                 let _ = write!(text, " {name}={value:?}");
             }
             text.push('\n');
         }
+    }
+    text
+}
+
+/// The tables of metadata, a line each, then what the database has in vain.
+pub fn render_metadata(status: &annotations::MetadataStatus) -> String {
+    let mut text = String::new();
+    if let Some(problem) = &status.problem {
+        let _ = writeln!(text, "cannot read the database: {problem}");
+    }
+    if status.tables.is_empty() && status.unused.is_empty() {
+        text.push_str("no tables of metadata\n");
+    }
+    for table in &status.tables {
+        let keys = if table.keys.is_empty() {
+            "all values".to_owned()
+        } else {
+            table.keys.join(", ")
+        };
+        let many = if table.many { "many" } else { "one" };
+        let shape = table.shape.as_deref().map_or_else(String::new, |s| format!(", {s}"));
+        let _ = write!(
+            text,
+            "{}: kept by {keys}; {many} per key{shape}; {} saved",
+            table.model, table.saved
+        );
+        if table.unsaved > 0 {
+            let _ = write!(text, ", {} changes not saved", table.unsaved);
+        }
+        if !table.editors.is_empty() {
+            let _ = write!(text, "; edited in {}", table.editors.join(", "));
+        }
+        text.push('\n');
+        if let Some(problem) = &table.problem {
+            let _ = writeln!(text, "  cannot be used: {problem}");
+        }
+    }
+    for name in &status.unused {
+        let _ = writeln!(text, "{name}: in the database, but no table of the file");
     }
     text
 }

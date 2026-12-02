@@ -10,7 +10,7 @@
 use crate::graph::Query;
 use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
-use crate::graph::{Binding, PersistMode, Graph, NodeId, ParamKey, ResultKind};
+use crate::graph::{Binding, Graph, MetadataId, NodeId, ParamKey, PersistMode, ResultKind};
 use crate::protocol::QueryData;
 use crate::table;
 use crate::value::{Choices, ValueType};
@@ -146,7 +146,7 @@ enum Source {
     },
     /// The version of a node upstream, which is the same for all rows.
     Version(String),
-    /// The digest of the data of a queried node or of annotations.
+    /// The digest of the data of a queried node or of a table of metadata.
     Data(DataSource),
 }
 
@@ -270,7 +270,7 @@ impl Table {
                 Source::Version(version) => Some(version),
                 Source::Data(DataSource::Query(node)) => digests.get(node),
                 // Those of the current values cannot be told by.
-                Source::Data(DataSource::Annotations { .. }) => None,
+                Source::Data(DataSource::Table { .. }) => None,
             };
             now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })
@@ -337,20 +337,46 @@ pub trait Results: Debug + Send {
     fn clear(&mut self, table: &Table) -> Result<(), String>;
     /// How many rows there are.
     fn count(&mut self, table: &Table) -> Result<u64, String>;
-    /// All annotations of a table, in the order of their ids.
+    /// All saved records of a table, in the order of their ids.
     fn annotations(
         &mut self,
         table: &annotations::Table,
     ) -> Result<Vec<annotations::Row>, String>;
-    /// Adds `row`, or replaces the one with `id`; returns the id it has. A new
-    /// one without gets one no row had before.
-    fn put_annotation(
+    /// What the user changed and did not save, in the order it was made.
+    fn drafts(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Draft>, String>;
+    /// Adds `draft` (with the id `0`) or replaces the one with its id; returns
+    /// its id. A new one gets one no draft had before.
+    fn put_draft(
         &mut self,
         table: &annotations::Table,
-        id: Option<i64>,
-        row: &annotations::Row,
+        draft: &annotations::Draft,
     ) -> Result<i64, String>;
-    fn remove_annotation(&mut self, table: &annotations::Table, id: i64) -> Result<(), String>;
+    fn remove_draft(&mut self, table: &annotations::Table, id: i64) -> Result<(), String>;
+    /// Makes the drafts what the table has, in one step, and returns the records
+    /// it has now. Nothing happens if that fails.
+    fn save_drafts(
+        &mut self,
+        table: &annotations::Table,
+    ) -> Result<Vec<annotations::Row>, String>;
+    /// Drops all drafts.
+    fn revert_drafts(&mut self, table: &annotations::Table) -> Result<(), String>;
+    /// Checks that the database has what `table` needs, as when it was opened.
+    fn prepare_table(&mut self, _: &annotations::Table) -> Result<(), String> {
+        Ok(())
+    }
+    /// Makes the tables the database has for a model which has other fields
+    /// those `table` has; says what was done.
+    fn migrate_table(&mut self, _: &annotations::Table) -> Result<String, String> {
+        Err("there is no database".into())
+    }
+    /// Puts the tables the database has for a model aside; says where they are.
+    fn archive_table(&mut self, _: &annotations::Table) -> Result<String, String> {
+        Err("there is no database".into())
+    }
+    /// The names of the tables of metadata the database has records for.
+    fn stored_tables(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// Rows of a table with [`Table::fields`], in the order of those. They are
     /// sorted by the field `sort` names (descending if so), then by what they
     /// are found by.
@@ -378,8 +404,11 @@ pub struct Database {
     pub results: Box<dyn Results>,
     /// The tables of the `persist` nodes, or why one keeps nothing.
     pub tables: BTreeMap<NodeId, Result<Table, String>>,
-    /// The tables of annotations by node and layer, or why there is none.
-    pub annotations: BTreeMap<(NodeId, usize), Result<annotations::Table, String>>,
+    /// The tables of metadata, or why one cannot be used.
+    pub annotations: BTreeMap<MetadataId, Result<annotations::Table, String>>,
+    /// Of those which cannot be used, what the model needs, so that what is in
+    /// the database can be migrated or put aside.
+    pub disabled: BTreeMap<MetadataId, annotations::Table>,
     /// The data storage, for tables of [`ResultType::Object`].
     pub data: Option<PathBuf>,
 }
@@ -511,9 +540,8 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Query { node, what: Query::History } => {
                     json!({"query": graph.node(node).map(|n| n.name.as_str())})
                 }
-                Binding::Query { node, what: Query::Annotations { layer, all } } => json!({
-                    "annotations": graph.node(node).map(|n| n.name.as_str()),
-                    "layer": layer,
+                Binding::Table { table, all } => json!({
+                    "table": graph.table(table).map(|t| t.name.as_str()),
                     "all": all,
                 }),
                 Binding::Parameter { parameter } => json!({
@@ -604,14 +632,14 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         });
         sources.push(Source::Data(DataSource::Query(n.id)));
     }
-    for (of, layer, all) in graph.annotation_set(id) {
-        let name = graph.node(of).map_or("", |n| n.name.as_str());
+    for (of, all) in graph.table_set(id) {
+        let name = graph.table(of).map_or("", |t| t.name.as_str());
         let scope = if all { ":all" } else { "" };
         columns.push(Column {
-            name: format!("a:{}:{layer}{scope}", encode(name)),
+            name: format!("a:{}{scope}", encode(name)),
             ty: ColumnType::Text,
         });
-        sources.push(Source::Data(DataSource::Annotations { node: of, layer, all }));
+        sources.push(Source::Data(DataSource::Table { table: of, all }));
     }
     match result {
         ResultType::Value(ty) => fields.push(Field {

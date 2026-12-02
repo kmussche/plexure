@@ -1,7 +1,7 @@
 //! What is derived from a [`Graph`] once, when it is built, as it does not change
 //! after that.
 
-use super::{Edge, Graph, GraphError, Node, NodeId, ParamKey, Parameter, Passes, Vertex};
+use super::{Binding, Edge, Graph, GraphError, Node, NodeId, ParamKey, Parameter, Passes, Vertex};
 use std::collections::BTreeSet;
 
 /// The edges by their ends, and what follows from them.
@@ -108,6 +108,10 @@ impl Index {
     fn parameters_of(&self, graph: &Graph, node: &Node) -> BTreeSet<ParamKey> {
         let mut found = BTreeSet::new();
         for (i, input) in node.inputs.iter().enumerate() {
+            if let Binding::Table { table, all: false } = input.binding {
+                found.extend(graph.table_key(table));
+                continue;
+            }
             let Some(edge) = input.binding.edge(node.id, i) else {
                 // An implicit one, if it is a parameter at all.
                 found.extend(graph.input_parameter(node.id, i));
@@ -116,13 +120,6 @@ impl Index {
             match (edge.kind.passes(), edge.from) {
                 (Passes::All, Vertex::Node(from)) => {
                     found.extend(self.parameter_sets[from.0].iter().copied());
-                }
-                (Passes::AnnotationKey, Vertex::Node(from)) => {
-                    let given = graph.nodes[from.0].annotate.as_ref();
-                    match given.and_then(|a| a.key.as_ref()) {
-                        Some(key) => found.extend(key.iter().copied()),
-                        None => found.extend(self.parameter_sets[from.0].iter().copied()),
-                    }
                 }
                 (Passes::Itself, Vertex::Parameter(parameter)) => {
                     found.insert(ParamKey::Explicit { parameter });
