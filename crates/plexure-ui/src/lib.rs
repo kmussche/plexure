@@ -22,8 +22,6 @@ mod graph_view;
 mod highlight;
 mod highlight_bar;
 mod icons;
-#[cfg(feature = "imgui")]
-mod imgui_view;
 mod image_view;
 mod plot_view;
 pub mod layout;
@@ -41,7 +39,7 @@ mod value_view;
 
 use dock::{Docking, PANELS, Tab};
 pub use image_view::{ImageView, pixel_tooltip_toggle};
-pub use plugin::{Host, PluginPanel, PluginTab, UiPlugin};
+pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
 pub use spinner::spinner;
 pub use value_view::NotThere;
 use egui::emath::TSTransform;

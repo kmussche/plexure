@@ -2872,11 +2872,24 @@ version = "0.1.0"
 dependencies = [
  "plexure-core",
  "plexure-gstreamer",
+ "plexure-imgui",
  "plexure-ui",
 ]
 
 [[package]]
 name = "plexure-gstreamer"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+ "plexure-core",
+ "plexure-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "plexure-imgui"
 version = "0.1.0"
 dependencies = [
  "egui",

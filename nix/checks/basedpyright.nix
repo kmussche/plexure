@@ -14,7 +14,7 @@ let
     ps.pydantic
     ps.matplotlib
     ps.plotnine
-    (pkgs.callPackage ../imgui-bundle.nix { })
+    (pkgs.callPackage ../ext/imgui-bundle.nix { })
     ps.pygobject3
   ]);
 in

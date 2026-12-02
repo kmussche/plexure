@@ -1,0 +1,23 @@
+[package]
+name = "plexure-imgui"
+description = "Views drawn with Dear ImGui (a plugin of plexure, see docs/plugins.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The egui half, which paints what Dear ImGui draws.
+ui = [ "dep:plexure-ui", "dep:egui" ]
+
+[dependencies]
+egui = { version = "0.37.0", default-features = false, optional = true }
+plexure-core.workspace = true
+plexure-ui = { workspace = true, optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }
+plexure-ui = { workspace = true, features = [ "testing" ] }

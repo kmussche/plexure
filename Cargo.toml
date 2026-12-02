@@ -19,3 +19,4 @@ plexure-core = { path = "crates/plexure-core", default-features = false }
 plexure-ui = { path = "crates/plexure-ui", default-features = false }
 plexure-ext = { path = "crates/plexure-ext", default-features = false }
 plexure-gstreamer = { path = "crates/plexure-gstreamer", default-features = false }
+plexure-imgui = { path = "crates/plexure-imgui", default-features = false }

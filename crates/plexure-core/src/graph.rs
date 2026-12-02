@@ -763,35 +763,6 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[cfg(feature = "imgui")]
-    fn imgui_views_may_set_what_they_show() {
-        use super::*;
-        let input = |name: &str, binding| Input {
-            name: name.into(),
-            ty: "int".into(),
-            binding,
-            default: None,
-            choices: None,
-        };
-        let mut graph = GraphBuilder::new();
-        let parameter = graph.add_parameter("int", None);
-        let inputs = vec![
-            input("value", Binding::Parameter { parameter }),
-            input("set", Binding::Setter { parameter }),
-        ];
-        graph
-            .add_node("view", None, inputs.clone(), crate::imgui::IMGUI)
-            .unwrap();
-        let built = graph.clone().build().unwrap();
-        assert_eq!(built.layers(), [1]);
-        assert_eq!(built.parameter_layer(parameter, &built.layers()), 0);
-        assert_eq!(built.set_by(NodeId(0)), [parameter].into());
-        // Any other node may not.
-        graph.nodes[0].returns = "int".into();
-        assert!(graph.build().is_err());
-    }
-
-    #[test]
     fn a_node_cannot_set_what_is_upstream_of_it() {
         use super::*;
         let input = |binding| Input {

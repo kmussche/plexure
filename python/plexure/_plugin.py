@@ -17,6 +17,9 @@ class Described(NamedTuple):
     kept: Any = None
     #: Replaces the text of the result, if set.
     text: str | None = None
+    #: What draws the result as the frames of an interactive plot: it has
+    #: ``info`` and ``interact(query)`` (see ``plexure-core/src/interact.rs``).
+    frames: Any = None
 
 
 class Reply(NamedTuple):
@@ -34,6 +37,8 @@ class WorkerPlugin:
     #: Whether requests are answered on a thread of their own, as when they take
     #: a while.
     threaded: bool = True
+    #: The worker, which has the names of nodes and the theme.
+    worker: Any = None
 
     def describe(self, node: int, result: Any) -> Described:
         """What is said of ``result``, which ``node`` returned. Raising is not a

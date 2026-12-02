@@ -28,7 +28,7 @@ let
       ps.pydantic
       ps.matplotlib
       ps.plotnine
-      (pkgs.callPackage ../imgui-bundle.nix { })
+      (pkgs.callPackage ../ext/imgui-bundle.nix { })
     ]
     ++ gstreamer.pythonPackages ps
   );

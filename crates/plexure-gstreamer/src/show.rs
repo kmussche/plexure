@@ -25,7 +25,13 @@ fn caps_block(caps: &str, indent: &str, full: bool) -> String {
 
 fn link_name(pipeline: &Pipeline, link: &Link) -> String {
     let path = |i: usize| pipeline.elements.get(i).map_or("?", |e| e.path.as_str());
-    format!("{}.{} -> {}.{}", path(link.from), link.from_pad, path(link.to), link.to_pad)
+    format!(
+        "{}.{} -> {}.{}",
+        path(link.from),
+        link.from_pad,
+        path(link.to),
+        link.to_pad
+    )
 }
 
 /// A pipeline as text, for what `plexure show` prints: its state, what is wrong
@@ -46,9 +52,15 @@ pub fn render_pipeline(pipeline: &Pipeline, full: bool) -> String {
         text.push(')');
     }
     if let Some(latency) = pipeline.latency {
-        let max = latency.max.map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
+        let max = latency
+            .max
+            .map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
         let live = if latency.live { "live, " } else { "" };
-        let _ = write!(text, ", {live}latency {:.0} ms to {max}", latency.min * 1000.0);
+        let _ = write!(
+            text,
+            ", {live}latency {:.0} ms to {max}",
+            latency.min * 1000.0
+        );
     }
     text.push('\n');
     for finding in &pipeline.findings {
@@ -101,9 +113,13 @@ pub fn render_pipeline(pipeline: &Pipeline, full: bool) -> String {
         let name = link_name(pipeline, link);
         let line = match (&link.caps, link.status) {
             (Some(caps), _) => format!("negotiated {}", caps_summary(caps).join(" ")),
-            (None, LinkStatus::Incompatible) if failure == Some(i) => "NO COMMON CAPS (first failure)".into(),
+            (None, LinkStatus::Incompatible) if failure == Some(i) => {
+                "NO COMMON CAPS (first failure)".into()
+            }
             (None, LinkStatus::Incompatible) => "no common caps".into(),
-            (None, _) if pipeline.state == PipelineState::Null => "not negotiated, not started".into(),
+            (None, _) if pipeline.state == PipelineState::Null => {
+                "not negotiated, not started".into()
+            }
             (None, _) => "not negotiated yet, the pads can work together".into(),
         };
         let _ = writeln!(text, "  {name}: {line}");
@@ -120,13 +136,24 @@ pub fn render_pipeline(pipeline: &Pipeline, full: bool) -> String {
         text.push_str("pads:\n");
         for pad in pads {
             let kind = if pad.source { "source" } else { "sink" };
-            let linked = pad.peer.as_deref().map_or("not linked".to_owned(), |p| format!("linked to {p}"));
+            let linked = pad
+                .peer
+                .as_deref()
+                .map_or("not linked".to_owned(), |p| format!("linked to {p}"));
             let _ = writeln!(text, "  {} ({kind}, {linked})", pad.name);
             if let Some(caps) = &pad.current {
                 let _ = writeln!(text, "    negotiated:");
                 text.push_str(&caps_block(caps, "      ", full));
             }
-            let _ = writeln!(text, "    answers now{}:", if pad.narrowed() { " (narrower than its template)" } else { "" });
+            let _ = writeln!(
+                text,
+                "    answers now{}:",
+                if pad.narrowed() {
+                    " (narrower than its template)"
+                } else {
+                    ""
+                }
+            );
             text.push_str(&caps_block(&pad.answers, "      ", full));
             if let Some(template) = pad.template_caps.as_ref().filter(|_| pad.narrowed()) {
                 let _ = writeln!(text, "    template:");
@@ -144,7 +171,11 @@ pub fn render_pipeline(pipeline: &Pipeline, full: bool) -> String {
                 if template.source { "source" } else { "sink" },
                 template.presence,
                 template.pads,
-                if template.pending() { ", not there yet" } else { "" }
+                if template.pending() {
+                    ", not there yet"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -178,8 +209,10 @@ mod tests {
             to_pad: "sink".into(),
             caps: caps.map(str::to_owned),
             status,
-            upstream: (status == LinkStatus::Incompatible).then(|| "video/x-raw, format=(string)I420".into()),
-            downstream: (status == LinkStatus::Incompatible).then(|| "video/x-raw, format=(string)RGBA".into()),
+            upstream: (status == LinkStatus::Incompatible)
+                .then(|| "video/x-raw, format=(string)I420".into()),
+            downstream: (status == LinkStatus::Incompatible)
+                .then(|| "video/x-raw, format=(string)RGBA".into()),
             conflicts,
             ..Link::default()
         };
@@ -187,7 +220,13 @@ mod tests {
             state: PipelineState::Paused,
             elements: vec![element("source"), element("first"), element("second")],
             links: vec![
-                link(0, 1, LinkStatus::Negotiated, Some("video/x-raw, width=(int)64, height=(int)48"), vec![]),
+                link(
+                    0,
+                    1,
+                    LinkStatus::Negotiated,
+                    Some("video/x-raw, width=(int)64, height=(int)48"),
+                    vec![],
+                ),
                 link(
                     1,
                     2,
@@ -219,14 +258,41 @@ mod tests {
             ..Pipeline::default()
         };
         let text = render_pipeline(&pipeline, false);
-        assert!(text.starts_with("pipeline of 3 elements, paused\n"), "{text}");
-        assert!(text.contains("negotiation fails at first.src -> second.sink"), "{text}");
-        assert!(text.contains("    video/x-raw, format=(string)I420\n"), "{text}");
-        assert!(text.contains("differ in format: (string)I420 against (string)RGBA"), "{text}");
-        assert!(text.contains("try: convert between them: videoconvert"), "{text}");
-        assert!(text.contains("source.src -> first.sink: negotiated video/x-raw 64×48"), "{text}");
-        assert!(text.contains("first.src -> second.sink: NO COMMON CAPS (first failure)"), "{text}");
-        assert!(text.contains("  error from first: not negotiated\n    reason not-negotiated (-4)"), "{text}");
-        assert!(text.contains("answers now (narrower than its template)"), "{text}");
+        assert!(
+            text.starts_with("pipeline of 3 elements, paused\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("negotiation fails at first.src -> second.sink"),
+            "{text}"
+        );
+        assert!(
+            text.contains("    video/x-raw, format=(string)I420\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("differ in format: (string)I420 against (string)RGBA"),
+            "{text}"
+        );
+        assert!(
+            text.contains("try: convert between them: videoconvert"),
+            "{text}"
+        );
+        assert!(
+            text.contains("source.src -> first.sink: negotiated video/x-raw 64×48"),
+            "{text}"
+        );
+        assert!(
+            text.contains("first.src -> second.sink: NO COMMON CAPS (first failure)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  error from first: not negotiated\n    reason not-negotiated (-4)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("answers now (narrower than its template)"),
+            "{text}"
+        );
     }
 }

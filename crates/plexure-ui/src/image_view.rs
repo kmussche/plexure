@@ -325,8 +325,7 @@ impl ImageView {
             vmin: None,
             vmax: None,
             figure: false,
-            #[cfg(feature = "imgui")]
-            imgui: false,
+            source: None,
         };
         self.next = Some(Loaded {
             query: ImageQuery {
@@ -476,8 +475,8 @@ fn contents(
     view.convert(ui.ctx());
     let node = target.label.as_str();
     // A Dear ImGui view stays, and takes input, while its node runs again.
-    if current.is_none() && view.live.as_ref().is_some_and(|live| live.imgui) {
-        interactive(app, ui, target, view, None, true);
+    if current.is_none() && view.live.as_ref().is_some_and(|live| live.drawn) {
+        interactive(app, ui, target, view, None, view.live.as_ref().and_then(|l| l.source.clone()));
         return;
     }
     let info = current.as_ref().map(|(_, info)| info);
@@ -498,13 +497,10 @@ fn contents(
     view.figure = info.figure;
     let defaults = default_settings(app, &target.node);
     let settings = view.plot.unwrap_or(defaults);
-    #[cfg(feature = "imgui")]
-    let imgui = info.imgui;
-    #[cfg(not(feature = "imgui"))]
-    let imgui = false;
-    if imgui || (info.figure && settings.interactive) {
+    let source = info.source.clone();
+    if source.is_some() || (info.figure && settings.interactive) {
         let run = current.map(|(run, _)| run);
-        interactive(app, ui, target, view, run, imgui);
+        interactive(app, ui, target, view, run, source);
         return;
     }
     view.live = None;
@@ -929,7 +925,7 @@ fn interactive(
     target: &Target,
     view: &mut ImageView,
     run: Option<u64>,
-    imgui: bool,
+    source: Option<String>,
 ) {
     let node = target.label.as_str();
     // A picture drawn before is of no use.
@@ -939,7 +935,14 @@ fn interactive(
     let defaults = default_settings(app, &target.node);
     // Taken out, so that the controls can have the view.
     let mut live = view.live.take().unwrap_or_default();
-    live.imgui = imgui;
+    live.drawn = source.is_some();
+    if let Some(name) = &source
+        && live.drawing.is_none()
+    {
+        live.drawing = app.plugin(name).and_then(|plugin| plugin.drawing());
+    }
+    live.source = source.clone();
+    let drawn = source.is_some();
     let shown_at = ui.available_rect_before_wrap();
     let mut switched = false;
     let offline = !run.map_or_else(|| app.connected(), |run| app.reaches(run));
@@ -947,7 +950,7 @@ fn interactive(
     let reached = run.filter(|_| !offline);
     let (query, area, plot) = live.show(ui, node, reached, offline, &target.path, |ui| {
         // Plot settings are of matplotlib.
-        if imgui {
+        if drawn {
             return;
         }
         if offline {

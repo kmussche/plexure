@@ -8,10 +8,6 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = [ "imgui" ]
-# Painting the views drawn with Dear ImGui (`plexure.ImGui`).
-imgui = [ "plexure-core/imgui" ]
-
 # What the tests of plugins need (see `testing`).
 testing = [ "dep:egui_kittest" ]
 

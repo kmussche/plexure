@@ -29,7 +29,12 @@ from typing import Any, ClassVar
 
 import plexure
 from plexure import _codec, _logging, _plugin, _pyodide, _setter, _shapes, _store
-from plexure._plexure import node_annotations, node_choices, node_functions
+from plexure._plexure import (
+    claimed_plugin,
+    node_annotations,
+    node_choices,
+    node_functions,
+)
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
@@ -341,10 +346,6 @@ def _is_ggplot(value: Any) -> bool:
 
 def _is_plot(value: Any) -> bool:
     return _is_figure(value) or _is_ggplot(value)
-
-
-def _is_imgui(value: Any) -> bool:
-    return isinstance(value, plexure.ImGui)
 
 
 def _makes_figures(annotation: object) -> bool:
@@ -755,8 +756,6 @@ class FigureImage(PilImage):
 
 
 def _image_text(info: dict) -> str:
-    if info.get("imgui"):
-        return "ImGui view"
     batch = info.get("batch")
     what = "image" if batch is None else f"batch of {batch} images"
     if info.get("figure"):
@@ -1278,7 +1277,6 @@ class Worker:
         # primitive.
         self.objects: list[dict | None] = []
         self.theme = Theme()
-        self.imgui_contexts: dict = {}
         # Why imported values could not be decoded, by run.
         self.unimported: dict[int, BaseException] = {}
         # Of the unfinished runs which can be told to stop.
@@ -1442,8 +1440,10 @@ class Worker:
             ]
             self.specs = [node.get("image") for node in graph["nodes"]]
             self.plugin_nodes = [
-                self.plugin(view["plugin"]) if isinstance(view, dict) else None
-                for view in (node.get("view") for node in graph["nodes"])
+                self.plugin(view["plugin"])
+                if isinstance(view, dict)
+                else self.claiming(node["returns"])
+                for node, view in ((n, n.get("view")) for n in graph["nodes"])
             ]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
@@ -1579,7 +1579,8 @@ class Worker:
         if node in self.defines:
             return self.describe_parameter(node, result), None, None, None
         if (plugin := self.plugin_nodes[node]) is not None:
-            return self.describe_plugin(plugin, node, result), None, None, None
+            output, frames = self.describe_plugin(plugin, node, result)
+            return output, None, frames, None
         spec = self.specs[node]
         table = images = image_error = tree = None
         if (
@@ -1587,13 +1588,10 @@ class Worker:
             or _is_pil_image(result)
             or _is_plexure_image(result)
             or _is_plot(result)
-            or _is_imgui(result)
         ):
             # Failing to show it is not a failure of the computation.
             try:
-                if _is_imgui(result):
-                    images = self.imgui_view(node, result)
-                elif _is_plot(result):
+                if _is_plot(result):
                     images = FigureImage(result)
                 else:
                     images = _images(result, spec)
@@ -1636,18 +1634,6 @@ class Worker:
             output["figures"] = True
         return output, table, images, tree
 
-    def imgui_view(self, node: int, result: Any) -> Any:
-        # Importing it imports imgui_bundle, which is optional.
-        from plexure import _imgui_view
-
-        name = self.names[node]
-        # One per node, kept across its runs: a widget being dragged stays so.
-        context = self.imgui_contexts.get(name)
-        if context is None:
-            context = self.imgui_contexts[name] = _imgui_view.Context()
-        dark = self.theme.dark
-        return _imgui_view.View(context, result, name, dark)
-
     def describe_parameter(self, node: int, result: Any) -> dict:
         """What is said about the ``Parameter`` a node returned."""
         if not isinstance(result, plexure.Parameter):
@@ -1667,11 +1653,17 @@ class Worker:
         found = self.plugins.get(name)
         if found is None:
             found = self.plugins[name] = _plugin.load(name)
+            found.worker = self
         return found
+
+    def claiming(self, annotation: str) -> _plugin.WorkerPlugin | None:
+        """The plugin which claims what a node is annotated to return."""
+        name = claimed_plugin(annotation)
+        return None if name is None else self.plugin(name)
 
     def describe_plugin(
         self, plugin: _plugin.WorkerPlugin, node: int, result: Any
-    ) -> dict:
+    ) -> tuple[dict, Any]:
         output: dict = {
             "text": _text(result),
             "ty": type(result).__qualname__,
@@ -1681,13 +1673,17 @@ class Worker:
             described = plugin.describe(node, result)
         except Exception as error:
             output["plugin"] = {plugin.name: {"error": _failure(error)["message"]}}
-            return output
-        output["plugin"] = {plugin.name: described.entry}
+            return output, None
+        # What only draws frames has nothing to say apart from them.
+        if described.entry or described.frames is None:
+            output["plugin"] = {plugin.name: described.entry}
         if described.text is not None:
             output["text"] = described.text
+        if described.frames is not None:
+            output["image"] = described.frames.info
         # Taken by ``report``, which knows the run.
         output["_kept"] = (plugin, node, described.kept)
-        return output
+        return output, described.frames
 
     def plugin_request(self, request: dict) -> None:
         """Answers what a plugin is asked, on a thread if it takes a while."""

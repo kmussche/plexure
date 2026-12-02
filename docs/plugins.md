@@ -1,7 +1,8 @@
 # Design: plugins inside the monolith
 
-Status: proposal, implemented on the bookmark `spike/plugins` (on top of
-`spike/gstreamer`; `main` is untouched until this has proved itself).
+Status: implemented on the bookmark `spike/plugins` (on top of `spike/gstreamer`;
+`main` is untouched until this has proved itself). See "As built" at the end for
+where the code differs from the sketches below.
 
 ## Why
 
@@ -181,3 +182,39 @@ Each step compiles and passes its tests.
 * Browsers (Pyodide) run no plugin: `browser.rs` ignores plugin events, as it
   ignores pipeline ones now.
 * `SCHEMA_VERSION` is increased by step 4 (tabs and saved entries change).
+
+## As built
+
+Both plugins, `gstreamer` and `imgui`, are separated; the core and `plexure-ui` name
+neither (`scripts/check-boundaries.py`, the nix check `boundaries`). Where the code
+differs from the sketches above:
+
+* One crate per plugin with a `ui` feature (`plexure-gstreamer`, `plexure-imgui`), not
+  two. `cargo tree -p plexure-py` has no egui; under `--workspace` cargo unifies
+  features, so `plexure-py` links it there. The check reads the manifests.
+* The request is `Request::Plugin { id, plugin, what, payload }` (`op` tags requests);
+  `PluginQuery` calls it `op`. There is no `Claim::decorator`: plugins make their own
+  decorators of the generic `plexure.view(NAME)` (`plexure.ext.gstreamer.pipeline`).
+* `Plugin` also has `view_label(entry)`, `notes(entry)` and `content(host, run, entry,
+  options)`; `plexure show --option key=value` replaces `--play` and `--element`.
+  `UiPlugin` also has `output`, `button`, `warning`, `receive`/`receive_all`, `sync`,
+  `stop_waiting`, `unload`, `clear`, `forget_shown`, `shown_images`, `save`/`restore`
+  and `drawing`; a panel has an icon.
+* Fan-out over the workers of all files is `Session::plugin_all` with
+  `PluginAllQuery { target }`, answered with a `FileReply` per file (the plugin reads
+  the node names from it), `POST /plugin-all`.
+* The interactive frame source of ImGui: `Claim::plot` (shown in the tab of a plot),
+  `ImageInfo::source` (the plugin drawing the frames), `Frame::drawn` (the plugin's JSON
+  and how many bytes come along), `InteractQuery::held` (what the UI holds, as the
+  textures), `UiPlugin::drawing` and `FrameDrawing`. The worker has `Described::frames`,
+  which `describe` returns for what draws frames, and `claimed_plugin(annotation)` of
+  the binding, so that a node annotated with a claimed class needs no decorator.
+* Tests of the views are in the plugin crates, with `plexure_ui::testing` (`Mock`,
+  with `plugin_handler`/`plugin_all_handler` and `drawn_frame`).
+* Public names moved: `plexure.pipeline` is `plexure.ext.gstreamer.pipeline`,
+  `plexure.ImGui` is `plexure.ext.imgui.ImGui`. `SCHEMA_VERSION` is 25: the tabs of
+  plugins are `Tab::Plugin`/`Tab::Panel` and what they keep is under the name of the
+  plugin.
+* Not done: a nix build of the whole package (the
+  changes to `nix/` were evaluated, not built; CI has to), and Pyodide builds of the
+  plugins (browsers run none).

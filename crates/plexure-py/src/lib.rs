@@ -4,8 +4,6 @@
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
 use plexure_core::table::DATAFRAME;
-#[cfg(feature = "imgui")]
-use plexure_core::IMGUI;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
@@ -246,10 +244,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
             }
             let _ = claim;
         }
-        if matches!(
-            name.as_str(),
-            "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui"
-        ) {
+        if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot") {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
                 ("DataFrame", Some("polars")) => return Ok(DATAFRAME.into()),
@@ -257,8 +252,6 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
                 ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
                 ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
-                #[cfg(feature = "imgui")]
-                ("ImGui", Some("plexure")) => return Ok(IMGUI.into()),
                 _ => {}
             }
         }
@@ -272,8 +265,7 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     let text = text.replace("__plexure__.", "");
     Ok(text
         .replace("plexure._shapes.", "plexure.")
-        .replace("plexure._image.", "plexure.")
-        .replace("plexure._imgui.", "plexure."))
+        .replace("plexure._image.", "plexure."))
 }
 
 /// Whether results annotated like this are structured, so that they can be seen
@@ -321,10 +313,11 @@ fn stored_as(annotation: &Bound<'_, PyAny>) -> PyResult<Option<ResultKind>> {
         PIL_IMAGE => return Ok(Some(ResultKind::Picture)),
         // Not stored: that would lose its overlays.
         PLEXURE_IMAGE => return Ok(None),
-        // Not stored either: it is a function.
-        #[cfg(feature = "imgui")]
-        IMGUI => return Ok(None),
         _ => {}
+    }
+    // Not stored either: it is a function.
+    if plexure_core::plugin::claimed(&annotation_text(annotation)?).is_some() {
+        return Ok(None);
     }
     // Numpy is optional: without it having been imported there are no arrays.
     let modules = py.import("sys")?.getattr("modules")?;
@@ -1813,6 +1806,12 @@ fn view(plugin: &str) -> PyResult<ViewDecorator> {
     Ok(ViewDecorator { plugin })
 }
 
+/// The plugin which claims results annotated like this, by its name.
+#[pyfunction]
+fn claimed_plugin(annotation: &str) -> Option<&'static str> {
+    plexure_core::plugin::claimed(annotation).map(|(plugin, _)| plugin.name())
+}
+
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
 /// `@bind(value=some_node, x=some_parameter)`. Apply it below `@node()`.
 #[pyfunction]
@@ -1940,11 +1939,10 @@ fn view_kind(
     if image || annotation_text(annotation)? == PLEXURE_IMAGE {
         return Ok(Some(ViewKind::Image));
     }
-    #[cfg(feature = "imgui")]
-    if annotation_text(annotation)? == IMGUI {
-        return Ok(Some(ViewKind::Plot));
-    }
-    if let Some((plugin, _)) = plexure_core::plugin::claimed(&annotation_text(annotation)?) {
+    if let Some((plugin, claim)) = plexure_core::plugin::claimed(&annotation_text(annotation)?) {
+        if claim.plot {
+            return Ok(Some(ViewKind::Plot));
+        }
         let name = PluginName::new(plugin.name()).expect("registered");
         return Ok(Some(ViewKind::Plugin(name)));
     }
@@ -2676,6 +2674,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_is_color, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
     m.add_function(wrap_pyfunction!(view, m)?)?;
+    m.add_function(wrap_pyfunction!(claimed_plugin, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;

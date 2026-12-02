@@ -53,7 +53,10 @@ fn pipeline_key(node: &str) -> String {
 }
 
 fn tap_key(target: &TapTarget) -> String {
-    format!("tap:{}", serde_json::to_string(target).expect("serializable"))
+    format!(
+        "tap:{}",
+        serde_json::to_string(target).expect("serializable")
+    )
 }
 
 fn parse_key(key: &str) -> Option<Key> {
@@ -92,14 +95,22 @@ impl UiPlugin for Pipelines {
     }
 
     fn tabs(&self) -> Vec<PluginTab> {
-        let pipelines = self.views.iter().filter(|(_, v)| v.open).map(|(node, _)| PluginTab {
-            key: pipeline_key(node),
-            node: Some(node.clone()),
-        });
-        let taps = self.taps.iter().filter(|(_, v)| v.open).map(|(target, _)| PluginTab {
-            key: tap_key(target),
-            node: Some(target.node.clone()),
-        });
+        let pipelines = self
+            .views
+            .iter()
+            .filter(|(_, v)| v.open)
+            .map(|(node, _)| PluginTab {
+                key: pipeline_key(node),
+                node: Some(node.clone()),
+            });
+        let taps = self
+            .taps
+            .iter()
+            .filter(|(_, v)| v.open)
+            .map(|(target, _)| PluginTab {
+                key: tap_key(target),
+                node: Some(target.node.clone()),
+            });
         pipelines.chain(taps).collect()
     }
 
@@ -168,7 +179,8 @@ impl UiPlugin for Pipelines {
 
     fn warning(&self, entry: &Json) -> Option<String> {
         let info: PipelineInfo = serde_json::from_value(entry.clone()).ok()?;
-        info.error.map(|error| format!("Cannot show this as a pipeline: {error}"))
+        info.error
+            .map(|error| format!("Cannot show this as a pipeline: {error}"))
     }
 
     fn receive(&mut self, data: &PluginData) {
@@ -232,18 +244,19 @@ impl UiPlugin for Pipelines {
     }
 
     fn shown_images(&self) -> Vec<ShownImage> {
-        self.taps.values().filter_map(|t| t.image.shown().cloned()).collect()
+        self.taps
+            .values()
+            .filter_map(|t| t.image.shown().cloned())
+            .collect()
     }
 
     fn save(&self) -> Vec<(String, Json)> {
-        let pipelines = self
-            .views
-            .iter()
-            .filter_map(|(node, v)| Some((pipeline_key(node), serde_json::to_value(v.saved()?).ok()?)));
-        let taps = self
-            .taps
-            .iter()
-            .filter_map(|(target, v)| Some((tap_key(target), serde_json::to_value(v.saved()?).ok()?)));
+        let pipelines = self.views.iter().filter_map(|(node, v)| {
+            Some((pipeline_key(node), serde_json::to_value(v.saved()?).ok()?))
+        });
+        let taps = self.taps.iter().filter_map(|(target, v)| {
+            Some((tap_key(target), serde_json::to_value(v.saved()?).ok()?))
+        });
         pipelines.chain(taps).collect()
     }
 

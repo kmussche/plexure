@@ -784,7 +784,7 @@ above, these are shown:
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
   zoom and pixel values;
 - `matplotlib.figure.Figure` and `plotnine.ggplot`: "Show plot" (📈);
-- `plexure.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
+- `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, images and figures can be opened too.
 
@@ -915,7 +915,7 @@ def wave() -> Figure:
 A node can return a view made with [Dear ImGui](https://github.com/pthom/imgui_bundle):
 buttons, sliders, tables, ImPlot plots, ImmVision images, and the rest of
 `imgui_bundle`. It comes with `plexure[imgui]` (which needs numpy). Annotate the node
-`-> plexure.ImGui` and return `plexure.ImGui(draw)`, where `draw()` makes the widgets of
+`-> ImGui` and return `ImGui(draw)` (`from plexure.ext.imgui import ImGui`), where `draw()` makes the widgets of
 one frame. It runs in the Python process, with no window of its own: plexure shows what
 it draws in a tab like that of a plot ("Show plot", 📈).
 
@@ -924,12 +924,13 @@ import numpy as np
 from imgui_bundle import imgui, implot
 import plexure
 from plexure import Parameter, SetValue, bind, node, setter
+from plexure.ext.imgui import ImGui
 
 frequency = Parameter[float]("frequency", min=0.5, max=10.0, default=2.0)
 
 @node()
 @bind(value=frequency, set_frequency=setter(frequency))
-def controls(value: float, set_frequency: SetValue[float]) -> plexure.ImGui:
+def controls(value: float, set_frequency: SetValue[float]) -> ImGui:
     def draw() -> None:
         changed, moved = imgui.slider_float("frequency", value, 0.5, 10.0)
         if changed:
@@ -937,11 +938,11 @@ def controls(value: float, set_frequency: SetValue[float]) -> plexure.ImGui:
         if imgui.button("double"):
             set_frequency(min(value * 2, 10.0))
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 @node()
 @bind(hertz=frequency)
-def wave(hertz: float) -> plexure.ImGui:
+def wave(hertz: float) -> ImGui:
     t = np.linspace(0, 1, 500)
     y = np.sin(2 * np.pi * hertz * t)
 
@@ -950,11 +951,11 @@ def wave(hertz: float) -> plexure.ImGui:
             implot.plot_line("sine", t, y)
             implot.end_plot()
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 ```
 
 - `draw` is called whenever the user does something with the view. With
-  `plexure.ImGui(draw, fps=30)` it is also called that often while the tab is open, for
+  `ImGui(draw, fps=30)` it is also called that often while the tab is open, for
   what moves on its own (`imgui.get_time()` is the time).
 - Keep the node stateless: `draw` is replaced whenever the node runs again, so what
   should last goes into parameters. What Dear ImGui itself keeps (where windows are,

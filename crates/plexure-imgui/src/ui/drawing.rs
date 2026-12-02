@@ -1,18 +1,18 @@
-//! What a Dear ImGui view draws (see [`plexure_core::imgui`]), painted as egui
-//! meshes, so with whatever renderer egui has.
+//! What a Dear ImGui view draws (see [`crate::model`]), painted as egui meshes, so
+//! with whatever renderer egui has.
 
+use crate::model::{INDEX_BYTES, ImGuiFrame, TextureVersion, VERTEX_BYTES};
 use egui::epaint::{Mesh, Vertex};
 use egui::{
     Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2,
 };
-use plexure_core::{ImGuiFrame, TextureVersion};
+use plexure_ui::FrameDrawing;
+use serde_json::Value as Json;
 use std::collections::BTreeMap;
-
-use plexure_core::imgui::{INDEX_BYTES, VERTEX_BYTES};
 
 /// The textures and the triangles last received.
 #[derive(Default)]
-pub(crate) struct Drawing {
+pub struct Drawing {
     /// By number, with the version.
     textures: BTreeMap<u64, (TextureHandle, u64)>,
     /// Received and not made into the above yet, in order.
@@ -22,24 +22,24 @@ pub(crate) struct Drawing {
 }
 
 impl Drawing {
-    pub(crate) fn receive(&mut self, frame: ImGuiFrame, data: Vec<u8>) {
+    fn push(&mut self, frame: ImGuiFrame, data: Vec<u8>) {
         self.pending.push((frame, data));
     }
 
     /// The textures there are, to be told when asking for the next frame.
-    pub(crate) fn textures(&self) -> Vec<TextureVersion> {
+    fn textures(&self) -> Vec<TextureVersion> {
         self.textures
             .iter()
             .map(|(&id, &(_, version))| TextureVersion { id, version })
             .collect()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    fn is_empty_now(&self) -> bool {
         self.meshes.is_empty()
     }
 
     /// Takes what was received.
-    pub(crate) fn update(&mut self, ctx: &Context) {
+    fn make(&mut self, ctx: &Context) {
         for (frame, data) in std::mem::take(&mut self.pending) {
             // Its length was checked when it arrived.
             if data.len() as u64 != frame.byte_len() {
@@ -122,7 +122,7 @@ impl Drawing {
     }
 
     /// Paints it with its top left at the one of `area`.
-    pub(crate) fn paint(&self, painter: &Painter, area: Rect) {
+    fn paint_meshes(&self, painter: &Painter, area: Rect) {
         let offset: Vec2 = area.min.to_vec2();
         for (clip, mesh) in &self.meshes {
             let clip = clip.translate(offset).intersect(area);
@@ -145,5 +145,30 @@ fn vertex(b: &[u8; VERTEX_BYTES]) -> Vertex {
         pos: Pos2::new(float(0), float(4)),
         uv: Pos2::new(float(8), float(12)),
         color: Color32::from_rgba_unmultiplied(b[16], b[17], b[18], b[19]),
+    }
+}
+
+impl FrameDrawing for Drawing {
+    fn receive(&mut self, content: Json, data: Vec<u8>) {
+        // What does not parse was not sent by the worker of this plexure.
+        if let Ok(frame) = serde_json::from_value(content) {
+            self.push(frame, data);
+        }
+    }
+
+    fn held(&self) -> Json {
+        serde_json::to_value(self.textures()).unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.is_empty_now()
+    }
+
+    fn update(&mut self, ctx: &Context) {
+        self.make(ctx);
+    }
+
+    fn paint(&self, painter: &Painter, area: Rect) {
+        self.paint_meshes(painter, area);
     }
 }

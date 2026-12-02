@@ -9,6 +9,8 @@ pub fn plugins() -> Vec<&'static dyn Plugin> {
     vec![
         #[cfg(feature = "gstreamer")]
         &plexure_gstreamer::GSTREAMER,
+        #[cfg(feature = "imgui")]
+        &plexure_imgui::IMGUI_PLUGIN,
     ]
 }
 
@@ -24,5 +26,7 @@ pub fn ui_plugins() -> Vec<Box<dyn plexure_ui::UiPlugin>> {
     vec![
         #[cfg(feature = "gstreamer")]
         plexure_gstreamer::ui::ui_plugin(),
+        #[cfg(feature = "imgui")]
+        plexure_imgui::ui::ui_plugin(),
     ]
 }

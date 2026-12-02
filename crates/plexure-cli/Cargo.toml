@@ -15,7 +15,7 @@ path = "src/main.rs"
 default = [ "imgui", "gstreamer" ]
 # Views drawn with Dear ImGui (`plexure.ImGui`).
 gstreamer = [ "plexure-ext/gstreamer" ]
-imgui = [ "plexure-core/imgui", "plexure-ui/imgui" ]
+imgui = [ "plexure-ext/imgui" ]
 
 [dependencies]
 axum = "0.8.9"

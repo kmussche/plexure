@@ -12,7 +12,9 @@ mod show;
 #[cfg(feature = "ui")]
 pub mod ui;
 
-use model::{GST_PIPELINE, Pipeline, PipelineAction, PipelineInfo, PipelineQuery, PipelineState, Severity};
+use model::{
+    GST_PIPELINE, Pipeline, PipelineAction, PipelineInfo, PipelineQuery, PipelineState, Severity,
+};
 use plexure_core::{Claim, Plugin, ShowHost};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -33,6 +35,7 @@ const CLAIMS: &[Claim] = &[Claim {
     class: "Pipeline",
     module_root: "gi",
     module_suffix: ".Gst",
+    plot: false,
 }];
 
 /// How long to look at a pipeline which is played to see what happens.
@@ -116,7 +119,8 @@ impl Plugin for Gstreamer {
     }
 
     fn render(&self, content: &Json, full: bool) -> Result<String, String> {
-        let pipeline: Pipeline = serde_json::from_value(content.clone()).map_err(|e| e.to_string())?;
+        let pipeline: Pipeline =
+            serde_json::from_value(content.clone()).map_err(|e| e.to_string())?;
         Ok(render_pipeline(&pipeline, full))
     }
 }

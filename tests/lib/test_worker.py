@@ -2045,18 +2045,19 @@ def test_path_results_are_shown_and_stored_as_text(start):
 IMGUI = """
 import plexure
 from imgui_bundle import imgui
+from plexure.ext.imgui import ImGui
 
 @plexure.node()
 @plexure.bind(set_level=plexure.setter(plexure.Parameter[int]()))
-def view(set_level: plexure.SetValue[int]) -> plexure.ImGui:
+def view(set_level: plexure.SetValue[int]) -> ImGui:
     def draw() -> None:
         if imgui.button("press", (200, 100)):
             set_level(3)
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 @plexure.node()
-def vision() -> plexure.ImGui:
+def vision() -> ImGui:
     import numpy
     from imgui_bundle import immvision
 
@@ -2065,15 +2066,15 @@ def vision() -> plexure.ImGui:
     def draw() -> None:
         immvision.image_display("image", image)
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 @plexure.node()
-def broken() -> plexure.ImGui:
+def broken() -> ImGui:
     def draw() -> None:
         imgui.begin_child("left open")
         raise ValueError("from draw")
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 """
 
 
@@ -2104,30 +2105,30 @@ def imgui_frame(worker, run, *events, textures=(), full=False):
         "dpi_percent": 100,
         "full": full,
         "events": list(events),
-        "textures": list(textures),
+        "held": list(textures),
     }
     worker.send(op="interact", id=5, query=query)
     event, data = worker.receive()
     frame = event["content"]["Ok"]
-    if "imgui" in frame:
-        draw = frame["imgui"]
+    if "drawn" in frame:
+        draw = frame["drawn"]["content"]
         size = sum(t["width"] * t["height"] * 4 for t in draw["textures"])
         size += sum(c["vertices"] * 20 + c["indices"] * 4 for c in draw["lists"])
-        assert len(data) == size
+        assert len(data) == size == frame["drawn"]["bytes"]
     return frame
 
 
 def test_imgui_views_are_drawn_and_set_parameters(imgui_worker):
     imgui_worker.send(op="run", run=1, node=0, args=[SET_LEVEL], dark=True)
     event, _ = imgui_worker.receive()
-    assert event["output"]["image"]["imgui"] is True
+    assert event["output"]["image"]["source"] == "imgui"
     first = imgui_frame(imgui_worker, 1, full=True)
     assert first["error"] is None and first["set"] == []
-    draw = first["imgui"]
+    draw = first["drawn"]["content"]
     assert draw["textures"] and any(c["vertices"] for c in draw["lists"])
     have = [{"id": t["id"], "version": t["version"]} for t in draw["textures"]]
     # Looks the same: nothing is sent.
-    assert "imgui" not in imgui_frame(imgui_worker, 1, textures=have)
+    assert "drawn" not in imgui_frame(imgui_worker, 1, textures=have)
 
     at = {"x": 50, "y": 40, "button": 1}
     clicked = imgui_frame(
@@ -2147,7 +2148,7 @@ def test_a_failing_draw_is_told_and_the_view_goes_on(imgui_worker):
     for _ in range(2):
         frame = imgui_frame(imgui_worker, 1, full=True)
         assert "ValueError: from draw" in frame["error"]
-        assert frame["imgui"]["lists"]
+        assert frame["drawn"]["content"]["lists"]
 
 
 def test_opengl_textures_are_read_back(imgui_worker):
@@ -2163,7 +2164,7 @@ def test_opengl_textures_are_read_back(imgui_worker):
         pytest.skip("no OpenGL without a window here")
     assert frame["error"] is None
     offset = 0
-    for texture in frame["imgui"]["textures"]:
+    for texture in frame["drawn"]["content"]["textures"]:
         size = texture["width"] * texture["height"] * 4
         # Dear ImGui's own are numbered from 1 << 30.
         if texture["id"] < 1 << 30:
@@ -2185,7 +2186,7 @@ def test_without_opengl_immvision_raises_and_the_view_goes_on(tmp_path, monkeypa
         for _ in range(2):
             frame = imgui_frame(worker, 1, full=True)
             assert "ImmVision needs OpenGL" in frame["error"]
-            assert frame["imgui"]["lists"]
+            assert frame["drawn"]["content"]["lists"]
     finally:
         worker.process.kill()
         worker.process.wait()

@@ -113,9 +113,9 @@ pub struct MockState {
     pub tool: ToolMode,
     pub frame_error: Option<String>,
     pub timer_ms: Option<u32>,
-    /// Answer frames with this instead of a picture.
-    #[cfg(feature = "imgui")]
-    pub imgui_frame: Option<(plexure_core::ImGuiFrame, Vec<u8>)>,
+    /// Answer frames with what a plugin draws, instead of a picture: its JSON and
+    /// the bytes which come along.
+    pub drawn_frame: Option<(serde_json::Value, Vec<u8>)>,
     pub history: (bool, bool),
     pub image_queries: Vec<ImageQuery>,
     pub annotations: std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
@@ -397,13 +397,15 @@ impl Backend for Mock {
         }
         state.frame_queries.push(query.clone());
         let (width, height) = (query.width, query.height);
-        #[cfg(feature = "imgui")]
-        if let Some((imgui, data)) = state.imgui_frame.clone() {
+        if let Some((content, data)) = state.drawn_frame.clone() {
             let frame = Frame {
                 width,
                 height,
+                drawn: Some(plexure_core::Drawn {
+                    bytes: data.len() as u64,
+                    content,
+                }),
                 data,
-                imgui: Some(imgui),
                 ..Frame::default()
             };
             state.frames.push(FrameData::new(&query, Ok(frame)));
@@ -429,8 +431,7 @@ impl Backend for Mock {
             timer_ms: state.timer_ms,
             back: state.history.0,
             forward: state.history.1,
-            #[cfg(feature = "imgui")]
-            imgui: None,
+            drawn: None,
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
     }
@@ -744,8 +745,7 @@ pub fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
     };
     let picture = Item {
         image: Some(Box::new(ImageInfo {
-            #[cfg(feature = "imgui")]
-            imgui: false,
+            source: None,
             dims: None,
             batch: None,
             width: 4,

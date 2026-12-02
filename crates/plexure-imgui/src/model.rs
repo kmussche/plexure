@@ -1,8 +1,8 @@
-//! Views drawn with Dear ImGui (`plexure.ImGui`), the `imgui` feature. The node's
-//! function runs in the Python worker, which has no window: it sends what Dear
-//! ImGui wants drawn as triangles, and the UI paints them. This goes the way of
-//! interactive plots (see [`crate::interact`]), with an [`ImGuiFrame`] instead of
-//! a picture.
+//! Views drawn with Dear ImGui (`plexure.ImGui`). The node's function runs in the
+//! Python worker, which has no window: it sends what Dear ImGui wants drawn as
+//! triangles, and the UI paints them. This goes the way of interactive plots (see
+//! `plexure_core::interact`), with an [`ImGuiFrame`] as what the frame draws
+//! (`Frame::drawn`) instead of a picture.
 
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +83,7 @@ impl ImGuiFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Frame;
+    use plexure_core::{Drawn, Frame};
 
     #[test]
     fn draw_data_has_to_be_as_long_as_said() {
@@ -106,7 +106,10 @@ mod tests {
         let mut frame = Frame {
             width: 100,
             height: 100,
-            imgui: Some(imgui),
+            drawn: Some(Drawn {
+                bytes: imgui.byte_len(),
+                content: serde_json::to_value(&imgui).unwrap(),
+            }),
             ..Frame::default()
         };
         assert!(frame.set_data(vec![0; 127]).is_err());

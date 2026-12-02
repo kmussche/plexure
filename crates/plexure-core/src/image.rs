@@ -257,11 +257,10 @@ pub struct ImageInfo {
     /// It is a plot: a drawing, whose pixel values mean nothing.
     #[serde(default)]
     pub figure: bool,
-    /// It is drawn with Dear ImGui (see the `imgui` module): there is no picture,
-    /// only frames. `figure` is set too.
-    #[cfg(feature = "imgui")]
-    #[serde(default)]
-    pub imgui: bool,
+    /// The plugin which draws it: there is no picture, only frames, which the
+    /// plugin makes sense of. `figure` is set too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl ImageInfo {
@@ -722,8 +721,7 @@ mod tests {
     #[test]
     fn finds_the_array_index() {
         let info = |dims: &str| ImageInfo {
-            #[cfg(feature = "imgui")]
-            imgui: false,
+            source: None,
             dims: Some(dims.into()),
             batch: None,
             width: 8,

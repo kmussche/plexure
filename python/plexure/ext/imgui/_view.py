@@ -16,7 +16,8 @@ from typing import Any
 
 from imgui_bundle import imgui, implot
 
-from plexure import _imgui_gl, _logging, _setter
+from plexure import _logging, _setter
+from plexure.ext.imgui import _gl as _imgui_gl
 
 # Dear ImGui has one current context.
 LOCK = threading.RLock()
@@ -191,7 +192,7 @@ class View:
             "channels": 4,
             "dtype": "uint8",
             "figure": True,
-            "imgui": True,
+            "source": "imgui",
         }
 
     def pixels(self, index: int) -> dict:
@@ -321,7 +322,7 @@ class View:
                 if command.elem_count
             }
         )
-        have = {t["id"]: t["version"] for t in query.get("textures", [])}
+        have = {t["id"]: t["version"] for t in query.get("held") or []}
         textures, chunks = [], []
         for number, (version, width, height, nearest, data) in context.textures.items():
             if have.get(number) != version:
@@ -371,4 +372,5 @@ class View:
             "alive": list(context.textures),
             "lists": lists,
         }
-        return {"imgui": frame}, b"".join(chunks + buffers)
+        data = b"".join(chunks + buffers)
+        return {"drawn": {"content": frame, "bytes": len(data)}}, data

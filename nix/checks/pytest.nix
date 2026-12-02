@@ -13,7 +13,7 @@ let
       ps.pydantic
       ps.matplotlib
       ps.plotnine
-      (pkgs.callPackage ../imgui-bundle.nix { })
+      (pkgs.callPackage ../ext/imgui-bundle.nix { })
       flake.packages.${pkgs.stdenv.hostPlatform.system}.plexure-py
     ]
     ++ gstreamer.pythonPackages ps

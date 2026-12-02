@@ -82,7 +82,11 @@ impl PipelineListView {
     }
 
     fn interval(&self) -> f64 {
-        if self.busy() { BUSY_INTERVAL } else { IDLE_INTERVAL }
+        if self.busy() {
+            BUSY_INTERVAL
+        } else {
+            IDLE_INTERVAL
+        }
     }
 
     /// What to ask now, if anything.
@@ -101,9 +105,8 @@ impl PipelineListView {
             plugin: crate::NAME.to_owned(),
             op: "pipelines".to_owned(),
             payload: serde_json::Value::Null,
-            target: control.and_then(|(file, control)| {
-                Some((file, serde_json::to_value(control).ok()?))
-            }),
+            target: control
+                .and_then(|(file, control)| Some((file, serde_json::to_value(control).ok()?))),
         };
         self.waiting = Some(query.clone());
         self.asked_at = Some(now);
@@ -206,7 +209,10 @@ fn row(
     }
     ui.label(state_text(pipeline));
     ui.label(summary.elements.to_string());
-    let mut messages = RichText::new(format!("{} errors, {} warnings", summary.errors, summary.warnings));
+    let mut messages = RichText::new(format!(
+        "{} errors, {} warnings",
+        summary.errors, summary.warnings
+    ));
     if summary.errors > 0 {
         messages = messages.color(ui.visuals().error_fg_color);
     } else if summary.warnings > 0 {

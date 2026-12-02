@@ -236,6 +236,8 @@ def image(
     """
 
 def _is_color(text: str) -> bool: ...
+def claimed_plugin(annotation: str) -> str | None:
+    """The plugin which claims results annotated like this, by its name."""
 
 class _ViewDecorator:
     def __call__(self, target: Callable[P, R]) -> _BoundFunction[P, R]: ...

@@ -5,8 +5,6 @@
 //! zooming are previewed by moving the picture there is ([`Events::preview`]).
 
 use crate::graph::ParamId;
-#[cfg(feature = "imgui")]
-use crate::imgui::{ImGuiFrame, TextureVersion};
 use crate::select::CellValue;
 use crate::protocol::RunId;
 use crate::tree::Path;
@@ -73,10 +71,10 @@ pub struct InteractQuery {
     #[serde(default)]
     pub full: bool,
     pub events: Vec<PlotEvent>,
-    /// The textures the UI has of a Dear ImGui view.
-    #[cfg(feature = "imgui")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub textures: Vec<TextureVersion>,
+    /// What the UI holds of what a plugin drew (`null` if nothing): the textures
+    /// of a Dear ImGui view, for the plugin to say only what changed.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub held: serde_json::Value,
 }
 
 /// Which of matplotlib's navigation tools is chosen.
@@ -114,7 +112,7 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     /// RGBA, row by row; empty if it looks as before. Sent apart from the rest.
-    /// With `imgui`, what that says instead.
+    /// With `drawn`, what that says instead.
     #[serde(skip)]
     pub data: Vec<u8>,
     #[serde(default)]
@@ -140,25 +138,29 @@ pub struct Frame {
     /// What callbacks set while handling the events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<(ParamId, CellValue)>,
-    /// What to draw, for a Dear ImGui view which looks different than before.
-    #[cfg(feature = "imgui")]
+    /// What a plugin draws, instead of a picture, for a view which looks
+    /// different than before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub imgui: Option<ImGuiFrame>,
+    pub drawn: Option<Drawn>,
+}
+
+/// What a plugin draws in a frame: its own JSON, and how many bytes come with
+/// the frame instead of its pixels.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Drawn {
+    pub content: serde_json::Value,
+    pub bytes: u64,
 }
 
 impl Frame {
     /// Takes the pixels sent along, which have to fit.
     pub fn set_data(&mut self, data: Vec<u8>) -> Result<(), String> {
         let expected = u64::from(self.width) * u64::from(self.height) * 4;
-        // Draw data of a Dear ImGui view has to come, empty only if there is
-        // nothing to see.
-        #[cfg(feature = "imgui")]
-        let (expected, required) = match &self.imgui {
-            Some(imgui) => (imgui.byte_len(), true),
+        // What a plugin draws has to come, empty only if there is nothing to see.
+        let (expected, required) = match &self.drawn {
+            Some(drawn) => (drawn.bytes, true),
             None => (expected, false),
         };
-        #[cfg(not(feature = "imgui"))]
-        let required = false;
         if (!data.is_empty() || required) && data.len() as u64 != expected {
             return Err(format!(
                 "a frame of {} × {} pixels came with {} bytes",
@@ -513,8 +515,7 @@ mod tests {
     #[test]
     fn frames_travel_as_bytes() {
         let query = InteractQuery {
-            #[cfg(feature = "imgui")]
-            textures: Vec::new(),
+            held: serde_json::Value::Null,
             run: 7,
             path: Path::default(),
             serial: 3,

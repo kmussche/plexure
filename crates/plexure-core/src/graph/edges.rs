@@ -16,8 +16,6 @@
 //! [`Parameter::source`]: super::Parameter::source
 
 use crate::graph::Query;
-#[cfg(feature = "imgui")]
-use crate::imgui::IMGUI;
 use serde::{Deserialize, Serialize};
 use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
 
@@ -244,10 +242,7 @@ impl Node {
             input: None,
         };
         let inputs = self.inputs.iter().enumerate();
-        #[cfg(feature = "imgui")]
-        let feedback = self.returns == IMGUI;
-        #[cfg(not(feature = "imgui"))]
-        let feedback = false;
+        let feedback = crate::plugin::feedback(&self.returns);
         let bound = inputs
             .filter_map(|(i, input)| input.binding.edge(self.id, i))
             .map(move |mut edge| {

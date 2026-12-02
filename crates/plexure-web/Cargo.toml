@@ -14,7 +14,7 @@ crate-type = [ "cdylib", "rlib" ]
 default = [ "imgui", "gstreamer" ]
 # Views drawn with Dear ImGui (`plexure.ImGui`).
 gstreamer = [ "plexure-ext/gstreamer" ]
-imgui = [ "plexure-core/imgui", "plexure-ui/imgui" ]
+imgui = [ "plexure-ext/imgui" ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plexure-core.workspace = true

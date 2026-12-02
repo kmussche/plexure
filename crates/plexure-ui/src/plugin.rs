@@ -12,9 +12,7 @@ use crate::value_view::{self, NotThere};
 use crate::{PlexureApp, Request};
 use egui::{Context, Ui};
 use plexure_core::protocol::Output;
-use plexure_core::{
-    NodeId, PluginAllData, PluginAllQuery, PluginData, PluginQuery, Snapshot,
-};
+use plexure_core::{NodeId, PluginAllData, PluginAllQuery, PluginData, PluginQuery, Snapshot};
 use serde_json::Value as Json;
 
 /// A tab of a plugin which is open: a document, like a table.
@@ -34,6 +32,23 @@ pub struct PluginPanel {
     /// As the "View" menu and the tab say it.
     pub title: &'static str,
     pub icon: &'static str,
+}
+
+/// What a plugin draws in the frames of a view instead of a picture (an
+/// interactive plot whose `ImageInfo::source` is the plugin).
+pub trait FrameDrawing {
+    /// A frame came, with what the plugin drew (`Frame::drawn`) and the bytes
+    /// which came along.
+    fn receive(&mut self, content: Json, data: Vec<u8>);
+    /// What is held of what was drawn: told with the next request
+    /// (`InteractQuery::held`).
+    fn held(&self) -> Json;
+    /// Nothing was received to paint.
+    fn is_empty(&self) -> bool;
+    /// Makes what was received what is painted.
+    fn update(&mut self, ctx: &Context);
+    /// Paints it, its top left at that of `area`.
+    fn paint(&self, painter: &egui::Painter, area: egui::Rect);
 }
 
 /// What the app asks of a plugin; see `docs/plugins.md`.
@@ -83,6 +98,11 @@ pub trait UiPlugin {
     /// What the tabs in view showed last frame, for tests.
     fn shown_images(&self) -> Vec<ShownImage> {
         Vec::new()
+    }
+
+    /// What draws the frames of a view whose `ImageInfo::source` is this plugin.
+    fn drawing(&self) -> Option<Box<dyn FrameDrawing>> {
+        None
     }
 
     /// What is kept for the file: entries by key, of open tabs.
@@ -167,15 +187,15 @@ impl<'a> Host<'a> {
     /// A button of a row of the outputs, an icon pressed while what it shows is
     /// open; whether it was clicked. `what` and `label` name it for tests and
     /// screen readers (`show pipeline of video`).
-    pub fn show_button(&mut self, ui: &mut Ui, open: bool, icon: &str, what: &str, label: &str) -> bool {
-        crate::live_view::show_icon_button(
-            ui,
-            &mut self.app.value_buttons,
-            open,
-            icon,
-            what,
-            label,
-        )
+    pub fn show_button(
+        &mut self,
+        ui: &mut Ui,
+        open: bool,
+        icon: &str,
+        what: &str,
+        label: &str,
+    ) -> bool {
+        crate::live_view::show_icon_button(ui, &mut self.app.value_buttons, open, icon, what, label)
     }
 }
 
@@ -201,7 +221,10 @@ impl PlexureApp {
 
     /// The plugin of this name, to change.
     pub fn plugin_mut(&mut self, name: &str) -> Option<&mut (dyn UiPlugin + 'static)> {
-        self.plugins.iter_mut().find(|p| p.name() == name).map(|p| &mut **p)
+        self.plugins
+            .iter_mut()
+            .find(|p| p.name() == name)
+            .map(|p| &mut **p)
     }
 
     /// Shows a panel of a plugin where panels are by default, as the "View"

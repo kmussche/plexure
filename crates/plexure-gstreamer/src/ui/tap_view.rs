@@ -242,9 +242,10 @@ pub(crate) fn show(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, targ
 /// What is said about the picture.
 fn summary(tap: &Tap, frozen: bool) -> String {
     let Some(picture) = &tap.picture else {
-        return tap.reason.clone().unwrap_or_else(|| {
-            "no buffer has passed since this tab looks: press play".to_owned()
-        });
+        return tap
+            .reason
+            .clone()
+            .unwrap_or_else(|| "no buffer has passed since this tab looks: press play".to_owned());
     };
     let [width, height] = tap.source.unwrap_or([picture.width, picture.height]);
     let mut text = format!("{width} × {height}");

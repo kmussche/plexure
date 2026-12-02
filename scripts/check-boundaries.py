@@ -11,7 +11,8 @@ from pathlib import Path
 
 #: What only a plugin may name, by what it is.
 PLUGINS = {
-    "gstreamer": re.compile(r"gstreamer|\bGst\b|GStreamer", re.IGNORECASE),
+    "gstreamer": re.compile(r"gstreamer|\bGst\b", re.IGNORECASE),
+    "imgui": re.compile(r"imgui", re.IGNORECASE),
 }
 #: Where the core is.
 RUST = ["crates/plexure-core/src", "crates/plexure-ui/src"]
@@ -40,8 +41,24 @@ def code_lines(path: Path):
         yield number, line
 
 
-def main() -> int:
+def manifests() -> list[str]:
+    """What the manifests of the crates say about who depends on whom."""
     problems = []
+    for crate in ("plexure-core", "plexure-ui"):
+        text = Path(f"crates/{crate}/Cargo.toml").read_text()
+        for dependency in ("plexure-ext", "plexure-gstreamer", "plexure-imgui"):
+            if dependency in text:
+                problems.append(f"crates/{crate}/Cargo.toml depends on {dependency}")
+    # The Python module has no UI (Cargo unifies features under `--workspace`, so
+    # this is what its own build has: see `cargo tree -p plexure-py`).
+    text = Path("crates/plexure-py/Cargo.toml").read_text()
+    if "plexure-ui" in text or re.search(r"plexure-ext\s*=.*\bui\b", text):
+        problems.append("crates/plexure-py/Cargo.toml takes the UI")
+    return problems
+
+
+def main() -> int:
+    problems = manifests()
     files = [p for d in RUST for p in Path(d).rglob("*.rs")]
     files += [p for p in Path(PYTHON).glob("*.py")]
     for path in files:

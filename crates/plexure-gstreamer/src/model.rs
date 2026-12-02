@@ -199,7 +199,9 @@ pub struct PadInfo {
 impl PadInfo {
     /// The pad answers with less than its template promises.
     pub fn narrowed(&self) -> bool {
-        self.template_caps.as_ref().is_some_and(|t| *t != self.answers)
+        self.template_caps
+            .as_ref()
+            .is_some_and(|t| *t != self.answers)
     }
 }
 
@@ -374,7 +376,11 @@ pub struct Finding {
 impl Finding {
     /// In a line or two.
     pub fn display(&self) -> String {
-        let hint = self.hint.as_deref().map(|h| format!("\n  {h}")).unwrap_or_default();
+        let hint = self
+            .hint
+            .as_deref()
+            .map(|h| format!("\n  {h}"))
+            .unwrap_or_default();
         format!("{}: {}{hint}", self.severity.name(), self.message)
     }
 }
@@ -431,7 +437,11 @@ impl Pipeline {
 
     /// The element at `path` is what a stuck change of state waits for.
     pub fn is_waited_for(&self, path: &str) -> bool {
-        self.stuck() && self.lagging.iter().any(|l| l.element == path && l.result != "success")
+        self.stuck()
+            && self
+                .lagging
+                .iter()
+                .any(|l| l.element == path && l.result != "success")
     }
 
     /// Why an element lags, as far as it can be said.
@@ -462,7 +472,9 @@ impl Pipeline {
             .filter(|m| m.severity >= Severity::Warning)
             .filter(|m| {
                 m.source.as_deref().is_some_and(|s| {
-                    s == path || s.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+                    s == path
+                        || s.strip_prefix(path)
+                            .is_some_and(|rest| rest.starts_with('/'))
                 })
             })
             .map(|m| m.severity)
@@ -477,7 +489,12 @@ impl Pipeline {
         let columns = self.columns();
         let rank = |&(i, l): &(usize, &Link)| (columns.get(l.from).copied(), l.from_pad.clone(), i);
         let unmet = |l: &Link| l.status == LinkStatus::Incompatible;
-        let mut found: Vec<_> = self.links.iter().enumerate().filter(|(_, l)| unmet(l)).collect();
+        let mut found: Vec<_> = self
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| unmet(l))
+            .collect();
         if found.iter().any(|(_, l)| !l.conflicts.is_empty()) {
             found.retain(|(_, l)| !l.conflicts.is_empty());
         }
@@ -630,7 +647,10 @@ impl Tap {
 
 /// The structures of caps, each by itself: `ANY` and `EMPTY` stay as they are.
 pub fn caps_lines(caps: &str) -> Vec<&str> {
-    caps.split("; ").map(str::trim).filter(|s| !s.is_empty()).collect()
+    caps.split("; ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// The gist of caps, short enough for a link in a drawing: the media type, and a
@@ -775,7 +795,14 @@ mod tests {
         );
         let end = Message::default();
         assert_eq!(end.display(), "end of stream");
-        assert_eq!(Message { severity: Severity::Warning, ..end }.origin(), "pipeline");
+        assert_eq!(
+            Message {
+                severity: Severity::Warning,
+                ..end
+            }
+            .origin(),
+            "pipeline"
+        );
         assert!(Severity::Error > Severity::Warning && Severity::Warning > Severity::Info);
     }
 
@@ -810,7 +837,10 @@ mod tests {
             conflicts,
             ..Link::default()
         };
-        let conflict = vec![Conflict { field: "format".into(), ..Conflict::default() }];
+        let conflict = vec![Conflict {
+            field: "format".into(),
+            ..Conflict::default()
+        }];
         // A chain of four, where only the middle link has fields which disagree and
         // the neighbours are left with nothing.
         let mut p = pipeline(4, &[]);
@@ -843,7 +873,10 @@ mod tests {
 
     #[test]
     fn caps_come_in_lines() {
-        assert_eq!(caps_lines("a/b, x=(int)1; c/d, y={ 1, 2 }"), ["a/b, x=(int)1", "c/d, y={ 1, 2 }"]);
+        assert_eq!(
+            caps_lines("a/b, x=(int)1; c/d, y={ 1, 2 }"),
+            ["a/b, x=(int)1", "c/d, y={ 1, 2 }"]
+        );
         assert_eq!(caps_lines("EMPTY"), ["EMPTY"]);
     }
 
@@ -893,9 +926,21 @@ mod tests {
         assert!(p.stuck());
         p.pending = None;
         assert!(!p.stuck());
-        assert!(p.why_lagging(&lagging("sink", "async")).unwrap().contains("first buffer"));
-        assert!(p.why_lagging(&lagging("source", "async")).unwrap().contains("thread"));
-        assert!(p.why_lagging(&lagging("source", "failure")).unwrap().contains("failed"));
+        assert!(
+            p.why_lagging(&lagging("sink", "async"))
+                .unwrap()
+                .contains("first buffer")
+        );
+        assert!(
+            p.why_lagging(&lagging("source", "async"))
+                .unwrap()
+                .contains("thread")
+        );
+        assert!(
+            p.why_lagging(&lagging("source", "failure"))
+                .unwrap()
+                .contains("failed")
+        );
         assert_eq!(p.why_lagging(&lagging("source", "success")), None);
         assert_eq!(p.why_lagging(&lagging("other", "async")), None);
     }
@@ -912,17 +957,27 @@ mod tests {
             finding.display(),
             "error: there is no element 'vidoeconvert'\n  did you mean videoconvert?"
         );
-        let plain = Finding { hint: None, ..finding };
+        let plain = Finding {
+            hint: None,
+            ..finding
+        };
         assert!(!plain.display().contains('\n'));
     }
 
     #[test]
     fn conflicts_come_with_something_to_try() {
-        let conflict = |field: &str| Conflict { field: field.into(), ..Conflict::default() };
+        let conflict = |field: &str| Conflict {
+            field: field.into(),
+            ..Conflict::default()
+        };
         assert!(conflict("format").suggestion().contains("videoconvert"));
         assert!(conflict("width").suggestion().contains("videoscale"));
         assert!(conflict("rate").suggestion().contains("audioresample"));
-        assert!(conflict("something-else").suggestion().contains("caps filter"));
+        assert!(
+            conflict("something-else")
+                .suggestion()
+                .contains("caps filter")
+        );
     }
 
     #[test]
@@ -946,22 +1001,25 @@ mod tests {
         // The node is named in the row and numbered in its summary: both are
         // fields of the same JSON object.
         let list = vec![RunningPipeline {
-                file: "a.py".into(),
-                shown: true,
-                node: "video".into(),
-                summary: PipelineSummary {
-                    run: 3,
-                    node_index: 1,
-                    state: PipelineState::Playing,
-                    pending: None,
-                    elements: 4,
-                    errors: 0,
-                    warnings: 1,
-                    refused: None,
-                },
-            }];
+            file: "a.py".into(),
+            shown: true,
+            node: "video".into(),
+            summary: PipelineSummary {
+                run: 3,
+                node_index: 1,
+                state: PipelineState::Playing,
+                pending: None,
+                elements: 4,
+                errors: 0,
+                warnings: 1,
+                refused: None,
+            },
+        }];
         let json = serde_json::to_string(&list).unwrap();
-        assert_eq!(serde_json::from_str::<Vec<RunningPipeline>>(&json).unwrap(), list);
+        assert_eq!(
+            serde_json::from_str::<Vec<RunningPipeline>>(&json).unwrap(),
+            list
+        );
     }
 
     #[test]

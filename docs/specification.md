@@ -2023,19 +2023,27 @@ analytics metadata (shown by name only).
 
 ## ImGui views
 
-A node annotated to return `plexure.ImGui(draw, fps=None)` is a view drawn with
+A node annotated to return `ImGui(draw, fps=None)` (`from plexure.ext.imgui import ImGui`) is a view drawn with
 [Dear ImGui Bundle](https://github.com/pthom/imgui_bundle), which is optional like
 matplotlib (`plexure[imgui]`, with numpy, which it needs here). It has the button and
 tab of a plot (📈), without plot settings. `draw()` makes the widgets of one frame with
 `imgui`, `implot`, `immvision` and so on, in a window filling the tab. No application
 is run.
 
-The whole integration is the cargo feature `imgui`, on by default in `plexure-core`,
-`plexure-ui`, `plexure-py`, `plexure-cli` and `plexure-web`; the last three turn it
-on in the first two. Without it a node annotated `plexure.ImGui` is an ordinary
+The whole integration is the plugin `imgui` (`plexure-imgui`, `plexure/ext/imgui`), whose
+cargo feature `imgui` of `plexure-ext` (and so of `plexure-py`, `plexure-cli` and
+`plexure-web`) is on by default. Without it a node annotated `ImGui` is an ordinary
 node whose value is not shown ("unsupported data type"), and the graph, engine and
 protocol know nothing of views. The Python files stay, as they are imported only when a
 view is drawn.
+
+It uses what a plugin may do with interactive plots: the plugin claims its annotation
+with `Claim::plot` (so the node has the button and tab of a plot, `ViewKind::Plot`),
+`ImageInfo::source` names the plugin which draws the frames, a frame has `Frame::drawn`
+(the plugin's JSON, and how many bytes of draw data come along instead of pixels), the UI
+holds a `FrameDrawing` the plugin made (`UiPlugin::drawing`), which tells what it holds
+with the next request (`InteractQuery::held`: the textures) and paints what it received;
+`Plugin::feedback` makes the setters of such nodes `EdgeKind::Feedback`.
 
 - `draw` is called in the worker whenever the user does something with the view, and
   with `fps` that often while the tab is open. The worker sends what Dear ImGui wants
@@ -2105,7 +2113,7 @@ A node cannot set (with `select` or `setter`) a parameter which is upstream of i
 anew what was selected in. This counts all edges, those of setting among them: node A
 cannot set `p` and use `q` while node B uses `p` and sets `q`. Restoring from stored results
 is exempt (see "Tables of stored results"), and so are the setters of nodes returning
-`plexure.ImGui` (see "ImGui views").
+`ImGui` (see "ImGui views").
 
 ### `select`: rows of data frames
 `select` goes below `node`, like `bind`, and maps columns to parameters. Names which are

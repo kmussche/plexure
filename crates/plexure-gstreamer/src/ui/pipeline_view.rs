@@ -10,12 +10,13 @@ use super::icons;
 use super::tap_view::TapTarget;
 use super::{Pipelines, tap_key};
 use crate::model::{
-    Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineQuery,
-    PipelineState, Presence, Property, PropertyKind, Severity, caps_lines, caps_summary,
+    Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction,
+    PipelineQuery, PipelineState, Presence, Property, PropertyKind, Severity, caps_lines,
+    caps_summary,
 };
-use plexure_ui::{Host, NotThere, spinner};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use plexure_ui::{Host, NotThere, spinner};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -39,7 +40,12 @@ type LinkKey = (String, String, String, String);
 fn link_key(pipeline: &Pipeline, link: &Link) -> Option<LinkKey> {
     let from = pipeline.elements.get(link.from)?;
     let to = pipeline.elements.get(link.to)?;
-    Some((from.path.clone(), link.from_pad.clone(), to.path.clone(), link.to_pad.clone()))
+    Some((
+        from.path.clone(),
+        link.from_pad.clone(),
+        to.path.clone(),
+        link.to_pad.clone(),
+    ))
 }
 
 fn find_link<'a>(pipeline: &'a Pipeline, key: &LinkKey) -> Option<(usize, &'a Link)> {
@@ -270,7 +276,13 @@ pub(crate) fn show(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, name
         None => {
             view.run = None;
             view.stop_waiting();
-            let id = host.snapshot().graph.nodes().iter().find(|n| n.name == name).map(|n| n.id);
+            let id = host
+                .snapshot()
+                .graph
+                .nodes()
+                .iter()
+                .find(|n| n.name == name)
+                .map(|n| n.id);
             match id.map(|id| host.not_done(id)) {
                 Some(NotThere::Computing(text)) => {
                     ui.horizontal(|ui| {
@@ -322,7 +334,13 @@ fn transport(
 /// The pipeline of a node in the list of outputs: a collapsible with its buttons
 /// and state in the header, and under it the elements, and under each of them
 /// its pads. A pad is clicked to look at the buffers there.
-pub(crate) fn outline(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, name: &str, run: u64) {
+pub(crate) fn outline(
+    pipelines: &mut Pipelines,
+    host: &mut Host,
+    ui: &mut Ui,
+    name: &str,
+    run: u64,
+) {
     let mut view = pipelines.views.remove(name).unwrap_or_default();
     view.listed = true;
     view.follow(run);
@@ -457,11 +475,21 @@ fn waiting_for(ui: &mut Ui, pipeline: &Pipeline) -> Option<String> {
     );
     for lagging in &pipeline.lagging {
         ui.horizontal_wrapped(|ui| {
-            if ui.link(RichText::new(&lagging.element).monospace()).clicked() {
+            if ui
+                .link(RichText::new(&lagging.element).monospace())
+                .clicked()
+            {
                 clicked = Some(lagging.element.clone());
             }
-            let to = lagging.pending.map(|p| format!(" to {}", state_name(p))).unwrap_or_default();
-            ui.monospace(format!("{}{to}, {}", state_name(lagging.state), lagging.result));
+            let to = lagging
+                .pending
+                .map(|p| format!(" to {}", state_name(p)))
+                .unwrap_or_default();
+            ui.monospace(format!(
+                "{}{to}, {}",
+                state_name(lagging.state),
+                lagging.result
+            ));
             if let Some(why) = pipeline.why_lagging(lagging) {
                 ui.weak(why);
             }
@@ -530,7 +558,14 @@ fn contents(
         return None;
     };
     ui.horizontal(|ui| {
-        transport(ui, name, "", view, Some((pipeline.state, pipeline.pending)), reachable);
+        transport(
+            ui,
+            name,
+            "",
+            view,
+            Some((pipeline.state, pipeline.pending)),
+            reachable,
+        );
         ui.separator();
         ui.strong(state_name(pipeline.state));
         if let Some(pending) = pipeline.pending {
@@ -538,13 +573,24 @@ fn contents(
         }
         if let Some(waiting) = pipeline.waiting.filter(|_| pipeline.pending.is_some()) {
             let text = RichText::new(format!("{waiting:.0} s")).monospace();
-            ui.label(if pipeline.stuck() { text.color(ui.visuals().warn_fg_color) } else { text });
+            ui.label(if pipeline.stuck() {
+                text.color(ui.visuals().warn_fg_color)
+            } else {
+                text
+            });
         }
         if let Some(latency) = pipeline.latency {
-            let max = latency.max.map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
+            let max = latency
+                .max
+                .map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
             let live = if latency.live { "live, " } else { "" };
-            ui.weak(format!("{live}latency {:.0} ms to {max}", latency.min * 1000.0))
-                .on_hover_text("What a latency query of the pipeline says: least and most the elements add");
+            ui.weak(format!(
+                "{live}latency {:.0} ms to {max}",
+                latency.min * 1000.0
+            ))
+            .on_hover_text(
+                "What a latency query of the pipeline says: least and most the elements add",
+            );
         }
         if let Some(position) = pipeline.position {
             let duration = pipeline.duration.map(|d| format!(" / {}", seconds(d)));
@@ -576,7 +622,10 @@ fn contents(
                         ui.checkbox(&mut view.only_selected, "of the selected element");
                     }
                 });
-                let wanted = view.selected.as_deref().filter(|_| only && view.only_selected);
+                let wanted = view
+                    .selected
+                    .as_deref()
+                    .filter(|_| only && view.only_selected);
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .stick_to_bottom(true)
@@ -650,7 +699,9 @@ fn contents(
         ui.ctx().request_repaint();
     }
     // A message names the element, which stays selected if it is.
-    let clicked = clicked.or(waiting).or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
+    let clicked = clicked
+        .or(waiting)
+        .or(from_message.filter(|p| view.selected.as_ref() != Some(p)));
     if let Some(path) = clicked {
         view.select(path);
         ui.ctx().request_repaint();
@@ -725,18 +776,26 @@ fn unmet_label(
             } else {
                 fields.join(", ")
             };
-            let color = if first { visuals.error_fg_color } else { visuals.warn_fg_color };
+            let color = if first {
+                visuals.error_fg_color
+            } else {
+                visuals.warn_fg_color
+            };
             (format!("⚠ {what}"), color)
         }
         _ if pipeline.state == PipelineState::Null => return None,
         _ => ("(none)".to_owned(), visuals.weak_text_color()),
     };
     let center = Pos2::new(end.x - COLUMN_GAP / 2.0, (start.y + end.y) / 2.0);
-    let galley = ui
-        .painter()
-        .layout(text.clone(), FontId::proportional(10.0), color, COLUMN_GAP - 12.0);
+    let galley = ui.painter().layout(
+        text.clone(),
+        FontId::proportional(10.0),
+        color,
+        COLUMN_GAP - 12.0,
+    );
     let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
-    ui.painter().rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
+    ui.painter()
+        .rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
     ui.painter().galley(rect.min, galley, color);
     let response = ui
         .interact(rect, Id::unique(("unmet", name, n)), Sense::click())
@@ -744,7 +803,11 @@ fn unmet_label(
     response.widget_info(|| {
         let from = &pipeline.elements[link.from].path;
         let to = &pipeline.elements[link.to].path;
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("negotiation from {from} to {to}: {text}"))
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("negotiation from {from} to {to}: {text}"),
+        )
     });
     let clicked = response.clicked();
     response.on_hover_text("Click to see what the two pads can do");
@@ -755,7 +818,10 @@ fn unmet_label(
 fn link_panel(ui: &mut Ui, pipeline: &Pipeline, n: usize, first: bool) {
     let link = &pipeline.links[n];
     let (from, to) = (&pipeline.elements[link.from], &pipeline.elements[link.to]);
-    ui.heading(format!("{}.{} to {}.{}", from.path, link.from_pad, to.path, link.to_pad));
+    ui.heading(format!(
+        "{}.{} to {}.{}",
+        from.path, link.from_pad, to.path, link.to_pad
+    ));
     match link.status {
         LinkStatus::Incompatible => {
             let text = if first {
@@ -766,7 +832,9 @@ fn link_panel(ui: &mut Ui, pipeline: &Pipeline, n: usize, first: bool) {
             ui.colored_label(ui.visuals().error_fg_color, text);
         }
         LinkStatus::Pending if pipeline.state == PipelineState::Null => {
-            ui.label("Not negotiated: the pipeline has not been started. The pads can work together.");
+            ui.label(
+                "Not negotiated: the pipeline has not been started. The pads can work together.",
+            );
         }
         _ => {
             ui.label("Not negotiated yet. The pads can work together.");
@@ -775,22 +843,32 @@ fn link_panel(ui: &mut Ui, pipeline: &Pipeline, n: usize, first: bool) {
     if !link.conflicts.is_empty() {
         ui.add_space(4.0);
         ui.strong("Where they differ");
-        egui::Grid::new(("conflicts", n)).striped(true).show(ui, |ui| {
-            ui.weak("field");
-            ui.weak("source pad produces");
-            ui.weak("sink pad accepts");
-            ui.end_row();
-            for conflict in &link.conflicts {
-                ui.label(&conflict.field);
-                ui.add(egui::Label::new(RichText::new(&conflict.upstream).monospace()).wrap());
-                ui.add(egui::Label::new(RichText::new(&conflict.downstream).monospace()).wrap());
+        egui::Grid::new(("conflicts", n))
+            .striped(true)
+            .show(ui, |ui| {
+                ui.weak("field");
+                ui.weak("source pad produces");
+                ui.weak("sink pad accepts");
                 ui.end_row();
-            }
-        });
+                for conflict in &link.conflicts {
+                    ui.label(&conflict.field);
+                    ui.add(egui::Label::new(RichText::new(&conflict.upstream).monospace()).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(&conflict.downstream).monospace()).wrap(),
+                    );
+                    ui.end_row();
+                }
+            });
     }
     for (title, caps) in [
-        (format!("Produced by {}.{}", from.path, link.from_pad), &link.upstream),
-        (format!("Accepted by {}.{}", to.path, link.to_pad), &link.downstream),
+        (
+            format!("Produced by {}.{}", from.path, link.from_pad),
+            &link.upstream,
+        ),
+        (
+            format!("Accepted by {}.{}", to.path, link.to_pad),
+            &link.downstream,
+        ),
         ("In common".to_owned(), &link.common),
     ] {
         let Some(caps) = caps else { continue };
@@ -799,7 +877,10 @@ fn link_panel(ui: &mut Ui, pipeline: &Pipeline, n: usize, first: bool) {
             .default_open(caps.len() < 400)
             .show(ui, |ui| {
                 for line in caps_lines(caps) {
-                    ui.add(egui::Label::new(RichText::new(line.replace(", ", ",\n")).monospace()).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(line.replace(", ", ",\n")).monospace())
+                            .wrap(),
+                    );
                     ui.add_space(2.0);
                 }
             });
@@ -854,7 +935,9 @@ fn draw(
             ));
         ui.painter().circle_filled(end, 3.5, stroke.color);
         let Some(caps) = &link.caps else {
-            if let Some(clicked) = unmet_label(ui, name, pipeline, n, failure == Some(n), start, end) {
+            if let Some(clicked) =
+                unmet_label(ui, name, pipeline, n, failure == Some(n), start, end)
+            {
                 clicked_link = Some(clicked);
             }
             continue;
@@ -870,8 +953,7 @@ fn draw(
         let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
         ui.painter()
             .rect_filled(rect.expand(2.0), 3.0, visuals.extreme_bg_color);
-        ui.painter()
-            .galley(rect.min, galley, visuals.text_color());
+        ui.painter().galley(rect.min, galley, visuals.text_color());
         let response = ui
             .interact(rect, Id::unique(("caps", name, n)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -934,14 +1016,32 @@ fn draw(
         let width = rect.width() - 12.0;
         let strong = visuals.strong_text_color();
         let weak = visuals.weak_text_color();
-        text(top + egui::vec2(0.0, 11.0), Align2::CENTER_CENTER, &element.path, 13.0, strong, width);
-        text(top + egui::vec2(0.0, 26.0), Align2::CENTER_CENTER, &element.factory, 10.5, weak, width);
+        text(
+            top + egui::vec2(0.0, 11.0),
+            Align2::CENTER_CENTER,
+            &element.path,
+            13.0,
+            strong,
+            width,
+        );
+        text(
+            top + egui::vec2(0.0, 26.0),
+            Align2::CENTER_CENTER,
+            &element.factory,
+            10.5,
+            weak,
+            width,
+        );
         let half = width / 2.0;
         for (pads, x, align) in [
             (&element.sinks, rect.left(), Align2::LEFT_CENTER),
             (&element.sources, rect.right(), Align2::RIGHT_CENTER),
         ] {
-            let inward = if align == Align2::LEFT_CENTER { 7.0 } else { -7.0 };
+            let inward = if align == Align2::LEFT_CENTER {
+                7.0
+            } else {
+                -7.0
+            };
             for pad in pads {
                 let port = Pos2::new(x, pad_y(rect, pads, pad));
                 ui.painter().circle_filled(port, 3.5, edge.color);
@@ -1046,7 +1146,12 @@ fn templates_list(ui: &mut Ui, path: &str, templates: &[PadTemplate]) {
                 } else {
                     title
                 };
-                caps_section(ui, ("template", path, &template.name), title, &template.caps);
+                caps_section(
+                    ui,
+                    ("template", path, &template.name),
+                    title,
+                    &template.caps,
+                );
             }
         });
 }
@@ -1084,8 +1189,8 @@ fn element(
     } else {
         for pad in element.sinks.iter().chain(&element.sources) {
             let caps = pipeline.links.iter().find_map(|l| {
-                let here = (l.from == index && l.from_pad == *pad)
-                    || (l.to == index && l.to_pad == *pad);
+                let here =
+                    (l.from == index && l.from_pad == *pad) || (l.to == index && l.to_pad == *pad);
                 here.then_some(l.caps.as_ref()?)
             });
             ui.horizontal_top(|ui| {
@@ -1144,9 +1249,8 @@ fn entry(
         PropertyKind::Bool => {
             let mut on = value == "true";
             let response = ui.checkbox(&mut on, "");
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label)
-            });
+            response
+                .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
             response.changed().then(|| on.to_string())
         }
         PropertyKind::Choice => {

@@ -2,9 +2,8 @@
 
 use super::*;
 use crate::model::{
-    Element, Link, Message, Pipeline,
-    PipelineAction, PipelineControl, PipelineState, PipelineSummary, Property, Severity,
-    Tap, TapPicture, MetaSection,
+    Element, Link, Message, MetaSection, Pipeline, PipelineAction, PipelineControl, PipelineState,
+    PipelineSummary, Property, Severity, Tap, TapPicture,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -43,10 +42,17 @@ impl Fake {
             sinks: sinks.iter().map(|&s| s.to_owned()).collect(),
             sources: sources.iter().map(|&s| s.to_owned()).collect(),
         };
-        
+
         Pipeline {
-            state: if played { PipelineState::Playing } else { PipelineState::Null },
-            elements: vec![element("source", &[], &["src"]), element("sink", &["sink"], &[])],
+            state: if played {
+                PipelineState::Playing
+            } else {
+                PipelineState::Null
+            },
+            elements: vec![
+                element("source", &[], &["src"]),
+                element("sink", &["sink"], &[]),
+            ],
             links: vec![Link {
                 from: 0,
                 from_pad: "src".into(),
@@ -60,8 +66,14 @@ impl Fake {
                 } else {
                     crate::model::LinkStatus::Pending
                 },
-                upstream: self.incompatible.get().then(|| "video/x-raw, format=(string)I420".into()),
-                downstream: self.incompatible.get().then(|| "video/x-raw, format=(string)RGBA".into()),
+                upstream: self
+                    .incompatible
+                    .get()
+                    .then(|| "video/x-raw, format=(string)I420".into()),
+                downstream: self
+                    .incompatible
+                    .get()
+                    .then(|| "video/x-raw, format=(string)RGBA".into()),
                 conflicts: if self.incompatible.get() {
                     vec![crate::model::Conflict {
                         field: "format".into(),
@@ -93,7 +105,11 @@ impl Fake {
             } else {
                 Vec::new()
             },
-            latency: played.then_some(crate::model::Latency { live: true, min: 0.02, max: None }),
+            latency: played.then_some(crate::model::Latency {
+                live: true,
+                min: 0.02,
+                max: None,
+            }),
             pads: query.element.as_deref().map(|path| {
                 let source = path == "source";
                 vec![crate::model::PadInfo {
@@ -137,8 +153,12 @@ impl Fake {
     /// A new buffer of 128 by 64 gray pixels each time, unless held.
     fn tap(&self, query: &crate::model::TapQuery) -> Tap {
         self.tap_queries.borrow_mut().push(query.clone());
-        let [width, height] = if query.limit.is_some() { [64, 32] } else { [128, 64] };
-        
+        let [width, height] = if query.limit.is_some() {
+            [64, 32]
+        } else {
+            [128, 64]
+        };
+
         Tap {
             serial: self.tap_queries.borrow().len() as u64,
             flowing: !query.hold,
@@ -192,7 +212,14 @@ impl Fake {
                 "b.py",
                 false,
                 "audio",
-                summary(2, if played { PipelineState::Playing } else { PipelineState::Null }),
+                summary(
+                    2,
+                    if played {
+                        PipelineState::Playing
+                    } else {
+                        PipelineState::Null
+                    },
+                ),
             ),
         ]
     }
@@ -247,7 +274,6 @@ fn info(elements: u32) -> std::collections::BTreeMap<String, serde_json::Value> 
 fn is_open(harness: &Harness<'static, PlexureApp>, key: &str) -> bool {
     harness.state().plugin("gstreamer").unwrap().is_open(key)
 }
-
 
 #[test]
 fn pipeline_and_pad_tabs_come_back_with_their_file() {
@@ -351,7 +377,10 @@ fn pipelines_are_played_and_their_properties_set() {
         value: "smpteball".into(),
     };
     let queries = fake.pipeline_queries.borrow().clone();
-    assert!(queries.iter().any(|q| q.action.as_ref() == Some(&set)), "{queries:?}");
+    assert!(
+        queries.iter().any(|q| q.action.as_ref() == Some(&set)),
+        "{queries:?}"
+    );
 }
 
 #[test]
@@ -415,7 +444,10 @@ fn a_change_of_state_which_hangs_says_what_it_waits_for() {
     steps(&mut harness);
     steps(&mut harness);
     let queries = fake.pipeline_queries.borrow().clone();
-    assert!(queries.iter().any(|q| q.element.as_deref() == Some("sink")), "{queries:?}");
+    assert!(
+        queries.iter().any(|q| q.element.as_deref() == Some("sink")),
+        "{queries:?}"
+    );
 
     // When it is done, so is the report, and the latency is told.
     fake.stuck.set(false);
@@ -442,13 +474,21 @@ fn the_pipelines_panel_lists_those_of_all_files_and_controls_them() {
     assert_eq!(harness.get_all_by_label("stopped").count(), 2);
 
     // The pipeline of the file which is not shown is told to play from here.
-    harness.get_by_label("play audio of b.py from the list").click();
+    harness
+        .get_by_label("play audio of b.py from the list")
+        .click();
     steps(&mut harness);
     steps(&mut harness);
     let queries = fake.list_queries.borrow().clone();
-    let (file, control) = queries.iter().find_map(|q| q.target.clone()).expect("an action");
+    let (file, control) = queries
+        .iter()
+        .find_map(|q| q.target.clone())
+        .expect("an action");
     let told: PipelineControl = serde_json::from_value(control).unwrap();
-    assert_eq!((file.as_str(), told.run, &told.action), ("b.py", 2, &PipelineAction::Play));
+    assert_eq!(
+        (file.as_str(), told.run, &told.action),
+        ("b.py", 2, &PipelineAction::Play)
+    );
     harness.get_by_label("playing");
     // What would change nothing is disabled: it is playing, and not stopped.
     let disabled = |harness: &Harness<'static, PlexureApp>, what: &str, node: &str, file: &str| {
@@ -463,7 +503,11 @@ fn the_pipelines_panel_lists_those_of_all_files_and_controls_them() {
     assert!(!disabled(&harness, "play", "video", "a.py"));
 
     // Only that of the shown file can be opened.
-    assert!(harness.query_by_label("open pipeline audio of b.py").is_none());
+    assert!(
+        harness
+            .query_by_label("open pipeline audio of b.py")
+            .is_none()
+    );
     harness.get_by_label("open pipeline video of a.py").click();
     steps(&mut harness);
     steps(&mut harness);
@@ -497,7 +541,12 @@ fn outputs_list_a_pipeline_as_a_tree_of_elements_and_pads() {
     steps(&mut harness);
     steps(&mut harness);
     let queries = fake.pipeline_queries.borrow().clone();
-    assert!(queries.iter().any(|q| q.action == Some(PipelineAction::Play)), "{queries:?}");
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.action == Some(PipelineAction::Play)),
+        "{queries:?}"
+    );
     harness.get_by_label("playing");
 
     // Elements, and under each of them its pads.
@@ -538,7 +587,9 @@ fn the_pads_of_an_element_say_what_they_promise_and_what_they_answer() {
     harness.get_by_label("element source").click_accesskit();
     steps(&mut harness);
     steps(&mut harness);
-    harness.get_by_label("src: not negotiated · narrower than its template").click();
+    harness
+        .get_by_label("src: not negotiated · narrower than its template")
+        .click();
     steps(&mut harness);
     harness.get_by_label("Answers now");
     harness.get_by_label("Template pad");
@@ -584,7 +635,11 @@ fn a_link_which_cannot_be_negotiated_says_where_the_pads_differ() {
         .click_accesskit();
     steps(&mut harness);
     steps(&mut harness);
-    assert!(harness.query_by_label_contains("Negotiation fails here").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("Negotiation fails here")
+            .is_none()
+    );
 }
 
 #[test]
@@ -615,7 +670,11 @@ fn messages_of_a_pipeline_name_their_element() {
     harness.get_by_label_contains("stream refused");
     harness.get_by_label_contains("not-negotiated");
     assert!(
-        !fake.pipeline_queries.borrow().iter().any(|q| q.element.is_some()),
+        !fake
+            .pipeline_queries
+            .borrow()
+            .iter()
+            .any(|q| q.element.is_some()),
         "nothing is selected yet"
     );
 
@@ -624,8 +683,15 @@ fn messages_of_a_pipeline_name_their_element() {
     steps(&mut harness);
     steps(&mut harness);
     let queries = fake.pipeline_queries.borrow().clone();
-    assert!(queries.iter().any(|q| q.element.as_deref() == Some("sink")), "{queries:?}");
-    assert!(queries.iter().all(|q| q.action != Some(PipelineAction::Stop)));
+    assert!(
+        queries.iter().any(|q| q.element.as_deref() == Some("sink")),
+        "{queries:?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .all(|q| q.action != Some(PipelineAction::Stop))
+    );
 }
 
 /// Appends `text` to the field labelled `label` and presses Enter.

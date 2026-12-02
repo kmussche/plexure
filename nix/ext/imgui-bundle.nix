@@ -1,4 +1,4 @@
-# Dear ImGui Bundle, for `plexure.ImGui`: nixpkgs does not have it, so this is its
+# Dear ImGui Bundle, for `plexure.ext.imgui.ImGui`: nixpkgs does not have it, so this is its
 # wheel from PyPI. The wheel is for one Python version: when that of nixpkgs
 # changes, change the tags and the hash.
 {

@@ -22,6 +22,9 @@ pub struct Claim {
     pub module_root: &'static str,
     /// ... and what the module ends with (empty for any).
     pub module_suffix: &'static str,
+    /// It is shown in a tab of its own kind: `false`; or in the tab of an
+    /// interactive plot, which the plugin draws the frames of: `true`.
+    pub plot: bool,
 }
 
 impl Claim {
@@ -110,7 +113,10 @@ pub fn get(name: &str) -> Option<&'static dyn Plugin> {
 /// The plugin and claim for a return annotation.
 pub fn claimed(annotation: &str) -> Option<(&'static dyn Plugin, Claim)> {
     all().into_iter().find_map(|plugin| {
-        let claim = plugin.claims().iter().find(|c| c.annotation == annotation)?;
+        let claim = plugin
+            .claims()
+            .iter()
+            .find(|c| c.annotation == annotation)?;
         Some((plugin, *claim))
     })
 }
@@ -204,7 +210,9 @@ impl PluginReply {
 
     /// The inverse of [`Self::into_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let (length, rest) = bytes.split_first_chunk::<4>().ok_or("the answer is cut short")?;
+        let (length, rest) = bytes
+            .split_first_chunk::<4>()
+            .ok_or("the answer is cut short")?;
         let length = u32::from_le_bytes(*length) as usize;
         if rest.len() < length {
             return Err("the answer is cut short".into());
@@ -265,7 +273,10 @@ mod tests {
             content: Ok(serde_json::json!({"a": 1})),
             data: vec![1, 2, 3],
         };
-        assert_eq!(PluginReply::from_bytes(&reply.clone().into_bytes()), Ok(reply));
+        assert_eq!(
+            PluginReply::from_bytes(&reply.clone().into_bytes()),
+            Ok(reply)
+        );
         assert!(PluginReply::from_bytes(&[9, 0, 0, 0, 1]).is_err());
     }
 
@@ -276,6 +287,7 @@ mod tests {
             class: "Widget",
             module_root: "acme",
             module_suffix: ".gadgets",
+            plot: false,
         };
         assert!(claim.matches("Widget", "acme.repository.gadgets"));
         assert!(!claim.matches("Widget", "other.gadgets"));

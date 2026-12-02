@@ -1,4 +1,4 @@
-"""Views drawn with Dear ImGui: `plexure.ImGui`.
+"""Views drawn with Dear ImGui: `plexure.ext.imgui.ImGui`.
 
 Needs `imgui-bundle` and `numpy`. The function of a view runs in plexure's Python
 process once for every frame; there is no window of its own, the UI paints what it
@@ -23,6 +23,7 @@ from imgui_bundle import imgui, immvision, implot
 
 import plexure
 from plexure import Parameter, SetValue, bind, node, setter
+from plexure.ext.imgui import ImGui
 
 frequency = Parameter[float]("frequency", min=0.5, max=10.0, default=2.0)
 rings = Parameter[int]("rings", min=1, max=20, default=5)
@@ -30,7 +31,7 @@ rings = Parameter[int]("rings", min=1, max=20, default=5)
 
 @node()
 @bind(value=frequency, set_frequency=setter(frequency))
-def controls(value: float, set_frequency: SetValue[float]) -> plexure.ImGui:
+def controls(value: float, set_frequency: SetValue[float]) -> ImGui:
     "Widgets of Dear ImGui; the slider and buttons set the parameter `frequency`"
 
     def draw() -> None:
@@ -57,7 +58,7 @@ def controls(value: float, set_frequency: SetValue[float]) -> plexure.ImGui:
                         imgui.text(str(number))
                 imgui.end_table()
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 
 @node()
@@ -70,7 +71,7 @@ def signal(hertz: float) -> list:
 
 @node()
 @bind(samples=signal)
-def wave(samples: list) -> plexure.ImGui:
+def wave(samples: list) -> ImGui:
     "An ImPlot plot of `signal`"
     y = np.array(samples)
     x = np.linspace(0, 1, len(y))
@@ -81,11 +82,11 @@ def wave(samples: list) -> plexure.ImGui:
             implot.plot_line("sine", x, y)
             implot.end_plot()
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 
 @node()
-def moving(speed: float = 1.0) -> plexure.ImGui:
+def moving(speed: float = 1.0) -> ImGui:
     "Moves on its own: drawn 30 times a second while open"
 
     def draw() -> None:
@@ -95,12 +96,12 @@ def moving(speed: float = 1.0) -> plexure.ImGui:
             implot.plot_line("moving", t, np.sin(t + speed * imgui.get_time() * 3))
             implot.end_plot()
 
-    return plexure.ImGui(draw, fps=30)
+    return ImGui(draw, fps=30)
 
 
 @node()
 @bind(count=rings)
-def inspect(count: int) -> plexure.ImGui:
+def inspect(count: int) -> ImGui:
     "An image in ImmVision: zoom with the wheel, drag to pan, hover for values"
     y, x = np.mgrid[-1:1:256j, -1:1:256j]
     image = ((np.cos(count * np.pi * np.hypot(x, y)) + 1) * 127.5).astype(np.uint8)
@@ -114,7 +115,7 @@ def inspect(count: int) -> plexure.ImGui:
         # Once per result: ImmVision keeps what it made of it.
         params.refresh_image = False
 
-    return plexure.ImGui(draw)
+    return ImGui(draw)
 
 
 if __name__ == "__main__":

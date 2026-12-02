@@ -7,8 +7,7 @@
 //! points, a drag is drawn at one pixel per point, and sharp again after it.
 
 use crate::icons;
-#[cfg(feature = "imgui")]
-use crate::imgui_view::Drawing;
+use crate::plugin::FrameDrawing;
 use egui::{
     Color32, ColorImage, Context, CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect,
     Sense, TextureHandle, TextureOptions, Ui, Vec2,
@@ -72,12 +71,13 @@ pub struct ShownPlot {
 /// The state of one interactive plot.
 #[derive(Default)]
 pub(crate) struct Live {
-    /// It is a Dear ImGui view: no toolbar, and it keeps what is held while its
-    /// node runs again.
-    pub(crate) imgui: bool,
-    /// What a Dear ImGui view draws, instead of a picture.
-    #[cfg(feature = "imgui")]
-    drawing: Drawing,
+    /// A plugin draws it: no toolbar, and it keeps what is held while its node
+    /// runs again.
+    pub(crate) drawn: bool,
+    /// The plugin which does, by its name.
+    pub(crate) source: Option<String>,
+    /// What the plugin draws, instead of a picture.
+    pub(crate) drawing: Option<Box<dyn FrameDrawing>>,
     /// The run shown.
     run: u64,
     events: Events,
@@ -135,11 +135,12 @@ impl Live {
         };
         self.failed = None;
         let pixels = std::mem::take(&mut frame.data);
-        // The draw data of a Dear ImGui view is no picture.
-        #[cfg(feature = "imgui")]
-        let pixels = if self.imgui {
-            if let Some(imgui) = frame.imgui.take() {
-                self.drawing.receive(imgui, pixels);
+        // What a plugin draws is no picture.
+        let pixels = if self.drawn {
+            if let Some(drawn) = frame.drawn.take() {
+                if let Some(drawing) = &mut self.drawing {
+                    drawing.receive(drawn.content, pixels);
+                }
                 self.frames += 1;
             }
             self.stale = false;
@@ -167,7 +168,7 @@ impl Live {
     /// Starts over for another run, keeping the picture until there is a new one.
     fn follow(&mut self, run: u64) {
         if self.run != run {
-            if self.imgui && self.size.is_some() {
+            if self.drawn && self.size.is_some() {
                 // The context in the worker is the same: what was done meanwhile
                 // still counts, and what is held is still held.
                 self.run = run;
@@ -179,9 +180,8 @@ impl Live {
                 return;
             }
             *self = Self {
-                imgui: self.imgui,
-                #[cfg(feature = "imgui")]
-                drawing: std::mem::take(&mut self.drawing),
+                drawn: self.drawn,
+                drawing: self.drawing.take(),
                 run,
                 texture: self.texture.take(),
                 frames: self.frames,
@@ -211,7 +211,7 @@ impl Live {
         if offline {
             self.awaiting = None;
         }
-        if self.imgui {
+        if self.drawn {
             ui.horizontal(|ui| {
                 first(ui);
                 if self.awaiting.is_some_and(|(_, since)| now - since > SLOW) {
@@ -246,8 +246,8 @@ impl Live {
         let area_size = ui.available_size().max(Vec2::splat(32.0));
         let (area, response) = ui.allocate_exact_size(area_size, Sense::click_and_drag());
         response.widget_info(|| {
-            let label = match self.imgui {
-                true => format!("ImGui view of {node}"),
+            let label = match self.drawn {
+                true => format!("drawn view of {node}"),
                 false => format!("interactive plot of {node}"),
             };
             egui::WidgetInfo::labeled(egui::Role::Image, true, label)
@@ -263,7 +263,7 @@ impl Live {
             self.size = Some(full);
         }
         // Also while computed again, so that no release gets lost.
-        if run.is_some() || (self.imgui && self.size.is_some()) {
+        if run.is_some() || (self.drawn && self.size.is_some()) {
             self.input(ui, &response, area, full, max);
         }
         let size = self.size.unwrap_or(full);
@@ -423,7 +423,7 @@ impl Live {
                         });
                         self.last_press = (!double).then_some((now, pos));
                         // Coarser pictures follow the pointer faster.
-                        let coarse = !self.imgui
+                        let coarse = !self.drawn
                             && ui.ctx().pixels_per_point() > 1.0
                             && self.frame.timer_ms.is_none()
                             && self.held.is_empty();
@@ -511,11 +511,13 @@ impl Live {
     /// Paints what the view shows: the picture, or what a Dear ImGui view draws.
     /// Whether the picture is moved ahead of the next one.
     fn paint_contents(&mut self, ui: &Ui, area: Rect, size: Size) -> bool {
-        #[cfg(feature = "imgui")]
-        if self.imgui {
-            self.drawing.update(ui.ctx());
-            self.drawing.paint(&ui.painter_at(area), area);
-            if self.drawing.is_empty() && self.frames == 0 {
+        if self.drawn {
+            let empty = self.drawing.as_mut().is_none_or(|drawing| {
+                drawing.update(ui.ctx());
+                drawing.paint(&ui.painter_at(area), area);
+                drawing.is_empty()
+            });
+            if empty && self.frames == 0 {
                 ui.painter_at(area).text(
                     area.min,
                     egui::Align2::LEFT_TOP,
@@ -627,7 +629,7 @@ impl Live {
             }
         }
         // After an error nothing is asked until something is done or changes.
-        let missing = match self.imgui {
+        let missing = match self.drawn {
             true => self.frames == 0,
             false => self.texture.is_none(),
         };
@@ -650,8 +652,10 @@ impl Live {
             dpi_percent: (size.scale * 100.0).round() as u32,
             full: wanted,
             events: self.events.send(),
-            #[cfg(feature = "imgui")]
-            textures: self.drawing.textures(),
+            held: self
+                .drawing
+                .as_ref()
+                .map_or(serde_json::Value::Null, |drawing| drawing.held()),
         })
     }
 }
