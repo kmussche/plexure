@@ -91,12 +91,13 @@ class Fault(enum.Enum):
 
 @plexure.node()
 @gstreamer.pipeline()
-def broken(fault: Fault = Fault.NO_NEGOTIATION) -> str:
+def broken(fault: Fault = Fault.NONE) -> str:
     """A pipeline with the fault chosen, to see how errors are reported; with
     `NONE` it works. The first four stop the description from parsing: an element
     which does not exist, a property which does not exist, a value of the wrong type
-    for a property, a value outside what a property takes. The last one parses but
-    cannot negotiate, as two caps filters in a row do not overlap."""
+    for a property, a value outside what a property takes. The last one parses with
+    some versions of GStreamer, and cannot negotiate, as two caps filters in a row do not
+    overlap."""
     properties = {
         Fault.NO_PROPERTY: "no-such-property=1",
         Fault.WRONG_TYPE: "pattern=not-a-pattern",  # an enum

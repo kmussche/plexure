@@ -212,6 +212,21 @@ def test_a_wrong_description_is_not_a_failure(pipelines):
     assert "elements" not in output["plugin"]["gstreamer"]
 
 
+def test_a_wrong_description_leaves_nothing_to_list_or_trip_over(pipelines):
+    run(pipelines, 1, 1)
+    send(
+        pipelines, op="plugin", plugin="gstreamer", what="pipelines", id=3, payload=None
+    )
+    answer = receive(pipelines)
+    assert answer["content"] == {"Ok": []}, answer
+    # Another pipeline looks for one of the same object among those kept.
+    run(pipelines, 2, 0, BUFFERS)
+    send(
+        pipelines, op="plugin", plugin="gstreamer", what="pipelines", id=4, payload=None
+    )
+    assert len(receive(pipelines)["content"]["Ok"]) == 1
+
+
 def test_follows_links_through_bins(pipelines):
     assert not run(pipelines, 1, 2)["mismatch"]
     ask(pipelines, 1, action={"do": "pause"})

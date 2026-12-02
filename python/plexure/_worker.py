@@ -1682,7 +1682,8 @@ class Worker:
         if described.frames is not None:
             output["image"] = described.frames.info
         # Taken by ``report``, which knows the run.
-        output["_kept"] = (plugin, node, described.kept)
+        if described.kept is not None:
+            output["_kept"] = (plugin, node, described.kept)
         return output, described.frames
 
     def plugin_request(self, request: dict) -> None:
