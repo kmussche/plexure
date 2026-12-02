@@ -807,7 +807,7 @@ class PipelineView:
 
     def tap(self, element: str, pad: str) -> Any:
         """The :class:`plexure._tap.Tap` of a pad of an element."""
-        from plexure import _tap
+        from plexure.ext.gstreamer import _tap
 
         with self.lock:
             found = dict(_leaves(self.pipeline)).get(element)

@@ -242,7 +242,7 @@ pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Outp
 }
 
 /// Why a tab has no value to show, as text.
-pub(crate) enum NotThere {
+pub enum NotThere {
     /// It is being computed, or on its way.
     Computing(String),
     Gone(String),

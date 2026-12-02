@@ -11,9 +11,10 @@ SCRIPT = """
 import time
 
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def described(buffers: int) -> str:
     return (
         f"videotestsrc name=source num-buffers={buffers} is-live=true "
@@ -21,7 +22,7 @@ def described(buffers: int) -> str:
     )
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def broken() -> str:
     return "nosuchelement ! fakesink"
 
@@ -35,7 +36,7 @@ def built() -> Gst.Pipeline:
     return Gst.parse_launch("audiotestsrc ! wavenc ! decodebin ! fakesink name=end")
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def tapped(format: str, width: int) -> str:
     return (
         f"videotestsrc name=source is-live=true pattern=white "
@@ -76,7 +77,7 @@ def pipelines(start):
     worker, loaded = start(SCRIPT)
     assert loaded["event"] == "loaded", loaded
     views = [node.get("view") for node in loaded["graph"]["nodes"]]
-    assert views == ["pipeline"] * 5
+    assert views == [{"plugin": "gstreamer"}] * 5
     assert loaded["graph"]["nodes"][2]["returns"] == "Gst.Pipeline"
     return worker
 
@@ -90,9 +91,9 @@ def run(worker, run, node, *args):
 
 def ask(worker, run, element=None, action=None):
     query = {"run": run, "element": element, "action": action}
-    send(worker, op="pipeline", id=7, query=query)
+    send(worker, op="plugin", plugin="gstreamer", what="pipeline", id=7, payload=query)
     answer = receive(worker)
-    assert answer["event"] == "pipeline" and answer["id"] == 7, answer
+    assert answer["event"] == "plugin" and answer["id"] == 7, answer
     return answer["content"]
 
 
@@ -111,7 +112,7 @@ BUFFERS = {"kind": "value", "name": "buffers", "ty": "int", "text": "-1"}
 
 def test_describes_a_pipeline_and_negotiates_when_played(pipelines):
     output = run(pipelines, 1, 0, BUFFERS)
-    assert output["pipeline"] == {"elements": 3}
+    assert output["plugin"]["gstreamer"] == {"elements": 3}
     assert not output["mismatch"]
 
     content = ask(pipelines, 1)["Ok"]
@@ -207,8 +208,8 @@ def test_an_error_while_playing_is_told(pipelines):
 
 def test_a_wrong_description_is_not_a_failure(pipelines):
     output = run(pipelines, 1, 1)
-    assert "nosuchelement" in output["pipeline_error"]
-    assert "pipeline" not in output
+    assert "nosuchelement" in output["plugin"]["gstreamer"]["error"]
+    assert "elements" not in output["plugin"]["gstreamer"]
 
 
 def test_follows_links_through_bins(pipelines):
@@ -247,7 +248,7 @@ def run_bytes(worker, run, node, *args):
 
 def play(worker, run, action="play"):
     query = {"run": run, "element": None, "action": {"do": action}}
-    worker.send(op="pipeline", id=1, query=query)
+    worker.send(op="plugin", plugin="gstreamer", what="pipeline", id=1, payload=query)
     answer, _ = worker.receive()
     return answer["content"]["Ok"]
 
@@ -261,9 +262,9 @@ def tap(worker, run, element, pad, hold=False, limit=None, have=0):
         "limit": limit,
         "have": have,
     }
-    worker.send(op="tap", id=9, query=query)
+    worker.send(op="plugin", plugin="gstreamer", what="tap", id=9, payload=query)
     answer, data = worker.receive()
-    assert answer["event"] == "tap" and answer["id"] == 9, answer
+    assert answer["event"] == "plugin" and answer["id"] == 9, answer
     return answer["content"], data
 
 
@@ -371,7 +372,7 @@ def test_what_is_not_raw_video_has_metadata_only(looking):
 
 def test_a_probe_goes_when_nobody_asks(monkeypatch):
     require("gi")
-    from plexure import _pipeline, _tap
+    from plexure.ext.gstreamer import _pipeline, _tap
 
     monkeypatch.setattr(_tap, "IDLE", 0.2)
     view = _pipeline.PipelineView(
@@ -402,6 +403,7 @@ from gi.repository import Gst
 Gst.init(None)
 
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
 def refused() -> Gst.Pipeline:
@@ -427,7 +429,7 @@ def test_a_failure_of_negotiation_is_told_with_its_element(start):
     worker, loaded = start(NEGOTIATION)
     assert loaded["event"] == "loaded", loaded
     output = run(worker, 1, 0)
-    assert output["pipeline"] == {"elements": 4}, output
+    assert output["plugin"]["gstreamer"] == {"elements": 4}, output
     ask(worker, 1, action={"do": "play"})
     content = wait_for(
         worker, 1, lambda c: any(m["severity"] == "error" for m in c["messages"])
@@ -498,14 +500,15 @@ def test_request_and_sometimes_pads_are_told_before_they_exist(start):
     worker, _ = start(
         """
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def forked() -> str:
     return "videotestsrc ! tee name=t ! queue ! fakesink t. ! queue ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def decoding() -> str:
     return "fakesrc ! oggdemux name=d ! fakesink"
 """
@@ -526,15 +529,16 @@ def decoding() -> str:
 
 HANGING = """
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def hanging() -> str:
     # Its sink waits for a first buffer, which nothing makes.
     return "appsrc name=nothing ! queue name=buffer ! fakesink name=sink sync=false"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def live() -> str:
     return "videotestsrc name=source is-live=true ! fakesink name=sink sync=true"
 """
@@ -574,42 +578,43 @@ def test_the_latency_of_a_live_pipeline_is_told(start):
 
 MISTAKES = """
 import plexure
+from plexure.ext import gstreamer
 
 def described(text):
     return text
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def missing() -> str:
     return "videotestsrc ! x264enc ! vidoeconvert ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def typo() -> str:
     return "videotestsrc name=a num_buffer=3 ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def value() -> str:
     return "videotestsrc pattern=cat ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def unlinkable() -> str:
     return "audiotestsrc ! video/x-raw,format=I420 ! fakesink name=sink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def mismatch() -> str:
     return "audiotestsrc ! videoconvert ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def plugin() -> str:
     return "videotestsrc ! coreelements ! fakesink"
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def twice() -> str:
     return "videotestsrc ! video/x-raw,format=I420 ! video/x-raw,format=RGBA ! fakesink"
 """
@@ -622,8 +627,8 @@ def test_a_wrong_description_says_what_is_wrong_with_it(start):
 
     def findings(node):
         output = run(worker, node, node)
-        assert "pipeline" not in output
-        return output["pipeline_findings"]
+        assert "elements" not in output["plugin"]["gstreamer"]
+        return output["plugin"]["gstreamer"]["findings"]
 
     # Every element which is missing, and what may have been meant or is where.
     missing = findings(0)
@@ -666,6 +671,7 @@ from gi.repository import Gst
 Gst.init(None)
 
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
 def forgotten() -> Gst.Pipeline:
@@ -679,7 +685,7 @@ def forgotten() -> Gst.Pipeline:
     return pipeline
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def fine() -> str:
     return "videotestsrc ! tee name=t ! queue ! fakesink t. ! queue ! fakesink"
 

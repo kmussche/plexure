@@ -747,14 +747,15 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             show_result_button(app, ui, id, text.width());
         });
         cell(ui, (id.0, "more"), more, |ui| details_button(app, ui, id));
-        if let Some(NodeState::Done { run, output, .. }) = app.snapshot.nodes.get(id.0)
-            && output.pipeline.is_some()
-        {
+        if let Some(NodeState::Done { run, output, .. }) = app.snapshot.nodes.get(id.0) {
             let run = *run;
-            ui.scope(|ui| {
-                ui.set_max_width(width);
-                crate::pipeline_view::outline(app, ui, &label, run);
-            });
+            let entries: Vec<_> = output.plugin.clone().into_iter().collect();
+            for (plugin, entry) in entries {
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    app.with_plugin(&plugin, |host, p| p.output(host, ui, &label, run, &entry));
+                });
+            }
         }
     }
 }
@@ -1013,8 +1014,10 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
         if let Some(error) = &output.image_error {
             warnings.push(format!("Cannot show this as an image: {error}"));
         }
-        if let Some(error) = &output.pipeline_error {
-            warnings.push(format!("Cannot show this as a pipeline: {error}"));
+        for (name, entry) in &output.plugin {
+            if let Some(plugin) = app.plugins.iter().find(|p| p.name() == name) {
+                warnings.extend(plugin.warning(entry));
+            }
         }
     }
     warnings
@@ -1132,8 +1135,9 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         _ => return,
     };
     // With an error too: the tab says what is wrong with the description.
-    if output.pipeline.is_some() || output.pipeline_error.is_some() {
-        pipeline_button(app, ui, name);
+    if let Some((plugin, entry)) = output.plugin.iter().next() {
+        let (plugin, entry) = (plugin.clone(), entry.clone());
+        app.with_plugin(&plugin, |host, p| p.button(host, ui, &name, Some(&entry)));
     } else if output.table.is_some() {
         let target = Target::result(&name);
         let open = app.tables.get(&target).is_some_and(|t| t.open);
@@ -1179,7 +1183,9 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
             image_button(ui, open, &mut app.requests, buttons, target, figure);
         }
         Some(ViewKind::Value) => value_button(app, ui, name.to_owned(), "value"),
-        Some(ViewKind::Pipeline) => pipeline_button(app, ui, name.to_owned()),
+        Some(ViewKind::Plugin(plugin)) => {
+            app.with_plugin(plugin.as_str(), |host, p| p.button(host, ui, name, None));
+        }
         None => {
             if !matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Idle)) {
                 return;
@@ -1280,10 +1286,21 @@ fn show_button(
         "table" => icons::TABLE,
         "plot" => icons::PLOT,
         "image" => icons::IMAGE,
-        "pipeline" => icons::PIPELINE,
         "text" => icons::OPEN,
         _ => icons::VALUE,
     };
+    show_icon_button(ui, buttons, open, icon, what, label)
+}
+
+/// [`show_button`] with an icon of its own.
+pub(crate) fn show_icon_button(
+    ui: &mut Ui,
+    buttons: &mut Vec<(String, Rect)>,
+    open: bool,
+    icon: &str,
+    what: &str,
+    label: &str,
+) -> bool {
     let button = ui.add(egui::Button::new(icon).selected(open));
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("show {what} of {label}"))
@@ -1333,17 +1350,6 @@ fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
     if show_button(ui, &mut app.value_buttons, open, what, &node) {
         app.requests.push(Request {
             tab: Tab::Value(node),
-            figure: false,
-        });
-    }
-}
-
-/// Asks for the tab showing the pipeline a node returned.
-fn pipeline_button(app: &mut PlexureApp, ui: &mut Ui, node: String) {
-    let open = app.pipelines.get(&node).is_some_and(|v| v.open);
-    if show_button(ui, &mut app.value_buttons, open, "pipeline", &node) {
-        app.requests.push(Request {
-            tab: Tab::Pipeline(node),
             figure: false,
         });
     }

@@ -72,7 +72,7 @@ fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
 /// across recomputations, reloads and restarts.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct ImageView {
+pub struct ImageView {
     pub open: bool,
     /// It shows a plot.
     pub figure: bool,
@@ -98,7 +98,7 @@ pub(crate) struct ImageView {
     shown: Option<ShownImage>,
     /// While it is an interactive plot.
     #[serde(skip)]
-    pub live: Option<Box<Live>>,
+    pub(crate) live: Option<Box<Live>>,
     /// What the overlay nodes have to draw, by their names.
     #[serde(skip)]
     overlays: BTreeMap<String, Overlay>,
@@ -107,7 +107,7 @@ pub(crate) struct ImageView {
     /// Something drawn over the image, where there is no tooltip: the picture of
     /// a probe has its metadata there.
     #[serde(skip)]
-    pub(crate) covered: Option<Rect>,
+    pub covered: Option<Rect>,
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
@@ -313,7 +313,7 @@ impl ImageView {
 
     /// Shows pixels which came otherwise than as the answer to an [`ImageQuery`],
     /// such as a buffer of a pipeline. With `inexact`, their values are not shown.
-    pub(crate) fn show_pixels(&mut self, run: u64, pixels: Pixels, inexact: bool) {
+    pub fn show_pixels(&mut self, run: u64, pixels: Pixels, inexact: bool) {
         let info = ImageInfo {
             dims: None,
             batch: None,
@@ -345,13 +345,13 @@ impl ImageView {
 
     /// Whether the pixels of the last [`Self::show_pixels`] are still on their way
     /// into textures.
-    pub(crate) fn converting(&self) -> bool {
+    pub fn converting(&self) -> bool {
         self.next.is_some()
     }
 
     /// Draws what [`Self::show_pixels`] was given, if anything; zoomed and panned
     /// like every image.
-    pub(crate) fn draw_pixels(&mut self, ui: &mut Ui, label: &str, tooltip: bool) {
+    pub fn draw_pixels(&mut self, ui: &mut Ui, label: &str, tooltip: bool) {
         self.convert(ui.ctx());
         match &self.loaded {
             Some(Loaded {
@@ -366,7 +366,7 @@ impl ImageView {
     }
 
     /// Fits the picture into the tab again.
-    pub(crate) fn fit(&mut self) {
+    pub fn fit(&mut self) {
         self.zoom = None;
     }
 
@@ -378,17 +378,17 @@ impl ImageView {
         }
     }
 
-    pub(crate) fn shown(&self) -> Option<&ShownImage> {
+    pub fn shown(&self) -> Option<&ShownImage> {
         self.shown.as_ref()
     }
 
     /// Before drawing a frame, in which it may not be drawn.
-    pub(crate) fn forget_shown(&mut self) {
+    pub fn forget_shown(&mut self) {
         self.shown = None;
     }
 
     /// Drops the image data, which can be large.
-    pub(crate) fn unload(&mut self) {
+    pub fn unload(&mut self) {
         self.loaded = None;
         self.next = None;
         self.pending = None;
@@ -1055,7 +1055,7 @@ fn tile(
 
 /// The checkbox which turns the tooltip of the pixel under the pointer on or off,
 /// wherever the pointer is over pixels.
-pub(crate) fn pixel_tooltip_toggle(ui: &mut Ui, hidden: &mut bool, node: &str) {
+pub fn pixel_tooltip_toggle(ui: &mut Ui, hidden: &mut bool, node: &str) {
     let mut show = !*hidden;
     let checkbox = ui
         .checkbox(&mut show, "Tooltip")

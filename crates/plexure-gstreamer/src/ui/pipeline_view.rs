@@ -6,18 +6,16 @@
 //! asks about it again and again (see [`plexure_core::pipeline`]), one question at
 //! a time.
 
-use crate::icons;
-use crate::spinner::spinner;
-use crate::tap_view::TapTarget;
-use crate::value_view::{NotThere, done, not_done};
-use crate::dock::Tab;
-use crate::{PlexureApp, Request};
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
-use plexure_core::{
-    Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineData, PipelineQuery,
+use super::icons;
+use super::tap_view::TapTarget;
+use super::{Pipelines, tap_key};
+use crate::model::{
+    Finding, Link, LinkStatus, Message, PadInfo, PadTemplate, Pipeline, PipelineAction, PipelineQuery,
     PipelineState, Presence, Property, PropertyKind, Severity, caps_lines, caps_summary,
 };
+use plexure_ui::{Host, NotThere, spinner};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -54,7 +52,7 @@ fn find_link<'a>(pipeline: &'a Pipeline, key: &LinkKey) -> Option<(usize, &'a Li
 
 /// How the pipeline of one node is viewed.
 #[derive(Debug)]
-pub(crate) struct PipelineView {
+pub struct PipelineView {
     pub open: bool,
     /// The run whose pipeline this is about.
     run: Option<u64>,
@@ -162,14 +160,15 @@ impl PipelineView {
         self.asked_at = None;
     }
 
-    pub(crate) fn receive(&mut self, data: &PipelineData) {
-        if self.waiting.as_ref() != Some(&data.query) {
+    /// Takes the answer to `query`, if it is the one waited for.
+    pub(crate) fn receive(&mut self, query: &PipelineQuery, content: &Result<Pipeline, String>) {
+        if self.waiting.as_ref() != Some(query) {
             return;
         }
         self.waiting = None;
-        match &data.content {
+        match content {
             Ok(pipeline) => {
-                if data.query.action.is_some() {
+                if query.action.is_some() {
                     self.refused.clone_from(&pipeline.refused);
                 }
                 let mut pipeline = pipeline.clone();
@@ -180,7 +179,7 @@ impl PipelineView {
                     self.scene_rect = Rect::ZERO;
                 }
                 // Those of another element, which was selected meanwhile.
-                if data.query.element != self.selected {
+                if query.element != self.selected {
                     pipeline.forget_element();
                     self.asked_at = None;
                 }
@@ -236,12 +235,13 @@ impl PipelineView {
     }
 }
 
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
-    let Some(mut view) = app.pipelines.remove(name) else {
+pub(crate) fn show(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, name: &str) {
+    let Some(mut view) = pipelines.views.remove(name) else {
         return;
     };
-    let result = done(app, name).map(|(run, output)| {
-        (run, output.pipeline_error.clone(), output.pipeline_findings.clone())
+    let result = host.done(name).map(|(run, output)| {
+        let info = super::info_of(output);
+        (run, info.error, info.findings)
     });
     match result {
         Some((_, Some(error), findings)) => {
@@ -251,23 +251,18 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         }
         Some((run, None, _)) => {
             view.follow(run);
-            let reachable = app.reaches(run);
+            let reachable = host.reaches(run);
             let now = ui.input(|i| i.time);
             if let Some((element, pad)) = contents(ui, name, &mut view, reachable) {
-                app.requests.push(Request {
-                    tab: Tab::Tap(TapTarget {
-                        node: name.to_owned(),
-                        element,
-                        pad,
-                    }),
-                    figure: false,
-                });
+                let target = TapTarget {
+                    node: name.to_owned(),
+                    element,
+                    pad,
+                };
+                host.toggle_tab(crate::NAME, &tap_key(&target));
             }
-            if reachable
-                && let Some(query) = view.question(run, now)
-                && let Some(backend) = &mut app.backend
-            {
-                backend.request_pipeline(ui.ctx(), query);
+            if reachable && let Some(query) = view.question(run, now) {
+                super::ask(host, ui.ctx(), "pipeline", &query);
             }
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(view.interval()));
@@ -275,8 +270,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         None => {
             view.run = None;
             view.stop_waiting();
-            let id = app.snapshot.graph.nodes().iter().find(|n| n.name == name);
-            match id.map(|n| not_done(app, n.id)) {
+            let id = host.snapshot().graph.nodes().iter().find(|n| n.name == name).map(|n| n.id);
+            match id.map(|id| host.not_done(id)) {
                 Some(NotThere::Computing(text)) => {
                     ui.horizontal(|ui| {
                         spinner(ui);
@@ -292,7 +287,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             }
         }
     }
-    app.pipelines.insert(name.to_owned(), view);
+    pipelines.views.insert(name.to_owned(), view);
 }
 
 /// The buttons which play, pause and stop a pipeline.
@@ -327,11 +322,11 @@ fn transport(
 /// The pipeline of a node in the list of outputs: a collapsible with its buttons
 /// and state in the header, and under it the elements, and under each of them
 /// its pads. A pad is clicked to look at the buffers there.
-pub(crate) fn outline(app: &mut PlexureApp, ui: &mut Ui, name: &str, run: u64) {
-    let mut view = app.pipelines.remove(name).unwrap_or_default();
+pub(crate) fn outline(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, name: &str, run: u64) {
+    let mut view = pipelines.views.remove(name).unwrap_or_default();
     view.listed = true;
     view.follow(run);
-    let reachable = app.reaches(run);
+    let reachable = host.reaches(run);
     let now = ui.input(|i| i.time);
     let mut probe = None;
     let id = ui.make_persistent_id(("pipeline-outline", name));
@@ -397,20 +392,14 @@ pub(crate) fn outline(app: &mut PlexureApp, ui: &mut Ui, name: &str, run: u64) {
             element,
             pad,
         };
-        app.requests.push(Request {
-            tab: Tab::Tap(target),
-            figure: false,
-        });
+        host.toggle_tab(crate::NAME, &tap_key(&target));
     }
-    if reachable
-        && let Some(query) = view.question(run, now)
-        && let Some(backend) = &mut app.backend
-    {
-        backend.request_pipeline(ui.ctx(), query);
+    if reachable && let Some(query) = view.question(run, now) {
+        super::ask(host, ui.ctx(), "pipeline", &query);
     }
     ui.ctx()
         .request_repaint_after(Duration::from_secs_f64(view.interval()));
-    app.pipelines.insert(name.to_owned(), view);
+    pipelines.views.insert(name.to_owned(), view);
 }
 
 fn state_name(state: PipelineState) -> &'static str {

@@ -11,12 +11,10 @@
 //! The file browser is limited to the left and right: it has to be beside the main
 //! area, not above or below it, in a tab group with it, or floating.
 
-use crate::pipelines_view;
 use crate::runs_view;
-use crate::tap_view::{self, TapTarget};
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, pipeline_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
     table_view, value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
@@ -35,8 +33,8 @@ pub(crate) enum Tab {
     /// The tables of parameters and of outputs.
     Live,
     Runs,
-    /// The pipelines of all files.
-    Pipelines,
+    /// A panel of a plugin, such as the list of all pipelines.
+    Panel { plugin: String, id: String },
     /// What Python logged.
     Logging,
     /// The user documentation.
@@ -46,10 +44,9 @@ pub(crate) enum Tab {
     Image(Target),
     /// The structured result of a node, by name.
     Value(String),
-    /// The GStreamer pipeline a node returned, by its name.
-    Pipeline(String),
-    /// The buffers passing a pad of such a pipeline.
-    Tap(TapTarget),
+    /// A document of a plugin, such as the pipeline a node returned, by a key
+    /// of the plugin's.
+    Plugin { plugin: String, key: String },
 }
 
 impl Tab {
@@ -60,23 +57,26 @@ impl Tab {
             Self::Table(_)
                 | Self::Image(_)
                 | Self::Value(_)
-                | Self::Pipeline(_)
-                | Self::Tap(_)
+                | Self::Plugin { .. }
         )
     }
 
     /// Whether the main area is where it is by default.
+    /// Whether it is one of the panels of the area below the graph.
+    fn is_bottom_panel(&self) -> bool {
+        matches!(self, Self::Runs | Self::Logging | Self::Panel { .. })
+    }
+
     fn belongs_in_main(&self) -> bool {
         self.is_document() || matches!(self, Self::Graph | Self::Docs)
     }
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 5] = [
+pub(crate) const PANELS: [(Tab, &str); 4] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Runs, "Runs"),
-    (Tab::Pipelines, "Pipelines"),
     (Tab::Logging, "Logging"),
 ];
 
@@ -267,13 +267,15 @@ impl Docking {
         }
         match tab {
             Tab::Graph => self.add_to_main(tab),
-            Tab::Runs | Tab::Logging | Tab::Pipelines => {
+            Tab::Runs | Tab::Logging | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
-                let others = [Tab::Runs, Tab::Logging, Tab::Pipelines];
-                let beside = others
-                    .into_iter()
-                    .filter(|other| *other != tab)
-                    .find_map(|other| self.state.find_tab(&other));
+                let other = self
+                    .state
+                    .iter_all_tabs()
+                    .map(|(_, other)| other)
+                    .find(|other| other.is_bottom_panel() && **other != tab)
+                    .cloned();
+                let beside = other.and_then(|other| self.state.find_tab(&other));
                 if let Some(path) = beside
                     && let Ok(leaf) = self.state.leaf_mut(path.node_path())
                 {
@@ -529,9 +531,12 @@ impl Viewer<'_> {
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
             Tab::Value(node) => value_view::show(app, ui, node),
-            Tab::Pipeline(node) => pipeline_view::show(app, ui, node),
-            Tab::Pipelines => pipelines_view::show(app, ui),
-            Tab::Tap(target) => tap_view::show(app, ui, target),
+            Tab::Plugin { plugin, key } => {
+                app.with_plugin(plugin, |host, plugin| plugin.show_tab(host, ui, key));
+            }
+            Tab::Panel { plugin, id } => {
+                app.with_plugin(plugin, |host, plugin| plugin.show_panel(host, ui, id));
+            }
         }
     }
 }
@@ -551,7 +556,15 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
-            Tab::Pipelines => format!("{} Pipelines", icons::PIPELINE).into(),
+            Tab::Panel { plugin, id } => self
+                .app
+                .plugins
+                .iter()
+                .filter(|p| p.name() == plugin)
+                .flat_map(|p| p.panels())
+                .find(|panel| panel.id == id)
+                .map_or_else(|| id.clone(), |panel| format!("{} {}", panel.icon, panel.title))
+                .into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
             // The icon of the button which opens it.
@@ -561,8 +574,13 @@ impl TabViewer for Viewer<'_> {
                 let icon = if figure { icons::PLOT } else { icons::IMAGE };
                 format!("{icon} {}", target.label).into()
             }
-            Tab::Pipeline(node) => format!("{} {node}", icons::PIPELINE).into(),
-            Tab::Tap(target) => format!("{} {}", icons::IMAGE, target.label()).into(),
+            Tab::Plugin { plugin, key } => self
+                .app
+                .plugins
+                .iter()
+                .find(|p| p.name() == plugin)
+                .map_or_else(|| key.clone(), |p| p.title(key))
+                .into(),
             Tab::Value(node) => {
                 let text = value_view::done(self.app, node).map_or_else(
                     || self.app.trees.get(node).is_some_and(|t| t.text.is_some()),
@@ -597,7 +615,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs | Tab::Pipelines => [true, true],
+            Tab::Runs | Tab::Panel { .. } => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.

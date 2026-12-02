@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import plexure
-from plexure import _codec, _logging, _pyodide, _setter, _shapes, _store
+from plexure import _codec, _logging, _plugin, _pyodide, _setter, _shapes, _store
 from plexure._plexure import node_annotations, node_choices, node_functions
 
 # Longer result texts are cut off.
@@ -786,10 +786,6 @@ def _mismatch(value: Any, annotation: str) -> bool:
         return not _is_figure(value)
     if annotation == "plotnine.ggplot":
         return not _is_ggplot(value)
-    if annotation == "Gst.Pipeline":
-        from plexure import _pipeline
-
-        return not _pipeline.is_pipeline(value)
     return False
 
 
@@ -1262,12 +1258,10 @@ class Worker:
         self.defines: set[int] = set()
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
-        # Whether the results of a node are GStreamer pipelines.
-        self.pipeline_nodes: list[bool] = []
-        # Those of unforgotten runs, and the node of each run.
-        self.pipelines: dict[int, tuple[int, Any]] = {}
-        # The state the user last chose for the pipeline of a node.
-        self.wanted_states: dict[int, str] = {}
+        # The plugins in use, by name; and which plugin shows the results of
+        # each node, if one does.
+        self.plugins: dict[str, _plugin.WorkerPlugin] = {}
+        self.plugin_nodes: list[_plugin.WorkerPlugin | None] = []
         # How to check each node's return annotation, where that takes more than
         # its text.
         self.checks: list = []
@@ -1317,12 +1311,8 @@ class Worker:
             self.value(request)
         elif op == "interact":
             self.interact(request)
-        elif op == "pipeline":
-            self.pipeline(request)
-        elif op == "pipelines":
-            self.spawn(self.send_pipelines, request)
-        elif op == "tap":
-            self.tap(request)
+        elif op == "plugin":
+            self.plugin_request(request)
         elif op == "export":
             self.export(request)
         elif op == "import":
@@ -1343,8 +1333,8 @@ class Worker:
         """Tells the runs which can be to stop, and waits a while for them."""
         self.cancel(list(self.cancellers))
         # Before the process ends, so that e.g. files are closed.
-        for _, view in list(self.pipelines.values()):
-            view.close()
+        for plugin in list(self.plugins.values()):
+            plugin.shutdown()
         with self.finished:
             self.finished.wait_for(lambda: not self.cancellers, EXIT_GRACE)
 
@@ -1451,8 +1441,9 @@ class Worker:
                 for node in graph["nodes"]
             ]
             self.specs = [node.get("image") for node in graph["nodes"]]
-            self.pipeline_nodes = [
-                node.get("view") == "pipeline" for node in graph["nodes"]
+            self.plugin_nodes = [
+                self.plugin(view["plugin"]) if isinstance(view, dict) else None
+                for view in (node.get("view") for node in graph["nodes"])
             ]
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
@@ -1587,8 +1578,8 @@ class Worker:
         """What is said about a result of ``node``, and what its views show."""
         if node in self.defines:
             return self.describe_parameter(node, result), None, None, None
-        if self.pipeline_nodes[node]:
-            return self.describe_pipeline(node, result), None, None, None
+        if (plugin := self.plugin_nodes[node]) is not None:
+            return self.describe_plugin(plugin, node, result), None, None, None
         spec = self.specs[node]
         table = images = image_error = tree = None
         if (
@@ -1671,129 +1662,60 @@ class Worker:
             "parameter": json.loads(result._returned(self.returns[node])),  # pyright: ignore[reportAttributeAccessIssue]
         }
 
-    def describe_pipeline(self, node: int, result: Any) -> dict:
-        output = {
+    def plugin(self, name: str) -> _plugin.WorkerPlugin:
+        """The plugin of this name, imported when it is first wanted."""
+        found = self.plugins.get(name)
+        if found is None:
+            found = self.plugins[name] = _plugin.load(name)
+        return found
+
+    def describe_plugin(
+        self, plugin: _plugin.WorkerPlugin, node: int, result: Any
+    ) -> dict:
+        output: dict = {
             "text": _text(result),
             "ty": type(result).__qualname__,
-            "mismatch": self.mismatch(node, result),
+            "mismatch": plugin.mismatch(node, result),
         }
-        # Failing to show it is not a failure of the computation.
         try:
-            view = self.make_pipeline(result)
-            count = view.count()
+            described = plugin.describe(node, result)
         except Exception as error:
-            output["pipeline_error"] = _failure(error)["message"]
-            if findings := getattr(error, "findings", None):
-                output["pipeline_findings"] = findings
+            output["plugin"] = {plugin.name: {"error": _failure(error)["message"]}}
             return output
-        output["pipeline"] = {"elements": count}
-        output["text"] = f"pipeline of {count} elements"
+        output["plugin"] = {plugin.name: described.entry}
+        if described.text is not None:
+            output["text"] = described.text
         # Taken by ``report``, which knows the run.
-        output["_view"] = (node, view)
+        output["_kept"] = (plugin, node, described.kept)
         return output
 
-    def make_pipeline(self, result: Any) -> Any:
-        from plexure import _pipeline
-
-        if isinstance(result, str):
-            return _pipeline.PipelineView(_pipeline.parse(result))
-        if not _pipeline.is_pipeline(result):
-            raise TypeError(
-                f"neither a description nor a Gst.Pipeline: {type(result).__qualname__}"
+    def plugin_request(self, request: dict) -> None:
+        """Answers what a plugin is asked, on a thread if it takes a while."""
+        try:
+            plugin = self.plugin(request["plugin"])
+        except BaseException as error:
+            self.send(
+                {
+                    "event": "plugin",
+                    "id": request["id"],
+                    "content": {"Err": _failure(error)["message"]},
+                }
             )
-        # The same object returned again: one view of it.
-        for _, view in list(self.pipelines.values()):
-            if view.pipeline is result:
-                return view
-        return _pipeline.PipelineView(result)
+            return
+        if plugin.threaded:
+            self.spawn(self.send_plugin, plugin, request)
+        else:
+            self.send_plugin(plugin, request)
 
-    def keep_pipeline(self, node: int, view: Any, run: int) -> None:
-        """Takes the pipeline of a new run, putting it into the state the user
-        chose for the one it replaces."""
-        # Only the newest of a node runs: older cached ones are stopped.
-        for other, old in list(self.pipelines.values()):
-            if other == node and old is not view:
-                old.stop()
-        self.pipelines[run] = (node, view)
-        wanted = self.wanted_states.get(node)
-        if wanted in ("playing", "paused"):
-            try:
-                view.change(wanted)
-            except Exception:
-                traceback.print_exc()
-
-    def pipeline(self, request: dict) -> None:
-        """Answers on a thread: stopping a pipeline can take a while."""
-        self.spawn(self.send_pipeline, request)
-
-    def send_pipeline(self, request: dict) -> None:
-        query = request["query"]
+    def send_plugin(self, plugin: _plugin.WorkerPlugin, request: dict) -> None:
+        data = b""
         try:
-            found = self.pipelines.get(query["run"])
-            if found is None:
-                raise LookupError("this result is no longer available")
-            node, view = found
-            action = query.get("action")
-            content = view.query(query.get("element"), action)
-            if action is not None and action["do"] != "set" and not content["refused"]:
-                states = {"play": "playing", "pause": "paused", "stop": "null"}
-                self.wanted_states[node] = states[action["do"]]
-            result = {"Ok": content}
+            reply = plugin.handle(request["what"], request["payload"])
+            result = {"Ok": reply.content}
+            data = reply.data
         except BaseException as error:
             result = {"Err": _failure(error)["message"]}
-        self.send({"event": "pipeline", "id": request["id"], "content": result})
-
-    def send_pipelines(self, request: dict) -> None:
-        """Does what a list of the pipelines of all runs asks, if it asks for
-        something, then lists them."""
-        refused = None
-        try:
-            control = request.get("action")
-            if control is not None:
-                found = self.pipelines.get(control["run"])
-                if found is None:
-                    raise LookupError("this result is no longer available")
-                node, view = found
-                action = control["action"]
-                refused = view.query(None, action)["refused"]
-                if action["do"] != "set" and not refused:
-                    states = {"play": "playing", "pause": "paused", "stop": "null"}
-                    self.wanted_states[node] = states[action["do"]]
-            result = {
-                "Ok": [
-                    {
-                        **view.summary(),
-                        "run": run,
-                        "node_index": node,
-                        "refused": refused
-                        if control is not None and control["run"] == run
-                        else None,
-                    }
-                    for run, (node, view) in sorted(self.pipelines.items())
-                ]
-            }
-        except BaseException as error:
-            result = {"Err": _failure(error)["message"]}
-        self.send({"event": "pipelines", "id": request["id"], "content": result})
-
-    def tap(self, request: dict) -> None:
-        """Answers on a thread: it waits for a buffer."""
-        self.spawn(self.send_tap, request)
-
-    def send_tap(self, request: dict) -> None:
-        query, data = request["query"], b""
-        try:
-            found = self.pipelines.get(query["run"])
-            if found is None:
-                raise LookupError("this result is no longer available")
-            tap = found[1].tap(query["element"], query["pad"])
-            content, data = tap.query(
-                query.get("hold", False), query.get("limit"), query.get("have", 0)
-            )
-            result = {"Ok": content}
-        except BaseException as error:
-            result = {"Err": _failure(error)["message"]}
-        self.send({"event": "tap", "id": request["id"], "content": result}, data)
+        self.send({"event": "plugin", "id": request["id"], "content": result}, data)
 
     def report(self, run, result, output, table, images, tree) -> None:
         # Stored before reporting, so that it is there when it gets used.
@@ -1804,13 +1726,15 @@ class Worker:
             self.images[run] = images
         if tree is not None:
             self.trees[run] = tree
-        pipeline = output.pop("_view", None)
-        if pipeline is not None:
-            node, view = pipeline
-            self.keep_pipeline(node, view, run)
+        kept = output.pop("_kept", None)
+        if kept is not None:
+            plugin, node, what = kept
+            plugin.keep(node, run, what)
         self.send({"event": "done", "run": run, "output": output})
 
     def mismatch(self, node: int, result: Any) -> bool:
+        if (plugin := self.plugin_nodes[node]) is not None:
+            return plugin.mismatch(node, result)
         check = self.checks[node]
         if check is not None:
             return not check(result)
@@ -1822,11 +1746,8 @@ class Worker:
         self.images.pop(run, None)
         self.trees.pop(run, None)
         self.unimported.pop(run, None)
-        found = self.pipelines.pop(run, None)
-        if found is not None:
-            view = found[1]
-            if all(other is not view for _, other in self.pipelines.values()):
-                view.close()
+        for plugin in list(self.plugins.values()):
+            plugin.forget(run)
 
     def find(self, query: dict, direct: dict, kind: type) -> Any:
         """What a query for a table or image is about: the result of its run, or

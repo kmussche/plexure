@@ -415,6 +415,7 @@ from gi.repository import Gst
 Gst.init(None)
 
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
 def refused() -> Gst.Pipeline:
@@ -433,7 +434,7 @@ def refused() -> Gst.Pipeline:
     return pipeline
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def mistyped() -> str:
     return "videotestsrc ! vidoeconvert ! fakesink"
 "#;
@@ -468,10 +469,10 @@ fn pipelines_are_told_in_words() {
     assert!(shown.contains("not started") || shown.contains("NO COMMON CAPS"), "{shown}");
 
     // Played, it says what the elements say, and is stopped again.
-    let shown = project.ok(&["show", "refused", "--play", "5"]);
+    let shown = project.ok(&["show", "refused", "-o", "play=5"]);
     assert!(shown.contains("error from"), "{shown}");
     assert!(shown.contains("not-negotiated"), "{shown}");
-    let shown = project.ok(&["show", "refused", "--element", "first"]);
+    let shown = project.ok(&["show", "refused", "-o", "element=first"]);
     assert!(shown.contains("pads:") && shown.contains("pad templates:"), "{shown}");
     assert!(shown.contains("pipeline of 4 elements, null"), "{shown}");
 

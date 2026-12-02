@@ -17,8 +17,7 @@ mod file_view;
 mod folder_dialog;
 mod path_dialog;
 mod pick_list;
-pub(crate) mod pipeline_view;
-mod pipelines_view;
+pub mod plugin;
 mod graph_view;
 mod highlight;
 mod highlight_bar;
@@ -38,10 +37,13 @@ mod reload_settings;
 mod spinner;
 mod status;
 mod table_view;
-mod tap_view;
 mod value_view;
 
 use dock::{Docking, PANELS, Tab};
+pub use image_view::{ImageView, pixel_tooltip_toggle};
+pub use plugin::{Host, PluginPanel, PluginTab, UiPlugin};
+pub use spinner::spinner;
+pub use value_view::NotThere;
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
@@ -49,8 +51,7 @@ pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selectio
 pub use docs_view::GUIDE;
 use layout::Layout;
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery};
-use tap_view::TapTarget;
+use plexure_core::{PluginAllData, PluginAllQuery, PluginData, PluginQuery};
 use plexure_core::{
     Edit, is_browser_run,
     DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
@@ -184,26 +185,18 @@ pub trait Backend {
     fn request_value(&mut self, ctx: &Context, query: ValueQuery);
     /// The answers that arrived since the last call.
     fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
-    /// Asks about, and does something with, a pipeline; answered like
-    /// [`Backend::request_page`], through [`Backend::poll_pipelines`].
-    fn request_pipeline(&mut self, _ctx: &Context, _query: PipelineQuery) {}
+    /// Asks a plugin of the worker of the file shown; answered like
+    /// [`Backend::request_page`], through [`Backend::poll_plugin`].
+    fn request_plugin(&mut self, _ctx: &Context, _query: PluginQuery) {}
     /// The answers that arrived since the last call.
-    fn poll_pipelines(&mut self, _ctx: &Context) -> Vec<PipelineData> {
+    fn poll_plugin(&mut self, _ctx: &Context) -> Vec<PluginData> {
         Vec::new()
     }
-    /// Asks for the pipelines of all files the session keeps, after doing
-    /// something with one of them; answered through
-    /// [`Backend::poll_pipeline_lists`].
-    fn request_pipeline_list(&mut self, _ctx: &Context, _query: PipelineListQuery) {}
+    /// Asks a plugin of the workers of all files the session keeps, shown or
+    /// not; answered through [`Backend::poll_plugin_all`].
+    fn request_plugin_all(&mut self, _ctx: &Context, _query: PluginAllQuery) {}
     /// The answers that arrived since the last call.
-    fn poll_pipeline_lists(&mut self, _ctx: &Context) -> Vec<PipelineList> {
-        Vec::new()
-    }
-    /// Asks for a buffer of a pipeline; answered like [`Backend::request_page`],
-    /// through [`Backend::poll_taps`].
-    fn request_tap(&mut self, _ctx: &Context, _query: TapQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_taps(&mut self, _ctx: &Context) -> Vec<TapData> {
+    fn poll_plugin_all(&mut self, _ctx: &Context) -> Vec<PluginAllData> {
         Vec::new()
     }
     /// Asks how much memory is used; the answer comes through
@@ -370,12 +363,9 @@ pub struct PlexureApp {
     trees: BTreeMap<String, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
     value_buttons: Vec<(String, Rect)>,
-    /// The pipelines of all files, as the Pipelines panel shows them.
-    pipeline_list: pipelines_view::PipelineListView,
-    /// How pipelines are viewed, by node name.
-    pipelines: BTreeMap<String, pipeline_view::PipelineView>,
-    /// How the pads of pipelines are viewed.
-    taps: BTreeMap<TapTarget, tap_view::TapView>,
+    /// The plugins, with the state of their views. Taken out while one of them
+    /// draws, as it is lent the app.
+    plugins: Vec<Box<dyn plugin::UiPlugin>>,
     /// The parts of structured results fetched.
     values: value_view::Values,
     docking: Docking,
@@ -448,9 +438,7 @@ impl Default for PlexureApp {
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
-            pipeline_list: pipelines_view::PipelineListView::default(),
-            pipelines: BTreeMap::new(),
-            taps: BTreeMap::new(),
+            plugins: Vec::new(),
             docking: Docking::default(),
             docs: Default::default(),
             status: status::Status::default(),
@@ -499,6 +487,12 @@ impl PlexureApp {
     }
 
     /// Installs the connection to the session (enables reloading and input).
+    /// Adds the plugins (see `plexure-ext`), before anything is shown.
+    pub fn with_plugins(mut self, plugins: Vec<Box<dyn plugin::UiPlugin>>) -> Self {
+        self.plugins = plugins;
+        self
+    }
+
     pub fn with_backend(mut self, backend: impl Backend + 'static) -> Self {
         self.backend = Some(Box::new(backend));
         self
@@ -526,8 +520,7 @@ impl PlexureApp {
             self.tables.clear();
             self.images.clear();
             self.trees.clear();
-            self.pipelines.clear();
-            self.taps.clear();
+            self.plugins.iter_mut().for_each(|p| p.clear());
             self.values.clear();
         }
         let new_graph = new_file || snapshot.graph != self.snapshot.graph;
@@ -654,9 +647,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.stop_waiting());
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
-        self.pipelines.values_mut().for_each(|v| v.stop_waiting());
-        self.pipeline_list.stop_waiting();
-        self.taps.values_mut().for_each(|v| v.stop_waiting());
+        self.plugins.iter_mut().for_each(|p| p.stop_waiting());
         self.folder_dialog = None;
         self.path_dialog = None;
         self.confirm_clear = None;
@@ -669,8 +660,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.unload());
         self.images.values_mut().for_each(|v| v.unload());
         self.trees.values_mut().for_each(|v| v.run = None);
-        self.pipelines.values_mut().for_each(|v| v.unload());
-        self.taps.values_mut().for_each(|v| v.unload());
+        self.plugins.iter_mut().for_each(|p| p.unload());
         self.values.clear();
         self.files.refresh();
         self.demanded = None;
@@ -810,8 +800,8 @@ impl PlexureApp {
     pub fn shown_images(&self) -> Vec<ShownImage> {
         self.images
             .values()
-            .chain(self.taps.values().map(|t| &t.image))
             .filter_map(|i| i.shown().cloned())
+            .chain(self.plugins.iter().flat_map(|p| p.shown_images()))
             .collect()
     }
 
@@ -920,17 +910,14 @@ impl PlexureApp {
         if let Some(stats) = backend.poll_stats(ctx) {
             self.status.stats = Some(stats);
         }
-        for data in backend.poll_pipelines(ctx) {
-            for view in self.pipelines.values_mut() {
-                view.receive(&data);
+        for data in backend.poll_plugin(ctx) {
+            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == data.query.plugin) {
+                plugin.receive(&data);
             }
         }
-        for list in backend.poll_pipeline_lists(ctx) {
-            self.pipeline_list.receive(list);
-        }
-        for data in backend.poll_taps(ctx) {
-            if let Some(view) = self.taps.values_mut().find(|v| v.awaits(&data)) {
-                view.receive(data);
+        for data in backend.poll_plugin_all(ctx) {
+            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == data.query.plugin) {
+                plugin.receive_all(&data);
             }
         }
         let pages = backend.poll_pages(ctx);
@@ -1089,7 +1076,7 @@ impl PlexureApp {
         self.tables.values_mut().for_each(|v| v.forget_shown());
         self.images.values_mut().for_each(|v| v.forget_shown());
         self.trees.values_mut().for_each(|v| v.forget_shown());
-        self.taps.values_mut().for_each(|v| v.image.forget_shown());
+        self.plugins.iter_mut().for_each(|p| p.forget_shown());
     }
 
     /// Makes the tabs match what is open.
@@ -1101,29 +1088,15 @@ impl PlexureApp {
             .map(|(node, _)| Tab::Value(node.clone()))
             .chain(tables.map(|(target, _)| Tab::Table(target.clone())))
             .chain(images.map(|(target, _)| Tab::Image(target.clone())))
-            .chain(
-                self.pipelines
-                    .iter()
-                    .filter(|(_, v)| v.open)
-                    .map(|(node, _)| Tab::Pipeline(node.clone())),
-            )
-            .chain(
-                self.taps
-                    .iter()
-                    .filter(|(_, v)| v.open)
-                    .map(|(target, _)| Tab::Tap(target.clone())),
-            )
+            .chain(self.plugins.iter().flat_map(|plugin| {
+                let name = plugin.name();
+                plugin.tabs().into_iter().map(move |tab| Tab::Plugin {
+                    plugin: name.to_owned(),
+                    key: tab.key,
+                })
+            }))
             .collect();
-        // What the outputs list showed a moment ago keeps its data too.
-        for pipeline in self.pipelines.values_mut() {
-            if !pipeline.open && !pipeline.listed {
-                pipeline.unload();
-            }
-            pipeline.listed = false;
-        }
-        for tap in self.taps.values_mut().filter(|v| !v.open) {
-            tap.unload();
-        }
+        self.plugins.iter_mut().for_each(|p| p.sync());
         for image in self.images.values_mut().filter(|v| !v.open) {
             image.unload();
         }
@@ -1151,16 +1124,9 @@ impl PlexureApp {
             .chain(images.map(|(target, _)| target.node.clone()))
             .chain(trees.map(|(node, _)| node.clone()))
             .chain(
-                self.pipelines
+                self.plugins
                     .iter()
-                    .filter(|(_, v)| v.open)
-                    .map(|(node, _)| node.clone()),
-            )
-            .chain(
-                self.taps
-                    .iter()
-                    .filter(|(_, v)| v.open)
-                    .map(|(target, _)| target.node.clone()),
+                    .flat_map(|plugin| plugin.tabs().into_iter().filter_map(|tab| tab.node)),
             )
             .collect();
         let demand = (self.snapshot.graph_version, nodes);
@@ -1191,17 +1157,12 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Pipeline(node) => {
-                if let Some(view) = self.pipelines.get_mut(node) {
-                    view.open = false;
+            Tab::Plugin { plugin, key } => {
+                if let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == plugin) {
+                    plugin.set_open(key, false);
                 }
             }
-            Tab::Tap(target) => {
-                if let Some(view) = self.taps.get_mut(target) {
-                    view.open = false;
-                }
-            }
-            Tab::Graph | Tab::Live | Tab::Runs | Tab::Pipelines | Tab::Logging | Tab::Docs => {}
+            Tab::Graph | Tab::Live | Tab::Runs | Tab::Panel { .. } | Tab::Logging | Tab::Docs => {}
         }
     }
 
@@ -1221,10 +1182,16 @@ impl PlexureApp {
                     &mut view.open
                 }
                 Tab::Value(node) => &mut self.trees.entry(node.clone()).or_default().open,
-                Tab::Pipeline(node) => {
-                    &mut self.pipelines.entry(node.clone()).or_default().open
+                Tab::Plugin { plugin, key } => {
+                    let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == plugin) else {
+                        continue;
+                    };
+                    let close = plugin.is_open(key) && self.docking.visible(&tab);
+                    plugin.set_open(key, !close);
+                    self.sync_dock();
+                    self.docking.focus(&tab);
+                    continue;
                 }
-                Tab::Tap(target) => &mut self.taps.entry(target.clone()).or_default().open,
                 _ => continue,
             };
             let close = *open && self.docking.visible(&tab);
@@ -1352,7 +1319,8 @@ impl PlexureApp {
                     self.files.toggle();
                 }
             }
-            for (tab, name) in PANELS {
+            let panels = PANELS.into_iter().chain(self.plugin_panels());
+            for (tab, name) in panels.collect::<Vec<_>>() {
                 let mut shown = self.docking.has(&tab);
                 if ui.checkbox(&mut shown, name).changed() {
                     if shown {
@@ -1571,5 +1539,7 @@ impl eframe::App for PlexureApp {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

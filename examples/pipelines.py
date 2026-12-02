@@ -12,6 +12,7 @@ import enum
 import gi
 
 import plexure
+from plexure.ext import gstreamer
 
 gi.require_version("Gst", "1.0")
 from gi.repository import (
@@ -28,7 +29,7 @@ width = plexure.Parameter[int]("width", min=16, max=1920, default=320)
 
 @plexure.node()
 @plexure.bind(pattern=pattern, width=width)
-@plexure.pipeline()
+@gstreamer.pipeline()
 def video(pattern: str, width: int) -> str:
     """A description, as `gst-launch-1.0` takes it. The caps of each link show
     what was negotiated, once the pipeline is paused or playing."""
@@ -89,7 +90,7 @@ class Fault(enum.Enum):
 
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def broken(fault: Fault = Fault.NO_NEGOTIATION) -> str:
     """A pipeline with the fault chosen, to see how errors are reported; with
     `NONE` it works. The first four stop the description from parsing: an element

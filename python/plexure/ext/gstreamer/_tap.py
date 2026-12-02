@@ -10,8 +10,8 @@ import threading
 import time
 from typing import Any
 
-from plexure import _gstmeta
-from plexure._pipeline import _gst, _repository
+from plexure.ext.gstreamer import _gstmeta
+from plexure.ext.gstreamer._pipeline import _gst, _repository
 
 # How long a question waits for a buffer, and after how long without questions the
 # probe is removed.

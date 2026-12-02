@@ -6,7 +6,6 @@ use crate::graph::{GraphBuilder, ParamId};
 use crate::image::{ImageContent, ImageInfo, ImageQuery};
 use crate::interact::{Frame, InteractQuery};
 use crate::logs::LogRecord;
-use crate::pipeline::{Pipeline, PipelineControl, PipelineInfo, PipelineQuery, PipelineSummary, Tap, TapQuery};
 use crate::select::{PickedRow, RowQuery};
 use crate::table::{Column, PageQuery, Rows, TableInfo};
 use crate::tree::{ValuePage, ValueQuery};
@@ -158,19 +157,15 @@ pub enum Request {
     /// Deal with what was done with an interactive plot and draw it; answered
     /// with [`Event::Frame`].
     Interact { id: u64, query: InteractQuery },
-    /// Look at, and do something with, the pipeline a run returned; answered with
-    /// [`Event::Pipeline`].
-    Pipeline { id: u64, query: PipelineQuery },
-    /// List all pipelines, after doing something with one if asked to; answered
-    /// with [`Event::Pipelines`].
-    Pipelines {
+    /// Ask a plugin of the worker (see [`crate::plugin`]); answered with
+    /// [`Event::Plugin`].
+    Plugin {
         id: u64,
-        #[serde(default)]
-        action: Option<PipelineControl>,
+        plugin: String,
+        /// What it is asked to do (`op` names the kind of request itself).
+        what: String,
+        payload: Json,
     },
-    /// Look at a buffer passing a pad of a pipeline; answered with
-    /// [`Event::Tap`].
-    Tap { id: u64, query: TapQuery },
     /// Fetch part of a structured result; answered with [`Event::Value`].
     Value { id: u64, query: ValueQuery },
 }
@@ -196,16 +191,9 @@ pub struct Output {
     /// The result is structured: it can be seen as a tree (see [`crate::tree`]).
     #[serde(default)]
     pub tree: bool,
-    /// Set if the result is a GStreamer pipeline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline: Option<PipelineInfo>,
-    /// Why a result that should be a pipeline is none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline_error: Option<String>,
-    /// What is wrong with the description which is no pipeline, as far as can be
-    /// said: it often names what was meant.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pipeline_findings: Vec<crate::pipeline::Finding>,
+    /// What plugins say of the result, by their names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin: BTreeMap<String, Json>,
     /// Of a node defining a parameter: what that is like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter: Option<Box<Limits>>,
@@ -303,23 +291,14 @@ pub enum Event {
         #[serde(default)]
         bytes: u64,
     },
-    /// The answer to [`Request::Pipeline`].
-    Pipeline {
+    /// The answer to [`Request::Plugin`]. `bytes` of data follow it.
+    Plugin {
         id: u64,
-        content: Result<Pipeline, String>,
-    },
-    /// The answer to [`Request::Pipelines`].
-    Pipelines {
-        id: u64,
-        content: Result<Vec<PipelineSummary>, String>,
-    },
-    /// The answer to [`Request::Tap`]. The values of its picture follow it,
-    /// `bytes` of them.
-    Tap {
-        id: u64,
-        content: Result<Tap, String>,
+        content: Result<Json, String>,
         #[serde(default)]
         bytes: u64,
+        #[serde(skip)]
+        data: Vec<u8>,
     },
     /// The answer to [`Request::Value`].
     Value {
@@ -332,7 +311,7 @@ impl Event {
     /// How many bytes follow its line, before the next one.
     pub fn bytes_following(&self) -> u64 {
         match self {
-            Self::Frame { bytes, .. } | Self::Tap { bytes, .. } => *bytes,
+            Self::Frame { bytes, .. } | Self::Plugin { bytes, .. } => *bytes,
             _ => 0,
         }
     }
@@ -347,13 +326,7 @@ impl Event {
                     *content = Err(error);
                 }
             }
-            Self::Tap { content, .. } => {
-                if let Ok(tap) = content
-                    && let Err(error) = tap.set_data(data)
-                {
-                    *content = Err(error);
-                }
-            }
+            Self::Plugin { data: held, .. } => *held = data,
             _ => {}
         }
     }

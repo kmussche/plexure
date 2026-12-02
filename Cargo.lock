@@ -2844,6 +2844,8 @@ dependencies = [
  "http-body-util",
  "jiff",
  "plexure-core",
+ "plexure-ext",
+ "plexure-gstreamer",
  "plexure-ui",
  "png",
  "rusqlite",
@@ -2865,10 +2867,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "plexure-ext"
+version = "0.1.0"
+dependencies = [
+ "plexure-core",
+ "plexure-gstreamer",
+ "plexure-ui",
+]
+
+[[package]]
+name = "plexure-gstreamer"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+ "plexure-core",
+ "plexure-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plexure-py"
 version = "0.1.0"
 dependencies = [
  "plexure-core",
+ "plexure-ext",
  "pyo3",
 ]
 
@@ -2894,6 +2918,7 @@ dependencies = [
  "eframe",
  "js-sys",
  "plexure-core",
+ "plexure-ext",
  "plexure-ui",
  "serde",
  "serde_json",

@@ -11,7 +11,7 @@ mod web {
         Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
         Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
         SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
+        ValueData, ValueQuery, PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
         Unselect,
     };
     use js_sys::{Array, Uint8Array};
@@ -247,11 +247,12 @@ mod web {
         ImageData::from_parts(&header, values)
     }
 
-    /// Asks for a buffer of a pipeline, see [`TapData::into_bytes`].
-    async fn fetch_tap(query: &TapQuery) -> Result<TapData, String> {
+    /// Asks a plugin, see [`PluginReply::into_bytes`].
+    async fn fetch_plugin(query: &PluginQuery) -> Result<PluginReply, String> {
         let body = serde_json::to_string(query).expect("serializable");
-        let (header, values) = fetch_binary("/tap", body).await?;
-        TapData::from_parts(&header, values)
+        let (header, data) = fetch_binary("/plugin", body).await?;
+        let content = serde_json::from_slice(&header).map_err(|e| e.to_string())?;
+        Ok(PluginReply { content, data })
     }
 
     /// Asks for a frame of an interactive plot, see [`FrameData::into_bytes`].
@@ -694,9 +695,8 @@ mod web {
         frames: Rc<RefCell<Vec<FrameData>>>,
         /// Parts of structured results not yet handed to the app.
         values: Rc<RefCell<Vec<ValueData>>>,
-        pipelines: Rc<RefCell<Vec<PipelineData>>>,
-        pipeline_lists: Rc<RefCell<Vec<PipelineList>>>,
-        taps: Rc<RefCell<Vec<TapData>>>,
+        plugin: Rc<RefCell<Vec<PluginData>>>,
+        plugin_all: Rc<RefCell<Vec<PluginAllData>>>,
         /// Directory listings not yet handed to the app.
         listings: Rc<RefCell<Vec<Listing>>>,
         /// Docstrings of files not yet handed to the app.
@@ -1113,53 +1113,38 @@ mod web {
             values
         }
 
-        /// Browser nodes cannot be pipelines, so these are the server's.
-        fn request_pipeline(&mut self, ctx: &Context, q: PipelineQuery) {
-            let answers = self.pipelines.clone();
-            query(&self.server, ctx, "/pipeline", q, answers, |query, error| PipelineData {
-                query,
-                content: Err(error),
-            });
-        }
-
-        fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
-            std::mem::take(&mut *self.pipelines.borrow_mut())
-        }
-
-        fn request_pipeline_list(&mut self, ctx: &Context, q: PipelineListQuery) {
-            let answers = self.pipeline_lists.clone();
-            query(&self.server, ctx, "/pipelines", q, answers, |query, error| PipelineList {
-                query,
-                content: Err(error),
-            });
-        }
-
-        fn poll_pipeline_lists(&mut self, _: &Context) -> Vec<PipelineList> {
-            std::mem::take(&mut *self.pipeline_lists.borrow_mut())
-        }
-
-        fn request_tap(&mut self, ctx: &Context, q: TapQuery) {
+        /// Browsers run no plugins, so these are the server's.
+        fn request_plugin(&mut self, ctx: &Context, q: PluginQuery) {
             if gone(&self.server) {
                 return;
             }
-            let (server, taps, ctx) = (self.server.clone(), self.taps.clone(), ctx.clone());
+            let (server, answers, ctx) = (self.server.clone(), self.plugin.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_tap(&q).await;
-                if answer.is_err() && gone(&server) {
+                let reply = fetch_plugin(&q).await;
+                if reply.is_err() && gone(&server) {
                     ctx.request_repaint();
                     return;
                 }
-                let answer = answer.unwrap_or_else(|error| TapData {
-                    query: q,
-                    content: Err(error),
-                });
-                taps.borrow_mut().push(answer);
+                let reply = reply.unwrap_or_else(PluginReply::failed);
+                answers.borrow_mut().push(PluginData { query: q, reply });
                 ctx.request_repaint();
             });
         }
 
-        fn poll_taps(&mut self, _: &Context) -> Vec<TapData> {
-            std::mem::take(&mut *self.taps.borrow_mut())
+        fn poll_plugin(&mut self, _: &Context) -> Vec<PluginData> {
+            std::mem::take(&mut *self.plugin.borrow_mut())
+        }
+
+        fn request_plugin_all(&mut self, ctx: &Context, q: PluginAllQuery) {
+            let answers = self.plugin_all.clone();
+            query(&self.server, ctx, "/plugin-all", q, answers, |query, error| PluginAllData {
+                query,
+                content: Err(error),
+            });
+        }
+
+        fn poll_plugin_all(&mut self, _: &Context) -> Vec<PluginAllData> {
+            std::mem::take(&mut *self.plugin_all.borrow_mut())
         }
 
         fn shutdown(&mut self, ctx: &Context, file: String) {
@@ -1591,6 +1576,7 @@ mod web {
     /// state shows an empty graph).
     #[wasm_bindgen]
     pub async fn start(canvas_id: String, state_json: Option<String>) -> Result<(), JsValue> {
+        plexure_ext::register();
         let canvas = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.get_element_by_id(&canvas_id))
@@ -1613,13 +1599,15 @@ mod web {
                     },
                 };
                 backend.browser.follower.follow(snapshot.clone(), 0.0);
-                let app = PlexureApp::from_snapshot(snapshot).with_backend(backend);
+                let app = PlexureApp::from_snapshot(snapshot)
+                    .with_plugins(plexure_ext::ui_plugins())
+                    .with_backend(backend);
                 match entries {
                     Some(entries) => app.with_store(entries, BrowserStore),
                     None => app,
                 }
             }
-            None => PlexureApp::default(),
+            None => PlexureApp::default().with_plugins(plexure_ext::ui_plugins()),
         };
 
         let mirrored = web_sys::window()

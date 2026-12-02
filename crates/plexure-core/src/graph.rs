@@ -157,8 +157,8 @@ pub enum ViewKind {
     Table,
     Image,
     Plot,
-    /// A GStreamer pipeline.
-    Pipeline,
+    /// What a plugin shows (`@plexure.view`, or a claimed return annotation).
+    Plugin(crate::plugin::PluginName),
     /// A structured value.
     Value,
 }

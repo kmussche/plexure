@@ -13,11 +13,13 @@ crate-type = [ "cdylib", "rlib" ]
 
 [dependencies]
 plexure-core.workspace = true
+plexure-ext.workspace = true
 pyo3 = { version = "0.28", features = [ "abi3-py311" ] }
 
 [features]
-default = [ "imgui" ]
+default = [ "imgui", "gstreamer" ]
 # Views drawn with Dear ImGui (`plexure.ImGui`), which the binding tells apart.
+gstreamer = [ "plexure-ext/gstreamer" ]
 imgui = [ "plexure-core/imgui" ]
 # Enabled by maturin / nix builds; disabled for `cargo test` so the test
 # binary can link against libpython.

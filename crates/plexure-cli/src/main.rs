@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    plexure_ext::register();
     let command = match Cli::parse().command {
         // These say how things are with their exit code.
         command @ (Command::Start { .. }
@@ -182,8 +183,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             desc,
             index,
             png,
-            element,
-            play,
+            options,
             target,
             wait,
             output,
@@ -198,8 +198,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                     descending: desc,
                     index,
                     stored: false,
-                    element,
-                    play,
+                    options: options.into_iter().collect(),
                 },
                 tree,
                 full,

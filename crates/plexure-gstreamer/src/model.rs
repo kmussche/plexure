@@ -3,18 +3,29 @@
 //! a [`PipelineQuery`], again and again while it is in view. Nothing of the video
 //! or audio comes to plexure.
 
-use crate::image::{Dtype, Pixels};
-use crate::protocol::RunId;
+use plexure_core::{Dtype, Pixels};
 use serde::{Deserialize, Serialize};
+
+/// The id of a run, as the engine numbers them.
+pub type RunId = u64;
 
 /// How a return annotation of a `Gst.Pipeline` appears in the graph.
 pub const GST_PIPELINE: &str = "Gst.Pipeline";
 
-/// What is said about a result which is a pipeline.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What the worker puts in `Output::plugin` for a result: it is a pipeline, or
+/// it should be one and is not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineInfo {
     /// Elements which are not bins.
+    #[serde(default)]
     pub elements: u32,
+    /// Why a result which should be a pipeline is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What is wrong with a description which is no pipeline, as far as can be
+    /// said: it often names what was meant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
 }
 
 /// Something to do with a pipeline.
@@ -617,42 +628,6 @@ impl Tap {
     }
 }
 
-/// The answer to a [`TapQuery`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TapData {
-    pub query: TapQuery,
-    pub content: Result<Tap, String>,
-}
-
-impl TapData {
-    /// As `POST /tap` answers, like [`crate::ImageData::into_bytes`]: the length
-    /// of a header (4 bytes, little endian), the header and the values.
-    pub fn into_bytes(mut self) -> Vec<u8> {
-        let data = match &mut self.content {
-            Ok(tap) => std::mem::take(&mut tap.data),
-            Err(_) => Vec::new(),
-        };
-        let header = serde_json::to_vec(&self).expect("always serializable");
-        let length = u32::try_from(header.len()).expect("a header of less than 4 GiB");
-        let mut bytes = Vec::with_capacity(4 + header.len() + data.len());
-        bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(&data);
-        bytes
-    }
-
-    /// Puts [`Self::into_bytes`] together again.
-    pub fn from_parts(header: &[u8], data: Vec<u8>) -> Result<Self, String> {
-        let mut answer: Self = serde_json::from_slice(header).map_err(|e| e.to_string())?;
-        match &mut answer.content {
-            Ok(tap) => tap.set_data(data)?,
-            Err(_) if data.is_empty() => {}
-            Err(_) => return Err("unexpected data".into()),
-        }
-        Ok(answer)
-    }
-}
-
 /// The structures of caps, each by itself: `ANY` and `EMPTY` stay as they are.
 pub fn caps_lines(caps: &str) -> Vec<&str> {
     caps.split("; ").map(str::trim).filter(|s| !s.is_empty()).collect()
@@ -729,28 +704,6 @@ pub struct RunningPipeline {
     pub summary: PipelineSummary,
 }
 
-/// Asks for the pipelines of all files, after doing something with one.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PipelineListQuery {
-    /// The file whose pipeline it is for, with what to do with it.
-    #[serde(default)]
-    pub control: Option<(String, PipelineControl)>,
-}
-
-/// The answer to a [`PipelineListQuery`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PipelineList {
-    pub query: PipelineListQuery,
-    pub content: Result<Vec<RunningPipeline>, String>,
-}
-
-/// The answer to a [`PipelineQuery`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PipelineData {
-    pub query: PipelineQuery,
-    pub content: Result<Pipeline, String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,34 +731,19 @@ mod tests {
     }
 
     #[test]
-    fn pictures_travel_as_bytes() {
-        let data = TapData {
-            query: TapQuery {
-                run: 3,
-                element: "sink".into(),
-                pad: "sink".into(),
-                hold: false,
-                limit: Some([100, 50]),
-                have: 0,
-            },
-            content: Ok(Tap {
-                serial: 1,
-                picture: Some(TapPicture {
-                    width: 2,
-                    height: 1,
-                    channels: 3,
-                    dtype: Dtype::Uint8,
-                }),
-                data: vec![1, 2, 3, 4, 5, 6],
-                ..Tap::default()
+    fn pictures_come_with_their_values() {
+        let mut tap = Tap {
+            serial: 1,
+            picture: Some(TapPicture {
+                width: 2,
+                height: 1,
+                channels: 3,
+                dtype: Dtype::Uint8,
             }),
+            ..Tap::default()
         };
-        let bytes = data.clone().into_bytes();
-        let header = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-        let (header, values) = bytes[4..].split_at(header);
-        assert_eq!(TapData::from_parts(header, values.to_vec()).unwrap(), data);
-        assert!(TapData::from_parts(header, vec![0; 5]).is_err());
-        let mut tap = data.content.unwrap();
+        assert!(tap.set_data(vec![0; 5]).is_err());
+        tap.set_data(vec![1, 2, 3, 4, 5, 6]).unwrap();
         assert_eq!(tap.take_pixels().unwrap().validate(), Ok(()));
         assert_eq!(tap.take_pixels(), None);
     }
@@ -1007,9 +945,7 @@ mod tests {
     fn the_list_of_all_pipelines_is_json() {
         // The node is named in the row and numbered in its summary: both are
         // fields of the same JSON object.
-        let list = PipelineList {
-            query: PipelineListQuery::default(),
-            content: Ok(vec![RunningPipeline {
+        let list = vec![RunningPipeline {
                 file: "a.py".into(),
                 shown: true,
                 node: "video".into(),
@@ -1023,10 +959,9 @@ mod tests {
                     warnings: 1,
                     refused: None,
                 },
-            }]),
-        };
+            }];
         let json = serde_json::to_string(&list).unwrap();
-        assert_eq!(serde_json::from_str::<PipelineList>(&json).unwrap(), list);
+        assert_eq!(serde_json::from_str::<Vec<RunningPipeline>>(&json).unwrap(), list);
     }
 
     #[test]

@@ -3,14 +3,13 @@
 //! play, pause and stop it. The pipelines of the file shown can be opened in a
 //! tab; to see those of another file, show that file.
 
-use crate::dock::Tab;
-use crate::spinner::spinner;
-use crate::{PlexureApp, Request, icons};
-use egui::{RichText, Ui};
-use plexure_core::{
-    PipelineAction, PipelineControl, PipelineList, PipelineListQuery, PipelineState,
-    RunningPipeline,
+use super::{icons, pipeline_key};
+use crate::model::{
+    PipelineAction, PipelineControl, PipelineState, PipelineSummary, RunningPipeline,
 };
+use egui::{RichText, Ui};
+use plexure_core::{PluginAllData, PluginAllQuery};
+use plexure_ui::{Host, spinner};
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ pub(crate) struct PipelineListView {
     list: Option<Vec<RunningPipeline>>,
     error: Option<String>,
     /// The question without an answer yet.
-    waiting: Option<PipelineListQuery>,
+    waiting: Option<PluginAllQuery>,
     /// What is still to be done: the file and what to do with one of its pipelines.
     actions: VecDeque<(String, PipelineControl)>,
     /// Egui time of the last question.
@@ -33,17 +32,46 @@ pub(crate) struct PipelineListView {
 }
 
 impl PipelineListView {
-    pub(crate) fn receive(&mut self, data: PipelineList) {
+    pub(crate) fn receive(&mut self, data: &PluginAllData) {
         if self.waiting.as_ref() != Some(&data.query) {
             return;
         }
         self.waiting = None;
-        match data.content {
-            Ok(list) => {
-                self.list = Some(list);
-                self.error = None;
+        match &data.content {
+            Ok(files) => {
+                let mut list = Vec::new();
+                let mut errors = Vec::new();
+                for file in files {
+                    let summaries = file.content.clone().and_then(|json| {
+                        serde_json::from_value::<Vec<PipelineSummary>>(json)
+                            .map_err(|e| e.to_string())
+                    });
+                    match summaries {
+                        Ok(summaries) => list.extend(summaries.into_iter().map(|summary| {
+                            RunningPipeline {
+                                file: file.file.clone(),
+                                shown: file.shown,
+                                node: file
+                                    .nodes
+                                    .get(summary.node_index)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                summary,
+                            }
+                        })),
+                        Err(error) => errors.push(format!("{}: {error}", file.file)),
+                    }
+                }
+                list.sort_by(|a, b| (&a.file, a.summary.run).cmp(&(&b.file, b.summary.run)));
+                match errors.first() {
+                    Some(error) if list.is_empty() => self.error = Some(error.clone()),
+                    _ => {
+                        self.list = Some(list);
+                        self.error = None;
+                    }
+                }
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(error.clone()),
         }
     }
 
@@ -58,7 +86,7 @@ impl PipelineListView {
     }
 
     /// What to ask now, if anything.
-    fn question(&mut self, now: f64) -> Option<PipelineListQuery> {
+    fn question(&mut self, now: f64) -> Option<PluginAllQuery> {
         if self.waiting.is_some() {
             return None;
         }
@@ -68,8 +96,14 @@ impl PipelineListView {
         if self.actions.is_empty() && !due {
             return None;
         }
-        let query = PipelineListQuery {
-            control: self.actions.pop_front(),
+        let control = self.actions.pop_front();
+        let query = PluginAllQuery {
+            plugin: crate::NAME.to_owned(),
+            op: "pipelines".to_owned(),
+            payload: serde_json::Value::Null,
+            target: control.and_then(|(file, control)| {
+                Some((file, serde_json::to_value(control).ok()?))
+            }),
         };
         self.waiting = Some(query.clone());
         self.asked_at = Some(now);
@@ -97,10 +131,9 @@ fn state_text(pipeline: &RunningPipeline) -> String {
     }
 }
 
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
+pub(crate) fn show(view: &mut PipelineListView, host: &mut Host, ui: &mut Ui) {
     let now = ui.input(|i| i.time);
-    let reachable = app.backend.is_some() && !app.offline;
-    let mut view = std::mem::take(&mut app.pipeline_list);
+    let reachable = host.connected() && !host.offline();
     let mut open = None;
     match (&view.list, &view.error) {
         (None, None) => {
@@ -136,20 +169,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             view.actions.extend(actions);
         }
     }
-    if reachable
-        && let Some(query) = view.question(now)
-        && let Some(backend) = &mut app.backend
-    {
-        backend.request_pipeline_list(ui.ctx(), query);
+    if reachable && let Some(query) = view.question(now) {
+        host.request_all(ui.ctx(), query);
     }
     ui.ctx()
         .request_repaint_after(Duration::from_secs_f64(view.interval()));
-    app.pipeline_list = view;
     if let Some(node) = open {
-        app.requests.push(Request {
-            tab: Tab::Pipeline(node),
-            figure: false,
-        });
+        host.toggle_tab(crate::NAME, &pipeline_key(&node));
     }
 }
 

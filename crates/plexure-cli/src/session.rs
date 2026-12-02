@@ -8,7 +8,7 @@ use plexure_core::command::{self, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     AnnotateRequest,
-    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, PipelineControl, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, PipelineSummary, RunningPipeline, TapData, TapQuery, Listing, LogBatch, Search, SearchQuery, search,
+    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, FileReply, PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply, Listing, LogBatch, Search, SearchQuery, search,
     PathListing, PathQuery, RecentValues,
     RunBatch, RunBuffer, RunRecord,
     Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
@@ -183,13 +183,10 @@ enum Query {
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
     Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
     Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
-    Pipeline(PipelineQuery, Box<dyn FnOnce(PipelineData) + Send>),
-    /// The pipelines of one file, after doing something with one of them.
-    Pipelines(
-        Option<PipelineControl>,
-        Box<dyn FnOnce(Result<Vec<PipelineSummary>, String>) + Send>,
-    ),
-    Tap(TapQuery, Box<dyn FnOnce(TapData) + Send>),
+    Plugin(PluginQuery, Box<dyn FnOnce(PluginData) + Send>),
+    /// What a plugin says of one file, one of those it keeps: its payload (the
+    /// query says which plugin and what).
+    PluginFile(PluginQuery, Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
     /// A row which was selected, with the columns wanted.
     Row(RowQuery, Vec<String>),
@@ -214,17 +211,11 @@ impl Query {
                 id,
                 query: query.clone(),
             },
-            Self::Pipeline(query, _) => Request::Pipeline {
+            Self::Plugin(query, _) | Self::PluginFile(query, _) => Request::Plugin {
                 id,
-                query: query.clone(),
-            },
-            Self::Pipelines(action, _) => Request::Pipelines {
-                id,
-                action: action.clone(),
-            },
-            Self::Tap(query, _) => Request::Tap {
-                id,
-                query: query.clone(),
+                plugin: query.plugin.clone(),
+                what: query.op.clone(),
+                payload: query.payload.clone(),
             },
             Self::Export(run, _) => Request::Export { id, run: *run },
             Self::Row(query, columns) => Request::Row {
@@ -253,15 +244,11 @@ impl Query {
                 query,
                 page: Err(error.into()),
             }),
-            Self::Pipeline(query, reply) => reply(PipelineData {
+            Self::Plugin(query, reply) => reply(PluginData {
                 query,
-                content: Err(error.into()),
+                reply: PluginReply::failed(error),
             }),
-            Self::Pipelines(_, reply) => reply(Err(error.into())),
-            Self::Tap(query, reply) => reply(TapData {
-                query,
-                content: Err(error.into()),
-            }),
+            Self::PluginFile(_, reply) => reply(Err(error.into())),
             Self::Export(_, reply) => reply(DataReply::Gone),
             // Nothing gets selected.
             Self::Row(..) => {}
@@ -490,6 +477,8 @@ impl Session {
     }
 
     fn start(mut state: State) -> Self {
+        // The graphs workers send name plugins.
+        plexure_ext::register();
         state.id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             // Exact in a browser's numbers too.
@@ -1125,40 +1114,39 @@ impl Session {
         self.ask(Query::Value(query, Box::new(reply)));
     }
 
-    /// Looks at, and does something with, a pipeline a run returned, like
-    /// [`Self::page`] does with rows.
-    pub fn pipeline(&self, query: PipelineQuery, reply: impl FnOnce(PipelineData) + Send + 'static) {
-        self.ask(Query::Pipeline(query, Box::new(reply)));
+    /// Asks a plugin of the worker of the file shown, like [`Self::page`] does
+    /// for rows.
+    pub fn plugin(&self, query: PluginQuery, reply: impl FnOnce(PluginData) + Send + 'static) {
+        self.ask(Query::Plugin(query, Box::new(reply)));
     }
 
-    /// The pipelines of all files kept, also those which are not shown, whose
-    /// workers go on. With `query.control` first does something with one.
-    pub fn pipelines(
+    /// Asks a plugin of the workers of all files kept, also those which are not
+    /// shown, whose workers go on. The query's `target` is the file which is
+    /// sent another payload.
+    pub fn plugin_all(
         &self,
-        query: PipelineListQuery,
-        reply: impl FnOnce(PipelineList) + Send + 'static,
+        query: PluginAllQuery,
+        reply: impl FnOnce(PluginAllData) + Send + 'static,
     ) {
         /// What the answers of the workers add up to.
         struct Gathered {
-            rows: Vec<RunningPipeline>,
+            files: Vec<FileReply>,
             waiting: usize,
-            errors: Vec<String>,
-            reply: Option<Box<dyn FnOnce(PipelineList) + Send>>,
-            query: PipelineListQuery,
+            reply: Option<Box<dyn FnOnce(PluginAllData) + Send>>,
+            query: PluginAllQuery,
         }
         impl Gathered {
             fn finish(&mut self) {
                 let Some(reply) = self.reply.take() else {
                     return;
                 };
-                self.rows.sort_by(|a, b| {
-                    (&a.file, a.summary.run).cmp(&(&b.file, b.summary.run))
-                });
-                let content = match self.errors.first() {
-                    Some(error) if self.rows.is_empty() => Err(error.clone()),
-                    _ => Ok(std::mem::take(&mut self.rows)),
+                self.files.sort_by(|a, b| a.file.cmp(&b.file));
+                let failed = self.files.iter().all(|f| f.content.is_err());
+                let content = match self.files.first() {
+                    Some(FileReply { content: Err(error), .. }) if failed => Err(error.clone()),
+                    _ => Ok(std::mem::take(&mut self.files)),
                 };
-                reply(PipelineList {
+                reply(PluginAllData {
                     query: self.query.clone(),
                     content,
                 });
@@ -1177,9 +1165,8 @@ impl Session {
             })
             .collect();
         let gathered = Arc::new(Mutex::new(Gathered {
-            rows: Vec::new(),
+            files: Vec::new(),
             waiting: files.len(),
-            errors: Vec::new(),
             reply: Some(Box::new(reply)),
             query: query.clone(),
         }));
@@ -1187,25 +1174,19 @@ impl Session {
             gathered.lock().unwrap_or_else(|e| e.into_inner()).finish();
         }
         for (file, shown, nodes, worker, requests) in files {
-            let action = query
-                .control
-                .as_ref()
-                .filter(|(named, _)| *named == file)
-                .map(|(_, control)| control.clone());
+            let payload = match &query.target {
+                Some((named, payload)) if *named == file => payload.clone(),
+                _ => query.payload.clone(),
+            };
             let gathered = gathered.clone();
-            let answer = move |content: Result<Vec<PipelineSummary>, String>| {
+            let answer = move |content: Result<serde_json::Value, String>| {
                 let mut gathered = gathered.lock().unwrap_or_else(|e| e.into_inner());
-                match content {
-                    Ok(summaries) => gathered.rows.extend(summaries.into_iter().map(|summary| {
-                        RunningPipeline {
-                            file: file.clone(),
-                            shown,
-                            node: nodes.get(summary.node_index).cloned().unwrap_or_default(),
-                            summary,
-                        }
-                    })),
-                    Err(error) => gathered.errors.push(format!("{file}: {error}")),
-                }
+                gathered.files.push(FileReply {
+                    file,
+                    shown,
+                    nodes,
+                    content,
+                });
                 gathered.waiting -= 1;
                 if gathered.waiting == 0 {
                     gathered.finish();
@@ -1213,18 +1194,20 @@ impl Session {
             };
             state.next_query += 1;
             let id = state.next_query;
-            let asked = Query::Pipelines(action, Box::new(answer));
+            let asked = Query::PluginFile(
+                PluginQuery {
+                    plugin: query.plugin.clone(),
+                    op: query.op.clone(),
+                    payload,
+                },
+                Box::new(answer),
+            );
             if requests.send(asked.request(id)).is_ok() {
                 state.queries.insert(id, (worker, asked));
             } else {
                 asked.fail("the Python worker is not running");
             }
         }
-    }
-
-    /// Looks at a buffer of a pipeline, like [`Self::page`] does at rows.
-    pub fn tap(&self, query: TapQuery, reply: impl FnOnce(TapData) + Send + 'static) {
-        self.ask(Query::Tap(query, Box::new(reply)));
     }
 
     /// The encoded result of a run, for a browser to compute with.
@@ -1742,21 +1725,19 @@ impl Inner {
                 }
                 return;
             }
-            Some(Ok(Event::Pipeline { id: asked, content })) if running => {
-                if let Some(Query::Pipeline(query, reply)) = state.answered(asked) {
-                    reply(PipelineData { query, content });
-                }
-                return;
-            }
-            Some(Ok(Event::Pipelines { id: asked, content })) if running => {
-                if let Some(Query::Pipelines(_, reply)) = state.answered(asked) {
-                    reply(content);
-                }
-                return;
-            }
-            Some(Ok(Event::Tap { id: asked, content, .. })) if running => {
-                if let Some(Query::Tap(query, reply)) = state.answered(asked) {
-                    reply(TapData { query, content });
+            Some(Ok(Event::Plugin {
+                id: asked,
+                content,
+                data,
+                ..
+            })) if running => {
+                match state.answered(asked) {
+                    Some(Query::Plugin(query, reply)) => reply(PluginData {
+                        query,
+                        reply: PluginReply { content, data },
+                    }),
+                    Some(Query::PluginFile(_, reply)) => reply(content),
+                    _ => {}
                 }
                 return;
             }

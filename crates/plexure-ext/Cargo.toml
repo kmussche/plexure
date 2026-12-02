@@ -1,0 +1,19 @@
+[package]
+name = "plexure-ext"
+description = "The plugins built into plexure, and the only place which lists them (see docs/plugins.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = [ "gstreamer" ]
+gstreamer = [ "dep:plexure-gstreamer" ]
+# The egui halves of the plugins; for the frontends which have a UI.
+ui = [ "dep:plexure-ui", "plexure-gstreamer?/ui" ]
+
+[dependencies]
+plexure-core.workspace = true
+plexure-gstreamer = { workspace = true, optional = true }
+plexure-ui = { workspace = true, optional = true }

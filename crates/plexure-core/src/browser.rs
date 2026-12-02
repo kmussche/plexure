@@ -538,7 +538,7 @@ impl Follower {
                 }
             }
             // Browsers have no GStreamer.
-            Ok(Event::Pipeline { .. } | Event::Pipelines { .. } | Event::Tap { .. }) => {}
+            Ok(Event::Plugin { .. }) => {}
             Ok(Event::Export { .. } | Event::Log { .. }) => {}
         }
     }

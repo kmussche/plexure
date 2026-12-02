@@ -16,7 +16,7 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use plexure_core::{
-    AnnotateRequest, InteractQuery, PipelineListQuery, PipelineQuery, TapQuery,
+    AnnotateRequest, InteractQuery, PluginAllQuery, PluginQuery,
     COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
     Folders, ForgetRecent, PathQuery, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
 use rust_embed::Embed;
@@ -147,46 +147,33 @@ async fn interact(
     (kind, bytes).into_response()
 }
 
-/// The pipeline a [`PipelineQuery`] asks about, after doing what it says.
-async fn pipeline(State(session): State<Session>, Json(query): Json<PipelineQuery>) -> Response {
+/// What a plugin answers a [`PluginQuery`], as [`PluginReply::into_bytes`] puts it.
+async fn plugin(State(session): State<Session>, Json(query): Json<PluginQuery>) -> Response {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.pipeline(query, move |pipeline| {
-        let _ = sender.send(pipeline);
+    session.plugin(query, move |data| {
+        let _ = sender.send(data);
     });
     match receiver.await {
-        Ok(pipeline) => Json(pipeline).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// The pipelines of all files the session keeps, after doing what the query says.
-async fn pipelines(
-    State(session): State<Session>,
-    Json(query): Json<PipelineListQuery>,
-) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.pipelines(query, move |list| {
-        let _ = sender.send(list);
-    });
-    match receiver.await {
-        Ok(list) => Json(list).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// A buffer of a pipeline, as [`TapData::into_bytes`](plexure_core::TapData::into_bytes)
-/// puts it.
-async fn tap(State(session): State<Session>, Json(query): Json<TapQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.tap(query, move |tap| {
-        let _ = sender.send(tap);
-    });
-    match receiver.await {
-        Ok(tap) => (
+        Ok(data) => (
             [(header::CONTENT_TYPE, "application/octet-stream")],
-            tap.into_bytes(),
+            data.reply.into_bytes(),
         )
             .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// What a plugin answers about all files the session keeps.
+async fn plugin_all(
+    State(session): State<Session>,
+    Json(query): Json<PluginAllQuery>,
+) -> Response {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    session.plugin_all(query, move |data| {
+        let _ = sender.send(data);
+    });
+    match receiver.await {
+        Ok(data) => Json(data).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -746,9 +733,8 @@ fn routes(session: Session, access: Access) -> Router {
         .route("/image", post(image))
         .route("/interact", post(interact))
         .route("/value", post(value))
-        .route("/pipeline", post(pipeline))
-        .route("/pipelines", post(pipelines))
-        .route("/tap", post(tap))
+        .route("/plugin", post(plugin))
+        .route("/plugin-all", post(plugin_all))
         .layer(Extension(access))
         .with_state(session)
         .fallback(serve_asset)

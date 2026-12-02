@@ -10,7 +10,7 @@ use std::time::Duration;
 const INTERVAL: Duration = Duration::from_millis(50);
 
 /// A spinner of the height of buttons and the like.
-pub(crate) fn spinner(ui: &mut Ui) -> Response {
+pub fn spinner(ui: &mut Ui) -> Response {
     let size = Vec2::splat(ui.spacing().interact_size.y);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));

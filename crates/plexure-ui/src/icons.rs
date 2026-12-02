@@ -15,7 +15,6 @@ pub(crate) const TABLE: &str = "📋";
 pub(crate) const PLOT: &str = "📈";
 pub(crate) const IMAGE: &str = "🖼";
 pub(crate) const VALUE: &str = "🔍";
-pub(crate) const PIPELINE: &str = "🔗";
 /// For text which does not fit where it is.
 pub(crate) const OPEN: &str = "🗗";
 
@@ -26,10 +25,6 @@ pub(crate) const EXIT_FULLSCREEN: &str = "🗕";
 pub(crate) const RECOMPUTE: &str = "🔄";
 /// Runs what was stopped, or not run yet.
 pub(crate) const RUN: &str = "▶";
-// The state of a pipeline.
-pub(crate) const PLAY: &str = "▶";
-pub(crate) const PAUSE: &str = "⏸";
-pub(crate) const STOP: &str = "⏹";
 pub(crate) const CONFIRM: &str = "✔";
 pub(crate) const CANCEL: &str = "⏹";
 pub(crate) const CLEAR: &str = "🗑";
@@ -58,5 +53,5 @@ pub(crate) const REDO: &str = "↪";
 pub(crate) const ALL: &[&str] = &[
     FILES, GRAPH, LIVE, RUNS, LOGGING, HIGHLIGHT, SETTINGS, RESET_VIEW, TABLE, PLOT, IMAGE,
     VALUE, OPEN, FULLSCREEN, EXIT_FULLSCREEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT, PIPELINE, PLAY, PAUSE, STOP,
+    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT,
 ];

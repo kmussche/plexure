@@ -1651,21 +1651,27 @@ fn nodes_say_what_their_parameters_are_like() {
 
 const VIDEO: &str = r#"
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def video() -> str:
     return "videotestsrc is-live=true ! fakesink sync=true"
 "#;
 
 const AUDIO: &str = r#"
 import plexure
+from plexure.ext import gstreamer
 
 @plexure.node()
-@plexure.pipeline()
+@gstreamer.pipeline()
 def audio() -> str:
     return "audiotestsrc is-live=true ! fakesink sync=true"
 "#;
+
+use plexure_gstreamer::model::{
+    PipelineAction, PipelineControl, PipelineState, PipelineSummary, RunningPipeline,
+};
 
 fn has_gstreamer() -> bool {
     let python = std::process::Command::new("python3")
@@ -1677,22 +1683,39 @@ fn has_gstreamer() -> bool {
 /// The pipelines of all files, after doing `control`.
 fn listed(
     session: &Session,
-    control: Option<(String, plexure_core::PipelineControl)>,
-) -> Vec<plexure_core::RunningPipeline> {
+    control: Option<(String, PipelineControl)>,
+) -> Vec<RunningPipeline> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    session.pipelines(plexure_core::PipelineListQuery { control }, move |list| {
+    let query = plexure_core::PluginAllQuery {
+        plugin: "gstreamer".into(),
+        op: "pipelines".into(),
+        payload: serde_json::Value::Null,
+        target: control.map(|(file, c)| (file, serde_json::to_value(c).unwrap())),
+    };
+    session.plugin_all(query, move |list| {
         let _ = sender.send(list);
     });
-    receiver
+    let files = receiver
         .recv_timeout(Duration::from_secs(20))
         .expect("an answer")
         .content
-        .expect("a list")
+        .expect("a list");
+    let mut rows = Vec::new();
+    for file in files {
+        let summaries: Vec<PipelineSummary> =
+            serde_json::from_value(file.content.expect("a list of a file")).unwrap();
+        rows.extend(summaries.into_iter().map(|summary| RunningPipeline {
+            file: file.file.clone(),
+            shown: file.shown,
+            node: file.nodes[summary.node_index].clone(),
+            summary,
+        }));
+    }
+    rows
 }
 
 #[test]
 fn pipelines_of_files_which_are_not_shown_are_listed_and_controlled() {
-    use plexure_core::{PipelineAction, PipelineControl, PipelineState};
     if !has_gstreamer() {
         return;
     }

@@ -9,7 +9,7 @@ use plexure_core::IMGUI;
 use plexure_core::{
     Binding, Choices, PersistMode, DefaultValue, FIGURE, Graph, GraphBuilder, GraphError, ImageSpec,
     Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    DEFAULT_RECENT, GST_PIPELINE, Limits, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
+    DEFAULT_RECENT, Limits, PluginName, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
     ValueChoice, ValueType,
 };
 use plexure_core::database::check_mode;
@@ -239,9 +239,16 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_instance_of::<PyType>() && !obj.hasattr("__origin__")? {
         let name: String = obj.getattr("__qualname__")?.extract()?;
         // Told apart from other libraries' data frames, images and figures.
+        if let Some(claim) = plexure_core::plugin::claims_class(&name) {
+            let module: String = obj.getattr("__module__")?.extract()?;
+            if let Some((_, claim)) = plexure_core::plugin::claimed_class(&name, &module) {
+                return Ok(claim.annotation.into());
+            }
+            let _ = claim;
+        }
         if matches!(
             name.as_str(),
-            "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui" | "Pipeline"
+            "DataFrame" | "Image" | "Figure" | "ggplot" | "ImGui"
         ) {
             let module: String = obj.getattr("__module__")?.extract()?;
             match (name.as_str(), module.split('.').next()) {
@@ -250,10 +257,6 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
                 ("Image", Some("plexure")) => return Ok(PLEXURE_IMAGE.into()),
                 ("Figure", Some("matplotlib")) => return Ok(FIGURE.into()),
                 ("ggplot", Some("plotnine")) => return Ok(PLOTNINE.into()),
-                // Where PyGObject says it is depends on the overrides.
-                ("Pipeline", Some("gi")) if module.ends_with(".Gst") => {
-                    return Ok(GST_PIPELINE.into());
-                }
                 #[cfg(feature = "imgui")]
                 ("ImGui", Some("plexure")) => return Ok(IMGUI.into()),
                 _ => {}
@@ -1197,8 +1200,8 @@ struct BoundFunction {
     select: Vec<(String, Target)>,
     image: Option<ImageUse>,
     plot: Option<PlotSettings>,
-    /// `@pipeline` was applied.
-    pipeline: bool,
+    /// `@view(plugin)` was applied.
+    plugin_view: Option<PluginName>,
 }
 
 impl BoundFunction {
@@ -1228,7 +1231,7 @@ impl BoundFunction {
                     .collect(),
                 image: bound.image.as_ref().map(|i| i.clone_ref(py)),
                 plot: bound.plot,
-                pipeline: bound.pipeline,
+                plugin_view: bound.plugin_view,
             });
         }
         if !target.is_callable() {
@@ -1242,7 +1245,7 @@ impl BoundFunction {
             select: Vec::new(),
             image: None,
             plot: None,
-            pipeline: false,
+            plugin_view: None,
         })
     }
 }
@@ -1782,27 +1785,32 @@ fn plot(
     Ok(PlotDecorator { settings })
 }
 
-/// The decorator returned by `pipeline()`.
+/// The decorator returned by `view()`.
 #[pyclass(module = "plexure", frozen)]
-struct PipelineDecorator;
+struct ViewDecorator {
+    plugin: PluginName,
+}
 
 #[pymethods]
-impl PipelineDecorator {
+impl ViewDecorator {
     fn __call__(&self, target: &Bound<'_, PyAny>) -> PyResult<BoundFunction> {
-        let mut function = BoundFunction::from_target(target, "pipeline")?;
-        if std::mem::replace(&mut function.pipeline, true) {
-            return Err(PyValueError::new_err("`pipeline` is applied more than once"));
+        let mut function = BoundFunction::from_target(target, "view")?;
+        if function.plugin_view.replace(self.plugin).is_some() {
+            return Err(PyValueError::new_err("`view` is applied more than once"));
         }
         Ok(function)
     }
 }
 
-/// Shows what the decorated node returns, a description as `gst-launch-1.0`
-/// takes it or a `Gst.Pipeline`, as a GStreamer pipeline. Apply it below
-/// `@node()`. Not needed for nodes annotated to return `Gst.Pipeline`.
+/// Shows what the decorated node returns with a plugin (`"gstreamer"`), even if
+/// its annotation does not say so. Apply it below `@node()`. The plugins have
+/// decorators of their own, such as `plexure.ext.gstreamer.pipeline`.
 #[pyfunction]
-fn pipeline() -> PipelineDecorator {
-    PipelineDecorator
+fn view(plugin: &str) -> PyResult<ViewDecorator> {
+    let plugin = PluginName::new(plugin).ok_or_else(|| {
+        PyValueError::new_err(format!("plugin `{plugin}` is not built into this plexure"))
+    })?;
+    Ok(ViewDecorator { plugin })
 }
 
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
@@ -1861,7 +1869,7 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, select, image, plot, pipeline) = match target.cast::<BoundFunction>() {
+        let (func, bindings, select, image, plot, plugin_view) = match target.cast::<BoundFunction>() {
             Ok(bound) => {
                 let bound = bound.get();
                 (
@@ -1878,10 +1886,10 @@ impl NodeDecorator {
                         .collect::<Vec<_>>(),
                     bound.image.as_ref(),
                     bound.plot,
-                    bound.pipeline,
+                    bound.plugin_view,
                 )
             }
-            Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None, false),
+            Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None, None),
         };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
@@ -1890,7 +1898,7 @@ impl NodeDecorator {
             select,
             image,
             plot,
-            pipeline,
+            plugin_view,
         };
         // Before registering, so that nothing is added if it is refused.
         if self.lazy && func.is_callable() && returns_parameter(&func)? {
@@ -1936,8 +1944,9 @@ fn view_kind(
     if annotation_text(annotation)? == IMGUI {
         return Ok(Some(ViewKind::Plot));
     }
-    if annotation_text(annotation)? == GST_PIPELINE {
-        return Ok(Some(ViewKind::Pipeline));
+    if let Some((plugin, _)) = plexure_core::plugin::claimed(&annotation_text(annotation)?) {
+        let name = PluginName::new(plugin.name()).expect("registered");
+        return Ok(Some(ViewKind::Plugin(name)));
     }
     // Without having been imported there are no figures.
     let modules = annotation.py().import("sys")?.getattr("modules")?;
@@ -1960,7 +1969,7 @@ struct Decorations<'a> {
     select: Vec<(&'a str, &'a Target)>,
     image: Option<&'a ImageUse>,
     plot: Option<PlotSettings>,
-    pipeline: bool,
+    plugin_view: Option<PluginName>,
 }
 
 /// The parameters `entries` name among those upstream of `this`, the node about
@@ -2170,18 +2179,18 @@ fn register(
     // Choices can be tuples, but are single values.
     let stored_as = if choice { None } else { stored_as(&returns)? };
     let spec = decorations.image.and_then(|image| image.spec.as_ref());
-    let view = if decorations.pipeline {
+    let view = if let Some(plugin) = decorations.plugin_view {
         if decorations.image.is_some() || decorations.plot.is_some() || defines.is_some() {
             return Err(PyTypeError::new_err(format!(
-                "node `{name}`: `pipeline` cannot go with `image`, `plot` or a returned Parameter"
+                "node `{name}`: `view` cannot go with `image`, `plot` or a returned Parameter"
             )));
         }
         if browser {
             return Err(PyValueError::new_err(format!(
-                "node `{name}`: browsers have no GStreamer for `pipeline`"
+                "node `{name}`: browsers have no plugins for `view`"
             )));
         }
-        Some(ViewKind::Pipeline)
+        Some(ViewKind::Plugin(plugin))
     } else {
         view_kind(&returns, stored_as, spec.is_some())?
     };
@@ -2649,6 +2658,7 @@ fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
 
 #[pymodule]
 fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    plexure_ext::register();
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(node, m)?)?;
@@ -2665,7 +2675,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(_is_color, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;
-    m.add_function(wrap_pyfunction!(pipeline, m)?)?;
+    m.add_function(wrap_pyfunction!(view, m)?)?;
     m.add_function(wrap_pyfunction!(graph_json, m)?)?;
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;

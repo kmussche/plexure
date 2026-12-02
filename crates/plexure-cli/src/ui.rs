@@ -9,7 +9,7 @@ use plexure_core::{
     AnnotateRequest, Edit,
     DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
     Page, PageQuery, ParamKey, Snapshot,
-    ValueData, PipelineData, PipelineList, PipelineListQuery, PipelineQuery, TapData, TapQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    ValueData, PluginAllData, PluginAllQuery, PluginData, PluginQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
 };
 use crate::state_db::{BackgroundStore, StateDb};
 use plexure_ui::{
@@ -65,9 +65,9 @@ struct LocalBackend {
     frames: (Sender<FrameData>, Receiver<FrameData>),
     /// Likewise for parts of structured results.
     values: (Sender<ValueData>, Receiver<ValueData>),
-    pipelines: (Sender<PipelineData>, Receiver<PipelineData>),
-    pipeline_lists: (Sender<PipelineList>, Receiver<PipelineList>),
-    taps: (Sender<TapData>, Receiver<TapData>),
+    /// And for what plugins were asked, of one file and of all.
+    plugin: (Sender<PluginData>, Receiver<PluginData>),
+    plugin_all: (Sender<PluginAllData>, Receiver<PluginAllData>),
     /// Directory listings not yet handed to the app.
     listings: Vec<Listing>,
     file_docs: Vec<FileDoc>,
@@ -232,40 +232,28 @@ impl Backend for LocalBackend {
         self.values.1.try_iter().collect()
     }
 
-    fn request_pipeline(&mut self, ctx: &Context, query: PipelineQuery) {
-        let (pipelines, ctx) = (self.pipelines.0.clone(), ctx.clone());
-        self.session.pipeline(query, move |pipeline| {
-            let _ = pipelines.send(pipeline);
+    fn request_plugin(&mut self, ctx: &Context, query: PluginQuery) {
+        let (answers, ctx) = (self.plugin.0.clone(), ctx.clone());
+        self.session.plugin(query, move |data| {
+            let _ = answers.send(data);
             ctx.request_repaint();
         });
     }
 
-    fn poll_pipelines(&mut self, _: &Context) -> Vec<PipelineData> {
-        self.pipelines.1.try_iter().collect()
+    fn poll_plugin(&mut self, _: &Context) -> Vec<PluginData> {
+        self.plugin.1.try_iter().collect()
     }
 
-    fn request_pipeline_list(&mut self, ctx: &Context, query: PipelineListQuery) {
-        let (lists, ctx) = (self.pipeline_lists.0.clone(), ctx.clone());
-        self.session.pipelines(query, move |list| {
-            let _ = lists.send(list);
+    fn request_plugin_all(&mut self, ctx: &Context, query: PluginAllQuery) {
+        let (answers, ctx) = (self.plugin_all.0.clone(), ctx.clone());
+        self.session.plugin_all(query, move |data| {
+            let _ = answers.send(data);
             ctx.request_repaint();
         });
     }
 
-    fn poll_pipeline_lists(&mut self, _: &Context) -> Vec<PipelineList> {
-        self.pipeline_lists.1.try_iter().collect()
-    }
-
-    fn request_tap(&mut self, ctx: &Context, query: TapQuery) {
-        let (taps, ctx) = (self.taps.0.clone(), ctx.clone());
-        self.session.tap(query, move |tap| {
-            let _ = taps.send(tap);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_taps(&mut self, _: &Context) -> Vec<TapData> {
-        self.taps.1.try_iter().collect()
+    fn poll_plugin_all(&mut self, _: &Context) -> Vec<PluginAllData> {
+        self.plugin_all.1.try_iter().collect()
     }
 
     fn request_stats(&mut self, _: &Context) {
@@ -426,7 +414,9 @@ pub fn run(source: Source) -> eframe::Result {
             let snapshot = session.snapshot();
             let seen = snapshot.revision;
             let graph_version = snapshot.graph_version;
-            let mut app = PlexureApp::from_snapshot(snapshot).with_backend(LocalBackend {
+            let mut app = PlexureApp::from_snapshot(snapshot)
+                .with_plugins(plexure_ext::ui_plugins())
+                .with_backend(LocalBackend {
                 session,
                 watcher: None,
                 seen,
@@ -440,9 +430,8 @@ pub fn run(source: Source) -> eframe::Result {
                 paths: Vec::new(),
                 stats: None,
                 values: channel(),
-                pipelines: channel(),
-                pipeline_lists: channel(),
-                taps: channel(),
+                plugin: channel(),
+                plugin_all: channel(),
                 searches: channel(),
                 logged: LogCursor::default(),
                 ran: LogCursor::default(),

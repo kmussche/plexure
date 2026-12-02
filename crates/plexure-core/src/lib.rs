@@ -19,7 +19,7 @@ pub mod image;
 #[cfg(feature = "imgui")]
 pub mod imgui;
 pub mod interact;
-pub mod pipeline;
+pub mod plugin;
 pub mod logs;
 pub mod mirror;
 pub mod progress;
@@ -57,10 +57,9 @@ pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
 pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
 };
-pub use pipeline::{
-    Conflict, Element, PipelineControl, PipelineList, PipelineListQuery, PipelineSummary, RunningPipeline, Finding, Lagging, Latency, STUCK_AFTER, PadInfo, PadTemplate, Presence, GST_PIPELINE, Link, LinkStatus, Message, Pipeline, PipelineAction, PipelineData, PipelineInfo,
-    PipelineQuery, PipelineState, Property, PropertyKind, Severity, caps_lines, caps_summary, MetaSection, Tap,
-    TapData, TapPicture, TapQuery,
+pub use plugin::{
+    Claim, FileReply, Plugin, PluginAllData, PluginAllQuery, PluginData, PluginName, PluginQuery,
+    PluginReply, ShowHost,
 };
 #[cfg(feature = "imgui")]
 pub use imgui::{DrawCommand, DrawList, IMGUI, ImGuiFrame, Texture, TextureVersion};

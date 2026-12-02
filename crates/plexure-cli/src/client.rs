@@ -404,7 +404,7 @@ fn content(info: &Info, options: &Show) -> Result<Shown, String> {
     match answer {
         Answer::Content(Content::Table(table)) => Ok(Shown::Table(table)),
         Answer::Content(Content::Value(part)) => Ok(Shown::Value(part)),
-        Answer::Content(Content::Pipeline(pipeline)) => Ok(Shown::Pipeline(pipeline)),
+        Answer::Content(Content::Plugin { plugin, content }) => Ok(Shown::Plugin { plugin, content }),
         Answer::Content(Content::Image {
             info: image,
             index,

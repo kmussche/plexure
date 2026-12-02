@@ -8,18 +8,16 @@
 
 use crate::annotations;
 use crate::engine::NodeState;
+use crate::protocol::Output;
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::history::{Outcome, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
-use crate::pipeline::{
-    Finding, Link, LinkStatus, Pipeline, PipelineState, Severity, caps_lines, caps_summary,
-};
 use crate::table::{Column, Rows};
 use crate::tree::{Item, ValuePage};
 use crate::state::Snapshot;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::net::IpAddr;
 
@@ -106,13 +104,9 @@ pub struct ContentQuery {
     pub index: u64,
     /// Not of the current result, but all stored results of a `persist` node.
     pub stored: bool,
-    /// Of a pipeline: the element whose pads and properties are wanted.
+    /// Of a result of a plugin: what the command line said (`--option key=value`).
     #[serde(default)]
-    pub element: Option<String>,
-    /// Of a pipeline: play it for up to this many seconds first, to see what
-    /// negotiation comes to. It is stopped again afterwards.
-    #[serde(default)]
-    pub play: Option<f64>,
+    pub options: BTreeMap<String, String>,
 }
 
 /// The annotations of one kind.
@@ -146,7 +140,11 @@ pub enum Content {
         content: ImageContent,
     },
     Value(ValuePart),
-    Pipeline(Box<Pipeline>),
+    /// What a plugin shows of a result, as it says it.
+    Plugin {
+        plugin: String,
+        content: serde_json::Value,
+    },
 }
 
 /// Rows of a data frame.
@@ -174,7 +172,10 @@ pub struct ValuePart {
 pub enum Shown {
     Table(TableRows),
     Value(ValuePart),
-    Pipeline(Box<Pipeline>),
+    Plugin {
+        plugin: String,
+        content: serde_json::Value,
+    },
     Image {
         info: ImageInfo,
         index: u64,
@@ -266,8 +267,8 @@ pub enum Status {
         ty: String,
         /// It is not of the annotated type.
         mismatch: bool,
-        /// What more there is to see of it: `table`, `image`, `pipeline`, or
-        /// `value` (one with parts).
+        /// What more there is to see of it: `table`, `image`, `value` (one with
+        /// parts), or what a plugin calls its view (`pipeline`).
         view: Option<String>,
     },
     Failed {
@@ -324,9 +325,10 @@ pub struct NodeReport {
     pub status: Status,
     /// What the database had to say about it.
     pub warning: Option<String>,
-    /// What is wrong with the pipeline it returned, or the description of one.
+    /// What plugins have to say about the result, such as what is wrong with the
+    /// description of a pipeline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub findings: Vec<Finding>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -502,8 +504,8 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
                 Some("table".into())
             } else if output.image.is_some() {
                 Some("image".into())
-            } else if output.pipeline.is_some() {
-                Some("pipeline".into())
+            } else if let Some(label) = plugin_view(output) {
+                Some(label.into())
             } else {
                 output.tree.then(|| "value".into())
             },
@@ -560,7 +562,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             returns: node.returns.clone(),
             status: status(node.id),
             warning: snapshot.storing.warnings.get(&node.id).cloned(),
-            findings: pipeline_findings(snapshot, node.id),
+            notes: plugin_notes(snapshot, node.id),
         })
         .collect();
     let wanted: Option<BTreeSet<ParamKey>> = only.map(|node| {
@@ -600,21 +602,25 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
     }
 }
 
-/// What is wrong with the description of a pipeline which is none: what was
-/// found out about it, else the error alone.
-fn pipeline_findings(snapshot: &Snapshot, id: NodeId) -> Vec<Finding> {
+/// What the plugin which shows the result calls the view.
+fn plugin_view(output: &Output) -> Option<&'static str> {
+    output
+        .plugin
+        .iter()
+        .find_map(|(name, entry)| crate::plugin::get(name)?.view_label(entry))
+}
+
+/// What plugins have to say about the result of a node.
+fn plugin_notes(snapshot: &Snapshot, id: NodeId) -> Vec<String> {
     let Some(NodeState::Done { output, .. }) = snapshot.nodes.get(id.0) else {
         return Vec::new();
     };
-    match &output.pipeline_error {
-        Some(error) if output.pipeline_findings.is_empty() => vec![Finding {
-            severity: Severity::Error,
-            message: error.clone(),
-            ..Finding::default()
-        }],
-        Some(_) => output.pipeline_findings.clone(),
-        None => Vec::new(),
-    }
+    output
+        .plugin
+        .iter()
+        .filter_map(|(name, entry)| Some(crate::plugin::get(name)?.notes(entry)))
+        .flatten()
+        .collect()
 }
 
 /// The most characters of a value in a list of them.
@@ -830,7 +836,10 @@ fn render_shown(shown: &Shown, full: bool) -> String {
     match shown {
         Shown::Table(table) => render_table(table, full),
         Shown::Value(part) => render_value(part, full),
-        Shown::Pipeline(pipeline) => render_pipeline(pipeline, full),
+        Shown::Plugin { plugin, content } => crate::plugin::get(plugin)
+            .ok_or_else(|| format!("plugin `{plugin}` is not built in"))
+            .and_then(|p| p.render(content, full))
+            .unwrap_or_else(|error| format!("{error}\n")),
         Shown::Image {
             info,
             index,
@@ -1015,157 +1024,12 @@ pub fn render_result(report: &Report, full: bool) -> String {
     if let Some(warning) = &node.warning {
         let _ = writeln!(text, "warning: {warning}");
     }
-    for finding in &node.findings {
-        let _ = writeln!(text, "{}", finding.display());
+    for note in &node.notes {
+        let _ = writeln!(text, "{note}");
     }
     text
 }
 
-/// Caps as lines under `indent`, shortened unless `full`: those of video go on
-/// for pages.
-fn caps_block(caps: &str, indent: &str, full: bool) -> String {
-    let limit = if full { usize::MAX } else { 240 };
-    let mut text = String::new();
-    for line in caps_lines(caps) {
-        let _ = writeln!(text, "{indent}{}", shortened(line, limit));
-    }
-    text
-}
-
-fn link_name(pipeline: &Pipeline, link: &Link) -> String {
-    let path = |i: usize| pipeline.elements.get(i).map_or("?", |e| e.path.as_str());
-    format!("{}.{} -> {}.{}", path(link.from), link.from_pad, path(link.to), link.to_pad)
-}
-
-/// A pipeline as text, for what `plexure show` prints: its state, what is wrong
-/// with it (above all where negotiation fails, with the caps of both sides and
-/// what may help), its links with what was negotiated, and what its bus said.
-pub fn render_pipeline(pipeline: &Pipeline, full: bool) -> String {
-    let state = |s: PipelineState| format!("{s:?}").to_lowercase();
-    let mut text = format!(
-        "pipeline of {} elements, {}",
-        pipeline.elements.len(),
-        state(pipeline.state)
-    );
-    if let Some(pending) = pipeline.pending {
-        let _ = write!(text, " (changing to {}", state(pending));
-        if let Some(waiting) = pipeline.waiting {
-            let _ = write!(text, " for {waiting:.0} s");
-        }
-        text.push(')');
-    }
-    if let Some(latency) = pipeline.latency {
-        let max = latency.max.map_or("unlimited".to_owned(), |m| format!("{:.0} ms", m * 1000.0));
-        let live = if latency.live { "live, " } else { "" };
-        let _ = write!(text, ", {live}latency {:.0} ms to {max}", latency.min * 1000.0);
-    }
-    text.push('\n');
-    for finding in &pipeline.findings {
-        let _ = writeln!(text, "{}", finding.display());
-    }
-    if pipeline.stuck() {
-        text.push_str("the change of state is stuck, waiting for:\n");
-        for lagging in &pipeline.lagging {
-            let _ = write!(
-                text,
-                "  {} ({}, {})",
-                lagging.element,
-                state(lagging.state),
-                lagging.result
-            );
-            if let Some(why) = pipeline.why_lagging(lagging) {
-                let _ = write!(text, ": {why}");
-            }
-            text.push('\n');
-        }
-    }
-    let failure = pipeline.first_failure();
-    if let Some(link) = failure.and_then(|i| pipeline.links.get(i)) {
-        let _ = writeln!(text, "negotiation fails at {}", link_name(pipeline, link));
-        for (title, caps) in [
-            ("the source pad can produce", &link.upstream),
-            ("the sink pad accepts", &link.downstream),
-        ] {
-            if let Some(caps) = caps {
-                let _ = writeln!(text, "  {title}:");
-                text.push_str(&caps_block(caps, "    ", full));
-            }
-        }
-        if link.conflicts.is_empty() {
-            text.push_str("  one side has nothing left: look at the links around it\n");
-        }
-        for conflict in &link.conflicts {
-            let _ = writeln!(
-                text,
-                "  differ in {}: {} against {}\n    try: {}",
-                conflict.field,
-                conflict.upstream,
-                conflict.downstream,
-                conflict.suggestion()
-            );
-        }
-    }
-    text.push_str("links:\n");
-    for (i, link) in pipeline.links.iter().enumerate() {
-        let name = link_name(pipeline, link);
-        let line = match (&link.caps, link.status) {
-            (Some(caps), _) => format!("negotiated {}", caps_summary(caps).join(" ")),
-            (None, LinkStatus::Incompatible) if failure == Some(i) => "NO COMMON CAPS (first failure)".into(),
-            (None, LinkStatus::Incompatible) => "no common caps".into(),
-            (None, _) if pipeline.state == PipelineState::Null => "not negotiated, not started".into(),
-            (None, _) => "not negotiated yet, the pads can work together".into(),
-        };
-        let _ = writeln!(text, "  {name}: {line}");
-    }
-    if !pipeline.messages.is_empty() {
-        text.push_str("messages:\n");
-        for message in &pipeline.messages {
-            for (n, line) in message.display().lines().enumerate() {
-                let _ = writeln!(text, "{}{line}", if n == 0 { "  " } else { "    " });
-            }
-        }
-    }
-    if let Some(pads) = &pipeline.pads {
-        text.push_str("pads:\n");
-        for pad in pads {
-            let kind = if pad.source { "source" } else { "sink" };
-            let linked = pad.peer.as_deref().map_or("not linked".to_owned(), |p| format!("linked to {p}"));
-            let _ = writeln!(text, "  {} ({kind}, {linked})", pad.name);
-            if let Some(caps) = &pad.current {
-                let _ = writeln!(text, "    negotiated:");
-                text.push_str(&caps_block(caps, "      ", full));
-            }
-            let _ = writeln!(text, "    answers now{}:", if pad.narrowed() { " (narrower than its template)" } else { "" });
-            text.push_str(&caps_block(&pad.answers, "      ", full));
-            if let Some(template) = pad.template_caps.as_ref().filter(|_| pad.narrowed()) {
-                let _ = writeln!(text, "    template:");
-                text.push_str(&caps_block(template, "      ", full));
-            }
-        }
-    }
-    if let Some(templates) = &pipeline.templates {
-        text.push_str("pad templates:\n");
-        for template in templates {
-            let _ = writeln!(
-                text,
-                "  {} ({}, {:?}, {} pads{})",
-                template.name,
-                if template.source { "source" } else { "sink" },
-                template.presence,
-                template.pads,
-                if template.pending() { ", not there yet" } else { "" }
-            );
-        }
-    }
-    if let Some(properties) = &pipeline.properties {
-        text.push_str("properties:\n");
-        for property in properties {
-            let value = property.value.as_deref().unwrap_or("");
-            let _ = writeln!(text, "  {} = {}", property.name, shortened(value, 80));
-        }
-    }
-    text
-}
 
 #[cfg(test)]
 mod tests {
@@ -1319,73 +1183,6 @@ mod tests {
         assert!(text.contains("3 more, from `--offset 2`"), "{text}");
     }
 
-    #[test]
-    fn a_pipeline_is_told_in_words_with_where_it_fails() {
-        use crate::pipeline::{Conflict, Element, Message, PadInfo};
-        let element = |path: &str| Element {
-            path: path.into(),
-            sinks: vec!["sink".into()],
-            sources: vec!["src".into()],
-            ..Element::default()
-        };
-        let link = |from, to, status, caps: Option<&str>, conflicts| Link {
-            from,
-            from_pad: "src".into(),
-            to,
-            to_pad: "sink".into(),
-            caps: caps.map(str::to_owned),
-            status,
-            upstream: (status == LinkStatus::Incompatible).then(|| "video/x-raw, format=(string)I420".into()),
-            downstream: (status == LinkStatus::Incompatible).then(|| "video/x-raw, format=(string)RGBA".into()),
-            conflicts,
-            ..Link::default()
-        };
-        let pipeline = Pipeline {
-            state: PipelineState::Paused,
-            elements: vec![element("source"), element("first"), element("second")],
-            links: vec![
-                link(0, 1, LinkStatus::Negotiated, Some("video/x-raw, width=(int)64, height=(int)48"), vec![]),
-                link(
-                    1,
-                    2,
-                    LinkStatus::Incompatible,
-                    None,
-                    vec![Conflict {
-                        field: "format".into(),
-                        upstream: "(string)I420".into(),
-                        downstream: "(string)RGBA".into(),
-                    }],
-                ),
-            ],
-            messages: vec![Message {
-                severity: Severity::Error,
-                source: Some("first".into()),
-                text: "not negotiated".into(),
-                debug: Some("reason not-negotiated (-4)".into()),
-                ..Message::default()
-            }],
-            pads: Some(vec![PadInfo {
-                name: "src".into(),
-                source: true,
-                answers: "video/x-raw".into(),
-                template_caps: Some("ANY".into()),
-                linked: true,
-                peer: Some("second.sink".into()),
-                ..PadInfo::default()
-            }]),
-            ..Pipeline::default()
-        };
-        let text = render_pipeline(&pipeline, false);
-        assert!(text.starts_with("pipeline of 3 elements, paused\n"), "{text}");
-        assert!(text.contains("negotiation fails at first.src -> second.sink"), "{text}");
-        assert!(text.contains("    video/x-raw, format=(string)I420\n"), "{text}");
-        assert!(text.contains("differ in format: (string)I420 against (string)RGBA"), "{text}");
-        assert!(text.contains("try: convert between them: videoconvert"), "{text}");
-        assert!(text.contains("source.src -> first.sink: negotiated video/x-raw 64×48"), "{text}");
-        assert!(text.contains("first.src -> second.sink: NO COMMON CAPS (first failure)"), "{text}");
-        assert!(text.contains("  error from first: not negotiated\n    reason not-negotiated (-4)"), "{text}");
-        assert!(text.contains("answers now (narrower than its template)"), "{text}");
-    }
 
     #[test]
     fn long_results_are_shortened_unless_asked_for() {
@@ -1401,7 +1198,7 @@ mod tests {
                     view: None,
                 },
                 warning: None,
-                findings: Vec::new(),
+                notes: Vec::new(),
             }],
             ..Report::default()
         };

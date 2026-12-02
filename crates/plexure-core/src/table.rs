@@ -6,7 +6,6 @@ use crate::graph::NodeId;
 #[cfg(feature = "imgui")]
 use crate::imgui::IMGUI;
 use crate::image::{FIGURE, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE};
-use crate::pipeline::GST_PIPELINE;
 use crate::protocol::RunId;
 use crate::select::Mark;
 use crate::tree::Path;
@@ -24,7 +23,7 @@ pub fn is_supported_output(annotation: &str) -> bool {
         || annotation == PLEXURE_IMAGE
         || annotation == FIGURE
         || annotation == PLOTNINE
-        || annotation == GST_PIPELINE
+        || crate::plugin::claimed(annotation).is_some()
         || ValueType::from_annotation(annotation).is_some()
         || is_imgui(annotation)
 }

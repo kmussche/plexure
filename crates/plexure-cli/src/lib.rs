@@ -108,15 +108,12 @@ pub enum Command {
         /// Where to write an image.
         #[arg(long, value_name = "FILE")]
         png: Option<PathBuf>,
-        /// Of a GStreamer pipeline: also list the pads and properties of this
-        /// element (by its path, as `bin/element`), with what the pad templates
-        /// promise and the pads answer.
-        #[arg(long, value_name = "ELEMENT")]
-        element: Option<String>,
-        /// Of a GStreamer pipeline: play it for up to this many seconds first,
-        /// to see what negotiation comes to (it is stopped again).
-        #[arg(long, value_name = "SECONDS", num_args = 0..=1, default_missing_value = "3")]
-        play: Option<f64>,
+        /// Of the result of a plugin: what the plugin takes, as `KEY=VALUE`. For
+        /// a GStreamer pipeline `element=bin/name` also lists the pads and
+        /// properties of that element, and `play=SECONDS` plays it that long
+        /// first, to see what negotiation comes to (it is stopped again).
+        #[arg(short, long = "option", value_name = "KEY=VALUE", value_parser = parse_option)]
+        options: Vec<(String, String)>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -456,4 +453,11 @@ mod tests {
     fn arguments_are_consistent() {
         Cli::command().debug_assert();
     }
+}
+
+/// `KEY=VALUE`, for `--option`.
+fn parse_option(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("`{text}` is not KEY=VALUE"))
 }

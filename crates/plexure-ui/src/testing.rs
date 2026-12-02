@@ -1,0 +1,799 @@
+//! Support for tests of the app: a session without a worker (the test plays that
+//! part), and a harness. Used by the tests of this crate and by those of plugins
+//! (feature `testing`).
+
+use crate::*;
+use plexure_core::GraphBuilder;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use plexure_core::RunRecord;
+use plexure_core::protocol::Request;
+use plexure_core::{
+    PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
+use plexure_core::{PathListing, PathQuery};
+use plexure_core::{DirQuery, DocQuery, FileDoc, Entry, Found, Listing, Search, SearchQuery};
+use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
+use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, Pixels};
+use plexure_core::{PlotBackend, PlotRender, PyodideMode};
+use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
+use plexure_core::{Page, PageQuery};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub fn input(name: &str, ty: &str, binding: Binding) -> Input {
+    Input {
+        name: name.into(),
+        ty: ty.into(),
+        binding,
+        default: None,
+        choices: None,
+    }
+}
+
+/// compute; answer(compute); bar(scale, y); odd(items: list) -> dict
+pub fn sample() -> Graph {
+    let mut g = GraphBuilder::new();
+    let compute = g
+        .add_node(
+            "compute",
+            Some("Some very complex computation".into()),
+            vec![],
+            "int",
+        )
+        .unwrap();
+    g.add_node(
+        "answer",
+        None,
+        vec![input("value", "int", Binding::Node { node: compute })],
+        "str",
+    )
+    .unwrap();
+    let p = g.add_parameter("float", Some("scale".into()));
+    g.add_node(
+        "bar",
+        None,
+        vec![
+            input("x", "float", Binding::Parameter { parameter: p }),
+            input("y", "str", Binding::Implicit),
+        ],
+        "float",
+    )
+    .unwrap();
+    g.add_node(
+        "odd",
+        None,
+        vec![input("items", "list", Binding::Implicit)],
+        "dict",
+    )
+    .unwrap();
+    g.build().unwrap()
+}
+
+pub const SCALE: ParamKey = ParamKey::Explicit {
+    parameter: ParamId(0),
+};
+
+/// A session without a worker: the test plays that part.
+#[derive(Clone, Default)]
+pub struct Mock(pub Rc<RefCell<MockState>>);
+
+#[derive(Default)]
+pub struct MockState {
+    pub paths: Vec<PathListing>,
+    pub engine: Engine,
+    /// The runs which ended, not yet told.
+    pub runs: Vec<RunRecord>,
+    pub awaiting_restore: bool,
+    /// As [`Snapshot::changed`].
+    pub file_changed: bool,
+    /// What the backend was last told a changed file is to do.
+    pub watching: OnChange,
+    pub restores: Vec<Restore>,
+    /// As in snapshots.
+    pub dark: Option<bool>,
+    /// The themes chosen.
+    pub themes: Vec<bool>,
+    /// The answer to asking about memory, and how often that was done.
+    pub stats: plexure_core::Stats,
+    pub stats_asked: usize,
+    pub stats_due: bool,
+    pub calls: Vec<String>,
+    /// As in snapshots.
+    pub database: Option<String>,
+    pub data_storage: Option<String>,
+    pub changed: bool,
+    pub error: Option<String>,
+    pub queries: Vec<PageQuery>,
+    pub pages: Vec<Page>,
+    /// Requests of interactive plots, and the answers not taken yet.
+    pub frame_queries: Vec<InteractQuery>,
+    pub frames: Vec<FrameData>,
+    pub hold_frames: bool,
+    pub tool: ToolMode,
+    pub frame_error: Option<String>,
+    pub timer_ms: Option<u32>,
+    /// Answer frames with this instead of a picture.
+    #[cfg(feature = "imgui")]
+    pub imgui_frame: Option<(plexure_core::ImGuiFrame, Vec<u8>)>,
+    pub history: (bool, bool),
+    pub image_queries: Vec<ImageQuery>,
+    pub annotations: std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
+    pub edits: Vec<plexure_core::Edit>,
+    pub images: Vec<ImageData>,
+    /// The size of the images, if not 4 × 2.
+    pub image_size: Option<(u32, u32)>,
+    /// As in snapshots.
+    pub root: Option<String>,
+    pub file: Option<String>,
+    pub graph_file: Option<String>,
+    pub folders: Vec<plexure_core::Folders>,
+    /// As in snapshots.
+    pub can_change_root: bool,
+    pub sessions: Vec<plexure_core::OpenSession>,
+    /// As in snapshots.
+    pub pyodide: Option<PyodideMode>,
+    /// Whether it is a web UI.
+    pub in_browser: bool,
+    /// As [`Backend::offline`].
+    pub offline: bool,
+    /// Not yet handed to the app.
+    pub logs: Vec<LogUpdate>,
+    /// The directories there are.
+    pub dirs: std::collections::HashMap<String, Vec<Entry>>,
+    pub listings: Vec<Listing>,
+    /// The docstrings of files, and the answers not yet handed to the app.
+    pub file_docs: std::collections::BTreeMap<String, String>,
+    pub doc_answers: Vec<FileDoc>,
+    pub docs_asked: Vec<String>,
+    /// The files with nodes there are.
+    pub node_files: Vec<String>,
+    /// All Python files there are.
+    pub all_files: Vec<String>,
+    pub modules: Vec<Search>,
+    pub value_queries: Vec<ValueQuery>,
+    pub values: Vec<ValueData>,
+    /// What plugins were asked, with the answers not yet taken; `plugin_handler`
+    /// makes them.
+    pub plugin_queries: Vec<plexure_core::PluginQuery>,
+    pub plugin_answers: Vec<plexure_core::PluginData>,
+    pub plugin_handler: Option<PluginHandler>,
+    pub plugin_all_queries: Vec<plexure_core::PluginAllQuery>,
+    pub plugin_all_answers: Vec<plexure_core::PluginAllData>,
+    pub plugin_all_handler: Option<PluginAllHandler>,
+}
+
+/// Answers what a plugin is asked, with what the state is.
+pub type PluginHandler = Rc<dyn Fn(&plexure_core::PluginQuery, &MockState) -> plexure_core::PluginReply>;
+pub type PluginAllHandler =
+    Rc<dyn Fn(&plexure_core::PluginAllQuery, &MockState) -> Result<Vec<plexure_core::FileReply>, String>>;
+
+impl Mock {
+    pub fn new(graph: Graph) -> Self {
+        let mock = Self::default();
+        mock.0.borrow_mut().engine.set_graph(graph);
+        mock
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.0.borrow();
+        Snapshot {
+            graph: state.engine.graph().clone(),
+            params: state.engine.params(),
+            nodes: state.engine.node_states().to_vec(),
+            flushes: state.engine.flushes().clone(),
+            selected: state.engine.selected().to_vec(),
+            annotations: state.annotations.clone(),
+            storing: plexure_core::Storing {
+                database: state.database.clone(),
+                data_storage: state.data_storage.clone(),
+                disabled: state.engine.disabled(),
+                warnings: state.engine.warnings().clone(),
+                tables: state.engine.stored_tables().clone(),
+                digests: state.engine.digests().clone(),
+            },
+            error: state.error.clone(),
+            changed: state.file_changed,
+            root: state.root.clone(),
+            can_change_root: state.can_change_root,
+            sessions: state.sessions.clone(),
+            pyodide: state.pyodide,
+            file: state.file.clone(),
+            graph_file: state.graph_file.clone(),
+            awaiting_restore: state.awaiting_restore,
+            dark: state.dark,
+            running: state
+                .engine
+                .active()
+                .map(|a| plexure_core::Run {
+                    id: a.run,
+                    node: a.node,
+                    elapsed_secs: 2.0,
+                    stale: a.stale,
+                    cancellable: state.engine.is_cancellable(a.run),
+                    cancelling: a.cancelling,
+                    progress: a.progress.map(|p| p.progress(2.0)),
+                    params: a.params.clone(),
+                    started: "13:05:09".into(),
+                })
+                .collect(),
+            ..Snapshot::default()
+        }
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut MockState)) {
+        let mut state = self.0.borrow_mut();
+        change(&mut state);
+        let ended = state.engine.take_ended().into_iter();
+        let records: Vec<RunRecord> = ended
+            .map(|ended| RunRecord {
+                node: ended.node,
+                params: ended.params,
+                started: "14:00:00".into(),
+                duration_secs: 1.5,
+                outcome: ended.outcome,
+            })
+            .collect();
+        state.runs.extend(records);
+        state.changed = true;
+    }
+
+    /// The run of node `node` that was last requested.
+    pub fn run_of(&self, node: usize) -> u64 {
+        self.0
+            .borrow_mut()
+            .engine
+            .take_requests()
+            .iter()
+            .find_map(|r| match r {
+                Request::Run { run, node: n, .. } if *n == node => Some(*run),
+                _ => None,
+            })
+            .expect("a run was requested")
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.0.borrow().calls.clone()
+    }
+}
+
+impl Backend for Mock {
+    fn offline(&self) -> bool {
+        self.0.borrow().offline
+    }
+    fn computes_in_browser(&self) -> bool {
+        self.0.borrow().in_browser
+    }
+    fn recompute(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| {
+            s.calls.push(format!("recompute {}", node.0));
+            s.engine.recompute(node);
+        });
+    }
+    /// Row `i` of a data frame has `i` in every column.
+    fn select_row(&mut self, _: &Context, row: RowQuery) {
+        self.update(|s| {
+            s.calls.push(format!("select {}", row.position));
+            if row.table.stored {
+                s.engine.select_stored(&row);
+                return;
+            }
+            let columns = plexure_core::select::targets(s.engine.graph(), row.table.node);
+            let index = match row.sort {
+                Some(sort) if sort.descending => ROWS - 1 - row.position,
+                _ => row.position,
+            };
+            let picked = PickedRow {
+                row: index,
+                values: columns.iter().map(|_| index.into()).collect(),
+            };
+            s.engine.select_row(row.table, row.run, picked);
+        });
+    }
+    fn forget_recent(&mut self, _: &Context, key: ParamKey, value: String) {
+        self.update(|s| {
+            s.calls.push(format!("forget {value}"));
+            s.engine.forget_recent(key, &value);
+        });
+    }
+    /// `data/` with `a.csv` and `notes.txt` in the working directory `/work`.
+    fn browse_paths(&mut self, _: &Context, query: PathQuery) {
+        let below = matches!(query.dir.as_str(), "data" | "/work/data");
+        let entry = |name: &str, is_dir| plexure_core::files::Entry {
+            name: name.into(),
+            is_dir,
+        };
+        let entries = match below {
+            true => vec![entry("a.csv", false), entry("notes.txt", false)],
+            false => vec![entry("data", true), entry("b.csv", false)],
+        };
+        let listing = PathListing {
+            path: if below { "/work/data" } else { "/work" }.into(),
+            parent: Some(if below { "/work" } else { "/" }.into()),
+            prefix: if below { "data/" } else { "" }.into(),
+            entries: Ok(entries),
+            incomplete: false,
+            query,
+        };
+        self.0.borrow_mut().paths.push(listing);
+    }
+    fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
+        std::mem::take(&mut self.0.borrow_mut().paths)
+    }
+    fn reset_parameters(&mut self, _: &Context) {
+        self.update(|s| {
+            s.calls.push("reset".into());
+            s.engine.reset_parameters();
+        });
+    }
+    fn unselect(&mut self, _: &Context, table: TableRef) {
+        self.update(|s| {
+            s.calls.push("unselect".into());
+            s.engine.unselect(&table);
+        });
+    }
+    fn clear_results(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| {
+            s.calls.push(format!("clear {}", node.0));
+            s.engine.clear_results(node);
+        });
+    }
+    fn set_pyodide(&mut self, _: &Context, mode: PyodideMode) {
+        self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));
+        self.update(|s| s.pyodide = Some(mode));
+    }
+    fn restore(&mut self, _: &Context, restore: Restore) {
+        self.0.borrow_mut().restores.push(restore);
+    }
+    /// Answers right away: cell `c<column> r<row>`, the row counted from the end
+    /// when sorted descending.
+    fn request_page(&mut self, _: &Context, query: PageQuery) {
+        let mut state = self.0.borrow_mut();
+        state.queries.push(query.clone());
+        if query.stored.is_some() {
+            let page = state.engine.stored_page(query);
+            state.pages.push(page);
+            return;
+        }
+        let end = (query.offset + u64::from(query.limit)).min(ROWS);
+        let rows = (query.offset..end)
+            .map(|i| {
+                let i = match query.sort {
+                    Some(s) if s.descending => ROWS - 1 - i,
+                    _ => i,
+                };
+                (0..2).map(|c| Some(format!("c{c} r{i}"))).collect()
+            })
+            .collect();
+        let marked = query.mark.as_ref().and_then(|mark| {
+            let row = mark.row?;
+            Some(match query.sort {
+                Some(s) if s.descending => ROWS - 1 - row,
+                _ => row,
+            })
+        });
+        state.pages.push(Page {
+            query,
+            rows: Ok(rows),
+            marked,
+            outdated: Vec::new(),
+        });
+    }
+    fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
+        std::mem::take(&mut self.0.borrow_mut().pages)
+    }
+    /// Answers right away, unless told to hold frames back: a picture of the size
+    /// asked for, with one navigable area in its middle. The tool mode follows
+    /// the toolbar buttons, and the message says how many requests there were.
+    fn request_frame(&mut self, _: &Context, query: InteractQuery) {
+        let mut state = self.0.borrow_mut();
+        for event in &query.events {
+            let toggled = |mode, wanted| if mode == wanted { ToolMode::None } else { wanted };
+            match event {
+                PlotEvent::Pan => state.tool = toggled(state.tool, ToolMode::Pan),
+                PlotEvent::Zoom => state.tool = toggled(state.tool, ToolMode::Zoom),
+                _ => {}
+            }
+        }
+        state.frame_queries.push(query.clone());
+        let (width, height) = (query.width, query.height);
+        #[cfg(feature = "imgui")]
+        if let Some((imgui, data)) = state.imgui_frame.clone() {
+            let frame = Frame {
+                width,
+                height,
+                data,
+                imgui: Some(imgui),
+                ..Frame::default()
+            };
+            state.frames.push(FrameData::new(&query, Ok(frame)));
+            return;
+        }
+        let frame = Frame {
+            set: Vec::new(),
+            width,
+            height,
+            data: vec![255; width as usize * height as usize * 4],
+            axes: vec![AxesArea {
+                rect: [
+                    width as f32 * 0.1,
+                    height as f32 * 0.1,
+                    width as f32 * 0.9,
+                    height as f32 * 0.9,
+                ],
+                color: [255; 4],
+            }],
+            mode: state.tool,
+            message: format!("request {}", state.frame_queries.len()),
+            error: state.frame_error.clone(),
+            timer_ms: state.timer_ms,
+            back: state.history.0,
+            forward: state.history.1,
+            #[cfg(feature = "imgui")]
+            imgui: None,
+        };
+        state.frames.push(FrameData::new(&query, Ok(frame)));
+    }
+    fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
+        let mut state = self.0.borrow_mut();
+        if state.hold_frames {
+            return Vec::new();
+        }
+        std::mem::take(&mut state.frames)
+    }
+    /// Answers right away with a 4 × 2 RGB image; its red values count the pixels,
+    /// green is the index in the batch.
+    fn request_image(&mut self, _: &Context, query: ImageQuery) {
+        let mut state = self.0.borrow_mut();
+        state.image_queries.push(query.clone());
+        let index = query.index as u8;
+        let data = (0..8).flat_map(|i| [i * 10, index, 255]).collect();
+        let (width, height) = match query.plot.and_then(|p| p.size) {
+            Some(size) => (size.width, size.height),
+            None => state.image_size.unwrap_or((4, 2)),
+        };
+        // One rectangle for each overlay node, at the left of the image.
+        if query.overlay {
+            let overlay = vec![Shape::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                w: 2.0,
+                h: 1.0,
+                label: Some("box".into()),
+                color: None,
+            }];
+            state.images.push(ImageData {
+                query,
+                content: Ok(ImageContent::Shapes { overlay }),
+            });
+            return;
+        }
+        let content = match query.plot {
+            Some(PlotRender {
+                backend: PlotBackend::Svg,
+                ..
+            }) => ImageContent::Svg { svg: SVG.into() },
+            plot => ImageContent::Raster(Pixels {
+                shapes: Vec::new(),
+                dtype: Dtype::Uint8,
+                width,
+                height,
+                channels: 3,
+                data: match (plot.and_then(|p| p.size), state.image_size) {
+                    (None, None) => data,
+                    _ => vec![0; width as usize * height as usize * 3],
+                },
+            }),
+        };
+        state.images.push(ImageData {
+            query,
+            content: Ok(content),
+        });
+    }
+    fn annotate(&mut self, _: &Context, edit: plexure_core::Edit) {
+        self.0.borrow_mut().edits.push(edit);
+    }
+    fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
+        std::mem::take(&mut self.0.borrow_mut().images)
+    }
+    fn request_stats(&mut self, _: &Context) {
+        let mut state = self.0.borrow_mut();
+        state.stats_asked += 1;
+        state.stats_due = true;
+    }
+    fn poll_stats(&mut self, _: &Context) -> Option<plexure_core::Stats> {
+        let mut state = self.0.borrow_mut();
+        std::mem::take(&mut state.stats_due).then(|| state.stats.clone())
+    }
+    fn shutdown(&mut self, _: &Context, file: String) {
+        self.update(|s| {
+            s.calls.push(format!("shutdown {file}"));
+            s.sessions.retain(|session| session.file != file);
+        });
+    }
+    fn set_theme(&mut self, _: &Context, dark: bool) {
+        self.update(|s| {
+            s.themes.push(dark);
+            s.dark = Some(dark);
+            s.engine.set_dark(dark);
+        });
+    }
+    fn open_file(&mut self, _: &Context, file: String) {
+        self.update(|s| {
+            s.calls.push(format!("open {file}"));
+            s.file = Some(file);
+        });
+    }
+    fn list_dir(&mut self, _: &Context, query: DirQuery) {
+        let mut state = self.0.borrow_mut();
+        state.calls.push(format!("list {:?}", query.dir));
+        let entries = state.dirs.get(&query.dir).cloned();
+        state.listings.push(Listing {
+            query,
+            entries: entries.ok_or_else(|| "no such directory".into()),
+        });
+    }
+    fn request_file_doc(&mut self, _: &Context, query: DocQuery) {
+        let mut state = self.0.borrow_mut();
+        state.docs_asked.push(query.file.clone());
+        let doc = state.file_docs.get(&query.file).cloned();
+        state.doc_answers.push(FileDoc { query, doc });
+    }
+    fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
+        std::mem::take(&mut self.0.borrow_mut().doc_answers)
+    }
+    fn search_files(&mut self, _: &Context, query: SearchQuery) {
+        let mut state = self.0.borrow_mut();
+        let (call, files) = if query.nodes_only {
+            ("search", &state.node_files)
+        } else {
+            ("search all", &state.all_files)
+        };
+        let files = files.clone();
+        state.calls.push(call.into());
+        let found = Ok(Found {
+            files,
+            incomplete: false,
+        });
+        state.modules.push(Search { query, found });
+    }
+    fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
+        std::mem::take(&mut self.0.borrow_mut().modules)
+    }
+    /// Every folder has the folders `a` and `b`.
+    fn list_folders(&mut self, _: &Context, query: plexure_core::FolderQuery) {
+        let path = query.path.clone();
+        let inside = |name: &str| (name.to_owned(), format!("{path}/{name}"));
+        self.0.borrow_mut().folders.push(plexure_core::Folders {
+            parent: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+            entries: Ok(vec![inside("a"), inside("b")]),
+            path,
+            query,
+        });
+    }
+    fn poll_folders(&mut self, _: &Context) -> Vec<plexure_core::Folders> {
+        std::mem::take(&mut self.0.borrow_mut().folders)
+    }
+    fn change_root(&mut self, _: &Context, root: String) {
+        self.update(|s| {
+            s.calls.push(format!("root {root}"));
+            s.root = Some(root);
+        });
+    }
+    fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
+        std::mem::take(&mut self.0.borrow_mut().listings)
+    }
+    /// Answers right away from [`structure`].
+    fn request_plugin(&mut self, _: &Context, query: plexure_core::PluginQuery) {
+        let mut state = self.0.borrow_mut();
+        state.plugin_queries.push(query.clone());
+        let reply = match state.plugin_handler.clone() {
+            Some(handler) => handler(&query, &state),
+            None => plexure_core::PluginReply::failed("no handler"),
+        };
+        state.plugin_answers.push(plexure_core::PluginData { query, reply });
+    }
+    fn poll_plugin(&mut self, _: &Context) -> Vec<plexure_core::PluginData> {
+        std::mem::take(&mut self.0.borrow_mut().plugin_answers)
+    }
+    fn request_plugin_all(&mut self, _: &Context, query: plexure_core::PluginAllQuery) {
+        let mut state = self.0.borrow_mut();
+        state.plugin_all_queries.push(query.clone());
+        let content = match state.plugin_all_handler.clone() {
+            Some(handler) => handler(&query, &state),
+            None => Err("no handler".into()),
+        };
+        state.plugin_all_answers.push(plexure_core::PluginAllData { query, content });
+    }
+    fn poll_plugin_all(&mut self, _: &Context) -> Vec<plexure_core::PluginAllData> {
+        std::mem::take(&mut self.0.borrow_mut().plugin_all_answers)
+    }
+    fn request_value(&mut self, _: &Context, query: ValueQuery) {
+        let mut state = self.0.borrow_mut();
+        state.value_queries.push(query.clone());
+        let page = structure(&query.path, query.offset);
+        state.values.push(ValueData { query, page });
+    }
+    fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
+        std::mem::take(&mut self.0.borrow_mut().values)
+    }
+    fn cancel(&mut self, _: &Context, run: u64) {
+        self.update(|s| s.engine.cancel(run));
+    }
+    fn demand(&mut self, _: &Context, _: u64, nodes: &std::collections::BTreeSet<String>) {
+        self.update(|s| s.engine.set_demand(nodes));
+    }
+    fn confirm(&mut self, _: &Context, run: u64) {
+        self.update(|s| s.engine.confirm(run));
+    }
+    fn resume(&mut self, _: &Context, node: NodeId) {
+        self.update(|s| s.engine.resume(node));
+    }
+    fn reload(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("reload".into());
+    }
+    fn watch(&mut self, _: &Context, on_change: OnChange) {
+        let mut state = self.0.borrow_mut();
+        if state.watching != on_change {
+            state.watching = on_change;
+            state.calls.push(format!("watch {on_change:?}"));
+        }
+    }
+    fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
+        self.update(|s| {
+            let label = s.engine.graph().parameter_label(key);
+            s.calls.push(format!("set {label} {text:?}"));
+            s.engine.set_parameter(key, text);
+        });
+    }
+    fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
+        std::mem::take(&mut self.0.borrow_mut().logs)
+    }
+    fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
+        let records = std::mem::take(&mut self.0.borrow_mut().runs);
+        let update = RunUpdate::Browser {
+            records,
+            replaces: false,
+        };
+        vec![update]
+    }
+    fn clear_runs(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("clear runs".into());
+    }
+    fn clear_logs(&mut self, _: &Context) {
+        self.0.borrow_mut().calls.push("clear logs".into());
+    }
+    fn poll(&mut self, _: &Context) -> Option<Snapshot> {
+        let changed = std::mem::take(&mut self.0.borrow_mut().changed);
+        changed.then(|| self.snapshot())
+    }
+}
+
+pub fn harness(app: PlexureApp) -> Harness<'static, PlexureApp> {
+    Harness::builder()
+        .with_size(egui::vec2(1200.0, 700.0))
+        // The splitters of `egui_dock` have no accessible names.
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut PlexureApp| app.show(ui), app)
+}
+
+pub fn connected(graph: Graph) -> (Mock, Harness<'static, PlexureApp>) {
+    let mock = Mock::new(graph);
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    (mock, harness(app))
+}
+
+/// Spinners keep repainting, so step instead of running until idle.
+pub fn steps(harness: &mut Harness<'static, PlexureApp>) {
+    harness.run_steps(4);
+}
+
+pub fn type_into(harness: &mut Harness<'static, PlexureApp>, label: &str, text: &str) {
+    harness.get_by_label(&format!("value of {label}")).focus();
+    steps(harness);
+    harness
+        .get_by_label(&format!("value of {label}"))
+        .type_text(text);
+    steps(harness);
+    harness.key_press(egui::Key::Enter);
+    steps(harness);
+}
+
+/// Clicks the clickable name in the live view (the graph shows names too).
+pub fn click_name(harness: &mut Harness<'static, PlexureApp>, name: &str) {
+    harness.get_by_role_and_label(Role::Button, name).click();
+    steps(harness);
+}
+
+pub fn has(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
+    harness.query_all_by_label_contains(label).next().is_some()
+}
+
+/// What [`Mock`] draws with the SVG backend.
+pub const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+<rect width="40" height="20" fill="#ff0000"/></svg>"##;
+
+pub const ROWS: u64 = 10_000_000;
+
+/// The tree `{'count': 3, 'frame': <data frame>, 'picture': <image>,
+/// 'inner': {'deeper': {'deepest': [True]}}, 'many': [0, 1, ..., 249]}`.
+pub fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
+    let item = |key: &str, ty: &str, text: &str, len: Option<u64>| Item {
+        key: key.into(),
+        ty: ty.into(),
+        text: text.into(),
+        len,
+        ..Item::default()
+    };
+    let frame = Item {
+        table: Some(TableInfo {
+            rows: ROWS,
+            columns: [
+                Column {
+                    name: "a".into(),
+                    dtype: "String".into(),
+                },
+                Column {
+                    name: "b".into(),
+                    dtype: "String".into(),
+                },
+            ]
+            .into(),
+        }),
+        ..item("'frame'", "DataFrame", "1000 rows × 2 columns", None)
+    };
+    let picture = Item {
+        image: Some(Box::new(ImageInfo {
+            #[cfg(feature = "imgui")]
+            imgui: false,
+            dims: None,
+            batch: None,
+            width: 4,
+            height: 2,
+            channels: 3,
+            dtype: "uint8".into(),
+            note: None,
+            vmin: None,
+            vmax: None,
+            figure: false,
+        })),
+        ..item("'picture'", "Image", "image · 4 × 2 pixels", None)
+    };
+    let (value, children) = match path {
+        [] => (
+            item("", "dict", "5 items", Some(5)),
+            vec![
+                item("'count'", "int", "3", None),
+                frame,
+                picture,
+                item("'inner'", "dict", "1 item", Some(1)),
+                item("'many'", "list", "250 items", Some(250)),
+            ],
+        ),
+        [1] => (frame, Vec::new()),
+        [2] => (picture, Vec::new()),
+        [3] => (
+            item("'inner'", "dict", "1 item", Some(1)),
+            vec![item("'deeper'", "dict", "1 item", Some(1))],
+        ),
+        [3, 0] => (
+            item("'deeper'", "dict", "1 item", Some(1)),
+            vec![item("'deepest'", "list", "1 item", Some(1))],
+        ),
+        [3, 0, 0] => (
+            item("'deepest'", "list", "1 item", Some(1)),
+            vec![item("0", "bool", "True", None)],
+        ),
+        [4] => (
+            item("'many'", "list", "250 items", Some(250)),
+            (offset..250.min(offset + 100))
+                .map(|i| item(&i.to_string(), "int", &i.to_string(), None))
+                .collect(),
+        ),
+        _ => return Err("there is no such value".into()),
+    };
+    Ok(ValuePage {
+        item: value,
+        children,
+    })
+}

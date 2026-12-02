@@ -31,13 +31,13 @@ from ._plexure import (
     graph_json,
     image,
     node,
-    pipeline,
     plot,
     progress,
     query,
     select,
     setter,
     version,
+    view,
 )
 from ._shapes import Point, Polygon, Rectangle
 from ._types import SetProgress, SetValue, ShouldStop
@@ -62,7 +62,6 @@ __all__ = [
     "graph",
     "image",
     "node",
-    "pipeline",
     "plot",
     "progress",
     "query",
@@ -70,6 +69,7 @@ __all__ = [
     "setter",
     "show",
     "version",
+    "view",
 ]
 
 

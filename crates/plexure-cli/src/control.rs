@@ -10,8 +10,7 @@ use plexure_core::command::{
 };
 use plexure_core::table::MAX_PAGE;
 use plexure_core::{
-    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, Pipeline, PipelineAction, PipelineQuery,
-    PipelineState, Severity, Snapshot, Sort, TableInfo, ValueQuery,
+    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, PluginQuery, ShowHost, Snapshot, Sort, TableInfo, ValueQuery,
 };
 use std::sync::mpsc::channel;
 use std::io::{BufRead, BufReader, Write};
@@ -415,8 +414,22 @@ fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Resu
         return Err(format!("`{}` has no result", query.node));
     };
     let (run, path) = (*run, query.at.clone());
-    if output.pipeline.is_some() && path.is_empty() {
-        return pipeline(session, run, query).map(|p| Content::Pipeline(Box::new(p)));
+    if path.is_empty() {
+        for (name, entry) in &output.plugin {
+            let Some(plugin) = plexure_core::plugin::get(name) else {
+                continue;
+            };
+            let host = PluginHost {
+                session,
+                plugin: name,
+            };
+            if let Some(content) = plugin.content(&host, run, entry, &query.options) {
+                return content.map(|content| Content::Plugin {
+                    plugin: name.clone(),
+                    content,
+                });
+            }
+        }
     }
     let mut table = output.table.clone();
     let mut image = output.image.clone();
@@ -463,40 +476,21 @@ fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Resu
     })
 }
 
-/// How long to look at a pipeline which is played to see what happens.
-const PLAY_POLL: Duration = Duration::from_millis(200);
+/// What a plugin asks the worker of the file shown, for what it shows.
+struct PluginHost<'a> {
+    session: &'a Session,
+    plugin: &'a str,
+}
 
-/// A pipeline a run returned, as it is now; with `query.play`, after playing it
-/// until it is either playing, stuck or has said an error, for at most that
-/// long. It is stopped again, so that looking leaves what it holds free.
-fn pipeline(session: &Session, run: u64, query: &ContentQuery) -> Result<Pipeline, String> {
-    let ask = |action: Option<PipelineAction>| {
-        let asked = PipelineQuery {
-            run,
-            element: query.element.clone(),
-            action,
+impl ShowHost for PluginHost<'_> {
+    fn ask(&self, op: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        let query = PluginQuery {
+            plugin: self.plugin.to_owned(),
+            op: op.to_owned(),
+            payload,
         };
-        answered(|reply| session.pipeline(asked, reply))?.content
-    };
-    let Some(seconds) = query.play else {
-        return ask(None);
-    };
-    let started = Instant::now();
-    let mut now = ask(Some(PipelineAction::Play))?;
-    if let Some(refused) = &now.refused {
-        return Err(refused.clone());
+        answered(|reply| self.session.plugin(query, reply))?.reply.content
     }
-    let done = |p: &Pipeline| {
-        let failed = p.messages.iter().any(|m| m.severity == Severity::Error);
-        failed || p.stuck() || (p.state == PipelineState::Playing && p.pending.is_none())
-    };
-    while !done(&now) && started.elapsed().as_secs_f64() < seconds {
-        std::thread::sleep(PLAY_POLL);
-        now = ask(None)?;
-    }
-    // Not for good: what asked to look is not who decides whether it plays.
-    let _ = ask(Some(PipelineAction::Stop));
-    Ok(now)
 }
 
 /// The rows a query asks for of the data frame `table`.

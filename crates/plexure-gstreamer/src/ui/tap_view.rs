@@ -5,17 +5,17 @@
 //! question at a time, only while the tab is in view. Freezing gets the same
 //! buffer at its full size, whose exact values can then be looked at.
 
-use crate::image_view::{self, ImageView};
-use crate::value_view::{done, not_done, NotThere};
-use crate::PlexureApp;
+use super::Pipelines;
+use crate::model::{MetaSection, Tap, TapQuery, caps_summary};
 use egui::{RichText, Ui};
-use plexure_core::{MetaSection, Tap, TapData, TapQuery, caps_summary};
+use plexure_core::{PluginQuery, PluginReply};
+use plexure_ui::{Host, ImageView, NotThere, pixel_tooltip_toggle};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Which pad of which element of a pipeline.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) struct TapTarget {
+pub struct TapTarget {
     /// The node which returned the pipeline.
     pub node: String,
     /// The path of the element.
@@ -100,17 +100,26 @@ impl TapView {
         self.asked_at = None;
     }
 
-    pub(crate) fn awaits(&self, data: &TapData) -> bool {
-        self.waiting.as_ref() == Some(&data.query)
+    /// Whether this is the answer to the question waited for.
+    pub(crate) fn awaits(&self, asked: &PluginQuery) -> bool {
+        self.waiting
+            .as_ref()
+            .and_then(|q| serde_json::to_value(q).ok())
+            .is_some_and(|q| q == asked.payload)
     }
 
-    pub(crate) fn receive(&mut self, data: TapData) {
+    pub(crate) fn receive(&mut self, reply: &PluginReply) {
         let Some(query) = self.waiting.take() else {
             return;
         };
         // Asked while live, answered once frozen: the full one is still wanted.
         let stale = self.frozen && !query.hold;
-        match data.content {
+        let content = reply.content.clone().and_then(|json| {
+            let mut tap: Tap = serde_json::from_value(json).map_err(|e| e.to_string())?;
+            tap.set_data(reply.data.clone())?;
+            Ok(tap)
+        });
+        match content {
             Ok(mut tap) => {
                 if let Some(pixels) = tap.take_pixels() {
                     let full = tap.source == Some([pixels.width, pixels.height]);
@@ -184,11 +193,11 @@ impl TapView {
     }
 }
 
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &TapTarget) {
-    let Some(mut view) = app.taps.remove(target) else {
+pub(crate) fn show(pipelines: &mut Pipelines, host: &mut Host, ui: &mut Ui, target: &TapTarget) {
+    let Some(mut view) = pipelines.taps.remove(target) else {
         return;
     };
-    let result = done(app, &target.node).map(|(run, _)| run);
+    let result = host.done(&target.node).map(|(run, _)| run);
     if view.run != result && result.is_some() {
         view.run = result;
         view.stop_waiting();
@@ -198,37 +207,36 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &TapTarget) {
     }
     if result.is_none() {
         view.stop_waiting();
-        let id = app
-            .snapshot
+        let id = host
+            .snapshot()
             .graph
             .nodes()
             .iter()
-            .find(|n| n.name == target.node);
-        let text = match id.map(|n| not_done(app, n.id)) {
+            .find(|n| n.name == target.node)
+            .map(|n| n.id);
+        let text = match id.map(|id| host.not_done(id)) {
             Some(NotThere::Computing(text) | NotThere::Gone(text)) => text,
             None => format!("There is no node {}.", target.node),
         };
         ui.weak(text);
     }
-    let reachable = result.is_some_and(|run| app.reaches(run));
-    let mut hide_tooltip = app.hide_pixel_tooltip;
+    let reachable = result.is_some_and(|run| host.reaches(run));
+    let mut hide_tooltip = *host.hide_pixel_tooltip();
     let area = contents(ui, target, &mut view, reachable, &mut hide_tooltip);
-    app.hide_pixel_tooltip = hide_tooltip;
+    *host.hide_pixel_tooltip() = hide_tooltip;
     // A minimized or covered window shows nothing, so nothing is asked for.
     let visible = ui.input(|i| i.viewport().visible()) != Some(false);
     if reachable && visible {
         let now = ui.input(|i| i.time);
-        if let Some(query) = view.question(target, now, area)
-            && let Some(backend) = &mut app.backend
-        {
-            backend.request_tap(ui.ctx(), query);
+        if let Some(query) = view.question(target, now, area) {
+            super::ask(host, ui.ctx(), "tap", &query);
         }
         if !view.frozen {
             let interval = Duration::from_secs_f64(view.interval());
             ui.ctx().request_repaint_after(interval);
         }
     }
-    app.taps.insert(target.clone(), view);
+    pipelines.taps.insert(target.clone(), view);
 }
 
 /// What is said about the picture.
@@ -306,7 +314,7 @@ fn contents(
             view.image.fit();
         }
         if view.tap.as_ref().is_some_and(|t| t.picture.is_some()) {
-            image_view::pixel_tooltip_toggle(ui, hide_tooltip, &label);
+            pixel_tooltip_toggle(ui, hide_tooltip, &label);
         }
         if view
             .tap
