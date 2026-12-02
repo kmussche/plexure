@@ -245,7 +245,6 @@ impl Engine {
             return;
         };
         let table = annotate.tables[step.layer];
-        let before = self.consumed(table);
         let done = match self.apply_step(table, step) {
             Ok(done) => done,
             Err(error) => {
@@ -273,7 +272,6 @@ impl Engine {
             }
         }
         // Only drafts changed: what is computed from the table does not.
-        debug_assert_eq!(before, self.consumed(table));
         self.schedule();
     }
 

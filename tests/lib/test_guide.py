@@ -194,9 +194,14 @@ def test_the_example_computes_every_node(source, tmp_path):
     compute_every_node(script)
 
 
+EXAMPLES_DIR = Path(__file__).parents[2] / "examples"
+
+
+@pytest.mark.skipif(not EXAMPLES_DIR.is_dir(), reason="examples not available")
 @pytest.mark.parametrize("name", ["annotations.py", "proposals.py"])
 def test_the_examples_of_metadata_compute_every_node(name):
-    pytest.importorskip("numpy")
-    pytest.importorskip("polars")
-    path = Path(__file__).parents[2] / "examples" / name
-    compute_every_node(path)
+    # Not imported here: only the worker does (see test_worker.require).
+    for module in ["numpy", "polars"]:
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed")
+    compute_every_node(EXAMPLES_DIR / name)
