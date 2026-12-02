@@ -43,7 +43,8 @@ impl Fake {
             sinks: sinks.iter().map(|&s| s.to_owned()).collect(),
             sources: sources.iter().map(|&s| s.to_owned()).collect(),
         };
-        let pipeline = Pipeline {
+        
+        Pipeline {
             state: if played { PipelineState::Playing } else { PipelineState::Null },
             elements: vec![element("source", &[], &["src"]), element("sink", &["sink"], &[])],
             links: vec![Link {
@@ -130,15 +131,15 @@ impl Fake {
                 Vec::new()
             },
             ..Pipeline::default()
-        };
-        pipeline
+        }
     }
 
     /// A new buffer of 128 by 64 gray pixels each time, unless held.
     fn tap(&self, query: &crate::model::TapQuery) -> Tap {
         self.tap_queries.borrow_mut().push(query.clone());
         let [width, height] = if query.limit.is_some() { [64, 32] } else { [128, 64] };
-        let tap = Tap {
+        
+        Tap {
             serial: self.tap_queries.borrow().len() as u64,
             flowing: !query.hold,
             picture: Some(TapPicture {
@@ -155,8 +156,7 @@ impl Fake {
             }],
             data: vec![7; (width * height) as usize],
             ..Tap::default()
-        };
-        tap
+        }
     }
 
     /// Two files: the one shown, and one which is not, whose pipeline plays once

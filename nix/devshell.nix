@@ -8,7 +8,7 @@ let
   common = import ./common.nix { inherit inputs pkgs; };
   inherit (common) craneLib;
   pyodide = import ./pyodide.nix { inherit inputs pkgs; };
-  gstreamer = import ./gstreamer.nix { inherit pkgs; };
+  gstreamer = import ./ext/gstreamer.nix { inherit pkgs; };
   python = pkgs.python3.withPackages (
     ps:
     [

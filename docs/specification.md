@@ -1804,20 +1804,50 @@ figure the node returned, since copies lose callbacks and widgets. So:
 
 plotnine plots are drawn once into a matplotlib figure, which is what is interacted with.
 
+## Plugins
+
+Optional integrations are plugins: crates and Python packages in this repository, built
+into the one program (`docs/plugins.md` has the design). The core names none of them.
+A plugin has a name (`gstreamer`) and three halves:
+
+- a pure Rust half (`plexure-NAME`, a `plexure_core::Plugin`): the return annotations it
+  claims (`Claim`), the text `plexure show` prints for its results (`Plugin::content`,
+  `render`, `notes`, `view_label`) and what makes its setters feedback (`feedback`);
+- an egui half (feature `ui` of that crate, a `plexure_ui::UiPlugin`) with its tabs
+  (`Tab::Plugin { plugin, key }`), panels (`Tab::Panel`, listed in the View menu with
+  Runs and Logging), what the outputs list shows of its results and what is kept with the
+  file; it is lent a `Host` for what it needs of the app;
+- a Python half (`plexure/ext/NAME`, a `plexure._plugin.WorkerPlugin`), which the
+  worker imports when a node of the graph is shown with the plugin (`ViewKind::Plugin`,
+  from a claimed annotation or `@plexure.view(NAME)`) or a request names it.
+
+`plexure-ext` is the only crate listing plugins and having their cargo features
+(`gstreamer`, default); `plexure_ext::register()` hands the pure halves to the core
+(called by the CLI, the wasm entry point, the Python module and the session) and
+`ui_plugins()` makes the egui halves. What passes between the halves is JSON in one
+envelope: `Request::Plugin { id, plugin, what, payload }` answered with
+`Event::Plugin { id, content, bytes }` (binary data follows the line), what a plugin
+says of a result is `Output::plugin[NAME]`. Over HTTP it is `POST /plugin`
+(`PluginReply::into_bytes`: the length of the JSON, the JSON, the data) and, for the
+workers of all files a session keeps, `POST /plugin-all`
+(`Session::plugin_all`, `PluginAllQuery`). Backends have `request_plugin`/`poll_plugin`
+and `request_plugin_all`/`poll_plugin_all`. Browsers (Pyodide) run no plugin.
+
 ## GStreamer pipelines
 
-**Experimental**, a spike: not in the user documentation yet.
+**Experimental**, a spike: not in the user documentation yet. It is the plugin
+`gstreamer` (`plexure-gstreamer`, `plexure/ext/gstreamer`).
 
 A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which
 plexure draws and controls. Video is not played in plexure: sinks such as `autovideosink` open their own windows on
 the machine running the script. Single buffers can be looked at (see below). GStreamer and
-PyGObject are optional, like matplotlib; they come from nix (`nix/gstreamer.nix`), not
+PyGObject are optional, like matplotlib; they come from nix (`nix/ext/gstreamer.nix`), not
 from PyPI.
 
-- A node annotated `-> Gst.Pipeline` returns one. With `@plexure.pipeline()` (below
-  `@node()`) it can also return a description, as `gst-launch-1.0` takes it (`-> str`,
+- A node annotated `-> Gst.Pipeline` returns one. With `@gstreamer.pipeline()` (`from plexure.ext import gstreamer`, below
+  `@node()`; it is `@plexure.view("gstreamer")`) it can also return a description, as `gst-launch-1.0` takes it (`-> str`,
   and what is bound to the node gets the description). A description which cannot be
-  parsed is a warning, not a failure, and is checked (see "Checks before running"). `pipeline` does not go with `image`, `plot`,
+  parsed is a warning, not a failure, and is checked (see "Checks before running"). `view` does not go with `image`, `plot`,
   `browser=True` or a node returning a `Parameter`.
 - In the list of outputs a pipeline is a collapsible under the row of its node: its
   header has the play, pause and stop buttons (icons, as in its tab) and the state, and
@@ -1926,7 +1956,7 @@ changing to), how many elements it has, how many errors and warnings its bus sai
 the play, pause and stop buttons, which work for the pipelines of the files which are not
 shown too. The node of a pipeline of the shown file opens its tab; for another file the
 file has to be shown first. While the panel is drawn it asks every second (twice a second
-while something plays), once for all workers (`POST /pipelines`, `Session::pipelines`);
+while something plays), once for all workers (`POST /plugin-all`, `Session::plugin_all`);
 nothing is asked while it is hidden. A file whose worker has gone is not listed.
 
 ### From the command line
@@ -1936,9 +1966,9 @@ logs: its state, the checks (see above), where negotiation fails first (the caps
 source pad can produce and the sink pad accepts, the fields which differ and what may
 help: `videoconvert`, `videoscale` and so on), its links with what was negotiated
 (`NO COMMON CAPS` for the failing one), and what the bus said, with the debug text.
-For a description which cannot be parsed it prints the findings. `--element PATH` adds the
+For a description which cannot be parsed it prints the findings. `-o element=PATH` adds the
 pads (with what they answer and, if that differs, the template), the pad templates and the
-properties of an element. `--play [SECONDS]` plays the pipeline first (3 s by default)
+properties of an element. `-o play=SECONDS` plays the pipeline first
 until it plays, is stuck or has an error, then stops it again, so that what only
 runtime negotiation shows can be seen. `--json` has the same as data.
 
@@ -1978,11 +2008,11 @@ is looked at, in the worker.
   over the right edge of the picture (where the pixel tooltip does not show), so that showing or hiding it ("Hide info", kept
   per tab) does not resize the picture; without a picture they are the contents of the
   tab. The bindings cannot list metadata
-  (`Buffer.foreach_meta` crashes the interpreter), so `_gstmeta.py` reads them with
+  (`Buffer.foreach_meta` crashes the interpreter), so `plexure/ext/gstreamer/_gstmeta.py` reads them with
   `ctypes` through the C library, which depends on its structures. A test checks them
   for the version in nix.
 - The picture travels as bytes after the JSON line, like those of interactive plots,
-  and in `POST /tap` as a header and bytes (`TapData::into_bytes`), uncompressed. Over
+  and in `POST /plugin` as the data of a `PluginReply`, uncompressed. Over
   loopback the worker and server answer in about 35 ms up to 1080p and 50 ms at 4K (the
   wait for the next buffer is most of it), and a frozen 4K picture of 25 MB in 130 ms.
 

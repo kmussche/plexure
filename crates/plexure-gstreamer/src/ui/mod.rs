@@ -113,16 +113,13 @@ impl UiPlugin for Pipelines {
 
     fn set_open(&mut self, key: &str, open: bool) {
         match parse_key(key) {
-            Some(Key::Pipeline(node)) => {
-                if open || self.views.contains_key(&node) {
-                    self.views.entry(node).or_default().open = open;
-                }
+            Some(Key::Pipeline(node)) if open || self.views.contains_key(&node) => {
+                self.views.entry(node).or_default().open = open;
             }
-            Some(Key::Tap(target)) => {
-                if open || self.taps.contains_key(&target) {
-                    self.taps.entry(target).or_default().open = open;
-                }
+            Some(Key::Tap(target)) if open || self.taps.contains_key(&target) => {
+                self.taps.entry(target).or_default().open = open;
             }
+            Some(_) => {}
             None => {}
         }
     }

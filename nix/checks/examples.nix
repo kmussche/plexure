@@ -46,7 +46,8 @@ pkgs.runCommand "examples"
         output = result.get("output", {})
         assert not output.get("mismatch"), (node["name"], output)
         assert "image_error" not in output, (node["name"], output)
-        assert "pipeline_error" not in output, (node["name"], output)
+        for name, entry in output.get("plugin", {}).items():
+            assert "error" not in entry, (node["name"], name, entry)
     PY
       kill $pid
       rm out.txt

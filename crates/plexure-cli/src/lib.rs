@@ -444,6 +444,13 @@ impl From<AgentName> for Agent {
     }
 }
 
+/// `KEY=VALUE`, for `--option`.
+fn parse_option(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("`{text}` is not KEY=VALUE"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,9 +462,3 @@ mod tests {
     }
 }
 
-/// `KEY=VALUE`, for `--option`.
-fn parse_option(text: &str) -> Result<(String, String), String> {
-    text.split_once('=')
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .ok_or_else(|| format!("`{text}` is not KEY=VALUE"))
-}

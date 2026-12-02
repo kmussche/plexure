@@ -1,7 +1,7 @@
 # Python tests of the plexure library.
 { flake, pkgs, ... }:
 let
-  gstreamer = import ../gstreamer.nix { inherit pkgs; };
+  gstreamer = import ../ext/gstreamer.nix { inherit pkgs; };
   python = pkgs.python3.withPackages (
     ps:
     [
