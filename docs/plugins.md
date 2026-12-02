@@ -1,16 +1,15 @@
 # Design: plugins inside the monolith
 
-Status: implemented on the bookmark `spike/plugins` (on top of `spike/gstreamer`;
-`main` is untouched until this has proved itself). See "As built" at the end for
-where the code differs from the sketches below.
+Status: implemented, on `main`. See "As built" at the end for where the code differs
+from the sketches below.
 
 ## Why
 
-The GStreamer spike (and, to a lesser degree, `plexure.ImGui`) was added by
+GStreamer (and, to a lesser degree, `plexure.ImGui`) was first added by
 teaching every generic layer about it: three requests, three events, three
 `Output` fields, six `Backend` methods, three web routes, three tab kinds, a
 `ViewKind`, a `Content`/`Shown` of the command line, annotation names in the
-Python binding, pipeline cases in the worker. The own code of the spike is about
+Python binding, pipeline cases in the worker. The own code of GStreamer was about
 4,400 lines; the 450 lines in about 30 other files are what makes the core
 harder to read. `imgui` is a cargo feature with some 40 `cfg`s in core and UI.
 

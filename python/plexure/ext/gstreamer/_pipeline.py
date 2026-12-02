@@ -1,4 +1,4 @@
-"""GStreamer pipelines nodes return (a spike): describing them, changing their
+"""GStreamer pipelines nodes return: describing them, changing their
 state and the properties of their elements. Imports ``gi`` only once there is a
 pipeline: GStreamer is optional.
 

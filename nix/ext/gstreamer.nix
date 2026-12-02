@@ -1,4 +1,4 @@
-# GStreamer and its Python bindings, for nodes returning pipelines (a spike). It
+# GStreamer and its Python bindings, for nodes returning pipelines. It
 # comes from nixpkgs, not from PyPI: the bindings need the libraries and plugins
 # they were built with.
 { pkgs }:

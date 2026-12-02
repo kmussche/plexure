@@ -1,4 +1,4 @@
-"""Looking at the buffers passing a pad of a pipeline (a spike).
+"""Looking at the buffers passing a pad of a pipeline.
 
 A pad probe is on the pad while a UI asks about it. It does nothing with buffers
 but when one is asked for: then it copies that one, if it is a picture plexure can

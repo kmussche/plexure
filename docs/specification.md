@@ -1835,8 +1835,8 @@ and `request_plugin_all`/`poll_plugin_all`. Browsers (Pyodide) run no plugin.
 
 ## GStreamer pipelines
 
-**Experimental**, a spike: not in the user documentation yet. It is the plugin
-`gstreamer` (`plexure-gstreamer`, `plexure/ext/gstreamer`).
+It is the plugin `gstreamer` (`plexure-gstreamer`, `plexure/ext/gstreamer`); the user
+documentation is the section "GStreamer pipelines" of the guide.
 
 A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which
 plexure draws and controls. Video is not played in plexure: sinks such as `autovideosink` open their own windows on

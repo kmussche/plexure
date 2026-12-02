@@ -975,6 +975,57 @@ def wave(hertz: float) -> ImGui:
   these views: such a node is an ordinary node whose value is not shown.
 - See `examples/imgui_views.py`.
 
+## GStreamer pipelines
+
+A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which plexure
+draws and lets you control: the elements with their pads, the links with what was
+negotiated, play, pause and stop, the messages of the bus, and the properties of an
+element, which you can change while it plays. Video is not played in plexure: sinks such as
+`autovideosink` open their own windows on the machine running the script. GStreamer and
+PyGObject are optional, and come from nix (the `plexure` package), not from PyPI. Annotate the
+node `-> Gst.Pipeline` (with `gi.repository.Gst`), or return a description as
+`gst-launch-1.0` takes it and decorate the node with `@gstreamer.pipeline()` (below `@node()`,
+`from plexure.ext import gstreamer`); what is bound to such a node gets the description.
+
+```python
+import plexure
+from plexure.ext import gstreamer
+
+pattern = plexure.Parameter[str]("pattern", choices=["smpte", "ball", "snow"], default="smpte")
+
+@plexure.node()
+@plexure.bind(pattern=pattern)
+@gstreamer.pipeline()
+def video(pattern: str) -> str:
+    return (
+        f"videotestsrc pattern={pattern} is-live=true "
+        "! video/x-raw,width=320,height=240 ! videoconvert ! fakesink name=out sync=true"
+    )
+```
+
+- Press the pipeline button of the node for its tab, then play. Clicking an element lists its
+  pads and writable properties; clicking the caps of a link, or "View" at a pad, shows what
+  passes there (raw video as a picture, live or frozen, and the metadata of the buffer).
+  Nothing is asked of a pipeline whose tab or row is not in view.
+- When something is wrong, the tab says what and where, without you reading logs. A link
+  which cannot be negotiated is red, with the fields in which both sides differ and what may
+  be missing (`videoconvert`, `audioresample`, a decoder...). A change of state which hangs lists the
+  elements which have not arrived. Errors and warnings of the bus are listed with their
+  element. Pads which lead nowhere are warned of before you play.
+- A description which cannot be parsed is a warning, not a failure: what could be built of it
+  is shown, with findings (a misspelled element or property with what you may have meant, a
+  value which is refused with what it takes).
+- Computing the node again stops its pipeline and puts the new one into the state you last
+  chose, so changing a parameter keeps it playing; properties set in the tab are lost.
+- The Pipelines panel (View menu) lists the pipelines of all files of the session, also of
+  those not shown, with buttons for their state.
+- `plexure show NODE` prints a pipeline as text, with the same checks; `-o element=PATH` adds
+  an element's pads and properties and `-o play=SECONDS` plays it first.
+- plexure reads the bus itself, so your code cannot rely on getting messages from it, and
+  callbacks which need a GLib main loop are not called. Browser nodes cannot return pipelines.
+- Not (yet) supported: showing video as it plays, seeking, and pipelines inside dicts or lists.
+- See `examples/pipelines.py`.
+
 ## Other functions
 
 - `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).

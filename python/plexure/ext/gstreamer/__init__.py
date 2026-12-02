@@ -1,4 +1,4 @@
-"""GStreamer pipelines as results of nodes (a plugin, experimental): nodes
+"""GStreamer pipelines as results of nodes (a plugin): nodes
 annotated ``-> Gst.Pipeline``, or decorated with :func:`pipeline`, show what they
 return as a pipeline: a graph of elements which a UI looks at, plays and changes.
 

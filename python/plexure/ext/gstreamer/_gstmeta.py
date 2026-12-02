@@ -1,4 +1,4 @@
-"""The metadata of a GStreamer buffer, as text (a spike).
+"""The metadata of a GStreamer buffer, as text.
 
 The Python bindings cannot list the metadata of a buffer (``Gst.Buffer.foreach_meta``
 crashes the interpreter), so this goes through the C library, whose structures

@@ -1,4 +1,4 @@
-//! Tabs showing the buffers which pass a pad of a pipeline (a spike): the picture
+//! Tabs showing the buffers which pass a pad of a pipeline: the picture
 //! of raw video, and the metadata.
 //!
 //! Live, the picture is scaled down to the tab and asked for again and again, one

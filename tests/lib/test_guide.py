@@ -21,6 +21,7 @@ OPTIONAL = {
     "matplotlib": "matplotlib",
     "plotnine": "plotnine",
     "imgui_bundle": "imgui_bundle",
+    "plexure.ext.gstreamer": "gi",
 }
 
 
@@ -60,9 +61,9 @@ def no_annotations(graph, node, layer):
 
 @pytest.mark.parametrize("source", EXAMPLES)
 def test_the_example_computes_every_node(source, tmp_path):
-    for module in OPTIONAL.values():
+    for needle, module in OPTIONAL.items():
         # Not imported here: only the worker does (see test_worker.require).
-        if module in source and importlib.util.find_spec(module) is None:
+        if needle in source and importlib.util.find_spec(module) is None:
             pytest.skip(f"{module} is not installed")
     script = tmp_path / "example.py"
     script.write_text(source)

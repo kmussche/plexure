@@ -1,5 +1,5 @@
 //! GStreamer pipelines as results of nodes (a plugin of plexure, see
-//! `docs/plugins.md`; experimental). The pipeline a node returns stays in the
+//! `docs/plugins.md`). The pipeline a node returns stays in the
 //! Python worker (`plexure/ext/gstreamer`): a UI asks what it is like and tells
 //! it what to do with it, again and again while it is in view. Nothing of the
 //! video or audio comes to plexure.

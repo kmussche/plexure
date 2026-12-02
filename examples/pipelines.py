@@ -1,4 +1,4 @@
-"""GStreamer pipelines (experimental): nodes returning one, as a description or as
+"""GStreamer pipelines: nodes returning one, as a description or as
 a ``Gst.Pipeline``. Press the pipeline button of a node, then play, and click an
 element to see and change its properties. Click the caps of a link, or "View" at
 a pad of an element, to see what passes there: the picture of raw video, live or

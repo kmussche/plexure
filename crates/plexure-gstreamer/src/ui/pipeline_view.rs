@@ -1,4 +1,4 @@
-//! Tabs showing the GStreamer pipeline a node returned (a spike): its elements and
+//! Tabs showing the GStreamer pipeline a node returned: its elements and
 //! links with the negotiated caps, buttons for its state, and the properties of
 //! the element clicked.
 //!
