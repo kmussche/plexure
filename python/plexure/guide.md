@@ -445,7 +445,8 @@ def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
   `label` and `color` for a polygon), then the other fields, choices by name. With
   `all=True` (data frames only) it gives the records of all values and no parameters.
   The node using it neither waits for the node editing the table nor gets its result; it runs
-  again when what it is given changes.
+  again when what it is given changes. With `cache=True` (see "Keeping results") every save leaves one more result
+  of it in memory: give it a `cache_size`.
 - **Annotating with the help of nodes.** The node which edits a table can read it too, and
   take from nodes which do. That is how to have a node propose what the user then
   confirms: return the proposals as overlays, leaving out those already saved. Instances of

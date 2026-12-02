@@ -109,8 +109,8 @@ fn describe(group: EdgeGroup) -> (&'static str, &'static str) {
         ),
         EdgeGroup::History => ("History queries", "from a node to those querying its history"),
         EdgeGroup::Annotations => (
-            "Annotation queries",
-            "from a node to those querying its annotations",
+            "Metadata queries",
+            "from a node which edits a table of metadata to those querying it",
         ),
         EdgeGroup::Overlay => (
             "Overlays",

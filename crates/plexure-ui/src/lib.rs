@@ -147,7 +147,7 @@ pub trait Backend {
     fn select_row(&mut self, _ctx: &Context, _row: RowQuery) {}
     /// Unsets what selecting in a data frame set.
     fn unselect(&mut self, _ctx: &Context, _table: TableRef) {}
-    /// Changes the annotations of a node.
+    /// Changes the records of the tables of metadata of a node, or saves them.
     fn annotate(&mut self, _ctx: &Context, _edit: Edit) {}
     /// Computes a node, and what depends on it, again.
     fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}

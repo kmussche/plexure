@@ -114,9 +114,10 @@ A complete example is in `examples/basic.py`, and `examples/caching.py` shows ho
 faster cached and persisted results are. `examples/persistence.py` keeps data frames,
 arrays, images and structured data across restarts. `query` gives a node what the database has of another one: everything
 stored of a `persist` node, as a data frame (`@bind(runs=query(experiment))`, see
-`examples/queries.py`), or what was drawn on its images
-(`@bind(boxes=query(frame, Rectangle))`, see `examples/annotations.py`). The full behaviour is described in
-`docs/specification.md`.
+`examples/queries.py`), or what the user entered about images in a table declared with
+`@metadata` (`@bind(boxes=query(Box))`, see `examples/annotations.py`; `examples/proposals.py`
+has a detector propose boxes which the user takes over, corrects and saves). The full
+behaviour is described in `docs/specification.md`.
 
 Parameter and return annotations are required, `@bind` goes below `@node()`, and the graph
 must stay acyclic.

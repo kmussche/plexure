@@ -674,14 +674,12 @@ impl Annotator {
                 && let Handle::Corner(i) = handle
                 && let Some(item) = shown.iter().find(|item| item.id == id)
                 && let Some(mut shape) = item.shape.clone()
+                && let Shape::Polygon { points, .. } = &mut shape
+                && points.len() > 3
+                && i < points.len()
             {
-                if let Shape::Polygon { points, .. } = &mut shape
-                    && points.len() > 3
-                    && i < points.len()
-                {
-                    points.remove(i);
-                    self.send(layer, Some(id), shape, None);
-                }
+                points.remove(i);
+                self.send(layer, Some(id), shape, None);
             }
             return;
         }

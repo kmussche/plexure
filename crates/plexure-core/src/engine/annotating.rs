@@ -788,6 +788,49 @@ mod tests {
         engine_with(true, Memory::default())
     }
 
+    /// `img(frame, boxes)` which edits a table and queries it too.
+    fn engine_of_the_editor_which_queries() -> Engine {
+        let mut graph = GraphBuilder::new();
+        let frame = graph.add_parameter("int", Some("frame".into()));
+        let mut metadata = Metadata::new("Box", vec![frame], true);
+        metadata.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+        let table = graph.push_table(metadata);
+        let inputs = vec![
+            input("frame", "int", Binding::Parameter { parameter: frame }),
+            input("boxes", "list[Box]", Binding::Table { table, all: false }),
+        ];
+        let img = graph.add_node("img", None, inputs, "ndarray").unwrap();
+        graph.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        let built = graph.build().unwrap();
+        let found = annotations::table(&built, table, "a.py").unwrap();
+        let mut engine = Engine::new(Place::Server);
+        engine.set_database(Some(Database {
+            results: Box::new(Records::default()),
+            tables: Default::default(),
+            annotations: [(table, Ok(found))].into(),
+            disabled: Default::default(),
+            data: None,
+        }));
+        engine.set_graph(built);
+        engine
+    }
+
+    /// How many boxes each run of `img` was given.
+    fn seen_by_the_editor(engine: &mut Engine) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for request in engine.take_requests() {
+            if let Request::Run { run, node: 0, args, .. } = request {
+                let found = args.iter().find_map(|a| match a {
+                    Arg::Annotations { data, .. } => Some(data.values[0].len()),
+                    _ => None,
+                });
+                counts.push(found.expect("it is given the records"));
+                engine.done(run, Output::default());
+            }
+        }
+        counts
+    }
+
     /// How many boxes each run of `count` was given.
     fn counted(engine: &mut Engine) -> Vec<usize> {
         let mut counts = Vec::new();
@@ -906,6 +949,28 @@ mod tests {
         edit(&mut e, Change::Save);
         assert_eq!(saved(&results), [9.0]);
         assert_eq!(view(&e).unsaved, [0]);
+    }
+
+    #[test]
+    fn a_node_which_edits_a_table_and_queries_it_is_computed_again_when_it_is_saved() {
+        let mut e = engine_of_the_editor_which_queries();
+        e.set_parameter(FRAME, Some("1".into()));
+        assert_eq!(seen_by_the_editor(&mut e), [0]);
+        add(&mut e, 1.0);
+        add(&mut e, 2.0);
+        // What is not saved does not change what it is given.
+        assert!(seen_by_the_editor(&mut e).is_empty());
+        edit(&mut e, Change::Save);
+        assert_eq!(seen_by_the_editor(&mut e), [2]);
+        // Nor does saving what is not there, or dropping.
+        edit(&mut e, Change::Save);
+        add(&mut e, 3.0);
+        edit(&mut e, Change::Revert);
+        assert!(seen_by_the_editor(&mut e).is_empty());
+        let id = view(&e).layers[0][0].id;
+        edit(&mut e, Change::Remove { layer: 0, id });
+        edit(&mut e, Change::Save);
+        assert_eq!(seen_by_the_editor(&mut e), [1]);
     }
 
     #[test]

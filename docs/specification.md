@@ -1675,7 +1675,7 @@ saved are not given to nodes, and what is given changes only when the user saves
   parameters of the node.
 - It is no data dependency, as for "Queries": the node does not wait for the nodes which edit
   the table, nor gets their result, and 🔄 and 🗑 do not pass the edge. It runs again when what
-  it is given changes (also of `cache` and `persist` keys, by a digest of the data). Because
+  it is given changes (also of `cache` and `persist` keys, by a digest of the data), so with `cache=True` every save leaves one more result in memory unless `cache_size` bounds them. Because
   nothing orders them, **a node can edit a table and query it**, and take from nodes which
   query it, without a cycle: it is computed again after each save. The graph has an edge from
   every node which edits the table to those which query it (not to itself), which orders

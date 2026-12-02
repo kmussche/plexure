@@ -1326,6 +1326,98 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
 }
 
 #[test]
+fn metadata_is_saved_apart_from_changes_which_survive_the_session() {
+    use plexure_core::annotations::{AnnotateRequest, Edit, NodeAnnotations};
+    use plexure_core::{Change, Shape};
+
+    let path = script(
+        "import dataclasses\nimport numpy\n\
+         from plexure import Parameter, Rectangle, bind, image, metadata, node, query\n\
+         frame = Parameter[int]('frame', default=0)\n\
+         @metadata(keys=[frame], many=True)\n@dataclasses.dataclass\n\
+         class Box:\n    where: Rectangle\n    note: str = ''\n\
+         @node()\n@image('HxW', annotate=Box)\n@bind(frame=frame)\n\
+         def picture(frame: int) -> numpy.ndarray:\n    return numpy.zeros((4, 5))\n\
+         @node()\n@bind(boxes=query(Box))\n\
+         def count(boxes: list[Box]) -> str:\n\
+         \x20   return ' '.join(f'{b.where.x}:{b.note}' for b in boxes) + '.'\n",
+    );
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone()).with_database(Some(database.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let view = |snapshot: &Snapshot| -> NodeAnnotations { snapshot.annotations[&NodeId(0)].clone() };
+    let counted = |session: &Session, text: &str| {
+        let ends = |s: &Snapshot| {
+            matches!(node(s, "count"), NodeState::Done { output, .. } if output.text == text)
+        };
+        wait_until(session, ends)
+    };
+    let edit = |session: &Session, change: Change| {
+        let snapshot = session.snapshot();
+        let at = view(&snapshot).at.unwrap_or_default();
+        let edit = Edit { node: NodeId(0), at, change };
+        session.annotate(AnnotateRequest { graph_version: snapshot.graph_version, edit });
+    };
+    let add = |x: f64, note: &str| Change::Add {
+        layer: 0,
+        index: None,
+        shape: Some(Shape::Rectangle { x, y: 1.0, w: 2.0, h: 2.0, label: None, color: None }),
+        values: vec![note.into()],
+    };
+
+    let first = start();
+    counted(&first, ".");
+    assert_eq!(view(&first.snapshot()).unsaved, [0]);
+    edit(&first, add(1.0, "a"));
+    let snapshot = wait_until(&first, |s| view(s).layers[0].len() == 1);
+    assert_eq!(view(&snapshot).unsaved, [1]);
+    assert!(view(&snapshot).layers[0][0].unsaved);
+    // Nothing is given to nodes before it is saved.
+    std::thread::sleep(Duration::from_millis(300));
+    counted(&first, ".");
+    drop(first);
+
+    // After a restart the change is still there, not saved.
+    let second = start();
+    let snapshot = wait_until(&second, |s| s.annotations.contains_key(&NodeId(0)));
+    assert_eq!(view(&snapshot).layers[0].len(), 1);
+    assert_eq!(view(&snapshot).unsaved, [1]);
+    counted(&second, ".");
+    edit(&second, Change::Save);
+    counted(&second, "1.0:a.");
+    let snapshot = second.snapshot();
+    assert_eq!(view(&snapshot).unsaved, [0]);
+    let id = view(&snapshot).layers[0][0].id;
+    assert!(id > 0);
+
+    // A change of a saved one is kept apart too, and dropped.
+    let shape = Some(Shape::Rectangle { x: 3.0, y: 1.0, w: 2.0, h: 2.0, label: None, color: None });
+    let update = Change::Update { layer: 0, id, shape, values: vec!["b".into()] };
+    edit(&second, update);
+    wait_until(&second, |s| view(s).unsaved == [1]);
+    counted(&second, "1.0:a.");
+    edit(&second, Change::Revert);
+    wait_until(&second, |s| view(s).unsaved == [0]);
+    assert_eq!(view(&second.snapshot()).layers[0][0].values, ["a"]);
+
+    // Other values of the frame have other records.
+    set(&second, "frame", "1");
+    counted(&second, ".");
+    set(&second, "frame", "0");
+    counted(&second, "1.0:a.");
+    edit(&second, Change::Remove { layer: 0, id });
+    wait_until(&second, |s| view(s).unsaved == [1]);
+    counted(&second, "1.0:a.");
+    edit(&second, Change::Save);
+    counted(&second, ".");
+    assert!(view(&second.snapshot()).layers[0].is_empty());
+}
+
+#[test]
 fn queries_give_the_stored_results_as_a_data_frame() {
     let path = script(
         "import polars as pl\nfrom plexure import bind, node, query\n\

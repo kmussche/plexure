@@ -546,6 +546,9 @@ fn is_missing_table(error: &rusqlite::Error) -> bool {
     matches!(error, rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("no such table"))
 }
 
+/// A record read, and the integers which came after its id (of a draft).
+type ReadRecord = (annotations::Row, Vec<Option<i64>>);
+
 /// Column definitions, with `id` first, for a table of records and for one of
 /// drafts.
 fn record_columns(table: &annotations::Table, draft: bool) -> String {
@@ -848,7 +851,7 @@ impl SqliteResults {
         table: &annotations::Table,
         query: &str,
         lead: usize,
-    ) -> rusqlite::Result<Vec<Option<(annotations::Row, Vec<Option<i64>>)>>> {
+    ) -> rusqlite::Result<Vec<Option<ReadRecord>>> {
         let mut statement = self.connection.prepare_cached(query)?;
         let params = table.params.len();
         let width = table.columns().len() + 1 + lead;
@@ -1934,7 +1937,7 @@ mod tests {
         results.prepare_annotations(&table).unwrap();
         results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
         results.save_drafts(&table).unwrap();
-        assert_eq!(results.stored_annotations().unwrap(), [table.name.clone()]);
+        assert_eq!(results.stored_annotations().unwrap(), std::slice::from_ref(&table.name));
         let many = model(true, Some(ShapeKind::Rectangle), &[]);
         assert!(results.prepare_annotations(&many).is_err());
         let said = results.archive_annotations(&many).unwrap();

@@ -1433,8 +1433,8 @@ fn table_of(
     }
     let name: String = class.getattr("__name__")?.extract()?;
     let described = models.call_method1("describe", (class,))?;
-    let (shape, others): (Option<(String, String, Bound<'_, PyAny>)>, Bound<'_, PyList>) =
-        described.extract()?;
+    type Shape<'py> = Option<(String, String, Bound<'py, PyAny>)>;
+    let (shape, others): (Shape<'_>, Bound<'_, PyList>) = described.extract()?;
     let region = match &shape {
         Some((field, _, shape)) => {
             let kind = kind_of(shape)?.ok_or_else(|| {
@@ -2110,24 +2110,24 @@ fn register(
             )));
         }
         let ty = annotation_text(&annotation)?;
-        if let Some((_, Source::Table { class, all })) = bindings.iter().find(|(n, _)| *n == pname) {
-            if let Some(info) = info_of(class) {
-                // Whether the images are a batch, if that is known: of the nodes
-                // which edit the table, this one among them.
-                let editing = decorations.image.is_some_and(|image| {
-                    image.tables.iter().any(|t| t.bind(py).is(class.bind(py)))
-                });
-                let here = decorations
-                    .image
-                    .and_then(|image| image.spec.as_ref())
-                    .map(|spec| spec.batch.is_some());
-                let g = global();
-                let position = g.tables.iter().position(|t| t.class.bind(py).is(class.bind(py)));
-                let elsewhere = position.map(|i| g.graph.table_is_batch(MetadataId(i)));
-                drop(g);
-                let batch = if editing { here } else { elsewhere };
-                check_table_input(&name, &pname, &annotation, class.bind(py), info.many, batch, *all)?;
-            }
+        if let Some((_, Source::Table { class, all })) = bindings.iter().find(|(n, _)| *n == pname)
+            && let Some(info) = info_of(class)
+        {
+            // Whether the images are a batch, if that is known: of the nodes
+            // which edit the table, this one among them.
+            let editing = decorations.image.is_some_and(|image| {
+                image.tables.iter().any(|t| t.bind(py).is(class.bind(py)))
+            });
+            let here = decorations
+                .image
+                .and_then(|image| image.spec.as_ref())
+                .map(|spec| spec.batch.is_some());
+            let g = global();
+            let position = g.tables.iter().position(|t| t.class.bind(py).is(class.bind(py)));
+            let elsewhere = position.map(|i| g.graph.table_is_batch(MetadataId(i)));
+            drop(g);
+            let batch = if editing { here } else { elsewhere };
+            check_table_input(&name, &pname, &annotation, class.bind(py), info.many, batch, *all)?;
         }
         let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);
         // What the type of the parameter it is bound to is, if it is bound to

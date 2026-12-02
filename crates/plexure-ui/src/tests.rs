@@ -1672,7 +1672,7 @@ fn what_is_drawn_on_the_image_can_be_taken_over_as_records() {
         color: None,
     };
     let add = Change::Add { layer: 0, index: Some(0), shape: Some(taken.clone()), values: Vec::new() };
-    assert_eq!(taken_edits(&mock), [add.clone()]);
+    assert_eq!(taken_edits(&mock), std::slice::from_ref(&add));
 
     // Once there is a record of it, it is not a proposal any more.
     let record = Item {

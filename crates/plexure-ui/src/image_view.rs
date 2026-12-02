@@ -586,10 +586,8 @@ fn contents(
         return;
     }
     if let Some((_, layers, annotations)) = &annotated {
-        if let Some(problem) = &annotations.problem {
-            problems.push(format!("annotations: {problem}"));
-        }
-        // Also without values for the parameters: what is there can be saved.
+        // Also without values for the parameters: what is there can be saved. Why
+        // a table cannot be edited is said in the bar.
         ui.add_enabled_ui(connected, |ui| {
             ui.horizontal_wrapped(|ui| view.annotator.toolbar(ui, node, layers, annotations));
         });
@@ -1152,7 +1150,9 @@ fn canvas(
     });
     let mut center = Pos2::from(zoom.center);
     let mut changed = false;
-    let drawing = editing.is_some() && view.annotator.tool != annotation_view::Tool::Pan;
+    // Without a shape to draw, dragging pans.
+    let drawing = editing.is_some_and(|layer| layer.shape.is_some())
+        && view.annotator.tool != annotation_view::Tool::Pan;
     if response.dragged() && !(drawing && response.dragged_by(egui::PointerButton::Primary)) {
         center -= response.drag_delta() / zoom.scale;
         changed = true;
