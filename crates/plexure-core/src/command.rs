@@ -1116,6 +1116,94 @@ mod tests {
     use crate::graph::{GraphBuilder, Input};
     use crate::protocol::{Failure, Output, Request};
 
+    #[test]
+    fn metadata_is_told_in_a_line_per_table() {
+        use crate::annotations::{MetadataStatus, TableStatus};
+        let table = |model: &str| TableStatus {
+            model: model.into(),
+            keys: vec!["frame".into()],
+            many: true,
+            shape: Some("rectangle".into()),
+            editors: vec!["picture".into(), "other".into()],
+            saved: 3,
+            unsaved: 0,
+            problem: None,
+        };
+        let mut broken = table("Review");
+        broken.keys.clear();
+        broken.many = false;
+        broken.shape = None;
+        broken.editors.clear();
+        broken.unsaved = 2;
+        broken.problem = Some("made for another model".into());
+        let status = MetadataStatus {
+            tables: vec![table("Box"), broken],
+            unused: vec!["a.py@metadata@%4fld".into()],
+            problem: None,
+        };
+        assert_eq!(
+            render_metadata(&status),
+            "Box: kept by frame; many per key, rectangle; 3 saved; edited in picture, other\n\
+             Review: kept by all values; one per key; 3 saved, 2 changes not saved\n\
+             \x20 cannot be used: made for another model\n\
+             a.py@metadata@%4fld: in the database, but no table of the file\n"
+        );
+        assert_eq!(render_metadata(&MetadataStatus::default()), "no tables of metadata\n");
+        let unreadable = MetadataStatus { problem: Some("locked".into()), ..MetadataStatus::default() };
+        assert!(render_metadata(&unreadable).starts_with("cannot read the database: locked\n"));
+    }
+
+    #[test]
+    fn records_are_told_with_what_is_not_saved_and_what_cannot_be_used() {
+        use crate::annotations::{Item, NodeAnnotations};
+        use crate::graph::{Annotate, Metadata, Region, ShapeKind};
+        use crate::shapes::Shape;
+        let mut g = GraphBuilder::new();
+        let mut table = Metadata::new("Box", Vec::new(), true);
+        table.region = Some(Region { field: "area".into(), shape: ShapeKind::Point });
+        let table = g.push_table(table);
+        let img = g.add_node("img", None, Vec::new(), "ndarray").unwrap();
+        g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        let snapshot = Snapshot {
+            graph: g.build().unwrap(),
+            annotations: [(
+                img,
+                NodeAnnotations {
+                    at: Some("here".into()),
+                    layers: vec![vec![
+                        Item {
+                            id: 3,
+                            index: None,
+                            shape: Some(Shape::Point { x: 1.0, y: 2.0, label: None, color: None }),
+                            values: Vec::new(),
+                            unsaved: false,
+                        },
+                        Item {
+                            id: -1,
+                            index: Some(2),
+                            shape: None,
+                            values: Vec::new(),
+                            unsaved: true,
+                        },
+                    ]],
+                    unsaved: vec![1],
+                    unusable: vec![None],
+                    ..NodeAnnotations::default()
+                },
+            )]
+            .into(),
+            ..Snapshot::default()
+        };
+        let report = annotations_report(&snapshot, "img").unwrap();
+        assert_eq!(
+            render_annotations(&report),
+            "Box: 2 (1 changes not saved)\n  \
+             {\"type\":\"point\",\"x\":1.0,\"y\":2.0,\"label\":null,\"color\":null}\n \
+             * image 2:\n"
+        );
+        assert!(annotations_report(&snapshot, "nothing").is_err());
+    }
+
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
             name: name.into(),

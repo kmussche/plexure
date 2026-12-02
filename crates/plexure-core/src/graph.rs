@@ -1194,6 +1194,29 @@ mod tests {
     }
 
     #[test]
+    fn tables_survive_json_and_are_checked_when_it_comes_in() {
+        let (mut g, table, _, image) = edited();
+        let own = Binding::Table { table, all: false };
+        g.add_node("count", None, vec![input("a", own)], "int").unwrap();
+        let g = g.build().unwrap();
+        let again = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(again, g);
+        assert_eq!(again.metadata().len(), 1);
+        assert_eq!(again.table(table).unwrap().name, "Boxes");
+        assert_eq!(again.node(image).unwrap().annotate, Some(Annotate { tables: vec![table] }));
+        // A graph without them, as an older one has none.
+        let mut value: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
+        value.as_object_mut().unwrap().remove("metadata");
+        let plain = serde_json::to_string(&value).unwrap();
+        assert_eq!(Graph::from_json(&plain), Err(GraphError::NoSuchTable("image".into())));
+        // One which refers to what is not there is refused.
+        let mut value: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
+        value["metadata"][0]["keys"] = serde_json::json!([5]);
+        let wrong = serde_json::to_string(&value).unwrap();
+        assert_eq!(Graph::from_json(&wrong), Err(GraphError::UnknownParameter(ParamId(5))));
+    }
+
+    #[test]
     fn what_queries_a_table_has_its_keys_as_parameters_and_no_cycle_with_its_editor() {
         let (mut g, table, k, image) = edited();
         let other = g.add_parameter("int", Some("other".into()));

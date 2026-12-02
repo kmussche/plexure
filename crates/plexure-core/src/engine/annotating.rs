@@ -974,6 +974,42 @@ mod tests {
     }
 
     #[test]
+    fn what_is_said_of_the_tables_is_what_there_is() {
+        let (mut e, _) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        let status = e.metadata_status();
+        let [table] = &status.tables[..] else {
+            panic!("{status:?}");
+        };
+        assert_eq!(table.model, "Box");
+        assert_eq!(table.keys, ["frame"]);
+        assert_eq!((table.saved, table.unsaved), (0, 0));
+        assert_eq!(table.editors, ["img"]);
+        assert_eq!(table.shape.as_deref(), Some("rectangle"));
+        assert!(table.many && table.problem.is_none());
+        add(&mut e, 1.0);
+        edit(&mut e, Change::Save);
+        add(&mut e, 2.0);
+        add(&mut e, 3.0);
+        let status = e.metadata_status();
+        assert_eq!((status.tables[0].saved, status.tables[0].unsaved), (1, 2));
+        assert!(status.unused.is_empty() && status.problem.is_none());
+        // Without a database there is nothing to migrate or put aside.
+        assert!(e.migrate_metadata("Box").unwrap_err().contains("there is no database"));
+        assert!(e.archive_metadata("Box").unwrap_err().contains("there is no database"));
+        assert!(e.migrate_metadata("Nothing").unwrap_err().contains("no table of metadata"));
+        // What cannot be used is told, and named for those who deal with it.
+        let mut database = e.database.take().unwrap();
+        let table = database.annotations.remove(&TABLE).unwrap().unwrap();
+        database.annotations.insert(TABLE, Err("made for another model".into()));
+        database.disabled.insert(TABLE, table);
+        e.set_database(Some(database));
+        let status = e.metadata_status();
+        assert_eq!(status.tables[0].problem.as_deref(), Some("made for another model"));
+        assert_eq!(e.model_table("Box").unwrap().model, "Box");
+    }
+
+    #[test]
     fn changes_are_taken_back_and_made_again() {
         let (mut e, _) = engine();
         e.set_parameter(FRAME, Some("1".into()));
