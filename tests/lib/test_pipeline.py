@@ -68,6 +68,11 @@ def annotated() -> Gst.Pipeline:
 
     pipeline.get_by_name("source").connect("need-data", push)
     return pipeline
+
+@plexure.node()
+@gstreamer.pipeline()
+def nonsense() -> str:
+    return "videotestsrc ! ! fakesink"
 """
 
 
@@ -77,7 +82,7 @@ def pipelines(start):
     worker, loaded = start(SCRIPT)
     assert loaded["event"] == "loaded", loaded
     views = [node.get("view") for node in loaded["graph"]["nodes"]]
-    assert views == [{"plugin": "gstreamer"}] * 5
+    assert views == [{"plugin": "gstreamer"}] * 6
     assert loaded["graph"]["nodes"][2]["returns"] == "Gst.Pipeline"
     return worker
 
@@ -208,12 +213,17 @@ def test_an_error_while_playing_is_told(pipelines):
 
 def test_a_wrong_description_is_not_a_failure(pipelines):
     output = run(pipelines, 1, 1)
-    assert "nosuchelement" in output["plugin"]["gstreamer"]["error"]
+    # What is left of it can be looked at, with what was wrong.
+    assert output["plugin"]["gstreamer"]["elements"] == 1
+    findings = ask(pipelines, 1)["Ok"]["findings"]
+    assert "nosuchelement" in findings[0]["message"]
+    output = run(pipelines, 2, 5)
+    assert "syntax" in output["plugin"]["gstreamer"]["error"]
     assert "elements" not in output["plugin"]["gstreamer"]
 
 
 def test_a_wrong_description_leaves_nothing_to_list_or_trip_over(pipelines):
-    run(pipelines, 1, 1)
+    run(pipelines, 1, 5)
     send(
         pipelines, op="plugin", plugin="gstreamer", what="pipelines", id=3, payload=None
     )
@@ -391,7 +401,7 @@ def test_a_probe_goes_when_nobody_asks(monkeypatch):
 
     monkeypatch.setattr(_tap, "IDLE", 0.2)
     view = _pipeline.PipelineView(
-        _pipeline.parse(
+        *_pipeline.parse(
             "videotestsrc is-live=true ! video/x-raw,width=8,height=8 "
             "! fakesink name=sink sync=true"
         )
@@ -642,12 +652,13 @@ def test_a_wrong_description_says_what_is_wrong_with_it(start):
 
     def findings(node):
         output = run(worker, node, node)
-        assert "elements" not in output["plugin"]["gstreamer"]
-        return output["plugin"]["gstreamer"]["findings"]
+        # What could be built is there to look at, with the findings.
+        assert output["plugin"]["gstreamer"]["elements"] >= 1
+        return ask(worker, node)["Ok"]["findings"]
 
     # Every element which is missing, and what may have been meant or is where.
     missing = findings(0)
-    assert [f["severity"] for f in missing] == ["error", "error"]
+    assert [f["severity"] for f in missing][:2] == ["error", "error"]
     # Not from a list of what is usually where: nothing is installed under it.
     assert (
         "x264enc" in missing[0]["message"] and "gst-plugins" not in missing[0]["hint"]
@@ -661,18 +672,18 @@ def test_a_wrong_description_says_what_is_wrong_with_it(start):
     (value,) = findings(2)
     assert "pattern" in value["message"] and "smpte" in value["hint"]
 
-    (unlinkable,) = findings(3)
+    unlinkable = findings(3)[0]
     assert "format" in unlinkable["message"] or "media type" in unlinkable["message"]
 
-    (mismatch,) = findings(4)
+    mismatch = findings(4)[0]
     assert "media type" in mismatch["message"]
     assert "decode or encode" in mismatch["hint"]
 
     # A plugin is no element, and says which elements it has.
-    (plugin,) = findings(5)
+    plugin = findings(5)[0]
     assert "is a plugin" in plugin["hint"] and "fakesink" in plugin["hint"]
 
-    (twice,) = findings(6)
+    twice = findings(6)[0]
     assert "two caps filters" in twice["message"]
 
 
@@ -728,3 +739,14 @@ def dynamic() -> Gst.Pipeline:
     assert ask(worker, 2)["Ok"]["findings"] == []
     # What a `decodebin` will add, or feed, is not there yet: not a fault either.
     assert ask(worker, 3)["Ok"]["findings"] == []
+
+
+def test_what_a_wrong_description_leaves_is_a_pipeline_to_look_at(start):
+    require("gi")
+    worker, loaded = start(MISTAKES)
+    assert loaded["event"] == "loaded", loaded
+    # An unlinkable link: both elements are there, not linked, and it says why.
+    run(worker, 3, 3)
+    answer = ask(worker, 3)["Ok"]
+    assert len(answer["elements"]) == 2 and answer["links"] == []
+    assert any("media type" in f["message"] for f in answer["findings"])

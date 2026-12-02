@@ -86,6 +86,7 @@ class Fault(enum.Enum):
     NO_PROPERTY = "no property"
     WRONG_TYPE = "wrong type"
     OUT_OF_RANGE = "out of range"
+    NO_LINK = "no link"
     NO_NEGOTIATION = "no negotiation"
 
 
@@ -93,11 +94,14 @@ class Fault(enum.Enum):
 @gstreamer.pipeline()
 def broken(fault: Fault = Fault.NONE) -> str:
     """A pipeline with the fault chosen, to see how errors are reported; with
-    `NONE` it works. The first four stop the description from parsing: an element
+    `NONE` it works. The first five stop the description from parsing: an element
     which does not exist, a property which does not exist, a value of the wrong type
-    for a property, a value outside what a property takes. The last one parses with
-    some versions of GStreamer, and cannot negotiate, as two caps filters in a row do not
-    overlap."""
+    for a property, a value outside what a property takes, two elements which cannot
+    be linked. GStreamer gives up at the first error, but the pipeline tab shows
+    what is left (the elements, not linked or without what was wrong) and says what
+    is wrong with it in the findings, so it can be looked at and debugged. The last
+    one parses with some versions of GStreamer, and cannot negotiate, as two caps
+    filters in a row do not overlap."""
     properties = {
         Fault.NO_PROPERTY: "no-such-property=1",
         Fault.WRONG_TYPE: "pattern=not-a-pattern",  # an enum
@@ -106,6 +110,8 @@ def broken(fault: Fault = Fault.NONE) -> str:
     parts = [f"videotestsrc is-live=true {properties}".strip()]
     if fault is Fault.NO_ELEMENT:
         parts.append("no-such-element name=missing")
+    if fault is Fault.NO_LINK:
+        parts.append("audioconvert")
     parts.append("video/x-raw,width=320,height=240")
     if fault is Fault.NO_NEGOTIATION:
         parts.append("capsfilter caps=video/x-raw,width=640,height=480")

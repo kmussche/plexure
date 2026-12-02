@@ -49,26 +49,156 @@ class DescriptionError(Exception):
         self.findings = findings
 
 
-def parse(description: str) -> Any:
-    """The pipeline ``description`` says, as ``gst-launch-1.0`` takes it. Raises
-    :class:`DescriptionError` if it cannot."""
+def _strict(description: str) -> Any:
+    """The pipeline ``description`` says; raises ``GLib.Error``, with the missing
+    elements as ``missing`` on it."""
     Gst = _gst()
     GLib = _repository("GLib")
     context = Gst.ParseContext.new()
     try:
         # Else missing links and the like are only warned about.
-        made = Gst.parse_launch_full(description, context, Gst.ParseFlags.FATAL_ERRORS)
+        return Gst.parse_launch_full(description, context, Gst.ParseFlags.FATAL_ERRORS)
     except GLib.Error as error:
-        missing = context.get_missing_elements() or []
-        raise DescriptionError(
-            error.message, diagnose(description, error, missing)
-        ) from error
-    if isinstance(made, Gst.Pipeline):
-        return made
-    # A single element.
-    pipeline = Gst.Pipeline()
-    pipeline.add(made)
-    return pipeline
+        error.missing = context.get_missing_elements() or []
+        raise
+
+
+def _ranges(tokens: list[str]) -> list[tuple[int, int]]:
+    """Where the elements of a description are in its tokens, as start and end
+    (the ``!`` is not part of one)."""
+    found, start = [], 0
+    # An empty token is a link which was taken out: the elements stay apart.
+    for i, token in enumerate(tokens + ["!"]):
+        if token in ("!", ""):
+            found.append((start, i))
+            start = i + 1
+    return found
+
+
+def _text(tokens: list[str]) -> str:
+    """The description of the tokens. A caps filter which is no longer linked to
+    what came before is read as an element, ``capsfilter``."""
+    words = []
+    for i, token in enumerate(tokens):
+        alone = i == 0 or tokens[i - 1] == ""
+        if alone and token and _factory_in([token]) == "capsfilter":
+            words += ["capsfilter", f"caps={token}"]
+        elif token:
+            words.append(token)
+    return " ".join(words)
+
+
+def _factory_in(tokens: list[str]) -> str:
+    first = tokens[0].strip("()") if tokens else ""
+    return "capsfilter" if "/" in first.split("=")[0].split(",")[0] else first
+
+
+def _repaired(tokens: list[str], error: Any) -> list[str] | None:
+    """The tokens without what ``error`` is about, so that the rest can be built:
+    the failing link becomes none, a property or an element is left out. ``None``
+    if it is not known where it is."""
+    Gst = _gst()
+    try:
+        code = Gst.ParseError(error.code).value_nick
+    except ValueError:
+        return None
+    ranges = _ranges(tokens)
+    factories = [_factory_in(tokens[a:b]) for a, b in ranges]
+    if code == "no-such-element":
+        for name in error.missing:
+            # Two filters in a row are read as an element named by the media type.
+            for (a, b), factory in reversed(list(zip(ranges, factories, strict=True))):
+                if (
+                    factory == "capsfilter"
+                    and name in _MEDIA
+                    and tokens[a].startswith(f"{name}/")
+                    and a >= 2
+                    and _factory_in(tokens[a - 2 : a - 1]) == "capsfilter"
+                ):
+                    # The second of two filters in a row: the first one stays.
+                    return tokens[:a] + tokens[b + 1 :]
+                if factory == name:
+                    # Its links go too: what was around it is left alone.
+                    before = a - 1 if a > 0 else a
+                    after = b + 1 if b < len(tokens) else b
+                    middle = [""] if a > 0 and b < len(tokens) else []
+                    return tokens[:before] + middle + tokens[after:]
+        return None
+    if code in ("no-such-property", "could-not-set-property"):
+        match = re.search(r'property "(.+?)" in element "(.+?)"', error.message)
+        if match is None:
+            return None
+        factory = re.sub(r"\d+$", "", match[2])
+        for (a, b), found in zip(ranges, factories, strict=True):
+            for i in range(a, b):
+                if (found == factory or found == match[2]) and tokens[i].startswith(
+                    match[1] + "="
+                ):
+                    return tokens[:i] + tokens[i + 1 :]
+        return None
+    if code == "link":
+        link = re.match(
+            r"could not link ([^\s,]+) to ([^\s,]+)(?:, ([^\s,]+) can't handle caps)?",
+            error.message,
+        )
+        if link is None:
+            return None
+        one, other = link.group(1, 2)
+
+        def is_it(i: int, word: str) -> bool:
+            """Whether element ``i`` is called ``word``, by name or by GStreamer."""
+            a, b = ranges[i]
+            names = {
+                m["name"] for t in tokens[a:b] if (m := _NAMED.match(t)) is not None
+            }
+            return word in names or re.sub(r"\d+$", "", word) == factories[i]
+
+        for i in range(len(ranges) - 1):
+            gap = 2 if factories[i + 1] == "capsfilter" and link[3] else 1
+            if i + gap < len(ranges) and is_it(i, one) and is_it(i + gap, other):
+                # Not linked, and not filtered: a filter stays out of it.
+                first = ranges[i][1]
+                if gap == 2:
+                    return tokens[:first] + [""] + tokens[ranges[i + 1][1] + 1 :]
+                return tokens[:first] + [""] + tokens[first + 1 :]
+    return None
+
+
+def parse(description: str) -> tuple[Any, list[dict]]:
+    """The pipeline ``description`` says, as ``gst-launch-1.0`` takes it, with
+    what is wrong with it. GStreamer gives up at the first error, so for those it
+    can be told where it is (a link, a property, an element) the rest is built
+    without it, and the pipeline has elements which are not linked: the findings
+    say why. Raises :class:`DescriptionError` if nothing is left to show."""
+    GLib = _repository("GLib")
+    Gst = _gst()
+    tokens = _TOKEN.findall(description)
+    findings: list[dict] = []
+    first: DescriptionError | None = None
+    # Every repair takes something out, so this ends.
+    for _ in range(len(tokens) + 1):
+        text = _text(tokens)
+        try:
+            made = _strict(text)
+        except GLib.Error as error:
+            findings += [
+                f for f in diagnose(text, error, error.missing) if f not in findings
+            ]
+            first = first or DescriptionError(error.message, findings)
+            if (tokens := _repaired(tokens, error)) is None:
+                break
+            continue
+        if not isinstance(made, Gst.Pipeline):
+            # A single element.
+            pipeline = Gst.Pipeline()
+            pipeline.add(made)
+            made = pipeline
+        if first is not None and not any(True for _ in _leaves(made)):
+            break
+        return made, findings
+    assert first is not None
+    first.findings = findings
+    raise first
 
 
 def _finding(
@@ -736,8 +866,10 @@ def _latency(pipeline: Any) -> dict | None:
 class PipelineView:
     """One pipeline, as UIs see it."""
 
-    def __init__(self, pipeline: Any) -> None:
+    def __init__(self, pipeline: Any, findings: list[dict] | None = None) -> None:
         self.pipeline = pipeline
+        # What was wrong with the description it was made from.
+        self.findings = findings or []
         self.messages: deque[dict] = deque(maxlen=KEPT_MESSAGES)
         self.started = time.monotonic()
         # Since when a change of state has been under way.
@@ -965,7 +1097,7 @@ class PipelineView:
             else pending.value_nick,
             "elements": elements,
             "links": links,
-            "findings": _structure_findings(leaves),
+            "findings": self.findings + _structure_findings(leaves),
             "lagging": _lagging(self.pipeline, pending) if changing else [],
             "waiting": time.monotonic() - self.changing_since
             if self.changing_since is not None

@@ -1847,7 +1847,7 @@ from PyPI.
 - A node annotated `-> Gst.Pipeline` returns one. With `@gstreamer.pipeline()` (`from plexure.ext import gstreamer`, below
   `@node()`; it is `@plexure.view("gstreamer")`) it can also return a description, as `gst-launch-1.0` takes it (`-> str`,
   and what is bound to the node gets the description). A description which cannot be
-  parsed is a warning, not a failure, and is checked (see "Checks before running"). `view` does not go with `image`, `plot`,
+  parsed is a warning, not a failure (what could be built of it is shown, with the findings), and is checked (see "Checks before running"). `view` does not go with `image`, `plot`,
   `browser=True` or a node returning a `Parameter`.
 - In the list of outputs a pipeline is a collapsible under the row of its node: its
   header has the play, pause and stop buttons (icons, as in its tab) and the state, and
@@ -1889,7 +1889,13 @@ from PyPI.
   shown above the drawing (or, for a description which is no pipeline, below the error)
   as findings: a severity, what is wrong, and what to do about it.
   - *A description which cannot be parsed.* GStreamer stops at its first error, so the
-    findings are of that error, and what follows it may be wrong too. Of an element which
+    findings are of that error, and what follows it may be wrong too. What is left is still
+    a pipeline to look at: for a link which fails, a property which is wrong and an element
+    which is missing, the description is parsed again without it (a link is left out, and a caps
+    filter between the two elements with it, a property or an element too), until it parses.
+    The tab then shows the elements which could be made, not linked where the link failed, and
+    these findings, with the buttons and the graph; only a description with a syntax error, or
+    from which nothing is left, is shown as the error alone. Of an element which
     is not there, every one that is missing is named, with the elements of the registry
     it is probably a typo of (the registry is what `gst-inspect-1.0` lists), or, if it
     is the name of a plugin, the elements that plugin has. There is no list of which

@@ -58,7 +58,7 @@ class Gstreamer(WorkerPlugin):
         from plexure.ext.gstreamer import _pipeline
 
         if isinstance(result, str):
-            return _pipeline.PipelineView(_pipeline.parse(result))
+            return _pipeline.PipelineView(*_pipeline.parse(result))
         if not _pipeline.is_pipeline(result):
             raise TypeError(
                 f"neither a description nor a Gst.Pipeline: {type(result).__qualname__}"
