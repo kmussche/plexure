@@ -1,5 +1,5 @@
 //! What the core knows of plugins (see `docs/plugins.md`): integrations such as
-//! GStreamer which live in crates of their own. A plugin has a pure half here,
+//! `gstreamer`, which live in crates of their own. A plugin has a pure half here,
 //! which `plexure-ext` registers at start-up, an egui half in `plexure-ui`
 //! (`UiPlugin`) and a Python half in the worker (`plexure/ext/NAME`). The core
 //! names none of them: what passes between the halves is JSON in the envelope of
@@ -14,14 +14,13 @@ use std::sync::Mutex;
 /// A return annotation which is a result of a plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim {
-    /// How the annotation appears in graphs (`Gst.Pipeline`).
+    /// How the annotation appears in graphs (`module.Class`).
     pub annotation: &'static str,
-    /// The `__qualname__` of the class (`Pipeline`), which other libraries may
-    /// use too.
+    /// The `__qualname__` of the class, which other libraries may use too.
     pub class: &'static str,
-    /// The first component of its `__module__` (`gi`)...
+    /// The first component of its `__module__`...
     pub module_root: &'static str,
-    /// ... and what the module ends with (`.Gst`; empty for any).
+    /// ... and what the module ends with (empty for any).
     pub module_suffix: &'static str,
 }
 
@@ -273,13 +272,13 @@ mod tests {
     #[test]
     fn claims_match_classes() {
         let claim = Claim {
-            annotation: "Gst.Pipeline",
-            class: "Pipeline",
-            module_root: "gi",
-            module_suffix: ".Gst",
+            annotation: "acme.Widget",
+            class: "Widget",
+            module_root: "acme",
+            module_suffix: ".gadgets",
         };
-        assert!(claim.matches("Pipeline", "gi.repository.Gst"));
-        assert!(!claim.matches("Pipeline", "other.Gst"));
-        assert!(!claim.matches("Element", "gi.repository.Gst"));
+        assert!(claim.matches("Widget", "acme.repository.gadgets"));
+        assert!(!claim.matches("Widget", "other.gadgets"));
+        assert!(!claim.matches("Gizmo", "acme.repository.gadgets"));
     }
 }
