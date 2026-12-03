@@ -126,6 +126,9 @@ pub(crate) struct Layers {
     /// Whether it is connected to the session, so that they can be changed;
     /// otherwise they can only be looked at.
     pub editable: bool,
+    /// The records are not drawn or edited on the image; overlays still can be
+    /// selected there.
+    pub hidden: bool,
 }
 
 impl Layers {
@@ -713,7 +716,9 @@ impl Annotator {
         scale: f32,
     ) -> bool {
         let image = |p: Pos2| ((p - origin) / scale).to_pos2();
-        let drawing = layers.layer(self.layer).filter(|l| l.usable && l.shape.is_some());
+        let drawing = layers
+            .layer(self.layer)
+            .filter(|l| l.usable && l.shape.is_some() && !layers.hidden);
         let (Some(layer), Tool::Draw) = (drawing, self.tool) else {
             // Nothing to draw: a click only takes hold of what is there.
             if response.clicked_by(PointerButton::Primary)
@@ -1511,7 +1516,7 @@ mod tests {
         let mut points = layer();
         points.number = 1;
         points.shape = Some(ShapeKind::Point);
-        let layers = Layers { layers: vec![layer(), points], overlays: Vec::new(), editable: true };
+        let layers = Layers { layers: vec![layer(), points], overlays: Vec::new(), editable: true, hidden: false };
         let rectangle = OverlayItem { shape: rectangle([0.0, 0.0, 1.0, 1.0]), text: None };
         let point = OverlayItem {
             shape: Shape::Point { x: 1.0, y: 1.0, label: None, color: None },

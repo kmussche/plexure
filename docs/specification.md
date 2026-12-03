@@ -1658,6 +1658,9 @@ takes the overlay, and again the record. With Ctrl a click makes a new shape, al
 overlay. Only one thing is selected at a time, an overlay or a record, never both. An
 overlay can only be selected and copied, not changed; the "Overlays" checkbox hides them
 (and so takes them from the list).
+The bar of the tab also has "Annotations" (the records are not drawn on the image or edited
+there; the lists and overlays stay) and "Sidebar" (the lists and the form are not shown);
+both are per tab and not kept.
 
 **Copying.** Where the selected overlay is of the kind of shape of a table (the chosen one
 if it fits, else the first which does), its form has "Copy to Table", which makes a new

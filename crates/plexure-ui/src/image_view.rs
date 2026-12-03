@@ -105,6 +105,12 @@ pub struct ImageView {
     overlays: BTreeMap<String, Overlay>,
     #[serde(skip)]
     hide_overlays: bool,
+    /// The records of the tables are not drawn on the image, nor edited there.
+    #[serde(skip)]
+    hide_annotations: bool,
+    /// The list and form at the side are not shown.
+    #[serde(skip)]
+    hide_sidebar: bool,
     /// Something drawn over the image, where there is no tooltip: the picture of
     /// a probe has its metadata there.
     #[serde(skip)]
@@ -573,6 +579,20 @@ fn contents(
             });
             view.hide_overlays = !show;
         }
+        if annotated.is_some() {
+            for (what, hidden, hint) in [
+                ("Annotations", &mut view.hide_annotations, "Draw the records on the image, and edit them there"),
+                ("Sidebar", &mut view.hide_sidebar, "The lists of overlays and records, and the form"),
+            ] {
+                let mut show = !*hidden;
+                let checkbox = ui.checkbox(&mut show, what).on_hover_text(hint);
+                checkbox.widget_info(|| {
+                    let label = format!("{} of {node}", what.to_lowercase());
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, show, label)
+                });
+                *hidden = !show;
+            }
+        }
         // For all images, and kept: it is a setting of the app.
         pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
         if !info.figure {
@@ -642,11 +662,12 @@ fn contents(
             overlays,
             // Without the session they can only be looked at.
             editable: connected,
+            hidden: view.hide_annotations,
         };
         view.annotator.settle(&layers);
         Some(layers)
     });
-    if let Some(layers) = editing.as_ref().filter(|l| l.editable) {
+    if let Some(layers) = editing.as_ref().filter(|l| l.editable && !view.hide_sidebar) {
         egui::Panel::right(egui::Id::unique(("annotations", node)))
             .default_size(290.0)
             .show(ui, |ui| view.annotator.list(ui, node, layers));
@@ -1227,7 +1248,7 @@ fn canvas(
     // Without a shape to draw, dragging pans.
     let drawing = editing.is_some_and(|layers| {
         let layer = layers.layers.get(view.annotator.layer);
-        layers.editable && layer.is_some_and(|l| l.usable && l.shape.is_some())
+        layers.editable && !layers.hidden && layer.is_some_and(|l| l.usable && l.shape.is_some())
     }) && view.annotator.tool != annotation_view::Tool::Pan;
     if response.dragged() && !(drawing && response.dragged_by(egui::PointerButton::Primary)) {
         center -= response.drag_delta() / zoom.scale;
@@ -1311,7 +1332,7 @@ fn canvas(
     let mut rects = Vec::new();
     let mut annotations: Vec<(i64, Rect)> = Vec::new();
     let mut selected_shape = None;
-    if let Some(layers) = editing {
+    if let Some(layers) = editing.filter(|l| !l.hidden) {
         let active = view.annotator.layer;
         let order = layers
             .layers

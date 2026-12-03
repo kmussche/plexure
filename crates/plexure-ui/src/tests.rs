@@ -1716,6 +1716,45 @@ fn what_is_drawn_on_the_image_can_be_selected_and_copied_into_records() {
 }
 
 #[test]
+fn annotations_and_the_sidebar_can_be_hidden() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+
+    let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], true);
+    let rectangle = Shape::Rectangle { x: 1.0, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let annotations = NodeAnnotations {
+        at: Some("here".into()),
+        layers: vec![vec![Item { id: 4, shape: Some(rectangle), ..Item::default() }]],
+        unsaved: vec![0],
+        unusable: vec![None],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert_eq!(shown_image(&harness).annotations.len(), 1);
+    harness.get_by_label("overlay 1 of img");
+
+    harness.get_by_label("annotations of img").click();
+    steps(&mut harness);
+    // The records are not on the image, the overlays and the list still are.
+    assert!(shown_image(&harness).annotations.is_empty());
+    assert_eq!(shown_image(&harness).shapes.len(), 1);
+    harness.get_by_label("overlay 1 of img");
+
+    harness.get_by_label("sidebar of img").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("overlay 1 of img").is_none());
+    assert!(harness.query_by_label("selection of annotation 1 of img").is_none());
+    harness.get_by_label("sidebar of img").click();
+    harness.get_by_label("annotations of img").click();
+    steps(&mut harness);
+    assert_eq!(shown_image(&harness).annotations.len(), 1);
+    harness.get_by_label("selection of annotation 1 of img");
+}
+
+#[test]
 fn an_overlay_is_only_copied_into_a_table_of_its_own_kind() {
     use plexure_core::annotations::NodeAnnotations;
     use plexure_core::graph::{Metadata, Region, ShapeKind};
