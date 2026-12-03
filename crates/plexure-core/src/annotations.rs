@@ -510,8 +510,24 @@ pub struct AnnotateRequest {
     pub edit: Edit,
 }
 
+/// What the user did to a record which is not saved yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemState {
+    /// As it is saved.
+    #[default]
+    Saved,
+    /// Made, to be added on saving.
+    New,
+    /// A saved record which is changed, to be updated on saving.
+    Changed,
+    /// A saved record which is removed, to be deleted on saving. It is shown
+    /// as it was.
+    Deleted,
+}
+
 /// A record as a UI shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     /// Positive for a saved record, negative for one which is new.
     pub id: i64,
@@ -522,9 +538,38 @@ pub struct Item {
     /// Of the fields of the table, as entered.
     #[serde(default)]
     pub values: Vec<String>,
-    /// It is changed or new, and not saved.
+    /// What is done to it, until it is saved.
     #[serde(default)]
-    pub unsaved: bool,
+    pub state: ItemState,
+    /// Where a changed record is saved, if that is elsewhere.
+    #[serde(default)]
+    pub was: Option<Shape>,
+    /// What `str()` of the instance of the model says, once the worker has told.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// A record the worker is asked to say what `str()` of its instance is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Describe {
+    /// What the answer is for.
+    pub key: String,
+    pub shape: Option<Shape>,
+    /// Of the fields of the table, as entered.
+    pub values: Vec<String>,
+}
+
+impl Item {
+    /// What the worker is asked about it, and by which key the text is kept.
+    pub fn describe(&self) -> Describe {
+        let key = serde_json::to_string(&(&self.shape, &self.values)).unwrap_or_default();
+        Describe { key, shape: self.shape.clone(), values: self.values.clone() }
+    }
+
+    /// It is changed, new or removed, and not saved.
+    pub fn unsaved(&self) -> bool {
+        self.state != ItemState::Saved
+    }
 }
 
 /// The records of the tables of a node for the current parameter values.

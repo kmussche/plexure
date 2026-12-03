@@ -954,8 +954,14 @@ pub fn render_annotations(report: &AnnotationsReport) -> String {
         }
         for item in &layer.items {
             let _ = write!(text, " ");
-            if item.unsaved {
-                let _ = write!(text, "*");
+            match item.state {
+                crate::annotations::ItemState::Saved => {}
+                crate::annotations::ItemState::Deleted => {
+                    let _ = write!(text, "-");
+                }
+                _ => {
+                    let _ = write!(text, "*");
+                }
             }
             if let Some(index) = item.index {
                 let _ = write!(text, " image {index}:");
@@ -1176,14 +1182,15 @@ mod tests {
                             index: None,
                             shape: Some(Shape::Point { x: 1.0, y: 2.0, label: None, color: None }),
                             values: Vec::new(),
-                            unsaved: false,
+                            ..Default::default()
                         },
                         Item {
                             id: -1,
                             index: Some(2),
                             shape: None,
                             values: Vec::new(),
-                            unsaved: true,
+                            state: crate::annotations::ItemState::New,
+                            ..Default::default()
                         },
                     ]],
                     unsaved: vec![1],

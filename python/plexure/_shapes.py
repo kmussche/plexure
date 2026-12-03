@@ -94,9 +94,23 @@ class Polygon:
 _SHAPES = (Rectangle, Point, Polygon)
 
 
+MAX_TEXT = 300
+
+
+def text_of(value: Any) -> str:
+    """What ``str()`` says of ``value``, which the user lists it as; cut short."""
+    try:
+        text = str(value)
+    except Exception as error:
+        text = f"<str() failed: {type(error).__name__}: {error}>"
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
+
+
 def _shape(value: Any) -> dict:
     """``value`` as it is sent to be drawn: a shape, or an annotation model with
-    one."""
+    one. ``text`` is what ``str()`` of it says."""
+    text = text_of(value)
     if not isinstance(value, _SHAPES):
         from ._models import shape_field
 
@@ -107,8 +121,17 @@ def _shape(value: Any) -> dict:
             # Anew, so that what was changed since it was made is checked too.
             fields = {f.name: getattr(value, f.name) for f in dataclasses.fields(cls)}
             checked = cls(**fields)
-            return {"type": cls.__name__.lower(), **dataclasses.asdict(checked)}
+            drawn = {"type": cls.__name__.lower(), **dataclasses.asdict(checked)}
+            return {**drawn, "text": text}
     raise TypeError(f"{type(value).__name__} is not a shape that can be drawn")
+
+
+def split(shapes: list) -> tuple[list, list]:
+    """The shapes as they are drawn, and the texts which say what each is."""
+    return (
+        [{k: v for k, v in shape.items() if k != "text"} for shape in shapes],
+        [shape.get("text", "") for shape in shapes],
+    )
 
 
 def shapes_of(value: Any):

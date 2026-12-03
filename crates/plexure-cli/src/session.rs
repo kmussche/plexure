@@ -15,7 +15,7 @@ use plexure_core::{
     RowQuery, SavedSelection, SelectRow, Unselect,
     SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -65,9 +65,50 @@ struct Computed {
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
+    /// What `str()` of the instance of each record says, by table and the key
+    /// of [`plexure_core::annotations::Item::describe`]; empty if the worker
+    /// could not tell.
+    texts: HashMap<(usize, String), String>,
+    /// What the worker was asked, which is not answered yet or is.
+    described: HashSet<(usize, String)>,
 }
 
 impl Computed {
+    /// The records of the nodes, with what the worker said of them so far.
+    fn annotation_views(&self) -> BTreeMap<plexure_core::graph::NodeId, plexure_core::NodeAnnotations> {
+        let mut views = self.engine.annotation_views();
+        for (&node, view) in &mut views {
+            let tables = self.engine.graph().node(node).and_then(|n| n.annotate.as_ref());
+            let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
+            for (table, items) in tables.iter().zip(&mut view.layers) {
+                for item in items {
+                    let key = (table.0, item.describe().key);
+                    item.text = self.texts.get(&key).filter(|t| !t.is_empty()).cloned();
+                }
+            }
+        }
+        views
+    }
+
+    /// The requests for what `str()` says of the records which were not asked
+    /// about, per table.
+    fn undescribed(&mut self) -> Vec<(usize, Vec<plexure_core::annotations::Describe>)> {
+        let mut wanted: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+        for (node, view) in self.engine.annotation_views() {
+            let tables = self.engine.graph().node(node).and_then(|n| n.annotate.as_ref());
+            let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
+            for (table, items) in tables.iter().zip(&view.layers) {
+                for item in items {
+                    let describe = item.describe();
+                    if self.described.insert((table.0, describe.key.clone())) {
+                        wanted.entry(table.0).or_default().push(describe);
+                    }
+                }
+            }
+        }
+        wanted.into_iter().collect()
+    }
+
     fn path(&self) -> Option<PathBuf> {
         self.source.as_ref()?.file()
     }
@@ -190,6 +231,8 @@ enum Query {
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
     /// A row which was selected, with the columns wanted.
     Row(RowQuery, Vec<String>),
+    /// What `str()` says of records of a table.
+    Describe(usize, Vec<plexure_core::annotations::Describe>),
 }
 
 impl Query {
@@ -223,6 +266,11 @@ impl Query {
                 query: query.clone(),
                 columns: columns.clone(),
             },
+            Self::Describe(table, items) => Request::Describe {
+                id,
+                table: *table,
+                items: items.clone(),
+            },
         }
     }
 
@@ -250,8 +298,8 @@ impl Query {
             }),
             Self::PluginFile(_, reply) => reply(Err(error.into())),
             Self::Export(_, reply) => reply(DataReply::Gone),
-            // Nothing gets selected.
-            Self::Row(..) => {}
+            // Nothing gets selected, and the records are listed without text.
+            Self::Row(..) | Self::Describe(..) => {}
         }
     }
 }
@@ -399,6 +447,30 @@ impl State {
     }
 
     /// Whether any run which was asked to stop has not yet.
+    /// Asks the worker what `str()` says of the records of the file shown which
+    /// it was not asked about.
+    fn describe_records(&mut self) {
+        let wanted = self.shown.undescribed();
+        for (table, items) in wanted {
+            self.next_query += 1;
+            let id = self.next_query;
+            let query = Query::Describe(table, items);
+            match &self.shown.worker {
+                Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
+                    self.queries.insert(id, (worker.id, query));
+                }
+                _ => {
+                    // Not to be asked again, and listed without text.
+                    if let Query::Describe(table, items) = query {
+                        for item in items {
+                            self.shown.texts.insert((table, item.key), String::new());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn stopping(&self) -> bool {
         let parked = self.parked.values().map(|p| &p.computed);
         !self.retiring.is_empty()
@@ -1390,7 +1462,7 @@ impl Session {
             computes_browser_nodes: state.place != Place::Server,
             params: shown.engine.params(),
             selected: shown.engine.selected().to_vec(),
-            annotations: shown.engine.annotation_views(),
+            annotations: shown.annotation_views(),
             nodes: shown.engine.node_states().to_vec(),
             flushes: shown.engine.flushes().clone(),
             storing: Storing {
@@ -1469,6 +1541,7 @@ impl Inner {
 
     /// Sends what the engines want and tells everyone about the change.
     fn publish(&self, state: &mut State) {
+        state.describe_records();
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();
         let mut selections = Vec::new();
@@ -1689,6 +1762,17 @@ impl Inner {
                 };
                 let at = started.elapsed().as_secs_f64();
                 computed.engine.progress(run, n, total, at);
+            }
+            Some(Ok(Event::Described { id: asked, texts })) if running => {
+                let Some(Query::Describe(table, items)) = state.answered(asked) else {
+                    return;
+                };
+                let computed = computed(&mut state, &parked);
+                let texts = texts.unwrap_or_default();
+                for (i, item) in items.into_iter().enumerate() {
+                    let text = texts.get(i).cloned().unwrap_or_default();
+                    computed.texts.insert((table, item.key), text);
+                }
             }
             Some(Ok(Event::Row { id: asked, row })) if running => {
                 let (Some(Query::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {

@@ -10,6 +10,7 @@
 //! While a result is computed again, the one before stays, with a spinner on top.
 
 use crate::annotation_view::{self, Annotator};
+use plexure_core::ItemState;
 use crate::plot_view::{Live, ShownPlot};
 use crate::icons;
 use crate::spinner::spinner;
@@ -113,11 +114,14 @@ pub struct ImageView {
     annotator: Annotator,
 }
 
+/// What an overlay node answered: shapes and what `str()` of each says.
+type Drawn = (Vec<Shape>, Vec<String>);
+
 /// What one overlay node draws on the image of a tab.
 #[derive(Default)]
 struct Overlay {
     /// The latest answer.
-    got: Option<(ImageQuery, Result<Vec<Shape>, String>)>,
+    got: Option<(ImageQuery, Result<Drawn, String>)>,
     /// The query that was not answered yet.
     pending: Option<ImageQuery>,
 }
@@ -263,7 +267,7 @@ impl ImageView {
     pub(crate) fn receive(&mut self, data: ImageData) {
         if data.query.overlay {
             let shapes = data.content.and_then(|content| match content {
-                ImageContent::Shapes { overlay } => Ok(overlay),
+                ImageContent::Shapes { overlay, texts } => Ok((overlay, texts)),
                 _ => Err("these are not shapes".into()),
             });
             let waiting = self.overlays.values_mut();
@@ -359,7 +363,7 @@ impl ImageView {
             }) => {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            Some(_) => canvas(ui, label, self, None, &[], false, tooltip),
+            Some(_) => canvas(ui, label, self, None, false, tooltip),
             None => {}
         }
     }
@@ -597,67 +601,56 @@ fn contents(
     }
     // Also while the image is computed again: what is changed is saved or not
     // by the user, and the previous one is the one which is seen.
-    let mut others = Vec::new();
-    let editing = annotated.as_ref().and_then(|(_, layers, annotations)| {
+    let editing = annotated.as_ref().and_then(|(_, declared, annotations)| {
         annotations.at.as_ref()?;
         let loaded = view.loaded.as_ref()?;
         let (width, height) = loaded.content.size()?;
         let index = loaded.query.index;
         // The layer chosen, if the list of the one before was left for another.
         view.annotator.follow(annotations, index);
-        let of_image = |layer: usize| {
-            let items = annotations.layers.get(layer).into_iter().flatten();
-            items.filter(move |i| i.index.is_none_or(|i| i == index))
+        let layers = declared
+            .iter()
+            .enumerate()
+            .map(|(number, table)| {
+                // The tables which cannot be used are not edited.
+                let usable = annotations.unusable.get(number).is_none_or(Option::is_none);
+                let items = annotations.layers.get(number).into_iter().flatten();
+                let items = items.filter(|i| i.index.is_none_or(|i| i == index));
+                annotation_view::Layer {
+                    number,
+                    name: table.name.clone(),
+                    shape: table.region.as_ref().map(|r| r.shape),
+                    many: table.many,
+                    usable,
+                    items: if usable { items.cloned().collect() } else { Vec::new() },
+                    index,
+                    size: egui::vec2(width as f32, height as f32),
+                    fields: table.fields.clone(),
+                }
+            })
+            .collect();
+        // What is drawn on the image by other things.
+        let overlays = match view.hide_overlays {
+            true => Vec::new(),
+            false => shapes_of(&view.overlays, loaded.content.pixels(), index)
+                .into_iter()
+                .map(|(shape, text)| annotation_view::OverlayItem { shape, text })
+                .collect(),
         };
-        let fields_of = |layer: usize| layers.get(layer).map_or(&[][..], |l| &l.fields);
-        // The tables which cannot be used are not edited.
-        let usable = |layer: usize| {
-            annotations.unusable.get(layer).is_none_or(Option::is_none)
+        let layers = annotation_view::Layers {
+            layers,
+            overlays,
+            // Without the session they can only be looked at.
+            editable: connected,
         };
-        let number = view.annotator.layer;
-        // Without the session they can only be looked at, all of them.
-        for layer in (0..layers.len()).filter(|&l| l != number || !connected) {
-            let fields = fields_of(layer);
-            others.extend(of_image(layer).filter_map(|i| annotation_view::drawn(i, fields)));
-        }
-        let counts: Vec<usize> = (0..layers.len()).map(|l| of_image(l).count()).collect();
-        let declared = layers.get(number)?;
-        if !usable(number) {
-            return None;
-        }
-        let kind = declared.region.as_ref().map(|r| r.shape);
-        let items: Vec<_> = of_image(number).cloned().collect();
-        // What is drawn on the image and has no record, of the shape records have.
-        let proposals = match (kind, view.hide_overlays) {
-            (Some(kind), false) => {
-                let drawn = shapes_of(&view.overlays, loaded.content.pixels(), index);
-                let known = |shape: &Shape| {
-                    items.iter().filter_map(|i| i.shape.as_ref()).any(|s| annotation_view::same_place(s, shape))
-                };
-                drawn.into_iter().filter(|s| s.kind() == kind && !known(s)).collect()
-            }
-            _ => Vec::new(),
-        };
-        let layer = annotation_view::Layer {
-            number,
-            shape: kind,
-            many: declared.many,
-            proposals,
-            items,
-            index,
-            size: egui::vec2(width as f32, height as f32),
-            fields: fields_of(number).to_vec(),
-        };
-        connected.then(|| (layer, counts, layers.clone()))
+        view.annotator.settle(&layers);
+        Some(layers)
     });
-    if let Some((layer, counts, layers)) = &editing {
+    if let Some(layers) = editing.as_ref().filter(|l| l.editable) {
         egui::Panel::right(egui::Id::unique(("annotations", node)))
             .default_size(290.0)
-            .show(ui, |ui| {
-                view.annotator.list(ui, node, layers, counts, layer)
-            });
+            .show(ui, |ui| view.annotator.list(ui, node, layers));
     }
-    let editing = editing.map(|(layer, ..)| layer);
     let area = ui.available_size().max(Vec2::splat(32.0));
     if let Some((run, info)) = &current
         && fetches
@@ -691,7 +684,6 @@ fn contents(
             node,
             view,
             editing.as_ref(),
-            &others,
             updating,
             !app.hide_pixel_tooltip,
         ),
@@ -771,40 +763,111 @@ fn fetch_overlays(
     (!overlays.is_empty(), problems)
 }
 
+/// How a shape is told apart from the others: what draws it, and what is to
+/// happen to a record which is not saved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Style {
+    /// Drawn by something else: dashed, and not to be edited.
+    Overlay { selected: bool },
+    /// A saved record: solid.
+    Saved,
+    /// A record to be added: solid and filled, marked `+`.
+    New,
+    /// A record to be updated: solid and lightly filled, marked `~`.
+    Changed,
+    /// Where a changed record was saved: faint and dotted.
+    Was,
+    /// A record to be deleted: dotted and crossed out, marked `×`.
+    Deleted,
+}
+
 /// Draws `shapes`, whose image pixels `on_screen` puts on the screen, and
 /// returns where each is.
 fn draw_shapes(
     painter: &egui::Painter,
-    shapes: &[Shape],
+    shapes: &[(Shape, Style)],
     on_screen: impl Fn(Pos2) -> Pos2,
 ) -> Vec<(Rect, Option<String>)> {
     shapes
         .iter()
-        .map(|shape| {
+        .map(|(shape, style)| {
             let [r, g, b, a] = shape.rgba();
-            let color = Color32::from_rgba_unmultiplied(r, g, b, a);
-            let stroke = egui::Stroke::new(2.0, color);
+            let base = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let tint = |alpha: u8| Color32::from_rgba_unmultiplied(r, g, b, alpha);
+            // Color, width, dash and gap if dashed, fill, and what the label starts with.
+            let (color, width, dashes, fill, prefix) = match style {
+                Style::Overlay { .. } => (base, 1.5, Some((6.0, 4.0)), None, ""),
+                Style::Saved => (base, 2.0, None, None, ""),
+                Style::New => (base, 2.0, None, Some(tint(45)), "+ "),
+                Style::Changed => (base, 2.0, None, Some(tint(22)), "~ "),
+                Style::Was => (base.gamma_multiply(0.55), 1.0, Some((2.0, 3.0)), None, ""),
+                Style::Deleted => (base.gamma_multiply(0.6), 2.0, Some((2.0, 4.0)), None, "× "),
+            };
+            let stroke = egui::Stroke::new(width, color);
+            let halo = egui::Stroke::new(width + 3.0, Color32::WHITE);
+            let selected = matches!(style, Style::Overlay { selected: true });
             let bounds = annotation_view::bounds(shape);
             let mut rect = Rect::from_min_max(on_screen(bounds.min), on_screen(bounds.max));
+            // Closed, along the edge.
+            let outline = |painter: &egui::Painter, mut corners: Vec<Pos2>, stroke: egui::Stroke, dashes| {
+                match dashes {
+                    Some((dash, gap)) => {
+                        corners.push(corners[0]);
+                        painter.extend(egui::Shape::dashed_line(&corners, stroke, dash, gap));
+                    }
+                    None => {
+                        painter.add(egui::Shape::closed_line(corners, stroke));
+                    }
+                }
+            };
             match shape {
                 Shape::Rectangle { .. } => {
-                    painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
+                    let corners =
+                        vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+                    if let Some(fill) = fill {
+                        painter.rect_filled(rect, 0.0, fill);
+                    }
+                    if selected {
+                        outline(painter, corners.clone(), halo, None);
+                    }
+                    outline(painter, corners, stroke, dashes);
                 }
                 // The same size at any zoom.
                 Shape::Point { .. } => {
-                    painter.circle(rect.center(), 4.5, color, egui::Stroke::new(1.0, Color32::BLACK));
-                    rect = Rect::from_center_size(rect.center(), Vec2::splat(9.0));
+                    let center = rect.center();
+                    match style {
+                        Style::Saved | Style::New | Style::Changed => {
+                            painter.circle(center, 4.5, color, egui::Stroke::new(1.0, Color32::BLACK));
+                        }
+                        _ => {
+                            if selected {
+                                painter.circle_stroke(center, 4.5, halo);
+                            }
+                            painter.circle_stroke(center, 4.5, stroke);
+                        }
+                    }
+                    rect = Rect::from_center_size(center, Vec2::splat(9.0));
                 }
                 Shape::Polygon { points, .. } => {
-                    let corners = points
+                    let corners: Vec<Pos2> = points
                         .iter()
-                        .map(|&[x, y]| on_screen(egui::pos2(x as f32, y as f32)));
-                    painter.add(egui::Shape::closed_line(corners.collect(), stroke));
+                        .map(|&[x, y]| on_screen(egui::pos2(x as f32, y as f32)))
+                        .collect();
+                    if selected {
+                        outline(painter, corners.clone(), halo, None);
+                    }
+                    outline(painter, corners, stroke, dashes);
                 }
             }
-            if let Some(label) = shape.label() {
+            if *style == Style::Deleted && !matches!(shape, Shape::Point { .. }) {
+                let cross = egui::Stroke::new(1.5, Color32::from_rgb(220, 60, 60));
+                painter.line_segment([rect.left_top(), rect.right_bottom()], cross);
+                painter.line_segment([rect.right_top(), rect.left_bottom()], cross);
+            }
+            let text = format!("{prefix}{}", shape.label().unwrap_or_default());
+            if !text.is_empty() && *style != Style::Was {
                 let font = egui::FontId::proportional(12.0);
-                let galley = painter.layout_no_wrap(label.to_owned(), font, Color32::BLACK);
+                let galley = painter.layout_no_wrap(text, font, Color32::BLACK);
                 let size = galley.size() + egui::vec2(6.0, 2.0);
                 // Above the shape, its left edges lined up; inside it where
                 // that would be out of view.
@@ -821,16 +884,28 @@ fn draw_shapes(
         .collect()
 }
 
-/// The shapes to draw on image `index`: those it carries, then those of its
-/// overlay nodes.
-fn shapes_of(view_overlays: &BTreeMap<String, Overlay>, pixels: Option<&Pixels>, index: u64) -> Vec<Shape> {
-    let own = pixels.into_iter().flat_map(|p| &p.shapes);
+/// The shapes to draw on image `index`, with what each is as text: those it
+/// carries, then those of its overlay nodes.
+fn shapes_of(
+    view_overlays: &BTreeMap<String, Overlay>,
+    pixels: Option<&Pixels>,
+    index: u64,
+) -> Vec<(Shape, Option<String>)> {
+    let with_texts = |shapes: &[Shape], texts: &[String]| -> Vec<(Shape, Option<String>)> {
+        let text = |i: usize| texts.get(i).filter(|t| !t.is_empty()).cloned();
+        shapes.iter().enumerate().map(|(i, s)| (s.clone(), text(i))).collect()
+    };
+    let mut all = pixels.map_or_else(Vec::new, |p| with_texts(&p.shapes, &p.texts));
     let overlaid = view_overlays
         .values()
         .filter_map(|o| o.got.as_ref())
-        .filter(|(query, _)| query.index == index)
-        .flat_map(|(_, shapes)| shapes.iter().flatten());
-    own.chain(overlaid).cloned().collect()
+        .filter(|(query, _)| query.index == index);
+    for (_, got) in overlaid {
+        if let Ok((shapes, texts)) = got {
+            all.extend(with_texts(shapes, texts));
+        }
+    }
+    all
 }
 
 /// How a plot is shown, in the bar of its tab: whether it is interactive, and if
@@ -1118,8 +1193,7 @@ fn canvas(
     ui: &mut Ui,
     node: &str,
     view: &mut ImageView,
-    editing: Option<&annotation_view::Layer>,
-    others: &[Shape],
+    editing: Option<&annotation_view::Layers>,
     updating: bool,
     tooltip: bool,
 ) {
@@ -1151,8 +1225,10 @@ fn canvas(
     let mut center = Pos2::from(zoom.center);
     let mut changed = false;
     // Without a shape to draw, dragging pans.
-    let drawing = editing.is_some_and(|layer| layer.shape.is_some())
-        && view.annotator.tool != annotation_view::Tool::Pan;
+    let drawing = editing.is_some_and(|layers| {
+        let layer = layers.layers.get(view.annotator.layer);
+        layers.editable && layer.is_some_and(|l| l.usable && l.shape.is_some())
+    }) && view.annotator.tool != annotation_view::Tool::Pan;
     if response.dragged() && !(drawing && response.dragged_by(egui::PointerButton::Primary)) {
         center -= response.drag_delta() / zoom.scale;
         changed = true;
@@ -1181,9 +1257,9 @@ fn canvas(
         view.zoom = Some(zoom);
     }
     let origin = area.center() - center.to_vec2() * zoom.scale;
-    let on_annotation = editing.is_some_and(|layer| {
+    let on_annotation = editing.filter(|l| l.editable).is_some_and(|layers| {
         let annotator = &mut view.annotator;
-        annotator.interact(ui, &response, layer, origin, zoom.scale)
+        annotator.interact(ui, &response, layers, origin, zoom.scale)
     });
     if response.double_clicked() && !on_annotation {
         view.zoom = None;
@@ -1215,33 +1291,71 @@ fn canvas(
     }
 
     let index = loaded.query.index;
-    let shapes = match view.hide_overlays || info.figure {
-        true => Vec::new(),
-        false => shapes_of(&view.overlays, loaded.content.pixels(), index),
-    };
     let point_on_screen = |p: Pos2| origin + p.to_vec2() * zoom.scale;
-    let drawn = draw_shapes(&painter, &shapes, point_on_screen);
-    let annotations = editing.map_or_else(Vec::new, |layer| {
-        view.annotator.preview(ui, layer, origin, zoom.scale)
-    });
-    let fields = editing.map_or(&[][..], |layer| &layer.fields);
-    // Records without a shape are not on the image.
-    let annotations: Vec<_> = annotations.into_iter().filter(|i| i.shape.is_some()).collect();
-    let shapes: Vec<Shape> = annotations
+    // What other things draw: dashed, and under the records.
+    let overlays: Vec<(Shape, Option<String>)> = match editing {
+        Some(layers) => layers.overlays.iter().map(|o| (o.shape.clone(), o.text.clone())).collect(),
+        None if view.hide_overlays || info.figure => Vec::new(),
+        None => shapes_of(&view.overlays, loaded.content.pixels(), index),
+    };
+    let chosen = view.annotator.selected_overlay();
+    let styled: Vec<(Shape, Style)> = overlays
         .iter()
-        .filter_map(|i| annotation_view::drawn(i, fields))
+        .enumerate()
+        .map(|(i, (shape, _))| (shape.clone(), Style::Overlay { selected: chosen == Some(i) }))
         .collect();
-    // Those of the other layers, which are not edited.
-    let others = draw_shapes(&painter, others, point_on_screen);
-    let rects = draw_shapes(&painter, &shapes, point_on_screen);
-    let annotations: Vec<(i64, Rect)> = annotations
-        .iter()
-        .zip(&rects)
-        .map(|(item, (rect, _))| (item.id, *rect))
-        .collect();
-    let selected = view.annotator.selected();
-    let found = annotations.iter().position(|(id, _)| Some(*id) == selected);
-    if let Some(shape) = found.and_then(|i| shapes.get(i)) {
+    let drawn = draw_shapes(&painter, &styled, point_on_screen);
+    // The records: those of the layers which are not edited first, then those
+    // which are, on top.
+    let mut others = Vec::new();
+    let mut rects = Vec::new();
+    let mut annotations: Vec<(i64, Rect)> = Vec::new();
+    let mut selected_shape = None;
+    if let Some(layers) = editing {
+        let active = view.annotator.layer;
+        let order = layers
+            .layers
+            .iter()
+            .filter(|l| l.number != active)
+            .chain(layers.layers.iter().filter(|l| l.number == active));
+        for layer in order {
+            let editable = layers.editable && layer.number == active;
+            let items = match editable {
+                true => view.annotator.preview(ui, layer, origin, zoom.scale),
+                false => layer.items.clone(),
+            };
+            // Records without a shape are not on the image.
+            let items: Vec<_> = items.into_iter().filter(|i| i.shape.is_some()).collect();
+            let style_of = |item: &plexure_core::annotations::Item| match item.state {
+                ItemState::Saved => Style::Saved,
+                ItemState::New => Style::New,
+                ItemState::Changed => Style::Changed,
+                ItemState::Deleted => Style::Deleted,
+            };
+            let was: Vec<_> = items
+                .iter()
+                .filter_map(|i| i.was.clone().map(|w| (w, Style::Was)))
+                .collect();
+            draw_shapes(&painter, &was, point_on_screen);
+            let shapes: Vec<(Shape, Style)> = items
+                .iter()
+                .filter_map(|i| Some((annotation_view::drawn(i, &layer.fields)?, style_of(i))))
+                .collect();
+            let drawn_here = draw_shapes(&painter, &shapes, point_on_screen);
+            if layer.number == active {
+                let selected = view.annotator.selected_record(active);
+                let found = items.iter().position(|i| Some(i.id) == selected);
+                selected_shape = found
+                    .filter(|&i| items[i].state != ItemState::Deleted)
+                    .and_then(|i| shapes.get(i).map(|(shape, _)| shape.clone()));
+                annotations = items.iter().zip(&drawn_here).map(|(i, (rect, _))| (i.id, *rect)).collect();
+                rects = drawn_here;
+            } else {
+                others.extend(drawn_here);
+            }
+        }
+    }
+    if let Some(shape) = &selected_shape {
         annotation_view::draw_selection(&painter, shape, point_on_screen);
     }
     let mut outline: Vec<Pos2> = view.annotator.outline();

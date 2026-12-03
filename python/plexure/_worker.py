@@ -34,6 +34,7 @@ from plexure._plexure import (
     node_annotations,
     node_choices,
     node_functions,
+    table_classes,
 )
 
 # Longer result texts are cut off.
@@ -160,6 +161,46 @@ def _annotations(data: dict, form: str, layer: tuple | None):
     for index, record in zip(indices, records):
         nested[index].append(record)
     return nested
+
+
+def _typed(text: str, annotation: Any) -> Any:
+    """The value of a field as entered, of the type it has if that is a plain
+    one."""
+    if annotation is bool:
+        return text == "true"
+    if annotation in (int, float):
+        return annotation(text)
+    return text
+
+
+def _describe(layer: tuple | None, item: dict) -> str:
+    """``str()`` of the instance of a model which a record makes, or why there
+    is none."""
+    if layer is None:
+        return ""
+    cls, shape, fields = layer
+    try:
+        arguments = {}
+        if shape is not None and item["shape"] is not None:
+            given = {k: v for k, v in item["shape"].items() if k != "type"}
+            given = {
+                k: (v if k != "points" else [tuple(p) for p in v])
+                for k, v in given.items()
+            }
+            arguments[shape[1]] = shape[2](**given)
+        from plexure import _models
+
+        types = {
+            passed: annotation for _, passed, annotation, _ in _models.describe(cls)[1]
+        }
+        for (passed, choices, multiple), text in zip(fields, item["values"]):
+            if choices is None:
+                arguments[passed] = _typed(text, types.get(passed))
+            else:
+                arguments[passed] = _field(text, choices, multiple)
+        return _shapes.text_of(cls(**arguments))
+    except Exception as error:
+        return f"<{type(error).__name__}: {error}>"
 
 
 def _field(value: Any, choices: tuple | None, multiple: bool) -> Any:
@@ -694,7 +735,10 @@ def _images(value: Any, spec: dict | None) -> "ArrayImages | PilImage":
 
 
 def _with_shapes(pixels: dict, shapes: list) -> dict:
-    return {**pixels, "shapes": shapes} if shapes else pixels
+    if not shapes:
+        return pixels
+    drawn, texts = _shapes.split(shapes)
+    return {**pixels, "shapes": drawn, "texts": texts}
 
 
 class FigureImage(PilImage):
@@ -1329,6 +1373,8 @@ class Worker:
             )
         elif op == "row":
             self.row(request)
+        elif op == "describe":
+            self.describe_records(request)
         elif op == "page":
             self.page(request)
         elif op == "image":
@@ -1477,6 +1523,7 @@ class Worker:
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
             self.annotated = node_annotations()
+            self.table_classes = table_classes()
             self.plots = [_makes_figures(a) for a in annotations]
             loaded = {"event": "loaded", "graph": graph}
             if any(node.get("browser") for node in graph["nodes"]):
@@ -1830,6 +1877,20 @@ class Worker:
             {"event": "page", "id": request["id"], "rows": result, "marked": marked}
         )
 
+    def describe_records(self, request: dict) -> None:
+        """Says what ``str()`` is of the records which are given, which runs the
+        code of the user: on a thread."""
+        self.spawn(self.send_described, request)
+
+    def send_described(self, request: dict) -> None:
+        try:
+            layer = self.table_classes[request["table"]]
+            texts = [_describe(layer, item) for item in request["items"]]
+            result = {"Ok": texts}
+        except BaseException as error:
+            result = {"Err": _failure(error)["message"]}
+        self.send({"event": "described", "id": request["id"], "texts": result})
+
     def row(self, request: dict) -> None:
         """Answers on a thread, as it may have to sort."""
         self.spawn(self.send_row, request)
@@ -1874,7 +1935,8 @@ class Worker:
                 if query["run"] not in self.results:
                     raise LookupError("this result is no longer available")
                 shapes = _shapes.shapes_of(self.results[query["run"]])
-                content = {"overlay": shapes(query["index"])}
+                drawn, texts = _shapes.split(shapes(query["index"]))
+                content = {"overlay": drawn, "texts": texts}
                 self.send(
                     {"event": "image", "id": request["id"], "content": {"Ok": content}}
                 )

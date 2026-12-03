@@ -8,11 +8,11 @@
 //! the records of it. What nodes get from a table are the saved records.
 
 use super::Engine;
-use crate::annotations::{Change, Draft, Edit, Item, MetadataStatus, NodeAnnotations, Row, Table, TableStatus};
+use crate::annotations::{Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus};
 use crate::database::{self, Cell};
 use crate::graph::{Binding, MetadataId, NodeId};
 use crate::protocol::QueryData;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// The most changes which can be taken back, per node and parameter values.
 const UNDOS: usize = 200;
@@ -188,16 +188,45 @@ impl Engine {
                 (Err(why), _) => (Vec::new(), 0, Some(why)),
                 (Ok(_), Err(why)) => (Vec::new(), 0, Some(why.clone())),
                 (Ok((_, records)), Ok(key)) => {
-                    let unsaved: HashSet<i64> = records.drafts.iter().map(|d| d.row.id).collect();
                     let current = records.working.iter().filter(|row| row.key == *key);
-                    let items = current.map(|row| Item {
-                        id: row.id,
-                        index: row.index,
-                        shape: row.shape.clone(),
-                        values: row.values.clone(),
-                        unsaved: unsaved.contains(&row.id),
-                    });
-                    (items.collect(), records.drafts.len(), None)
+                    let mut items: Vec<Item> = current
+                        .map(|row| {
+                            let draft = records.drafts.iter().find(|d| d.row.id == row.id);
+                            let (state, was) = match draft {
+                                None => (ItemState::Saved, None),
+                                Some(d) if d.replaces.is_none() => (ItemState::New, None),
+                                Some(d) => {
+                                    let before = records.saved.iter().find(|r| Some(r.id) == d.replaces);
+                                    let was = before.and_then(|r| r.shape.clone());
+                                    (ItemState::Changed, was.filter(|w| Some(w) != row.shape.as_ref()))
+                                }
+                            };
+                            Item {
+                                id: row.id,
+                                index: row.index,
+                                shape: row.shape.clone(),
+                                values: row.values.clone(),
+                                state,
+                                was,
+                                text: None,
+                            }
+                        })
+                        .collect();
+                    // What is removed is still there, as it was, until it is saved.
+                    let removed = records.drafts.iter().filter(|d| d.deleted && d.row.key == *key);
+                    items.extend(removed.filter_map(|d| {
+                        let row = records.saved.iter().find(|r| Some(r.id) == d.replaces)?;
+                        Some(Item {
+                            id: row.id,
+                            index: row.index,
+                            shape: row.shape.clone(),
+                            values: row.values.clone(),
+                            state: ItemState::Deleted,
+                            was: None,
+                            text: None,
+                        })
+                    }));
+                    (items, records.drafts.len(), None)
                 }
             };
             // The drafts of other values are there too.
@@ -867,6 +896,7 @@ mod tests {
         let layers = view(engine).layers;
         layers[0]
             .iter()
+            .filter(|i| i.state != ItemState::Deleted)
             .filter_map(|i| match i.shape {
                 Some(Shape::Rectangle { x, .. }) => Some(x),
                 _ => None,
@@ -917,7 +947,7 @@ mod tests {
         e.set_parameter(FRAME, Some("1".into()));
         add(&mut e, 1.0);
         assert_eq!(view(&e).unsaved, [1]);
-        assert!(view(&e).layers[0][0].unsaved);
+        assert!(view(&e).layers[0][0].unsaved());
         assert!(view(&e).layers[0][0].id < 0);
         assert!(view(&e).is_unsaved());
         // Drafts are in the database, and are there after a restart.
@@ -930,7 +960,7 @@ mod tests {
         edit(&mut e, Change::Save);
         assert_eq!(view(&e).unsaved, [0]);
         assert!(view(&e).layers[0][0].id > 0);
-        assert!(!view(&e).layers[0][0].unsaved);
+        assert!(!view(&e).layers[0][0].unsaved());
         assert!(results.0.lock().unwrap().drafts.is_empty());
         // Changing a saved one, and removing another, are drafts too.
         add(&mut e, 2.0);
@@ -943,7 +973,13 @@ mod tests {
         assert_eq!(saved(&results), [1.0, 2.0]);
         assert_eq!(view(&e).unsaved, [2]);
         assert_eq!(view(&e).layers[0][0].id, first);
-        assert!(view(&e).layers[0][0].unsaved);
+        assert!(view(&e).layers[0][0].unsaved());
+        // What is changed or removed is told apart, and what was is kept.
+        let items = view(&e).layers.remove(0);
+        assert_eq!(items[0].state, ItemState::Changed);
+        assert_eq!(items[0].was, Some(rectangle(1.0)));
+        assert_eq!((items[1].id, items[1].state), (second, ItemState::Deleted));
+        assert_eq!(items[1].shape, Some(rectangle(2.0)));
         edit(&mut e, Change::Save);
         assert_eq!(saved(&results), [9.0]);
         assert_eq!(view(&e).unsaved, [0]);

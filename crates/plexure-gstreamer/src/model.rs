@@ -641,6 +641,7 @@ impl Tap {
             channels: picture.channels,
             data: std::mem::take(&mut self.data),
             shapes: Vec::new(),
+            texts: Vec::new(),
         })
     }
 }

@@ -6,12 +6,14 @@ The detector is a threshold and a flood fill of numpy and plain Python: what fin
 the boxes is up to you, a neural network among it. What is plexure's is the rest:
 
 - `detect` is an ordinary node. It gives the boxes as `Object`s, which `annotate`
-  draws on the picture as orange proposals, leaving out those which are saved already.
-  The tab lists them at the side: "Accept" makes a record of one (with the label of new
-  ones above the image, and the fields of new ones), and "Accept all" of all; or draw
-  your own, or drag a record to correct it.
+  puts on the picture as overlays. They are drawn dashed, and listed at the side
+  (as `str()` of each `Object` says, so `__str__` below decides how). Select one in
+  the list or on the image, and "Copy" makes a record of it; or draw your own, or
+  drag a record to correct it. The overlay stays, and the copy is drawn over it.
 - `Object` is a table of metadata kept by the frame, with a shape and a field. A
-  record is not there for others before it is saved (💾 Save, or Ctrl+S in the image).
+  record is not there for others before it is saved (💾 Save, or Ctrl+S in the image):
+  until then it is marked in the list and on the image, as are changes (`~`) and
+  removals (`×`).
 - `Review` has one record per frame, without a shape: reviewed or not, with a
   remark. A picture without objects is only one without any if it is reviewed.
 - `training_set` only has the saved records of the frames which were reviewed.
@@ -57,6 +59,11 @@ class Kind(enum.Enum):
 class Object:
     box: Rectangle
     kind: Kind = Kind.PART
+
+    def __str__(self) -> str:
+        "How the lists at the side show it"
+        box = self.box
+        return f"{self.kind.name.lower()} {box.w:.0f}×{box.h:.0f} at {box.x:.0f}, {box.y:.0f}"
 
 
 @metadata(keys=[frame])
@@ -115,27 +122,12 @@ def detect(pixels: np.ndarray, level: int, smallest: int) -> list[Object]:
     ]
 
 
-def overlap(a: Rectangle, b: Rectangle) -> float:
-    "Intersection over union"
-    width = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
-    height = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
-    if width <= 0 or height <= 0:
-        return 0.0
-    both = width * height
-    return both / (a.w * a.h + b.w * b.h - both)
-
-
 @node()
 @image("HxW", annotate=[Object, Review])
-@bind(pixels=picture, proposals=detect, saved=query(Object))
-def annotate(pixels: np.ndarray, proposals: list[Object], saved: list[Object]) -> Image:
-    """The picture with the proposals which have no saved record yet. This node
-    queries what it edits: it is computed again when something is saved."""
-    result = Image.from_numpy(pixels)
-    for proposal in proposals:
-        if all(overlap(proposal.box, mine.box) < 0.5 for mine in saved):
-            result.overlays.append(proposal.box)
-    return result
+@bind(pixels=picture, proposals=detect)
+def annotate(pixels: np.ndarray, proposals: list[Object]) -> Image:
+    "The picture, with what `detect` found as overlays: to select and copy as records"
+    return Image.from_numpy(pixels, overlays=proposals)
 
 
 @node()

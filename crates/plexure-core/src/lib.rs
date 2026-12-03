@@ -33,7 +33,7 @@ pub mod table;
 pub mod tree;
 pub mod value;
 
-pub use annotations::{AnnotateRequest, Change, Edit, NodeAnnotations};
+pub use annotations::{AnnotateRequest, Change, Edit, ItemState, NodeAnnotations};
 pub use browser::{
     Action, Bundle, DataReply, ExportQuery, FIRST_BROWSER_RUN, Follower, is_browser_run,
 };

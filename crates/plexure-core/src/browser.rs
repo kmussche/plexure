@@ -511,7 +511,7 @@ impl Follower {
                 }
             }
             // Browser nodes have nothing to select in.
-            Ok(Event::Row { .. }) => {}
+            Ok(Event::Row { .. } | Event::Described { .. }) => {}
             Ok(Event::Page { id, rows, marked }) => {
                 if let Some(Query::Page(query)) = self.queries.remove(&id) {
                     self.pages.push(Page {

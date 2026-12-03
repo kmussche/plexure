@@ -1818,6 +1818,12 @@ def test_overlays_of_images_and_of_nodes(start):
         "color": None,
     }
 
+    # What `str()` of each says comes with them, to be listed.
+    assert shapes(worker, 1)["Ok"]["texts"] == [
+        "Rectangle(x=1.0, y=2.0, w=3.0, h=4.0, label='box', color=None)"
+    ]
+    assert len(fetch(worker, 2)["Ok"]["texts"]) == 1
+
     run(worker, 2, 3)
     assert len(shapes(worker, 3, 0)["Ok"]["overlay"]) == 1
     assert shapes(worker, 3, 1)["Ok"]["overlay"] == []
@@ -2033,6 +2039,47 @@ def test_record_models_are_built_and_drawn(start):
     run(worker, 4, 5)
     found = shapes(worker, 5)["Ok"]["overlay"]
     assert [s["type"] for s in found] == ["rectangle", "point"]
+
+
+DESCRIBED = """
+import dataclasses
+import numpy as np
+from plexure import Parameter, Rectangle, bind, image, metadata, node
+
+frame = Parameter[int]("frame", default=0)
+
+@metadata(keys=[frame], many=True)
+@dataclasses.dataclass
+class Box:
+    where: Rectangle
+    count: int = 0
+
+    def __str__(self) -> str:
+        return f"Box {self.count} at {self.where.x}"
+
+@node()
+@image("HxW", annotate=Box)
+@bind(frame=frame)
+def picture(frame: int) -> np.ndarray:
+    return np.zeros((4, 5))
+"""
+
+
+def test_records_are_described_by_str_of_their_models(start):
+    require("numpy")
+    worker, _ = start(DESCRIBED)
+    rectangle = {"type": "rectangle", "x": 1, "y": 2, "w": 3, "h": 4}
+    items = [
+        {"key": "a", "shape": rectangle, "values": ["5"]},
+        {"key": "b", "shape": rectangle, "values": ["x"]},
+    ]
+    send(worker, op="describe", id=9, table=0, items=items)
+    event = receive(worker)
+    assert (event["event"], event["id"]) == ("described", 9)
+    # A text which is not a number says why, and the others are not affected.
+    ok = event["texts"]["Ok"]
+    assert ok[0] == "Box 5 at 1.0"
+    assert ok[1].startswith("<ValueError")
 
 
 PATHS = """

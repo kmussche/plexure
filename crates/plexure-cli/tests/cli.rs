@@ -1336,6 +1336,7 @@ fn metadata_is_saved_apart_from_changes_which_survive_the_session() {
          frame = Parameter[int]('frame', default=0)\n\
          @metadata(keys=[frame], many=True)\n@dataclasses.dataclass\n\
          class Box:\n    where: Rectangle\n    note: str = ''\n\
+         \x20   def __str__(self) -> str:\n        return f'Box<{self.note}>'\n\
          @node()\n@image('HxW', annotate=Box)\n@bind(frame=frame)\n\
          def picture(frame: int) -> numpy.ndarray:\n    return numpy.zeros((4, 5))\n\
          @node()\n@bind(boxes=query(Box))\n\
@@ -1375,7 +1376,10 @@ fn metadata_is_saved_apart_from_changes_which_survive_the_session() {
     edit(&first, add(1.0, "a"));
     let snapshot = wait_until(&first, |s| view(s).layers[0].len() == 1);
     assert_eq!(view(&snapshot).unsaved, [1]);
-    assert!(view(&snapshot).layers[0][0].unsaved);
+    assert!(view(&snapshot).layers[0][0].unsaved());
+    // What `str()` of the model says is told by the worker.
+    let snapshot = wait_until(&first, |s| view(s).layers[0][0].text.is_some());
+    assert_eq!(view(&snapshot).layers[0][0].text.as_deref(), Some("Box<a>"));
     // Nothing is given to nodes before it is saved.
     std::thread::sleep(Duration::from_millis(300));
     counted(&first, ".");

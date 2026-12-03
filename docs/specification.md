@@ -1607,10 +1607,15 @@ nodes editing one table which do and do not return a batch. Only the node's own 
 edited, not images inside structured values. A table can be edited by several nodes, each
 showing its records for its own values of the keys.
 
-The image tab has a tool for each table with a shape (the first is the default) and "Pan",
-Undo and Redo, a label and the fields for new records, and at the side a list of the records
-of the image of the chosen table, with a tab per table if there are several. The tools are
-those of shapes:
+The image tab has a tool for each table (the first is the default; a table without a shape
+has one too, which only chooses it) and "Pan", Undo and Redo, Save and Revert. At the side
+are two lists and one form: the overlays of the image, if there are any, then the records
+of the image of every table (with its name above them), each as one line, and under them
+**the form**, the one place to edit in. The form is of the selected record, else of the
+selected overlay, else of a new record of the chosen tool (its label, if the table has a
+shape, and its fields, kept for the next one; "Add" for a table without a shape). Choosing
+a tool selects nothing; selecting a record chooses the table it is of. The tools are those
+of shapes:
 - Rectangles: dragging on empty space draws; on one, its inside moves and its edges and
   corners resize it.
 - Points: a click (or releasing a drag) on empty space adds one; dragging one moves it.
@@ -1626,14 +1631,13 @@ those of shapes:
   area is not made.
 - Delete or Backspace removes the selected one, arrows move it by a pixel (Shift: 10),
   Escape stops a drag or deselects, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes.
-- The list edits `label`, `color` (an unknown one is shown in the error color and not
-  changed) and the numbers of rectangles and points, the fields (a checkbox, a dropdown,
-  any number for flags, or a text field, invalid text being marked and not changed; a field
-  is changed when left), and removes. Fields of new records are set above the image and kept
-  for the next one. A shape without a label is drawn with the value of the first field with
-  choices, and colored by it.
-- A table without a shape has no tool: "Add" makes a record in the list, which is a form.
-  Where there is one record per key, "Add" is only there while there is none, and
+- The form of a record edits `label`, `color` (an unknown one is shown in the error color
+  and not changed) and the numbers of rectangles and points, the fields (a checkbox, a
+  dropdown, any number for flags, or a text field, invalid text being marked and not
+  changed; a field is changed when left), and removes. A shape without a label is drawn
+  with the value of the first field with choices, and colored by it.
+- A table without a shape is not drawn on: "Add" in the form of a new record makes a
+  record. Where there is one record per key, "Add" is only there while there is none, and
   drawing again changes the record.
 - The tab of a batch shows and edits the records of the image shown.
 - Without a connection to the session the records can only be looked at.
@@ -1641,12 +1645,36 @@ those of shapes:
   but needs values for the parameters the table is kept by, as does everything but saving.
   A change made for other values than those of the node by now is dropped.
 
-**Proposals.** Shapes which other things draw on the image (overlays of nodes, of the image)
-and which are of the kind of the chosen table's shape, and are not where a record is, are
-listed at the side as "Proposals", each with "Accept" and with "Accept all": a new record with
-that shape, without its color, with its label or else the label of new ones, and the fields of
-new ones. Nothing else is taken from an overlay. So a node can pre-annotate, and the node which
-edits the table can leave out what was taken over, as it can read the table (see below).
+**What is listed.** A line is what `str()` of the instance of the model says (so `__str__`
+of the class decides how it is shown; the worker is asked, `Request::Describe`, and a record
+is listed by a summary of its shape and fields until it has answered, or if `str()`
+raises, what it raised). An overlay is listed likewise: `str()` of the model instance or
+shape which was returned as overlay (`Image.overlays` and overlay nodes: models with a shape
+field are overlays by that shape, so a node can return the instances it found).
+
+**Selecting.** Overlays can be selected as records can: by their line, or by a click on the
+image. A click takes a record first; clicking again where a record and an overlay overlap
+takes the overlay, and again the record. With Ctrl a click makes a new shape, also on an
+overlay. Only one thing is selected at a time, an overlay or a record, never both. An
+overlay can only be selected and copied, not changed; the "Overlays" checkbox hides them
+(and so takes them from the list).
+
+**Copying.** Where the selected overlay is of the kind of shape of a table (the chosen one
+if it fits, else the first which does), its form has "Copy to Table", which makes a new
+record with that shape, without its color, with its label or else the label of new ones,
+and the fields of new ones. Nothing else is taken from an overlay, and a table of another
+kind gets no button. The overlay stays, and is drawn with the record on top of it; the
+copy is selected, to be changed before saving.
+
+**Telling them apart.** On the image and in the list, by what each is:
+- overlays: dashed, in their own color; the selected one has a white halo;
+- saved records: solid;
+- new ones (not saved): solid and filled, `+` before the label (and in the list);
+- changed ones: solid and lightly filled, `~`, and dotted where the saved record was;
+- removed ones: dotted, crossed out, `×`, still there until the user saves, and listed with
+  a line through them (undo brings them back); their form only says so.
+Which of these a record is, is `Item::state` of the snapshot (`ItemState`, with `was`, the
+saved shape of a changed record).
 
 **Saving.** What the user changes is not kept for others until they save it: the 💾 "Save"
 button (Ctrl+S in the image) makes records of all changes of the tables of the node, whatever

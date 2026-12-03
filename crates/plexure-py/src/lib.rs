@@ -2662,9 +2662,45 @@ fn node_choices(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
         .collect()
 }
 
-/// For every node, how the worker makes the records of its inputs bound to a
-/// table, by input name: the model class, `None` or `(field, passed as, class)` of
-/// its shape, and per other field `(passed as, choices or None, multiple)`.
+/// What a table is read into: the model class, `None` or `(field, passed as,
+/// class)` of its shape, and per other field `(passed as, choices or None,
+/// multiple)`.
+fn table_info<'py>(
+    py: Python<'py>,
+    g: &Global,
+    table: plexure_core::graph::MetadataId,
+) -> PyResult<Option<Bound<'py, PyTuple>>> {
+    let (Some(class), Some(declared)) = (g.tables.get(table.0), g.graph.table(table)) else {
+        return Ok(None);
+    };
+    let fields = class
+        .fields
+        .iter()
+        .zip(&declared.fields)
+        .map(|((passed, values), field)| {
+            let choices = match (&field.choices, values) {
+                (Some(choices), Some(values)) => {
+                    let values = values.iter().map(|v| v.clone_ref(py));
+                    let values = PyList::new(py, values)?;
+                    let options = PyList::new(py, &choices.options)?;
+                    Some((options, values))
+                }
+                _ => None,
+            };
+            let multiple = field.choices.as_ref().is_some_and(|c| c.multiple);
+            (passed, choices, multiple).into_pyobject(py)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let shape = class
+        .shape
+        .as_ref()
+        .map(|(name, passed, class)| (name, passed, class.clone_ref(py)));
+    let info = (class.class.clone_ref(py), shape, fields);
+    Ok(Some(info.into_pyobject(py)?))
+}
+
+/// For every node, what the tables its inputs are bound to are read into, by
+/// input name (see `table_info`).
 #[pyfunction]
 fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
     let g = global();
@@ -2677,37 +2713,22 @@ fn node_annotations(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
                 let Binding::Table { table, .. } = input.binding else {
                     continue;
                 };
-                let (Some(class), Some(declared)) = (g.tables.get(table.0), g.graph.table(table))
-                else {
-                    continue;
-                };
-                let fields = class
-                    .fields
-                    .iter()
-                    .zip(&declared.fields)
-                    .map(|((passed, values), field)| {
-                        let choices = match (&field.choices, values) {
-                            (Some(choices), Some(values)) => {
-                                let values = values.iter().map(|v| v.clone_ref(py));
-                                let values = PyList::new(py, values)?;
-                                let options = PyList::new(py, &choices.options)?;
-                                Some((options, values))
-                            }
-                            _ => None,
-                        };
-                        let multiple = field.choices.as_ref().is_some_and(|c| c.multiple);
-                        (passed, choices, multiple).into_pyobject(py)
-                    })
-                    .collect::<PyResult<Vec<_>>>()?;
-                let shape = class
-                    .shape
-                    .as_ref()
-                    .map(|(name, passed, class)| (name, passed, class.clone_ref(py)));
-                let info = (class.class.clone_ref(py), shape, fields);
-                inputs.set_item(&input.name, info)?;
+                if let Some(info) = table_info(py, &g, table)? {
+                    inputs.set_item(&input.name, info)?;
+                }
             }
             Ok(inputs)
         })
+        .collect()
+}
+
+/// For every table, in the order of the graph, what it is read into, or `None`
+/// (see `table_info`); the worker makes instances to say what `str()` of them is.
+#[pyfunction]
+fn table_classes(py: Python<'_>) -> PyResult<Vec<Option<Bound<'_, PyTuple>>>> {
+    let g = global();
+    (0..g.tables.len())
+        .map(|i| table_info(py, &g, plexure_core::graph::MetadataId(i)))
         .collect()
 }
 
@@ -2739,6 +2760,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;
     m.add_function(wrap_pyfunction!(node_choices, m)?)?;
     m.add_function(wrap_pyfunction!(node_annotations, m)?)?;
+    m.add_function(wrap_pyfunction!(table_classes, m)?)?;
     m.add_class::<Node>()?;
     m.add_class::<Parameter>()?;
     Ok(())

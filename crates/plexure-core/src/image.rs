@@ -380,6 +380,9 @@ pub struct Pixels {
     /// The overlays the image itself carries (see `plexure.Image`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<Shape>,
+    /// What `str()` of each says, as the user lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
 }
 
 impl Pixels {
@@ -506,7 +509,12 @@ pub enum ImageContent {
     /// A plot drawn by the SVG backend.
     Svg { svg: String },
     /// The answer to an [`ImageQuery::overlay`].
-    Shapes { overlay: Vec<Shape> },
+    Shapes {
+        overlay: Vec<Shape>,
+        /// What `str()` of each says, as the user lists them.
+        #[serde(default)]
+        texts: Vec<String>,
+    },
 }
 
 mod as_base64 {
@@ -638,6 +646,7 @@ mod tests {
         let width = (data.len() / (dtype.size() * channels as usize)) as u32;
         Pixels {
             shapes: Vec::new(),
+            texts: Vec::new(),
             dtype,
             width,
             height: 1,

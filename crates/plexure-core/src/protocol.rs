@@ -154,6 +154,13 @@ pub enum Request {
         query: RowQuery,
         columns: Vec<String>,
     },
+    /// Say what `str()` is of the records of table `table` (its place in the
+    /// graph), as the model makes them; answered with [`Event::Described`].
+    Describe {
+        id: u64,
+        table: usize,
+        items: Vec<crate::annotations::Describe>,
+    },
     /// Fetch an image a run returned; answered with [`Event::Image`].
     Image { id: u64, query: ImageQuery },
     /// Deal with what was done with an interactive plot and draw it; answered
@@ -279,6 +286,11 @@ pub enum Event {
     Row {
         id: u64,
         row: Result<PickedRow, String>,
+    },
+    /// The answer to [`Request::Describe`]: the text of each key, in order.
+    Described {
+        id: u64,
+        texts: Result<Vec<String>, String>,
     },
     /// The answer to [`Request::Image`].
     Image {

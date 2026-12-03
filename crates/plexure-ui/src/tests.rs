@@ -14,6 +14,7 @@ use plexure_core::{Shape, ImageInfo, ImageSpec};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{PlotEvent, ToolMode};
 use plexure_core::Sort;
+use plexure_core::ItemState;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1209,7 +1210,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
             index: None,
             values: Vec::new(),
             shape: Some(added),
-            unsaved: false,
+            ..Item::default()
         }],
     );
     steps(&mut harness);
@@ -1237,7 +1238,7 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
                     index: None,
                     values: Vec::new(),
                     shape: Some(shape),
-                    unsaved: false,
+                    ..Item::default()
                 }],
             );
             steps(harness);
@@ -1267,6 +1268,9 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     harness.key_press(egui::Key::Delete);
     steps(&mut harness);
     assert_eq!(edits(&mock), [Change::Remove { layer: 0, id: 7 }]);
+    // Its form is where the list's line is selected.
+    harness.get_by_label("selection of annotation 1 of img").click();
+    steps(&mut harness);
     harness.get_by_label("removal of annotation 1 of img").click();
     steps(&mut harness);
     harness.get_by_label("undo of img").click();
@@ -1396,7 +1400,7 @@ fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
             shape: Some(polygon)
         }]
     );
-    harness.get_by_label("point list of img");
+    harness.get_by_label("point tool of img");
 }
 
 #[test]
@@ -1454,7 +1458,7 @@ fn annotations_of_models_have_widgets_for_their_fields() {
             index: None,
             shape: Some(shape.clone()),
             values: vec!["BAD".into(), "false".into()],
-            unsaved: false,
+            ..Item::default()
         };
         let annotations = NodeAnnotations {
             at: Some("here".into()),
@@ -1469,6 +1473,10 @@ fn annotations_of_models_have_widgets_for_their_fields() {
 
     // Without a label, the first choice is shown.
     harness.get_by_label("new verdict of img");
+    // Selecting a record shows its form where the one for a new one was.
+    harness.get_by_label("selection of annotation 1 of img").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("new verdict of img").is_none());
     harness.get_by_label("seen of annotation 1 of img").click();
     steps(&mut harness);
     let changes: Vec<Change> = std::mem::take(&mut mock.0.borrow_mut().edits)
@@ -1553,7 +1561,8 @@ fn what_is_not_saved_is_marked_and_saved_or_dropped_by_the_user() {
             index: None,
             shape: Some(rectangle.clone()),
             values: Vec::new(),
-            unsaved: unsaved > 0,
+            state: if unsaved > 0 { ItemState::New } else { ItemState::Saved },
+            ..Item::default()
         };
         let annotations = NodeAnnotations {
             at: Some("here".into()),
@@ -1642,7 +1651,7 @@ fn a_table_which_cannot_be_used_says_why_and_is_not_edited() {
 }
 
 #[test]
-fn what_is_drawn_on_the_image_can_be_taken_over_as_records() {
+fn what_is_drawn_on_the_image_can_be_selected_and_copied_into_records() {
     use plexure_core::annotations::{Item, NodeAnnotations};
     use plexure_core::Change;
 
@@ -1659,9 +1668,15 @@ fn what_is_drawn_on_the_image_can_be_taken_over_as_records() {
     harness.get_by_label("show image of img").click();
     steps(&mut harness);
     steps(&mut harness);
-    // What the overlay draws is offered, with the label it has.
-    harness.get_by_label_contains("Proposals (1)");
-    harness.get_by_label("accept proposal 1 of img").click();
+    // What the overlay draws is listed, and a form for a new record is shown.
+    harness.get_by_label_contains("Overlays (1)");
+    harness.get_by_label("new label of img");
+    assert!(harness.query_by_label("copy overlay 1 of img").is_none());
+    // Selecting it takes the place of that form.
+    harness.get_by_label("overlay 1 of img").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("new label of img").is_none());
+    harness.get_by_label("copy overlay 1 of img").click();
     steps(&mut harness);
     let taken = Shape::Rectangle {
         x: 0.0,
@@ -1674,18 +1689,99 @@ fn what_is_drawn_on_the_image_can_be_taken_over_as_records() {
     let add = Change::Add { layer: 0, index: Some(0), shape: Some(taken.clone()), values: Vec::new() };
     assert_eq!(taken_edits(&mock), std::slice::from_ref(&add));
 
-    // Once there is a record of it, it is not a proposal any more.
+    // Once there is a record of it, the overlay is still there, and drawn.
     let record = Item {
         id: -1,
         index: None,
         shape: Some(taken),
         values: Vec::new(),
-        unsaved: true,
+        state: ItemState::New,
+        ..Item::default()
     };
     let annotations = NodeAnnotations { layers: vec![vec![record]], unsaved: vec![1], ..annotations };
     mock.update(|s| s.annotations = [(img, annotations)].into());
     steps(&mut harness);
-    assert!(harness.query_by_label_contains("Proposals").is_none());
+    harness.get_by_label("overlay 1 of img");
+    assert_eq!(shown_image(&harness).shapes.len(), 1);
+    assert_eq!(shown_image(&harness).annotations.len(), 1);
+    // Either an overlay or a record is selected, not both.
+    harness.get_by_label("selection of annotation 1 of img").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("copy overlay 1 of img").is_none());
+    harness.get_by_label("removal of annotation 1 of img");
+    harness.get_by_label("overlay 1 of img").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("removal of annotation 1 of img").is_none());
+    harness.get_by_label("copy overlay 1 of img");
+}
+
+#[test]
+fn an_overlay_is_only_copied_into_a_table_of_its_own_kind() {
+    use plexure_core::annotations::NodeAnnotations;
+    use plexure_core::graph::{Metadata, Region, ShapeKind};
+
+    let mut points = Metadata::new("Spot", Vec::new(), true);
+    points.region = Some(Region { field: "at".into(), shape: ShapeKind::Point });
+    let (mock, mut harness, img) = annotated(vec![points], true);
+    let annotations = NodeAnnotations {
+        at: Some("here".into()),
+        layers: vec![Vec::new()],
+        unsaved: vec![0],
+        unusable: vec![None],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    // The overlay is a rectangle, and the table has points.
+    harness.get_by_label("overlay 1 of img").click();
+    steps(&mut harness);
+    assert!(disabled(&harness, "copy overlay 1 of img"));
+    assert!(taken_edits(&mock).is_empty());
+}
+
+#[test]
+fn changes_are_listed_and_drawn_where_they_are_until_they_are_saved() {
+    use plexure_core::annotations::{Item, NodeAnnotations};
+
+    let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], false);
+    let rectangle = |x: f64| Shape::Rectangle { x, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let item = |id, x, state, text: Option<&str>| Item {
+        id,
+        shape: Some(rectangle(x)),
+        state,
+        was: (state == ItemState::Changed).then(|| rectangle(x + 10.0)),
+        text: text.map(str::to_owned),
+        ..Item::default()
+    };
+    let annotations = NodeAnnotations {
+        at: Some("here".into()),
+        layers: vec![vec![
+            item(1, 1.0, ItemState::Saved, Some("Box(part 1)")),
+            item(2, 2.0, ItemState::Changed, Some("Box(part 2)")),
+            item(-1, 3.0, ItemState::New, None),
+            item(4, 4.0, ItemState::Deleted, Some("Box(part 4)")),
+        ]],
+        unsaved: vec![3],
+        unusable: vec![None],
+        ..NodeAnnotations::default()
+    };
+    mock.update(|s| s.annotations = [(img, annotations)].into());
+    steps(&mut harness);
+    harness.get_by_label("show image of img").click();
+    steps(&mut harness);
+    for number in 1..=4 {
+        harness.get_by_label(&format!("selection of annotation {number} of img"));
+    }
+    // A removed one is selected to be looked at, not edited.
+    harness.get_by_label("selection of annotation 4 of img").click();
+    steps(&mut harness);
+    harness.get_by_label_contains("Removed: it is deleted when you save");
+    assert!(harness.query_by_label("removal of annotation 4 of img").is_none());
+    // All of them are on the image, and so is where the changed one was.
+    assert_eq!(shown_image(&harness).annotations.len(), 4);
 }
 
 #[test]
@@ -1714,7 +1810,7 @@ fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
     steps(&mut harness);
     harness.get_by_label("show image of img").click();
     steps(&mut harness);
-    // No shape: no tool, and nothing to draw.
+    // No shape: nothing to draw or pan.
     assert!(harness.query_by_label("pan tool of img").is_none());
     harness.get_by_label("add label of img").click();
     steps(&mut harness);
@@ -1722,19 +1818,26 @@ fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
     assert_eq!(taken_edits(&mock), [add]);
 
     // With a record, no other is added to that table: it is changed.
-    let record = |id| Item { id, index: None, shape: None, values: vec!["fine".into()], unsaved: false };
+    let record = |id| Item { id, index: None, shape: None, values: vec!["fine".into()], ..Item::default() };
     show(&mock, vec![record(3)], Vec::new());
     steps(&mut harness);
     assert!(harness.query_by_label("add label of img").is_none());
+    // Its form is shown once it is selected.
+    harness.get_by_label("selection of annotation 1 of img").click();
+    steps(&mut harness);
     harness.get_by_label("removal of annotation 1 of img");
     harness.get_by_label("remark of annotation 1 of img");
 
     // The records of the other are a list.
-    harness.get_by_label("note list of img").click();
+    harness.get_by_label("note tool of img").click();
     steps(&mut harness);
     harness.get_by_label("add note of img").click();
     steps(&mut harness);
     show(&mock, vec![record(3)], vec![record(5)]);
+    steps(&mut harness);
+    // The new record is selected, to be corrected; the tool is for another.
+    harness.get_by_label("remark of annotation 1 of img");
+    harness.get_by_label("note tool of img").click();
     steps(&mut harness);
     harness.get_by_label("add note of img").click();
     steps(&mut harness);

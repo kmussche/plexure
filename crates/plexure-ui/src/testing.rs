@@ -465,7 +465,7 @@ impl Backend for Mock {
             }];
             state.images.push(ImageData {
                 query,
-                content: Ok(ImageContent::Shapes { overlay }),
+                content: Ok(ImageContent::Shapes { overlay, texts: Vec::new() }),
             });
             return;
         }
@@ -476,6 +476,7 @@ impl Backend for Mock {
             }) => ImageContent::Svg { svg: SVG.into() },
             plot => ImageContent::Raster(Pixels {
                 shapes: Vec::new(),
+                texts: Vec::new(),
                 dtype: Dtype::Uint8,
                 width,
                 height,

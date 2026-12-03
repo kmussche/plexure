@@ -422,16 +422,16 @@ def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
 - **`many`.** With `many=True` there can be any number of records for the same values of
   the keys (and, for a batch, the same image), else one: a form instead of a list, which
   the node gets as `Verdict | None`.
-- **Editing.** The tab of the images shows a tool for each table with a shape, and a list
-  of the records of the image at the side (a form for a table with one record), with
-  "Add" for what has no shape. Rectangles: drag to draw one (a label for new ones is above
-  the image), or to move or resize one. Points: click to add, drag to move. Polygons: click
-  the corners, close with Enter, a double click or a click on the first corner; drag a
+- **Editing.** The tab of the images has a tool for each table, "✋ Pan", and at the side
+  a list of the records of the image (each as `str()` of it says), with one form under it:
+  of the selected record, or of a new one of the chosen tool (its label and fields, which
+  are kept for the next one; "Add" for a table without a shape). Rectangles: drag to draw
+  one, or to move or resize one. Points: click to add, drag to move. Polygons: click the
+  corners, close with Enter, a double click or a click on the first corner; drag a
   corner, or the middle of an edge to add one; Shift+click removes a corner. Ctrl starts a
   new shape within another. Delete removes the selected one, arrows move it (Shift: by 10
-  pixels), "✋ Pan" (or dragging with another button) pans. The fields of new records are
-  above the image, and those of each in the list. With one record per image, drawing again
-  changes it.
+  pixels), "✋ Pan" (or dragging with another button) pans. With one record per image,
+  drawing again changes it.
 - **Save.** Nothing is kept for others until the user saves: 💾 "Save" (Ctrl+S) makes the
   changes, of all values of the keys, records; "Revert" drops them. What is not saved is in
   the database too, apart from the records, so that it is there after a restart: it is
@@ -449,9 +449,12 @@ def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
   of it in memory: give it a `cache_size`.
 - **Annotating with the help of nodes.** The node which edits a table can read it too, and
   take from nodes which do. That is how to have a node propose what the user then
-  confirms: return the proposals as overlays, leaving out those already saved. Instances of
-  the table's class returned as overlays can be accepted in the tab with a click (see
-  `examples/proposals.py`).
+  confirms: return the proposals as overlays (`Image.overlays`), instances of the table's
+  class included. They are drawn dashed and listed at the side as `str()` of each says, so
+  give the class a `__str__`. The user selects one, in the list or on the image, and
+  "Copy" makes a record of it, to change and save; the overlay stays, so there is no need
+  to leave out what was copied (see `examples/proposals.py`). What is not saved is told
+  apart: new records `+`, changed ones `~`, removed ones `×` (crossed out until saved).
 - **Kept** in the database of the script (see "Keeping results"; no `persist` or `version`
   is needed), in tables of their own named after the script and the class, with a format
   of their own. 🗑 "Clear stored results" and a new `version` leave them alone. Renaming the
