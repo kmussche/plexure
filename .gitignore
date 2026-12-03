@@ -1,6 +1,7 @@
 # Nix
 .direnv
 result
+result-*
 .nixos-test-history
 test_output.log
 
