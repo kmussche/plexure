@@ -282,6 +282,78 @@ def costly() -> dict:
     assert_eq!(result(&session, "costly").0, "{'a': 1}");
 }
 
+/// Inputs bound to one of several sources.
+const CONDITIONAL: &str = "
+from typing import Literal
+from plexure import Parameter, bind, conditional, node
+
+use_fast = Parameter[bool]('use_fast', default=False)
+mode = Parameter[Literal['fast', 'slow']]('mode', default='fast')
+fast_n = Parameter[int]('fast_n', default=1)
+slow_n = Parameter[int]('slow_n', default=100)
+
+@node()
+@bind(n=fast_n)
+def fast(n: int) -> int:
+    return n * 2
+
+@node()
+@bind(n=slow_n)
+def slow(n: int) -> int:
+    return n * 3
+
+@node()
+@bind(v=conditional({'fast': fast, 'slow': slow}, mode))
+def pick(v: int) -> str:
+    return f'v={v}'
+
+@node()
+@bind(v=conditional(fast, use_fast))
+def flagged(v: int | None) -> str:
+    return f'flag={v}'
+
+@node()
+@bind(c=conditional([fast, slow, 7]))
+def either(c: int) -> str:
+    return f'c={c}'
+";
+
+#[test]
+fn conditional_bindings_compute_only_the_source_in_use() {
+    let session = session(&script(CONDITIONAL));
+    assert_eq!(session.snapshot().error, None);
+    assert_eq!(result(&session, "pick").0, "v=2");
+    // Nothing takes `fast` and `slow` but branches: not computed without need.
+    assert_eq!(result(&session, "flagged").0, "flag=None");
+    assert_eq!(result(&session, "either").0, "c=2");
+    let snapshot = session.snapshot();
+    assert_eq!(*node(&snapshot, "slow"), NodeState::Idle);
+    let slow_n = key(&snapshot, "slow_n");
+    assert!(!snapshot.graph.parameter_in_use(slow_n));
+    assert!(snapshot.graph.parameter_in_use(key(&snapshot, "fast_n")));
+
+    // What only the source which is not in use has does not matter to the rest.
+    let NodeState::Done { run: before, .. } = *node(&snapshot, "pick") else {
+        panic!("{snapshot:#?}");
+    };
+    set(&session, "slow_n", "5");
+    let snapshot = wait_until(&session, |s| s.running.is_empty());
+    assert!(matches!(node(&snapshot, "pick"), NodeState::Done { run, .. } if *run == before));
+
+    set(&session, "mode", "slow");
+    assert_eq!(result(&session, "pick").0, "v=15");
+    assert!(session.snapshot().graph.parameter_in_use(slow_n));
+
+    set(&session, "use_fast", "true");
+    assert_eq!(result(&session, "flagged").0, "flag=2");
+
+    // The input which chooses by itself, with a constant among the options.
+    set(&session, "either.c", "7");
+    assert_eq!(result(&session, "either").0, "c=7");
+    set(&session, "either.c", "slow");
+    assert_eq!(result(&session, "either").0, "c=15");
+}
+
 #[test]
 fn nodes_to_be_confirmed_wait_for_it() {
     let source = "

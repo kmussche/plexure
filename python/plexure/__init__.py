@@ -1,6 +1,7 @@
 """plexure: structure Python code as a parameterized compute graph.
 
-Decorate functions with :func:`node`, connect them with :func:`bind` (also to all
+Decorate functions with :func:`node`, connect them with :func:`bind` (also to one
+of several sources, with :func:`conditional`, or to all
 stored results of one, with :func:`query`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
 computations report :func:`progress` and be told to :func:`cancel` (the inputs of
@@ -28,6 +29,7 @@ from ._plexure import (
     bind,
     cancel,
     clear_graph,
+    conditional,
     graph_json,
     image,
     metadata,
@@ -59,6 +61,7 @@ __all__ = [
     "bind",
     "cancel",
     "clear_graph",
+    "conditional",
     "graph",
     "image",
     "metadata",

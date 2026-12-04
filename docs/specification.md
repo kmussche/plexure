@@ -441,6 +441,63 @@ def select(t: float) -> int: ...   # receives the value entered
   "User interface").
 - The output of the node is the `Parameter` as text.
 
+### Conditional bindings
+`@bind(x=conditional(...))` feeds an input from one of several **branches**, chosen by the
+value of a parameter. Only the branch in use is computed and given, so the parameters only
+the others have do not make the node compute again.
+
+```python
+@bind(estimate=conditional({"quick": quick, "exact": exact}, method),
+      factor=conditional(correction, corrected))      # None where corrected is false
+@bind(estimate=conditional([quick, exact, 3.0]))      # the user chooses
+```
+- The **condition** is a `Parameter` or a node returning one, the second argument or
+  `condition=` (both is an error). It is evaluated by the engine from the parameter's value,
+  so that it has to be one: a node returning a plain value cannot be a condition (not yet).
+- **Forms.** One source (a node or a `Parameter`) with a `Parameter[bool]`: one branch, `true`.
+  A mapping with a condition of type `str`, `int`, `bool`, enum or `Literal` (flags
+  cannot): the keys are labelled as the values of the condition are (`true`/`false`, the text
+  of a number or string, the names of enum members or the text of `Literal` values), a
+  key which is not a value, or has the wrong type, is an error. A list or tuple of options takes
+  no condition: the input has an implicit parameter of its own (`node.input`, the
+  first option at first) whose choices are the **labels**: the names of nodes, the names of
+  `Parameter`s (which need one), `str` of a string and `repr` of any other constant; two the
+  same are an error. A branch is a node, a `Parameter` (or a node returning one: the value
+  entered), or in mappings and lists a **constant**, which Python keeps and the function
+  gets as it is.
+- **No branch.** Where the value of the condition has no branch, the input gets nothing: `None`,
+  or its default if it has one, which `optional` in `graph::Conditional` says (the
+  annotation allows `None`, or there is a default). Else the node fails with
+  "`node.input` has no source when `condition` is `value`". Where the values are known
+  (a `bool`, enum or `Literal` condition, one source) and some choose nothing, `optional` is
+  required when decorating. Where the condition has no value (as long as it is unset), the node
+  waits, like for any parameter.
+- **In the graph.** `Binding::Conditional` has the condition, the branches (each a label
+  and a `BranchSource`: node, parameter or constant) and `chosen`, the branch in use, which
+  the engine finds from the values of the parameters before it schedules (`Engine::
+  use_branches`, `Graph::choose`, which makes the graph again with the edges of the new
+  choice). So the graph the engine and snapshots have is that of what is chosen. Edges: the
+  condition is an `EdgeKind::Condition` (it counts as a parameter of the node), the branch in
+  use is a `Data` edge (or `Argument` for a parameter), the others are `EdgeKind::Branch`:
+  they order and lay out the graph, nothing waits for them or gets from them and they pass
+  no parameters. Hence the parameters which affect a node, cache keys, 🔄 and 🗑 follow
+  the branch in use, and the same result is found again when the choice is back. The
+  condition is always among them: results for other choices are told apart even if
+  the branches have nothing of their own.
+- **On demand.** A node only taken by branches, or by nodes which only are, is computed like
+  a lazy node (see "Lazy nodes"), not by itself: when a branch in use of a node to be computed
+  takes it, when it is in view, or after "▶". `Graph::on_demand`. What was computed stays
+  while the branch is not in use, until the inputs change.
+- **Unused.** A node whose every consumer is a branch not in use, or itself such a node, is
+  *inactive* (`Graph::inactive`), and a parameter which only inactive nodes use is not *in
+  use* (`Graph::parameter_in_use`). The graph view and the list of parameters show both
+  grayed (40%, and "Not used with the choices made" for a parameter); they can still be
+  given values. Branch edges are dashed and faint.
+- **Restrictions.** A `persist` node cannot have a conditional input, nor depend on a node
+  which has one (the table of its results would change with the branch): persistence is
+  off, with that as the reason. A server node cannot take a browser node as a branch, like for any binding. Types of branches are not compared with the
+  input, as anywhere else.
+
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
 An input can also be bound to all stored results of a node, with
@@ -1045,6 +1102,9 @@ ImGui views,
 
 A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy node with
 `confirm=True` asks only once it is needed.
+
+A node which only branches of conditional bindings take is on demand in the same way, see
+"Conditional bindings".
 
 ## Caching and persistence
 

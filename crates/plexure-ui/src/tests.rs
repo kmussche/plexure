@@ -292,6 +292,57 @@ fn nodes_defining_parameters_can_be_left_out_of_the_outputs() {
     assert!(!harness.state().hide_parameter_nodes);
 }
 
+/// `a(p)` and `b(q)`, and `pick(c)`, which chooses between them itself.
+fn choosing_between() -> Graph {
+    use plexure_core::graph::{Branch, BranchSource, Conditional};
+    let mut g = GraphBuilder::new();
+    let p = g.add_parameter("int", Some("p".into()));
+    let q = g.add_parameter("int", Some("q".into()));
+    let a = g
+        .add_node("a", None, vec![input("p", "int", Binding::Parameter { parameter: p })], "int")
+        .unwrap();
+    let b = g
+        .add_node("b", None, vec![input("q", "int", Binding::Parameter { parameter: q })], "int")
+        .unwrap();
+    let branch = |label: &str, node| Branch {
+        label: label.into(),
+        source: BranchSource::Node { node },
+    };
+    let by = Binding::Conditional(Conditional {
+        condition: None,
+        branches: vec![branch("a", a), branch("b", b)],
+        optional: false,
+        chosen: None,
+    });
+    let mut c = input("c", "int", by);
+    c.choices = Some(plexure_core::Choices { options: vec!["a".into(), "b".into()], multiple: false });
+    g.add_node("pick", None, vec![c], "int").unwrap();
+    g.build().unwrap()
+}
+
+#[test]
+fn an_input_choosing_its_branch_is_a_parameter_and_what_is_not_in_use_is_known() {
+    let (mock, mut harness) = connected(choosing_between());
+    // The choice is offered, and the first option is the one in use.
+    harness.get_by_label("pick.c");
+    let in_use = |mock: &Mock, label: &str| {
+        let state = mock.0.borrow();
+        let graph = state.engine.graph();
+        let key = graph.parameter_keys().into_iter().find(|&k| graph.parameter_label(k) == label);
+        graph.parameter_in_use(key.expect("there is such a parameter"))
+    };
+    assert!(in_use(&mock, "p") && !in_use(&mock, "q"));
+    mock.update(|s| {
+        let key = s.engine.graph().parameter_keys().into_iter().last().unwrap();
+        s.engine.set_parameter(key, Some("b".into()));
+    });
+    steps(&mut harness);
+    assert!(!in_use(&mock, "p") && in_use(&mock, "q"));
+    // Both are still there to be given values.
+    assert!(harness.query_all_by_label("p").count() > 0);
+    assert!(harness.query_all_by_label("q").count() > 0);
+}
+
 #[test]
 fn bool_parameters_have_an_unset_state() {
     let mut g = GraphBuilder::new();

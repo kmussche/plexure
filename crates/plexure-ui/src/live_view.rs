@@ -197,6 +197,9 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     }
                 });
                 let relation = highlight.params.get(&key).copied();
+                // What only branches which are not chosen use is grayed.
+                let in_use = app.snapshot.graph.parameter_in_use(key);
+                ui.set_opacity(if in_use { 1.0 } else { 0.45 });
                 let named = name(
                     app,
                     ui,
@@ -205,7 +208,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
-                let hint = [Some(ty.clone()), limits.describe()];
+                let unused = (!in_use).then(|| "Not used with the choices made".to_owned());
+                let hint = [Some(ty.clone()), limits.describe(), unused];
                 let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
                 match &limits.description {
                     Some(description) => {
@@ -255,6 +259,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 if let Some(waiting) = waiting {
                     response.response.on_hover_text(waiting);
                 }
+                ui.set_opacity(1.0);
                 ui.end_row();
             }
         });

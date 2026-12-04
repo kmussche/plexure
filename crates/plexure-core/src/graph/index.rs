@@ -1,7 +1,9 @@
 //! What is derived from a [`Graph`] once, when it is built, as it does not change
 //! after that.
 
-use super::{Binding, Edge, Graph, GraphError, Node, NodeId, ParamKey, Parameter, Passes, Vertex};
+use super::{
+    Binding, Edge, EdgeKind, Graph, GraphError, Node, NodeId, ParamKey, Parameter, Passes, Vertex,
+};
 use std::collections::BTreeSet;
 
 /// The edges by their ends, and what follows from them.
@@ -18,6 +20,12 @@ pub(super) struct Index {
     pub(super) order: Vec<NodeId>,
     /// The parameters which affect the result of each node.
     pub(super) parameter_sets: Vec<BTreeSet<ParamKey>>,
+    /// Whether a node is only used as a branch of conditional bindings, or by
+    /// nodes which are: it is computed when one of them takes it, not on its own.
+    pub(super) branch_fed: Vec<bool>,
+    /// Whether nothing which is in use takes from a node: it is only used as a
+    /// branch which is not chosen, or by nodes which are not in use.
+    pub(super) inactive: Vec<bool>,
 }
 
 impl Index {
@@ -96,10 +104,51 @@ impl Index {
                 }
             }
         }
-        if sorted == count {
-            Ok(())
-        } else {
-            Err(GraphError::Cycle)
+        if sorted != count {
+            return Err(GraphError::Cycle);
+        }
+        self.find_use(graph);
+        Ok(())
+    }
+
+    /// Finds [`Self::branch_fed`] and [`Self::inactive`], from the last node on.
+    fn find_use(&mut self, graph: &Graph) {
+        self.branch_fed = vec![false; self.nodes];
+        self.inactive = vec![false; self.nodes];
+        for &id in self.order.iter().rev() {
+            let outgoing: Vec<Edge> = self.outgoing(Vertex::Node(id)).collect();
+            let mut branch = false;
+            let mut other = false;
+            let mut used = false;
+            for edge in outgoing {
+                let Some(to) = edge.to.node() else {
+                    // Defines or is selected from: it is itself of use.
+                    other = true;
+                    used = true;
+                    continue;
+                };
+                let conditional = edge.input.is_some_and(|i| {
+                    matches!(graph.nodes[to.0].inputs[i].binding, Binding::Conditional(_))
+                });
+                match edge.kind {
+                    EdgeKind::Branch => branch = true,
+                    _ if conditional => {
+                        branch = true;
+                        used |= !self.inactive[to.0];
+                    }
+                    EdgeKind::Data if self.branch_fed[to.0] => {
+                        branch = true;
+                        used |= !self.inactive[to.0];
+                    }
+                    _ => {
+                        other = true;
+                        used = true;
+                    }
+                }
+            }
+            self.branch_fed[id.0] = branch && !other;
+            // A node nothing takes from is used for itself.
+            self.inactive[id.0] = self.branch_fed[id.0] && !used;
         }
     }
 
@@ -112,19 +161,27 @@ impl Index {
                 found.extend(graph.table_key(table));
                 continue;
             }
-            let Some(edge) = input.binding.edge(node.id, i) else {
+            let edges = input.binding.edges(node.id, i);
+            if edges.is_empty() {
                 // An implicit one, if it is a parameter at all.
                 found.extend(graph.input_parameter(node.id, i));
-                continue;
-            };
-            match (edge.kind.passes(), edge.from) {
-                (Passes::All, Vertex::Node(from)) => {
-                    found.extend(self.parameter_sets[from.0].iter().copied());
+            }
+            // The one which decides, by itself.
+            if let Binding::Conditional(conditional) = &input.binding
+                && conditional.condition.is_none()
+            {
+                found.insert(ParamKey::Implicit { node: node.id, input: i });
+            }
+            for edge in edges {
+                match (edge.kind.passes(), edge.from) {
+                    (Passes::All, Vertex::Node(from)) => {
+                        found.extend(self.parameter_sets[from.0].iter().copied());
+                    }
+                    (Passes::Itself, Vertex::Parameter(parameter)) => {
+                        found.insert(ParamKey::Explicit { parameter });
+                    }
+                    _ => {}
                 }
-                (Passes::Itself, Vertex::Parameter(parameter)) => {
-                    found.insert(ParamKey::Explicit { parameter });
-                }
-                _ => {}
             }
         }
         found

@@ -12,7 +12,10 @@ use plexure_core::{
 };
 use plexure_core::database::check_mode;
 use plexure_core::Query as Queried;
-use plexure_core::graph::{Annotate as AnnotateSpec, LayerField, Metadata, MetadataId, Region, ShapeKind};
+use plexure_core::graph::{
+    Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
+    LayerField, Metadata, MetadataId, Region, ShapeKind,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
@@ -1025,6 +1028,244 @@ fn cancel() -> Cancel {
     Cancel
 }
 
+/// What one branch of `conditional` gives.
+enum BranchOf {
+    Node(Py<Node>),
+    /// A `Parameter`, or a node defining one.
+    Parameter(Target),
+    /// A value Python keeps, as `values` of [`ConditionalSource`] has it.
+    Constant,
+}
+
+/// What `conditional` gives to `bind`: sources, and what chooses one.
+#[pyclass(module = "plexure", frozen, name = "Conditional")]
+struct ConditionalSource {
+    /// The parameter whose value chooses; none if the input chooses itself.
+    condition: Option<Target>,
+    /// Each with the value of the condition which chooses it.
+    branches: Vec<(String, BranchOf)>,
+    /// What the branches are for the function, by position: the value of a
+    /// constant, else `None`.
+    values: Vec<Py<PyAny>>,
+    /// Whether some value the condition can have is known not to choose one: the
+    /// input has to be able to do without. Where the values are not known
+    /// (numbers and text), it is an error when it happens.
+    gaps: bool,
+}
+
+impl ConditionalSource {
+    /// What an input which chooses by itself offers: its branches.
+    fn selector(&self, py: Python<'_>) -> Option<Choice> {
+        self.condition.is_none().then(|| Choice {
+            choices: Choices {
+                options: self.branches.iter().map(|(label, _)| label.clone()).collect(),
+                multiple: false,
+            },
+            values: self.values.iter().map(|v| v.clone_ref(py)).collect(),
+        })
+    }
+}
+
+impl Target {
+    /// The type of the parameter, as text.
+    fn ty(&self, py: Python<'_>) -> Option<String> {
+        match self {
+            Self::Node(n) => {
+                let node = n.get();
+                defined(py, node, node.parameter?).map(|(ty, _)| ty)
+            }
+            Self::Parameter(p) => Some(p.get().ty.clone()),
+        }
+    }
+}
+
+/// What `value` is as a branch: a node, a parameter, or else (if `constant`)
+/// a value of Python's.
+fn branch_of(value: &Bound<'_, PyAny>, constant: bool) -> PyResult<BranchOf> {
+    if let Ok(parameter) = value.cast::<Parameter>() {
+        return Ok(BranchOf::Parameter(Target::Parameter(parameter.clone().unbind())));
+    }
+    if let Ok(node) = value.cast::<Node>() {
+        return Ok(if node.get().parameter.is_some() {
+            BranchOf::Parameter(Target::Node(node.clone().unbind()))
+        } else {
+            BranchOf::Node(node.clone().unbind())
+        });
+    }
+    if constant {
+        return Ok(BranchOf::Constant);
+    }
+    Err(PyTypeError::new_err(format!(
+        "`conditional` with one source needs a node or a Parameter, not {}: constants go \
+         in a mapping or a list",
+        value.repr()?
+    )))
+}
+
+/// The text of the value of the condition which `key` stands for: a name of
+/// an enum or `Literal` value, the text of an int or str, `true` or `false`.
+fn key_label(
+    key: &Bound<'_, PyAny>,
+    ty: &str,
+    choice: Option<&Choice>,
+) -> PyResult<String> {
+    let py = key.py();
+    if let Some(choice) = choice {
+        for (value, option) in choice.values.iter().zip(&choice.choices.options) {
+            if value.bind(py).eq(key)? {
+                return Ok(option.clone());
+            }
+        }
+        return Err(PyValueError::new_err(format!(
+            "{} is not one of the values of the condition ({})",
+            key.repr()?,
+            choice.choices.options.join(", ")
+        )));
+    }
+    let wrong = || {
+        PyTypeError::new_err(format!(
+            "the key {} cannot be a value of a condition of type {ty}",
+            key.repr().map_or_else(|_| "?".into(), |r| r.to_string())
+        ))
+    };
+    match ty {
+        "bool" if key.is_instance_of::<PyBool>() => {
+            Ok(if key.extract::<bool>()? { "true" } else { "false" }.into())
+        }
+        "int" if key.is_instance_of::<PyInt>() && !key.is_instance_of::<PyBool>() => {
+            Ok(key.str()?.to_string())
+        }
+        "str" if key.is_instance_of::<PyString>() => Ok(key.extract()?),
+        "bool" | "int" | "str" => Err(wrong()),
+        _ => Err(PyTypeError::new_err(format!(
+            "a condition can be a Parameter of type bool, int, str, an enum or a Literal, \
+             not {ty}"
+        ))),
+    }
+}
+
+/// The name of a source, for the list of options.
+fn option_label(value: &Bound<'_, PyAny>, branch: &BranchOf) -> PyResult<String> {
+    match branch {
+        BranchOf::Node(n) => Ok(n.get().name.clone()),
+        BranchOf::Parameter(Target::Node(n)) => Ok(n.get().name.clone()),
+        BranchOf::Parameter(Target::Parameter(p)) => p.get().name.clone().ok_or_else(|| {
+            PyValueError::new_err("a Parameter which is an option needs a name: Parameter[type](name)")
+        }),
+        BranchOf::Constant => match value.cast::<PyString>() {
+            Ok(text) => Ok(text.to_string()),
+            Err(_) => Ok(value.repr()?.to_string()),
+        },
+    }
+}
+
+/// Binds an input to one of several sources, by the value of a parameter, and
+/// only that one is computed: `@bind(x=conditional(source, flag))` gives it
+/// `source` where the `bool` Parameter `flag` is true, and else `None` (or
+/// its default); `conditional({"a": node_a, "b": 3}, which)` where the value of
+/// `which` is a key; `conditional([node_a, node_b])` leaves the choice to the
+/// user, as a parameter of the input.
+#[pyfunction]
+#[pyo3(signature = (source, condition=None))]
+fn conditional(
+    py: Python<'_>,
+    source: &Bound<'_, PyAny>,
+    condition: Option<&Bound<'_, PyAny>>,
+) -> PyResult<ConditionalSource> {
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    let target = |condition: Option<&Bound<'_, PyAny>>| -> PyResult<Target> {
+        let condition = condition.ok_or_else(|| {
+            PyTypeError::new_err(
+                "`conditional` needs a condition: a Parameter, or a node returning one",
+            )
+        })?;
+        Target::of("the condition of `conditional`", condition)
+    };
+    let none = || py.None();
+    let mut branches = Vec::new();
+    let mut values = Vec::new();
+    if source.is_instance(&mapping)? {
+        let condition = target(condition)?;
+        let ty = condition.ty(py).unwrap_or_default();
+        let choice = condition.choice(py);
+        if choice.as_ref().is_some_and(|c| c.choices.multiple) {
+            return Err(PyTypeError::new_err("flags cannot be the condition of `conditional`"));
+        }
+        for item in source.call_method0("items")?.try_iter()? {
+            let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+            let label = key_label(&key, &ty, choice.as_ref())?;
+            let branch = branch_of(&value, true)?;
+            values.push(match branch {
+                BranchOf::Constant => value.clone().unbind(),
+                _ => none(),
+            });
+            branches.push((label, branch));
+        }
+        let covered = |o: &str| branches.iter().any(|(label, _)| label == o);
+        let gaps = match (&choice, ty.as_str()) {
+            (Some(choice), _) => !choice.choices.options.iter().all(|o| covered(o)),
+            (None, "bool") => !["true", "false"].into_iter().all(covered),
+            _ => false,
+        };
+        if branches.is_empty() {
+            return Err(PyValueError::new_err("`conditional` needs at least one source"));
+        }
+        return Ok(ConditionalSource {
+            condition: Some(condition),
+            branches,
+            values,
+            gaps,
+        });
+    }
+    if source.is_instance_of::<PyList>() || source.is_instance_of::<PyTuple>() {
+        if condition.is_some() {
+            return Err(PyTypeError::new_err(
+                "a list of options is chosen from by the user and takes no condition: \
+                 use a mapping to choose by a Parameter",
+            ));
+        }
+        for value in source.try_iter()? {
+            let value = value?;
+            let branch = branch_of(&value, true)?;
+            let label = option_label(&value, &branch)?;
+            if branches.iter().any(|(l, _)| *l == label) {
+                return Err(PyValueError::new_err(format!(
+                    "two of the options are called `{label}`"
+                )));
+            }
+            values.push(match branch {
+                BranchOf::Constant => value.clone().unbind(),
+                _ => none(),
+            });
+            branches.push((label, branch));
+        }
+        if branches.is_empty() {
+            return Err(PyValueError::new_err("`conditional` needs at least one option"));
+        }
+        return Ok(ConditionalSource {
+            condition: None,
+            branches,
+            values,
+            gaps: false,
+        });
+    }
+    let condition = target(condition)?;
+    if condition.ty(py).as_deref() != Some("bool") {
+        return Err(PyTypeError::new_err(
+            "`conditional` with one source needs a Parameter[bool] as condition: \
+             to choose by another value, give a mapping",
+        ));
+    }
+    branches.push(("true".to_owned(), branch_of(source, false)?));
+    values.push(none());
+    Ok(ConditionalSource {
+        condition: Some(condition),
+        branches,
+        values,
+        gaps: true,
+    })
+}
+
 /// What a bind decoration binds an input to.
 enum Source {
     Progress,
@@ -1035,6 +1276,8 @@ enum Source {
     /// What the user entered in a table of metadata.
     Table { class: Py<PyAny>, all: bool },
     Parameter(Py<Parameter>),
+    /// One of several sources, by the value of a parameter.
+    Conditional(Py<ConditionalSource>),
 }
 
 impl Source {
@@ -1053,6 +1296,7 @@ impl Source {
                 all: *all,
             },
             Self::Parameter(p) => Self::Parameter(p.clone_ref(py)),
+            Self::Conditional(c) => Self::Conditional(c.clone_ref(py)),
         }
     }
 }
@@ -1905,6 +2149,8 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
                 },
                 (None, None) => unreachable!("a query is of a node or a table"),
             }
+        } else if let Ok(conditional) = value.cast::<ConditionalSource>() {
+            Source::Conditional(conditional.clone().unbind())
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
         } else if value.is_instance_of::<Progress>() {
@@ -1914,7 +2160,7 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
         } else {
             return Err(PyTypeError::new_err(format!(
                 "input `{name}` can only be bound to a node, a Parameter, a query, \
-                 a setter, progress() or cancel(), not {}",
+                 a setter, progress(), cancel() or conditional(), not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -2157,6 +2403,7 @@ fn register(
                         | Source::Setter(_)
                         | Source::Progress
                         | Source::Cancel
+                        | Source::Conditional(_)
                 )
             );
         // The worker translates what a setter is given by the values of its
@@ -2167,12 +2414,21 @@ fn register(
         };
         // Functions of plexure's, whatever the annotation says.
         let given = matches!(bound, Some(Source::Progress | Source::Cancel));
+        // What the user chooses from, if the input chooses its branch itself.
+        let selector = match bound {
+            Some(Source::Conditional(c)) => Some(c.get().selector(py)),
+            _ => None,
+        };
+        let conditional_input = selector.is_some();
         let (fed, choice) = match parameter {
             Some((fed, choice)) => (Some(fed), choice),
             None => match set {
                 Some(choice) => (None, choice),
                 None if given => (None, None),
-                None => (None, Choice::of(&annotation)?),
+                None => match selector {
+                    Some(selector) => (None, selector),
+                    None => (None, Choice::of(&annotation)?),
+                },
             },
         };
         let fillable = choice.is_some()
@@ -2181,9 +2437,10 @@ fn register(
         let default = if default.is(&empty) {
             None
         } else {
+            // What is chosen from is not what the function has a default of.
             let text = match &choice {
-                Some(choice) => choice.default_text(&default)?,
-                None => default_text(&ty, &default),
+                Some(choice) if !conditional_input => choice.default_text(&default)?,
+                _ => default_text(&ty, &default),
             };
             let repr = if from_node || fillable {
                 None
@@ -2193,7 +2450,18 @@ fn register(
             };
             Some(DefaultValue { text, repr })
         };
-        inputs.push((pname, ty, default, choice));
+        // Without a function: whether an input may be given nothing.
+        let optional = !param.getattr("default")?.is(&empty) || allows_none(&annotation)?;
+        if let Some(Source::Conditional(c)) = bound
+            && c.get().gaps
+            && !optional
+        {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}`: some values of the condition of `{pname}` choose no source, \
+                 so it needs a default, or an annotation which allows None"
+            )));
+        }
+        inputs.push((pname, ty, default, choice, optional));
     }
     let returns = signature.getattr("return_annotation")?;
     if returns.is(&inspect.getattr("Signature")?.getattr("empty")?) {
@@ -2327,8 +2595,17 @@ fn register(
     };
     let mut graph_inputs = Vec::new();
     let mut input_values = Vec::new();
-    for (iname, ty, default, choice) in inputs {
+    for (iname, ty, default, choice, optional) in inputs {
         let (choices, values) = choice.map(|c| (c.choices, c.values)).unzip();
+        // The constants of a conditional binding, whatever chooses.
+        let values = match bindings.iter().find(|(n, _)| *n == iname) {
+            Some((_, Source::Conditional(c))) if values.is_none() => {
+                let c = c.get();
+                let constant = c.branches.iter().any(|(_, b)| matches!(b, BranchOf::Constant));
+                constant.then(|| c.values.iter().map(|v| v.clone_ref(py)).collect())
+            }
+            _ => values,
+        };
         input_values.push(values);
         let binding = match bindings.iter().find(|(n, _)| *n == iname) {
             None => Binding::Implicit,
@@ -2365,6 +2642,50 @@ fn register(
             }
             Some((_, Source::Progress)) => Binding::Progress,
             Some((_, Source::Cancel)) => Binding::Cancel,
+            Some((_, Source::Conditional(c))) => {
+                let c = c.get();
+                let condition = match &c.condition {
+                    Some(target) => {
+                        if target.epoch() != epoch {
+                            return Err(stale(&iname));
+                        }
+                        staged.target(py, target)
+                    }
+                    None => None,
+                };
+                let mut branches = Vec::new();
+                for (label, branch) in &c.branches {
+                    let source = match branch {
+                        BranchOf::Node(n) => {
+                            let n = n.get();
+                            if n.epoch != epoch {
+                                return Err(stale(&iname));
+                            }
+                            BranchSource::Node { node: n.id }
+                        }
+                        BranchOf::Parameter(target) => {
+                            if target.epoch() != epoch {
+                                return Err(stale(&iname));
+                            }
+                            match staged.target(py, target) {
+                                Some(parameter) => BranchSource::Parameter { parameter },
+                                None => return Err(stale(&iname)),
+                            }
+                        }
+                        BranchOf::Constant => BranchSource::Constant,
+                    };
+                    branches.push(GraphBranch {
+                        label: label.clone(),
+                        source,
+                    });
+                }
+                Binding::Conditional(GraphConditional {
+                    condition,
+                    branches,
+                    optional,
+                    chosen: None,
+                })
+            }
             Some((_, Source::Parameter(p))) => {
                 let p = p.get();
                 if p.epoch != epoch {
@@ -2452,6 +2773,28 @@ fn register(
         name,
         parameter,
     })
+}
+
+/// Whether `annotation` allows `None`: it is `None`, or a union with it.
+fn allows_none(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = annotation.py();
+    if annotation.is_none() {
+        return Ok(true);
+    }
+    let typing = py.import("typing")?;
+    let origin = typing.call_method1("get_origin", (annotation,))?;
+    let union = origin.is(&typing.getattr("Union")?)
+        || origin.is(&py.import("types")?.getattr("UnionType")?);
+    if !union {
+        return Ok(false);
+    }
+    let none_type = py.None().bind(py).get_type();
+    for arg in typing.call_method1("get_args", (annotation,))?.try_iter()? {
+        if arg?.is(&none_type) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The type of the parameter `node` defines, and what can be chosen for it.
@@ -2748,6 +3091,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(setter, m)?)?;
     m.add_class::<Setter>()?;
+    m.add_class::<ConditionalSource>()?;
+    m.add_function(wrap_pyfunction!(conditional, m)?)?;
     m.add_function(wrap_pyfunction!(progress, m)?)?;
     m.add_class::<Progress>()?;
     m.add_function(wrap_pyfunction!(cancel, m)?)?;

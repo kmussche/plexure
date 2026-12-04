@@ -45,7 +45,7 @@ pub struct ParamId(pub usize);
 pub struct MetadataId(pub usize);
 
 /// What feeds a node input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Binding {
     /// The output of another node.
@@ -67,8 +67,88 @@ pub enum Binding {
     Progress,
     /// A function telling the node whether to stop. No data dependency.
     Cancel,
+    /// One of several sources, by the value of a parameter, of which only the
+    /// chosen one is computed.
+    Conditional(Conditional),
     /// Not bound: an implicit parameter owned by this input alone.
     Implicit,
+}
+
+/// What feeds an input of a node when it is bound conditionally
+/// (`plexure.conditional`): the value of a parameter says which of the
+/// [`Branch`]es does, and only that one is computed and given to the node.
+///
+/// The condition is a parameter: with `condition` set, an explicit one (a
+/// `bool` for one branch, else of the values the labels of the branches stand
+/// for); without, the implicit parameter of the input, which has the labels as
+/// its choices ([`Input::choices`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conditional {
+    pub condition: Option<ParamId>,
+    /// The sources, each with the text of the value of the condition which
+    /// chooses it (`true` for a `bool`).
+    pub branches: Vec<Branch>,
+    /// Whether the input does without when no branch is chosen (`None`, or its
+    /// Python default). Else that is an error.
+    #[serde(default)]
+    pub optional: bool,
+    /// The branch in use, found by the engine from the value of the condition
+    /// ([`Graph::choose`]); the graph's edges follow it. Where no branch is
+    /// chosen, or the value is not known yet, none.
+    #[serde(default)]
+    pub chosen: Option<usize>,
+}
+
+impl Conditional {
+    /// The parameter which decides, as input `input` of `node`.
+    pub fn condition_key(&self, node: NodeId, input: usize) -> ParamKey {
+        match self.condition {
+            Some(parameter) => ParamKey::Explicit { parameter },
+            None => ParamKey::Implicit { node, input },
+        }
+    }
+
+    /// The branch which `value` of the condition chooses.
+    pub fn branch_for(&self, value: &str) -> Option<usize> {
+        self.branches.iter().position(|b| b.label == value)
+    }
+
+    /// The branch in use, if one is.
+    pub fn branch(&self) -> Option<&Branch> {
+        self.branches.get(self.chosen?)
+    }
+}
+
+/// One source of a [`Conditional`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    /// The value of the condition which chooses it.
+    pub label: String,
+    pub source: BranchSource,
+}
+
+/// What a [`Branch`] gives the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BranchSource {
+    /// The result of a node.
+    Node { node: NodeId },
+    /// The value of an explicit parameter.
+    Parameter { parameter: ParamId },
+    /// A value Python keeps (see `node_choices`): the worker has it.
+    Constant,
+}
+
+impl Binding {
+    /// Whether two bindings are alike but for which branch is in use.
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Conditional(a), Self::Conditional(b)) => {
+                a.condition == b.condition && a.branches == b.branches && a.optional == b.optional
+            }
+            _ => self == other,
+        }
+    }
 }
 
 /// What of a node is queried from the database ([`Binding::Query`]).
@@ -455,6 +535,8 @@ pub enum GraphError {
     NoSuchTable(String),
     /// A table of metadata, or the way a node uses it, is wrong.
     BadMetadata(String),
+    /// A conditional binding which cannot work.
+    BadConditional(String),
     /// A node which cannot say what a parameter is like does so.
     BadSource(String),
     /// A node which runs in the browser queries the database.
@@ -489,7 +571,7 @@ impl fmt::Display for GraphError {
             Self::NoSuchTable(node) => {
                 write!(f, "node `{node}` uses a table of metadata which does not exist")
             }
-            Self::BadMetadata(why) => write!(f, "{why}"),
+            Self::BadMetadata(why) | Self::BadConditional(why) => write!(f, "{why}"),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BrowserHistory(node) => write!(
                 f,
@@ -580,7 +662,37 @@ impl Graph {
     }
 
     pub fn has_lazy(&self) -> bool {
-        self.nodes.iter().any(|n| n.lazy)
+        self.nodes.iter().any(|n| n.lazy) || self.index.branch_fed.contains(&true)
+    }
+
+    /// Whether `node` is computed when a node or a view takes it, not by
+    /// itself: it is `lazy`, or only a branch of conditional bindings (or
+    /// upstream of nodes which are).
+    pub fn on_demand(&self, node: NodeId) -> bool {
+        self.node(node).is_some_and(|n| n.lazy) || self.index.branch_fed.get(node.0) == Some(&true)
+    }
+
+    /// Whether nothing in use takes from `node`: it is only a branch which is
+    /// not chosen, or used by nodes which are not in use. The parameters only
+    /// such nodes have are not in use either, see [`Self::parameter_in_use`].
+    pub fn inactive(&self, node: NodeId) -> bool {
+        self.index.inactive.get(node.0) == Some(&true)
+    }
+
+    /// Whether any node in use is affected by `key`, or it affects none at all.
+    pub fn parameter_in_use(&self, key: ParamKey) -> bool {
+        let nodes = self.downstream_set(key);
+        nodes.is_empty() || nodes.iter().any(|&n| !self.inactive(n))
+    }
+
+    /// The conditional bindings: of which input of which node.
+    pub fn conditionals(&self) -> impl Iterator<Item = (NodeId, usize, &Conditional)> + '_ {
+        self.nodes.iter().flat_map(|n| {
+            n.inputs.iter().enumerate().filter_map(move |(i, input)| match &input.binding {
+                Binding::Conditional(c) => Some((n.id, i, c)),
+                _ => None,
+            })
+        })
     }
 
     /// Whether `node` or a node depending on it has results which are kept.
@@ -637,7 +749,7 @@ impl Graph {
                     && a.browser == b.browser
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
-                        a.name == b.name && a.binding == b.binding && a.choices == b.choices
+                        a.name == b.name && a.binding.same_as(&b.binding) && a.choices == b.choices
                     })
             })
     }
@@ -679,7 +791,11 @@ impl Graph {
             n.inputs
                 .iter()
                 .enumerate()
-                .filter(|(_, input)| input.binding == Binding::Implicit)
+                .filter(|(_, input)| match &input.binding {
+                    Binding::Implicit => true,
+                    Binding::Conditional(c) => c.condition.is_none(),
+                    _ => false,
+                })
                 .map(move |(i, _)| (n.id, i))
         })
     }
@@ -699,6 +815,7 @@ impl Graph {
     /// The parameter feeding input `input` of `node`, if it is fed by one.
     pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
         match self.node(node)?.inputs.get(input)?.binding {
+            Binding::Conditional(ref conditional) => Some(conditional.condition_key(node, input)),
             Binding::Node { .. }
             | Binding::Query { .. }
             | Binding::Table { .. }
@@ -922,7 +1039,7 @@ mod tests {
         let mut g = GraphBuilder::new();
         let node = |g: &mut GraphBuilder, name: &str, bindings: &[Binding]| {
             let inputs = bindings.iter().enumerate();
-            let inputs = inputs.map(|(i, &b)| input(&format!("i{i}"), b)).collect();
+            let inputs = inputs.map(|(i, b)| input(&format!("i{i}"), b.clone())).collect();
             g.add_node(name, None, inputs, "int").unwrap()
         };
         let data = |node| Binding::Node { node };
@@ -1227,7 +1344,7 @@ mod tests {
         let all = Binding::Table { table, all: true };
         // The editor takes from what queries the table, which is edited by it.
         let count = g
-            .add_node("count", None, vec![input("a", own), input("o", Binding::Parameter { parameter: other })], "int")
+            .add_node("count", None, vec![input("a", own.clone()), input("o", Binding::Parameter { parameter: other })], "int")
             .unwrap();
         let every = g.add_node("every", None, vec![input("a", all)], "int").unwrap();
         g.nodes[image.0].inputs.push(input("c", Binding::Node { node: count }));
@@ -1437,5 +1554,135 @@ mod tests {
         let mut cyclic = g.to_builder();
         cyclic.nodes[bounds.0].inputs[1].binding = Binding::Parameter { parameter: p };
         assert_eq!(cyclic.build(), Err(GraphError::Cycle));
+    }
+
+    /// `a(p)`, `b(q)` and `pick(v)` taking one of them by the value of a
+    /// `Literal`-like parameter `which`, with the branch in use `chosen`.
+    fn picking(chosen: Option<usize>) -> (Graph, [NodeId; 3], [ParamId; 3]) {
+        let mut g = GraphBuilder::new();
+        let p = g.add_parameter("int", Some("p".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let which = g.add_parameter("str", Some("which".into()));
+        g.parameters[which.0].choices = Some(Choices {
+            options: vec!["a".into(), "b".into()],
+            multiple: false,
+        });
+        let a = g
+            .add_node("a", None, vec![input("p", Binding::Parameter { parameter: p })], "int")
+            .unwrap();
+        let b = g
+            .add_node("b", None, vec![input("q", Binding::Parameter { parameter: q })], "int")
+            .unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: BranchSource::Node { node },
+        };
+        let by = Binding::Conditional(Conditional {
+            condition: Some(which),
+            branches: vec![branch("a", a), branch("b", b)],
+            optional: false,
+            chosen,
+        });
+        let pick = g.add_node("pick", None, vec![input("v", by)], "int").unwrap();
+        (g.build().unwrap(), [a, b, pick], [p, q, which])
+    }
+
+    #[test]
+    fn a_conditional_binding_depends_on_its_condition_and_the_branch_in_use() {
+        let [a, b, pick] = picking(Some(0)).1;
+        let (g, _, [p, q, which]) = picking(Some(0));
+        let key = |parameter| ParamKey::Explicit { parameter };
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(which), key(p)]));
+        assert_eq!(g.upstream_nodes(pick), BTreeSet::from([a]));
+        assert_eq!(g.downstream_set(key(q)), BTreeSet::from([b]));
+
+        let (g, ..) = picking(Some(1));
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(which), key(q)]));
+        assert_eq!(g.upstream_nodes(pick), BTreeSet::from([b]));
+
+        // No value, or none which chooses: only the condition counts.
+        let (g, ..) = picking(None);
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(which)]));
+        assert!(g.upstream_nodes(pick).is_empty());
+        // The order and layout do not depend on the choice.
+        assert_eq!(g.layers(), picking(Some(0)).0.layers());
+    }
+
+    #[test]
+    fn nodes_only_taken_by_branches_are_on_demand_and_inactive_unless_chosen() {
+        let (g, [a, b, pick], [p, q, which]) = picking(Some(0));
+        assert!(g.on_demand(a) && g.on_demand(b) && !g.on_demand(pick));
+        assert!(!g.inactive(a) && g.inactive(b) && !g.inactive(pick));
+        let key = |parameter| ParamKey::Explicit { parameter };
+        assert!(g.parameter_in_use(key(p)) && g.parameter_in_use(key(which)));
+        assert!(!g.parameter_in_use(key(q)));
+
+        let g = g.choose(&[(pick, 0, Some(1))]);
+        assert!(g.inactive(a) && !g.inactive(b));
+        assert!(!g.parameter_in_use(key(p)) && g.parameter_in_use(key(q)));
+        // Equal but for the branch in use.
+        assert!(g.nodes()[pick.0].inputs[0].binding.same_as(&picking(Some(0)).0.nodes()[pick.0].inputs[0].binding));
+        assert_ne!(g, picking(Some(0)).0);
+        assert_eq!(g, picking(Some(1)).0);
+        // Nothing to change: the same graph.
+        assert_eq!(g.choose(&[(pick, 0, Some(1))]), g);
+    }
+
+    #[test]
+    fn what_a_branch_takes_from_is_on_demand_too() {
+        let mut g = GraphBuilder::new();
+        let load = g.add_node("load", None, vec![input("x", Binding::Implicit)], "int").unwrap();
+        let a = g
+            .add_node("a", None, vec![input("l", Binding::Node { node: load })], "int")
+            .unwrap();
+        let branch = Branch { label: "a".into(), source: BranchSource::Node { node: a } };
+        let by = Binding::Conditional(Conditional {
+            condition: None,
+            branches: vec![branch],
+            optional: true,
+            chosen: None,
+        });
+        let mut pick = input("v", by);
+        pick.choices = Some(Choices { options: vec!["a".into()], multiple: false });
+        let pick = g.add_node("pick", None, vec![pick], "int").unwrap();
+        let g = g.build().unwrap();
+        assert!(g.on_demand(load) && g.on_demand(a) && !g.on_demand(pick));
+        assert!(g.inactive(load) && g.inactive(a));
+        // The input chooses by itself: its own parameter.
+        let own = ParamKey::Implicit { node: pick, input: 0 };
+        assert_eq!(g.parameter_keys().last(), Some(&own));
+        assert_eq!(g.parameter_set(pick), &BTreeSet::from([own]));
+        assert!(matches!(g.parameter_kind(own), Some(Kind::Choice(_))));
+    }
+
+    #[test]
+    fn a_conditional_binding_has_to_make_sense() {
+        let (g, [_, _, pick], [.., which]) = picking(Some(0));
+        let change = |edit: &dyn Fn(&mut Conditional)| {
+            let mut builder = g.to_builder();
+            let Binding::Conditional(c) = &mut builder.nodes[pick.0].inputs[0].binding else {
+                unreachable!();
+            };
+            edit(c);
+            builder.build()
+        };
+        assert!(matches!(change(&|c| c.branches[1].label = "a".into()), Err(GraphError::BadConditional(_))));
+        assert!(matches!(change(&|c| c.branches[1].label = "c".into()), Err(GraphError::BadConditional(_))));
+        assert!(matches!(change(&|c| c.branches.clear()), Err(GraphError::BadConditional(_))));
+        assert!(matches!(change(&|c| c.chosen = Some(5)), Err(GraphError::BadConditional(_))));
+        assert!(matches!(change(&|c| c.condition = None), Err(GraphError::BadConditional(_))));
+        assert!(change(&|c| c.chosen = None).is_ok());
+        let _ = which;
+    }
+
+    #[test]
+    fn a_server_node_cannot_take_a_browser_node_as_a_branch() {
+        let (g, [a, _, pick], _) = picking(Some(0));
+        let mut builder = g.to_builder();
+        builder.nodes[a.0].browser = true;
+        // Even where it is not the one in use.
+        assert!(matches!(builder.clone().build(), Err(GraphError::BrowserInput { .. })));
+        builder.nodes[pick.0].browser = true;
+        assert!(builder.build().is_ok());
     }
 }

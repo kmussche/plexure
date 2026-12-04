@@ -10,7 +10,7 @@
 use crate::graph::Query;
 use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
-use crate::graph::{Binding, Graph, MetadataId, NodeId, ParamKey, PersistMode, ResultKind};
+use crate::graph::{Binding, Graph, MetadataId, Node, NodeId, ParamKey, PersistMode, ResultKind};
 use crate::protocol::QueryData;
 use crate::table;
 use crate::value::{Choices, ValueType};
@@ -498,6 +498,14 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     if let Some(name) = repeated(upstream.iter().map(|n| n.name.as_str())) {
         return Err(format!("two nodes upstream are named `{name}`"));
     }
+    // The table would have to change with the branch in use.
+    let conditional = |n: &Node| n.inputs.iter().any(|i| matches!(i.binding, Binding::Conditional(_)));
+    if let Some(n) = upstream.iter().chain([&node]).find(|n| conditional(n)) {
+        return Err(format!(
+            "`{}` is bound conditionally, which cannot be stored yet",
+            n.name
+        ));
+    }
     let queried: Vec<_> = graph
         .history_set(id)
         .into_iter()
@@ -550,7 +558,9 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Setter { parameter } => json!({
                     "setter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
-                Binding::Implicit | Binding::Progress | Binding::Cancel => Json::Null,
+                Binding::Implicit | Binding::Progress | Binding::Cancel | Binding::Conditional(_) => {
+                    Json::Null
+                }
             };
             // What the function gets which no column says.
             let fixed = graph

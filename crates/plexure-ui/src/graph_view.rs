@@ -67,6 +67,10 @@ fn box_area(ui: &mut Ui, rect: Rect, id: Id) -> (bool, Option<Vec2>) {
     (response.clicked(), delta)
 }
 
+/// How much of what is not in use shows: the nodes only used by branches which
+/// are not chosen, and the parameters only they have.
+const UNUSED_OPACITY: f32 = 0.4;
+
 /// Side of the mark of browser nodes.
 const MARK_SIZE: f32 = 18.0;
 
@@ -163,7 +167,14 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             EdgeKind::Query(_) | EdgeKind::Table => {
                 dashed_curve(ui, from, to, edge_stroke)
             }
-            EdgeKind::Argument | EdgeKind::Definition => curve(ui, from, to, param_stroke),
+            EdgeKind::Argument | EdgeKind::Definition | EdgeKind::Condition => {
+                curve(ui, from, to, param_stroke)
+            }
+            // Faint and dashed: what could feed an input, but another does.
+            EdgeKind::Branch => {
+                let stroke = Stroke::new(1.0, edge_stroke.color.gamma_multiply(0.5));
+                dashed_curve(ui, from, to, stroke);
+            }
             // Dotted: from a node to what it sets.
             EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select => {
                 let points = bezier(from, to, param_stroke).flatten(Some(0.5));
@@ -180,6 +191,8 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         let key = ParamKey::Explicit {
             parameter: parameter.id,
         };
+        // Nothing in use is affected by what is not in use.
+        ui.set_opacity(if graph.parameter_in_use(key) { 1.0 } else { UNUSED_OPACITY });
         let (clicked, delta) = box_area(ui, rect, Id::unique(("parameter-box", i)));
         if clicked {
             done.clicked = Some(Selection::Parameter(key));
@@ -222,8 +235,10 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
 
+    ui.set_opacity(1.0);
     for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
+        ui.set_opacity(if graph.inactive(node.id) { UNUSED_OPACITY } else { 1.0 });
         let (clicked, delta) = box_area(ui, rect, Id::unique(("node-box", node.id.0)));
         if clicked {
             done.clicked = Some(Selection::Node(node.id));
@@ -323,6 +338,29 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                         PARAM_COLOR,
                     )
                 }
+                Binding::Conditional(ref conditional) => {
+                    let key = conditional.condition_key(node.id, i);
+                    if conditional.condition.is_none() {
+                        // Chooses by itself, like an implicit parameter.
+                        let id = Id::unique(("implicit-parameter", node.id.0, i));
+                        if ui.interact(row, id, Sense::click()).clicked() {
+                            done.clicked = Some(Selection::Parameter(key));
+                        }
+                        if let Some(relation) = highlight.params.get(&key) {
+                            ui.painter().rect_filled(
+                                row.shrink2(egui::vec2(4.0, 1.0)),
+                                3.0,
+                                relation.color().map_or(visuals.selection.bg_fill, tint),
+                            );
+                        }
+                    }
+                    let by = graph.parameter_label(key);
+                    let text = match conditional.condition {
+                        None => format!("{}: {}  · choice", input.name, input.ty),
+                        Some(_) => format!("{}: {}  · by {by}", input.name, input.ty),
+                    };
+                    (text, visuals.text_color())
+                }
                 Binding::Setter { .. } => (
                     format!("{}  · setter", input.name),
                     visuals.text_color(),
@@ -366,5 +404,6 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             );
         }
     }
+    ui.set_opacity(1.0);
     done
 }

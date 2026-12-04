@@ -319,7 +319,7 @@ pub enum Status {
     Blocked {
         node: String,
     },
-    /// A lazy node which nothing needs.
+    /// A node computed on demand (lazy, or only a branch) which nothing needs.
     Idle,
     /// Computed in browsers.
     Browser,
@@ -496,6 +496,13 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                 Binding::Table { table, .. } => {
                     let table = graph.table(table).map_or("?", |t| t.name.as_str());
                     format!("{name}=records of {table}")
+                }
+                Binding::Conditional(ref conditional) => {
+                    let key = conditional.condition_key(node.id, index);
+                    let by = graph.parameter_label(key);
+                    let labels: Vec<&str> =
+                        conditional.branches.iter().map(|b| b.label.as_str()).collect();
+                    format!("{name}=one of {} by {by}", labels.join("|"))
                 }
                 // Not something it is computed from.
                 Binding::Setter { .. } | Binding::Progress | Binding::Cancel => return None,
@@ -697,7 +704,7 @@ fn summary(status: &Status) -> String {
         Status::Blocked { node } => {
             format!("`{node}` has to be confirmed (`plexure confirm {node}`)")
         }
-        Status::Idle => "idle (lazy: `plexure show` computes it)".into(),
+        Status::Idle => "idle (on demand: `plexure show` computes it)".into(),
         Status::Browser => "computed in the browser, so not available here".into(),
     }
 }

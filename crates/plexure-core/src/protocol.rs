@@ -37,6 +37,10 @@ pub enum Arg {
     },
     /// The result of an earlier run.
     Result { name: String, run: RunId },
+    /// A value Python keeps for the branch of a conditional binding at `index`.
+    Constant { name: String, index: u32 },
+    /// Nothing: `None`, or the Python default of the input.
+    Absent { name: String },
     /// A data frame of what the database has of a node.
     History { name: String, data: QueryData },
     /// The annotations of a layer.

@@ -3,7 +3,7 @@
 use crate::graph::Query;
 use super::traverse::reach;
 use super::{
-    Binding, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata, MetadataId, Node, NodeId,
+    Binding, Conditional, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata, MetadataId, Node, NodeId,
     ParamId, ParamKey, Parameter, Vertex,
 };
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,41 @@ impl TryFrom<GraphBuilder> for Graph {
 }
 
 impl Graph {
+    /// The same graph with other branches in use: `chosen` has, of conditional
+    /// bindings (node and input), the index of the branch. Everything which
+    /// follows from the edges is found again. The graph was valid, and which
+    /// branch is in use changes neither which edges order nor what is bound
+    /// to what, so it is still.
+    pub fn choose(&self, chosen: &[(NodeId, usize, Option<usize>)]) -> Self {
+        let differs = |&&(node, input, branch): &&(NodeId, usize, Option<usize>)| {
+            matches!(
+                self.node(node).and_then(|n| n.inputs.get(input)).map(|i| &i.binding),
+                Some(Binding::Conditional(c)) if c.chosen != branch
+            )
+        };
+        if !chosen.iter().filter(differs).any(|_| true) {
+            return self.clone();
+        }
+        let mut nodes = self.nodes.to_vec();
+        for &(node, input, branch) in chosen {
+            if let Some(Binding::Conditional(c)) =
+                nodes.get_mut(node.0).and_then(|n| n.inputs.get_mut(input)).map(|i| &mut i.binding)
+            {
+                c.chosen = branch.filter(|&b| b < c.branches.len());
+            }
+        }
+        let mut graph = Self {
+            nodes: nodes.into(),
+            parameters: self.parameters.clone(),
+            metadata: self.metadata.clone(),
+            index: Default::default(),
+        };
+        let mut index = Index::new(&graph.nodes, &graph.parameters);
+        index.sort(&graph).expect("the choice of a branch changes no order");
+        graph.index = Arc::new(index);
+        graph
+    }
+
     /// A builder which starts with what the graph has.
     pub fn to_builder(&self) -> GraphBuilder {
         GraphBuilder {
@@ -318,6 +353,11 @@ impl Graph {
                 }
             }
         }
+        for input in &node.inputs {
+            if let Binding::Conditional(conditional) = &input.binding {
+                self.check_conditional(node, input, conditional)?;
+            }
+        }
         let tables = node.inputs.iter().filter_map(|i| match i.binding {
             Binding::Table { table, .. } => Some(table),
             _ => None,
@@ -329,6 +369,53 @@ impl Graph {
         Ok(())
     }
 
+    /// That a conditional binding has branches which differ, which the value of
+    /// its condition can choose, and that what it refers to exists (the edges do).
+    fn check_conditional(
+        &self,
+        node: &Node,
+        input: &Input,
+        conditional: &Conditional,
+    ) -> Result<(), GraphError> {
+        let bad = |why: String| {
+            Err(GraphError::BadConditional(format!("`{}.{}` {why}", node.name, input.name)))
+        };
+        if conditional.branches.is_empty() {
+            return bad("has no branches".into());
+        }
+        if conditional.chosen.is_some_and(|c| c >= conditional.branches.len()) {
+            return bad("has a branch in use which is not there".into());
+        }
+        let mut seen = HashSet::new();
+        if let Some(branch) = conditional.branches.iter().find(|b| !seen.insert(b.label.as_str())) {
+            return bad(format!("has more than one branch for `{}`", branch.label));
+        }
+        let options = match conditional.condition {
+            // Which the input has as choices, whatever it is typed as.
+            None => input.choices.as_ref().map(|c| &c.options),
+            Some(parameter) => self.parameter(parameter).and_then(|p| p.choices.as_ref()).map(|c| &c.options),
+        };
+        match (conditional.condition, options) {
+            (None, None) => return bad("has no choices to choose a branch by".into()),
+            (None, Some(options)) => {
+                let labels = conditional.branches.iter().map(|b| &b.label);
+                if !labels.eq(options.iter()) {
+                    return bad("has choices which are not its branches".into());
+                }
+            }
+            (Some(_), Some(options)) => {
+                if let Some(b) = conditional.branches.iter().find(|b| !options.contains(&b.label)) {
+                    return bad(format!(
+                        "has a branch for `{}`, which its condition cannot be",
+                        b.label
+                    ));
+                }
+            }
+            (Some(_), None) => {}
+        }
+        Ok(())
+    }
+
     /// That only browser nodes are bound to browser nodes, and that those do
     /// nothing which needs the server.
     fn check_browser(&self, node: &Node) -> Result<(), GraphError> {
@@ -336,7 +423,8 @@ impl Graph {
         if !node.browser {
             let from = node.edges().find_map(|edge| {
                 let (from, _) = edge.nodes()?;
-                let needed = matches!(edge.kind, EdgeKind::Data | EdgeKind::Overlay);
+                let needed =
+                    matches!(edge.kind, EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay);
                 self.node(from).filter(|from| needed && from.browser)
             });
             return match from {

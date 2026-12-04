@@ -135,6 +135,25 @@ def compute_every_node(path):
                             "data": no_records(graph, binding["table"]),
                         }
                     )
+                elif binding["kind"] == "conditional":
+                    # The first branch, whatever chooses it.
+                    source = binding["branches"][0]["source"]
+                    name = input["name"]
+                    if source["kind"] == "node":
+                        run = source["node"]
+                        args.append({"kind": "result", "name": name, "run": run})
+                    elif source["kind"] == "constant":
+                        args.append({"kind": "constant", "name": name, "index": 0})
+                    else:
+                        parameter = parameters[source["parameter"]]
+                        args.append(
+                            {
+                                "kind": "value",
+                                "name": name,
+                                "ty": parameter["ty"],
+                                "text": "2",
+                            }
+                        )
                 elif binding["kind"] == "parameter":
                     parameter = parameters[binding["parameter"]]
                     source = parameter.get("source")

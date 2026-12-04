@@ -17,7 +17,7 @@
 
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
-use super::{Binding, Graph, Node, NodeId, ParamId, Parameter};
+use super::{Binding, BranchSource, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
 /// part of their node, so no edge leads to or from one.
@@ -67,6 +67,14 @@ pub enum EdgeKind {
     Feedback,
     /// Selecting in the results of a node sets a parameter.
     Select,
+    /// An input could be fed by a node or a parameter, but another source is
+    /// in use ([`Binding::Conditional`]). It orders, so that what is chosen
+    /// can change without changing the graph's layout, but nothing waits for
+    /// it or gets from it.
+    Branch,
+    /// The value of a parameter says what an input is fed by
+    /// ([`Binding::Conditional`]).
+    Condition,
 }
 
 /// Which of the parameters of what an edge comes from affect the result of the
@@ -93,7 +101,9 @@ impl EdgeKind {
             | Self::Definition
             | Self::Setter
             | Self::Feedback
-            | Self::Select => false,
+            | Self::Select
+            | Self::Branch
+            | Self::Condition => false,
         }
     }
 
@@ -107,7 +117,9 @@ impl EdgeKind {
             | Self::Overlay
             | Self::Definition
             | Self::Setter
-            | Self::Select => true,
+            | Self::Select
+            | Self::Branch
+            | Self::Condition => true,
             Self::Feedback | Self::Table => false,
         }
     }
@@ -123,6 +135,8 @@ impl EdgeKind {
             Self::Overlay => EdgeGroup::Overlay,
             Self::Setter | Self::Feedback => EdgeGroup::Setter,
             Self::Select => EdgeGroup::Select,
+            Self::Branch => EdgeGroup::Data,
+            Self::Condition => EdgeGroup::Parameter,
         }
     }
 
@@ -135,7 +149,9 @@ impl EdgeKind {
             | Self::Definition
             | Self::Setter
             | Self::Feedback
-            | Self::Select => Followed::Always,
+            | Self::Select
+            | Self::Branch
+            | Self::Condition => Followed::Always,
             Self::Overlay => Followed::AtTheEnd,
         }
     }
@@ -143,7 +159,7 @@ impl EdgeKind {
     pub fn passes(self) -> Passes {
         match self {
             Self::Data => Passes::All,
-            Self::Argument => Passes::Itself,
+            Self::Argument | Self::Condition => Passes::Itself,
             // The keys of a table are found from the binding, not the edge.
             Self::Query(Query::History)
             | Self::Table
@@ -151,7 +167,8 @@ impl EdgeKind {
             | Self::Definition
             | Self::Setter
             | Self::Feedback
-            | Self::Select => Passes::Nothing,
+            | Self::Select
+            | Self::Branch => Passes::Nothing,
         }
     }
 }
@@ -214,25 +231,55 @@ impl Edge {
 }
 
 impl Binding {
-    /// The edge it is as input `input` of `node`, if it is one.
-    pub fn edge(self, node: NodeId, input: usize) -> Option<Edge> {
+    /// The edges it is as input `input` of `node`: one, except for a
+    /// conditional binding, which has the condition, the branch in use and the
+    /// others.
+    pub fn edges(&self, node: NodeId, input: usize) -> Vec<Edge> {
         let this = Vertex::Node(node);
         let (from, to, kind) = match self {
-            Self::Node { node } => (Vertex::Node(node), this, EdgeKind::Data),
-            Self::Query { node, what } => (Vertex::Node(node), this, EdgeKind::Query(what)),
+            Self::Node { node } => (Vertex::Node(*node), this, EdgeKind::Data),
+            Self::Query { node, what } => (Vertex::Node(*node), this, EdgeKind::Query(*what)),
             Self::Parameter { parameter } => {
-                (Vertex::Parameter(parameter), this, EdgeKind::Argument)
+                (Vertex::Parameter(*parameter), this, EdgeKind::Argument)
             }
-            Self::Setter { parameter } => (this, Vertex::Parameter(parameter), EdgeKind::Setter),
+            Self::Setter { parameter } => (this, Vertex::Parameter(*parameter), EdgeKind::Setter),
+            Self::Conditional(conditional) => {
+                let edge = |from, kind| Edge {
+                    from,
+                    to: this,
+                    kind,
+                    input: Some(input),
+                };
+                let condition = conditional
+                    .condition
+                    .map(|p| edge(Vertex::Parameter(p), EdgeKind::Condition));
+                let branches = conditional.branches.iter().enumerate().filter_map(|(i, branch)| {
+                    let chosen = conditional.chosen == Some(i);
+                    match branch.source {
+                        BranchSource::Node { node } => {
+                            let kind = if chosen { EdgeKind::Data } else { EdgeKind::Branch };
+                            Some(edge(Vertex::Node(node), kind))
+                        }
+                        BranchSource::Parameter { parameter } => {
+                            let kind = if chosen { EdgeKind::Argument } else { EdgeKind::Branch };
+                            Some(edge(Vertex::Parameter(parameter), kind))
+                        }
+                        BranchSource::Constant => None,
+                    }
+                });
+                return condition.into_iter().chain(branches).collect();
+            }
             // Between the nodes which edit the table and this one, see [`declared`].
-            Self::Table { .. } | Self::Progress | Self::Cancel | Self::Implicit => return None,
+            Self::Table { .. } | Self::Progress | Self::Cancel | Self::Implicit => {
+                return Vec::new();
+            }
         };
-        Some(Edge {
+        vec![Edge {
             from,
             to,
             kind,
             input: Some(input),
-        })
+        }]
     }
 }
 
@@ -249,7 +296,7 @@ impl Node {
         let inputs = self.inputs.iter().enumerate();
         let feedback = crate::plugin::feedback(&self.returns);
         let bound = inputs
-            .filter_map(|(i, input)| input.binding.edge(self.id, i))
+            .flat_map(|(i, input)| input.binding.edges(self.id, i))
             .map(move |mut edge| {
                 if feedback && edge.kind == EdgeKind::Setter {
                     edge.kind = EdgeKind::Feedback;

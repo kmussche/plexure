@@ -173,6 +173,67 @@ def total(items: list, factor: float, offset: float = 0.0) -> float:
 goes in the brackets. Above,
 `scale` has no value until you enter one, and `offset` is a parameter of `total` alone.
 
+### conditional(source, condition): one of several sources
+
+`@bind(x=conditional(...))` feeds an input from one source out of several, chosen by the
+value of a parameter. Only the source in use is computed, and the parameters that only
+the others have do not count: change one and nothing is computed again. In the list of
+parameters they are grayed.
+
+```python
+from typing import Literal
+from plexure import Parameter, bind, conditional, node
+
+method = Parameter[Literal["quick", "exact"]]("method")
+corrected = Parameter[bool]("corrected")
+
+@node()
+def quick(samples: int = 100) -> float:
+    return 3.0 + samples * 1e-3
+
+@node()
+def exact(samples: int = 100_000) -> float:
+    return 3.14159
+
+@node()
+def correction() -> float:
+    return 0.999
+
+@node()
+@bind(
+    estimate=conditional({"quick": quick, "exact": exact}, method),
+    factor=conditional(correction, corrected),
+)
+def pi(estimate: float, factor: float | None) -> float:
+    return estimate * (factor or 1.0)
+
+@node()
+@bind(estimate=conditional([quick, exact, 3.0]))
+def compared(estimate: float) -> float:
+    return abs(estimate - 3.14159)
+```
+
+The condition is a `Parameter` or a node returning one, as the second argument or
+`condition=`. There are three forms:
+
+- `conditional(source, flag)`: the source (a node or a `Parameter`) where the `bool`
+  parameter is true, and else `None`, or the default of the input. So the input is
+  annotated `T | None` or has a default, like `factor` above.
+- `conditional({key: source, ...}, which)`: the source of the key which is the value of
+  `which`. Keys are of the type of the parameter: `str`, `int`, `bool`, enum members or
+  `Literal` values. A source is a node, a `Parameter`, or a constant, which goes to the
+  function as it is. A value without a key gives `None` (or the default) if the input
+  allows it, and else the node fails saying so. For an enum, `Literal` or `bool`
+  parameter, keys which leave a value out are refused unless the input allows `None`.
+- `conditional([a, b, 3.0])`: the same, with the choice made by the user: the input
+  becomes a parameter (shown as `node.input`) with the names of the nodes and parameters
+  (and the values of constants) as its choices. The first is chosen at first.
+
+A node which only branches take is computed when one of them takes it, or when you open
+a tab of its result or press "▶": like a lazy node, so is what only such nodes take. The
+bound node, which the other nodes depend on as usual, is not lazy. A node cannot be
+`persist` while it, or a node upstream of it, has a conditional input.
+
 ### Parameter[type](name=None, ...): limits and choices
 
 ```python

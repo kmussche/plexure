@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 P = ParamSpec("P")  # noqa: PYI001
@@ -206,11 +206,54 @@ def cancel() -> Cancel:
     soon; whatever it does is discarded.
     """
 
+class Conditional:
+    """One of several sources, chosen by a parameter, to bind an input to."""
+
+@overload
+def conditional(
+    source: Node[..., Any] | Parameter[Any],
+    condition: Node[..., Parameter[bool]] | Parameter[bool],
+) -> Conditional: ...
+@overload
+def conditional(
+    source: Mapping[Any, Any],
+    condition: Node[..., Parameter[Any]] | Parameter[Any],
+) -> Conditional: ...
+@overload
+def conditional(source: Sequence[Any]) -> Conditional: ...
+def conditional(source: Any, condition: Any = None) -> Conditional:
+    """An input which is fed by one of several sources, chosen by the value of a
+    parameter. Only the chosen source is computed, and the parameters only the
+    others have do not count. Bind it: ``@bind(x=conditional(...))``.
+
+    - ``conditional(source, flag)``: ``source`` (a node or a Parameter) where the
+      ``bool`` parameter ``flag`` is true, else ``None`` (or the default of the
+      input), so the input is annotated ``T | None`` or has a default.
+    - ``conditional({key: source, ...}, which)``: the source of the key which
+      the value of the parameter ``which`` is. Keys are of the type of the
+      parameter: ``str``, ``int``, ``bool``, enum members or ``Literal`` values.
+      A source is a node, a Parameter or a constant. Where a value has no key
+      the input does without, as above, unless the keys cover all of them.
+    - ``conditional([a, b])``: the same, for a parameter of the input itself
+      which the user chooses from, by the names of the nodes and parameters (or
+      the values of constants).
+
+    The condition is a Parameter or a node returning one, as a ``condition=``
+    argument or the second one.
+    """
+
 def bind(
-    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter | Progress | Cancel,
+    **bindings: Node[..., Any]
+    | Parameter[Any]
+    | _Query
+    | Setter
+    | Progress
+    | Cancel
+    | Conditional,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
-    setters, :func:`progress` or :func:`cancel`.
+    setters, :func:`progress`, :func:`cancel` or one of several sources by
+    :func:`conditional`.
 
     Bound to a node returning a ``Parameter``, an input gets the value of that
     parameter.

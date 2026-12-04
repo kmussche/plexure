@@ -93,3 +93,17 @@ def test_arrays_example_returns_arrays_which_are_tables():
         "results",
     ]
     assert [n.get("view") for n in nodes] == ["table"] * 4 + ["value"]
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")
+def test_conditional_example_binds_inputs_to_one_of_several_sources():
+    plexure.clear_graph()
+    runpy.run_path(str(EXAMPLES / "conditional.py"), run_name="example")
+    g = plexure.graph()
+    by_name = {n["name"]: n for n in g["nodes"]}
+    pi = {i["name"]: i["binding"] for i in by_name["pi"]["inputs"]}
+    assert [b["label"] for b in pi["estimate"]["branches"]] == ["quick", "exact"]
+    assert [b["label"] for b in pi["factor"]["branches"]] == ["true"]
+    compared = by_name["compared"]["inputs"][0]
+    assert compared["choices"]["options"] == ["quick", "exact", "3.0"]
+    plexure.clear_graph()

@@ -1687,6 +1687,14 @@ class Worker:
                         arg["choices"],
                         self.choices[node].get(arg["name"]),
                     )
+                elif arg["kind"] == "constant":
+                    values[arg["name"]] = self.choices[node][arg["name"]][arg["index"]]
+                elif arg["kind"] == "absent":
+                    # Nothing given: what the function says it has.
+                    if inspect.signature(function).parameters[arg["name"]].default is (
+                        inspect.Parameter.empty
+                    ):
+                        values[arg["name"]] = None
                 elif arg["kind"] == "choice":
                     options = self.choices[node][arg["name"]]
                     values[arg["name"]] = _combine(

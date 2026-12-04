@@ -7,7 +7,10 @@ use crate::graph::Query;
 use crate::history::{Outcome, RunParam};
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
-use crate::graph::{Binding, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey, Vertex};
+use crate::graph::{
+    Binding, BranchSource, Conditional, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey,
+    Vertex,
+};
 use crate::progress::Tracker;
 use crate::cache::DataSource;
 use crate::protocol::{
@@ -124,6 +127,31 @@ pub struct Flushes {
     /// All of them.
     #[serde(default)]
     pub cleared: BTreeMap<NodeId, u64>,
+}
+
+/// What keeps a node from being computed with what it is bound to.
+enum Wait {
+    /// A value is missing, or a node which is to run is not yet.
+    Waiting,
+    /// A node it takes from is to run, or is running.
+    Pending,
+    Failed(NodeId),
+    Cancelled(NodeId),
+    Blocked(NodeId, RunId),
+}
+
+/// What a conditional binding is for now.
+enum Resolved {
+    /// What the branch in use is: a node or a parameter.
+    Binding(Binding),
+    /// A value Python keeps, by the position of the branch.
+    Constant(usize),
+    /// No branch is in use, and the input does without.
+    Absent,
+    /// No branch is in use, which is an error: why.
+    Missing(String),
+    /// Not known yet.
+    Held(Vec<Wait>),
 }
 
 /// Which nodes an [`Engine`] computes.
@@ -442,7 +470,7 @@ impl Engine {
             self.nodes[node.0] = NodeState::Waiting;
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
-        if self.graph.nodes()[node.0].lazy {
+        if self.graph.on_demand(node) {
             self.wanted.insert(node);
         }
         self.schedule();
@@ -462,7 +490,7 @@ impl Engine {
         let mut needed = vec![false; self.nodes.len()];
         for &id in order.iter().rev() {
             let node = &self.graph.nodes()[id.0];
-            needed[id.0] = !node.lazy
+            needed[id.0] = !self.graph.on_demand(id)
                 || self.demanded.contains(&node.name)
                 || self.wanted.contains(&id)
                 || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
@@ -479,7 +507,10 @@ impl Engine {
                             | EdgeKind::Definition
                             | EdgeKind::Setter
                             | EdgeKind::Feedback
-                            | EdgeKind::Select => false,
+                            | EdgeKind::Select
+                            | EdgeKind::Condition => false,
+                            // Another one is in use.
+                            EdgeKind::Branch => false,
                     })
                 });
         }
@@ -1449,7 +1480,7 @@ impl Engine {
         );
         let dropped = self.redo(&owned);
         self.invalidate(owned);
-        if had && self.graph.nodes()[node.0].lazy {
+        if had && self.graph.on_demand(node) {
             self.wanted.insert(node);
         }
         self.forget_unused(dropped);
@@ -1738,6 +1769,7 @@ impl Engine {
     /// Brings every node that is not running or finished up to date, starting runs
     /// for those that are ready.
     fn schedule(&mut self) {
+        self.use_branches();
         let graph = self.graph.clone();
         let order = graph.topological_order();
         // What is stored needs nothing upstream, which decides what lazy nodes
@@ -1770,6 +1802,22 @@ impl Engine {
             // A kept result of a node defining a parameter.
             self.apply(id);
         }
+    }
+
+    /// Puts in use the branches which the values of the conditions of conditional
+    /// bindings choose. What follows from the edges comes with them: which
+    /// parameters affect a node, and what a node waits for.
+    fn use_branches(&mut self) {
+        let chosen: Vec<_> = self
+            .graph
+            .conditionals()
+            .map(|(node, input, conditional)| {
+                let key = conditional.condition_key(node, input);
+                let branch = self.resolved(key).and_then(|value| conditional.branch_for(&value));
+                (node, input, branch)
+            })
+            .collect();
+        self.graph = self.graph.choose(&chosen);
     }
 
     /// What is stored for the current values of `id`, which can be shown without
@@ -1865,6 +1913,78 @@ impl Engine {
             .collect()
     }
 
+    /// The result of node `from`, or what keeps a node from using it.
+    fn result_of(&self, from: NodeId) -> Result<RunId, Wait> {
+        match &self.nodes[from.0] {
+            NodeState::Done { run, .. } => Ok(*run),
+            NodeState::Waiting => Err(Wait::Waiting),
+            // An idle one is needed by now, if the node using it is.
+            NodeState::Pending | NodeState::Running { .. } | NodeState::Idle => Err(Wait::Pending),
+            NodeState::Failed { .. } => Err(Wait::Failed(from)),
+            NodeState::UpstreamFailed { node } => Err(Wait::Failed(*node)),
+            NodeState::Cancelled { node } => Err(Wait::Cancelled(*node)),
+            NodeState::Blocked { node, run } => Err(Wait::Blocked(*node, *run)),
+            // A server node cannot be bound to a browser node.
+            NodeState::Browser => Err(Wait::Waiting),
+        }
+    }
+
+    /// What a function gets for a parameter, or what keeps a node from having it.
+    fn value_of(&self, key: ParamKey) -> Result<String, Vec<Wait>> {
+        if let Some(source) = self.graph.parameter_source(key)
+            && self.pending(key)
+        {
+            let mut waits = Vec::new();
+            // A value the user took away is missing whatever the node says.
+            let unset = |s: &ParamState| s.entered && s.text.is_none();
+            if self.params.get(&key).is_some_and(unset) {
+                waits.push(Wait::Waiting);
+            }
+            waits.push(match &self.nodes[source.0] {
+                NodeState::Pending | NodeState::Running { .. } => Wait::Pending,
+                NodeState::Failed { .. } => Wait::Failed(source),
+                NodeState::UpstreamFailed { node } => Wait::Failed(*node),
+                NodeState::Cancelled { node } => Wait::Cancelled(*node),
+                NodeState::Blocked { node, run } => Wait::Blocked(*node, *run),
+                _ => Wait::Waiting,
+            });
+            return Err(waits);
+        }
+        self.resolved(key).ok_or_else(|| vec![Wait::Waiting])
+    }
+
+    /// What input `input` of `id`, bound by `conditional`, is for now.
+    fn branch(&self, id: NodeId, input: usize, conditional: &Conditional) -> Resolved {
+        let key = conditional.condition_key(id, input);
+        if self.graph.parameter_kind(key).is_none() {
+            return Resolved::Held(vec![Wait::Waiting]);
+        }
+        let value = match self.value_of(key) {
+            Ok(value) => value,
+            Err(waits) => return Resolved::Held(waits),
+        };
+        let found = conditional.branch_for(&value);
+        match found.and_then(|b| Some((b, conditional.branches.get(b)?))) {
+            Some((b, branch)) => match branch.source {
+                BranchSource::Node { node } => Resolved::Binding(Binding::Node { node }),
+                BranchSource::Parameter { parameter } => {
+                    Resolved::Binding(Binding::Parameter { parameter })
+                }
+                BranchSource::Constant => Resolved::Constant(b),
+            },
+            None if conditional.optional => Resolved::Absent,
+            None => {
+                let node = &self.graph.nodes()[id.0];
+                let name = &node.inputs[input].name;
+                let by = self.graph.parameter_label(key);
+                Resolved::Missing(format!(
+                    "`{}.{name}` has no source when `{by}` is `{value}`",
+                    node.name
+                ))
+            }
+        }
+    }
+
     fn next_state(&mut self, id: NodeId, needed: bool) -> NodeState {
         let key = self.key(id);
         if let Some(key) = &key
@@ -1880,8 +2000,54 @@ impl Engine {
         let mut cancelled = None;
         let mut blocked = None;
         let mut unavailable = None;
+        macro_rules! hold {
+            ($wait:expr) => {
+                match $wait {
+                    Wait::Waiting => waiting = true,
+                    Wait::Pending => pending = true,
+                    Wait::Failed(node) => failed = Some(node),
+                    Wait::Cancelled(node) => cancelled = Some(node),
+                    Wait::Blocked(node, run) => blocked = Some((node, run)),
+                }
+            };
+        }
         for (i, input) in node.inputs.iter().enumerate() {
-            if let Binding::Query { node: from, what: Query::History } = input.binding {
+            // A conditional binding is what its branch in use is, once the value
+            // of its condition is known.
+            let chosen;
+            let binding = match &input.binding {
+                Binding::Conditional(conditional) => match self.branch(id, i, conditional) {
+                    Resolved::Binding(binding) => {
+                        chosen = binding;
+                        &chosen
+                    }
+                    Resolved::Constant(index) => {
+                        args.push(Arg::Constant {
+                            name: input.name.clone(),
+                            index: u32::try_from(index).unwrap_or(u32::MAX),
+                        });
+                        continue;
+                    }
+                    Resolved::Absent => {
+                        args.push(Arg::Absent {
+                            name: input.name.clone(),
+                        });
+                        continue;
+                    }
+                    Resolved::Missing(why) => {
+                        unavailable = Some(why);
+                        continue;
+                    }
+                    Resolved::Held(waits) => {
+                        for wait in waits {
+                            hold!(wait);
+                        }
+                        continue;
+                    }
+                },
+                other => other,
+            };
+            if let Binding::Query { node: from, what: Query::History } = *binding {
                 match self.queries.get(&from) {
                     Some(Ok(data)) => args.push(Arg::History {
                         name: input.name.clone(),
@@ -1898,7 +2064,7 @@ impl Engine {
                 }
                 continue;
             }
-            if let Binding::Table { table, all } = input.binding {
+            if let Binding::Table { table, all } = *binding {
                 let key = match all {
                     true => Default::default(),
                     false => self.graph.table_key(table),
@@ -1935,7 +2101,7 @@ impl Engine {
                 }
                 continue;
             }
-            if let Binding::Setter { parameter } = input.binding {
+            if let Binding::Setter { parameter } = *binding {
                 if let Some(p) = self.graph.parameter(parameter) {
                     args.push(Arg::Setter {
                         name: input.name.clone(),
@@ -1946,40 +2112,32 @@ impl Engine {
                 }
                 continue;
             }
-            if matches!(input.binding, Binding::Progress) {
+            if matches!(binding, Binding::Progress) {
                 args.push(Arg::Progress {
                     name: input.name.clone(),
                 });
                 continue;
             }
-            if matches!(input.binding, Binding::Cancel) {
+            if matches!(binding, Binding::Cancel) {
                 args.push(Arg::Cancel {
                     name: input.name.clone(),
                 });
                 continue;
             }
-            if let Binding::Node { node: from } = input.binding {
-                match &self.nodes[from.0] {
-                    NodeState::Done { run, .. } => args.push(Arg::Result {
+            if let Binding::Node { node: from } = *binding {
+                match self.result_of(from) {
+                    Ok(run) => args.push(Arg::Result {
                         name: input.name.clone(),
-                        run: *run,
+                        run,
                     }),
-                    NodeState::Waiting => waiting = true,
-                    // An idle one is needed by now, if this node is.
-                    NodeState::Pending | NodeState::Running { .. } | NodeState::Idle => {
-                        pending = true;
-                    }
-                    NodeState::Failed { .. } => failed = Some(from),
-                    NodeState::UpstreamFailed { node } => failed = Some(*node),
-                    NodeState::Cancelled { node } => cancelled = Some(*node),
-                    NodeState::Blocked { node, run } => blocked = Some((*node, *run)),
-                    // A server node cannot be bound to a browser node.
-                    NodeState::Browser => waiting = true,
+                    Err(wait) => hold!(wait),
                 }
                 continue;
             }
-            let Some(key) = self.graph.input_parameter(id, i) else {
-                continue;
+            let key = match *binding {
+                Binding::Parameter { parameter } => ParamKey::Explicit { parameter },
+                Binding::Implicit => ParamKey::Implicit { node: id, input: i },
+                _ => continue,
             };
             let ty = self.graph.parameter_type(key);
             let Some(kind) = self.graph.parameter_kind(key) else {
@@ -1991,27 +2149,14 @@ impl Engine {
                 waiting |= !all_default;
                 continue;
             };
-            if let Some(source) = self.graph.parameter_source(key)
-                && self.pending(key)
-            {
-                // A value the user took away is missing whatever the node says.
-                let unset = |s: &ParamState| s.entered && s.text.is_none();
-                if self.params.get(&key).is_some_and(unset) {
-                    waiting = true;
+            let text = match self.value_of(key) {
+                Ok(text) => text,
+                Err(waits) => {
+                    for wait in waits {
+                        hold!(wait);
+                    }
+                    continue;
                 }
-                match &self.nodes[source.0] {
-                    NodeState::Pending | NodeState::Running { .. } => pending = true,
-                    NodeState::Failed { .. } => failed = Some(source),
-                    NodeState::UpstreamFailed { node } => failed = Some(*node),
-                    NodeState::Cancelled { node } => cancelled = Some(*node),
-                    NodeState::Blocked { node, run } => blocked = Some((*node, *run)),
-                    _ => waiting = true,
-                }
-                continue;
-            }
-            let Some(text) = self.resolved(key) else {
-                waiting = true;
-                continue;
             };
             let name = input.name.clone();
             match kind {
@@ -2200,6 +2345,13 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
     let Some(kind) = graph.parameter_kind(key) else {
         return state(None);
     };
+    // What chooses among branches starts with the first.
+    if let ParamKey::Implicit { node, input } = key
+        && let Some(Binding::Conditional(c)) = graph.node(node).and_then(|n| n.inputs.get(input)).map(|i| &i.binding)
+        && c.condition.is_none()
+    {
+        return state(c.branches.first().map(|b| b.label.clone()));
+    }
     if let Some(default) = limits.and_then(|l| l.default.clone()) {
         return state(Some(default));
     }
@@ -2253,7 +2405,7 @@ mod tests {
         let p = g.add_parameter("float", None);
         let bound = Binding::Parameter { parameter: p };
         let bar = g
-            .add_node("bar", None, vec![input("x", "float", bound)], "float")
+            .add_node("bar", None, vec![input("x", "float", bound.clone())], "float")
             .unwrap();
         let baz = g
             .add_node(
@@ -2648,7 +2800,7 @@ mod tests {
         let bound = Binding::Parameter { parameter: p };
         g.add_node("compute", None, vec![], "int").unwrap();
         let bar = g
-            .add_node("bar", None, vec![input("x", "float", bound)], "float")
+            .add_node("bar", None, vec![input("x", "float", bound.clone())], "float")
             .unwrap();
         let show = g
             .add_node(
@@ -4397,5 +4549,148 @@ mod tests {
     fn a_lazy_node_without_its_value_is_waiting() {
         let e = lazy(true);
         assert_eq!(e.node_states()[0], NodeState::Waiting);
+    }
+
+    /// `a(p)`, `b(q)` and `pick(v)`, which takes one of them by `which`, where
+    /// `all` says whether both are branches.
+    fn picking(all: bool, optional: bool) -> Engine {
+        use crate::graph::{Branch, BranchSource, Conditional};
+        let mut g = GraphBuilder::new();
+        let p = g.add_parameter("int", Some("p".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let which = g.add_parameter("str", Some("which".into()));
+        g.parameters[which.0].choices = Some(Choices {
+            options: vec!["a".into(), "b".into()],
+            multiple: false,
+        });
+        let a = g
+            .add_node("a", None, vec![input("p", "int", Binding::Parameter { parameter: p })], "int")
+            .unwrap();
+        let b = g
+            .add_node("b", None, vec![input("q", "int", Binding::Parameter { parameter: q })], "int")
+            .unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: BranchSource::Node { node },
+        };
+        let mut branches = vec![branch("a", a)];
+        branches.extend(all.then(|| branch("b", b)));
+        let by = Binding::Conditional(Conditional {
+            condition: Some(which),
+            branches,
+            optional,
+            chosen: None,
+        });
+        let pick = g.add_node("pick", None, vec![input("v", "int", by)], "int").unwrap();
+        g.nodes[pick.0].storage.cache = true;
+        let mut e = engine(g.build().unwrap());
+        let key = |parameter| ParamKey::Explicit { parameter };
+        e.set_parameter(key(p), Some("1".into()));
+        e.set_parameter(key(q), Some("2".into()));
+        e.set_parameter(key(which), Some("a".into()));
+        e
+    }
+
+    fn explicit(parameter: usize) -> ParamKey {
+        ParamKey::Explicit { parameter: ParamId(parameter) }
+    }
+
+    /// The arguments of the next run of `node`.
+    fn args_of(e: &mut Engine, node: usize) -> Vec<Arg> {
+        let found = e.take_requests().into_iter().find_map(|r| match r {
+            Request::Run { node: n, args, .. } if n == node => Some(args),
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("node {node} was not run"))
+    }
+
+    #[test]
+    fn only_the_branch_in_use_is_computed_and_given() {
+        let mut e = picking(true, false);
+        // `b` is only taken as a branch which is not in use.
+        assert_eq!(e.node_states()[1], NodeState::Idle);
+        let started = runs(&mut e);
+        assert_eq!(started.iter().map(|r| r.1).collect::<Vec<_>>(), [0]);
+        e.done(started[0].0, output("1"));
+        let args = args_of(&mut e, 2);
+        assert!(matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0), "{args:?}");
+    }
+
+    #[test]
+    fn what_only_another_branch_has_changes_nothing() {
+        let mut e = picking(true, false);
+        let a = runs(&mut e)[0].0;
+        e.done(a, output("1"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("1"));
+        assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+        // `q` is for the branch which is not in use.
+        e.set_parameter(explicit(1), Some("5".into()));
+        assert!(runs(&mut e).is_empty());
+        assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+        // `p` is for the one in use.
+        e.set_parameter(explicit(0), Some("7".into()));
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        assert_eq!(started_nodes(&mut e), [0]);
+    }
+
+    #[test]
+    fn choosing_another_branch_computes_it_and_the_old_one_is_not_in_use() {
+        let mut e = picking(true, false);
+        let a = runs(&mut e)[0].0;
+        e.done(a, output("1"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("1"));
+
+        e.set_parameter(explicit(2), Some("b".into()));
+        assert_eq!(started_nodes(&mut e), [1]);
+        assert_eq!(e.node_states()[2], NodeState::Pending);
+        let b = e.take_requests();
+        assert!(b.is_empty());
+        // `a` is not in use now.
+        assert!(e.graph().inactive(NodeId(0)));
+    }
+
+    #[test]
+    fn a_kept_result_is_found_by_the_branch_and_not_by_the_parameters_alone() {
+        let mut e = picking(true, false);
+        let a = runs(&mut e)[0].0;
+        e.done(a, output("1"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("from a"));
+        e.set_parameter(explicit(2), Some("b".into()));
+        let b = runs(&mut e)[0].0;
+        e.done(b, output("2"));
+        let second = runs(&mut e)[0].0;
+        e.done(second, output("from b"));
+        // Back: what was kept for `a`, not what `b` gave.
+        e.set_parameter(explicit(2), Some("a".into()));
+        assert!(runs(&mut e).is_empty());
+        let NodeState::Done { output, .. } = &e.node_states()[2] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert_eq!(output.text, "from a");
+    }
+
+    #[test]
+    fn without_a_branch_the_input_does_without_or_it_is_an_error() {
+        let mut e = picking(false, true);
+        e.set_parameter(explicit(2), Some("b".into()));
+        let args = args_of(&mut e, 2);
+        assert!(matches!(args[..], [Arg::Absent { .. }]), "{args:?}");
+
+        let mut e = picking(false, false);
+        e.set_parameter(explicit(2), Some("b".into()));
+        let NodeState::Failed { failure } = &e.node_states()[2] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert!(failure.message.contains("`pick.v` has no source when `which` is `b`"), "{failure:?}");
+    }
+
+    #[test]
+    fn a_node_waits_for_the_value_which_chooses() {
+        let mut e = picking(true, false);
+        e.set_parameter(explicit(2), None);
+        assert_eq!(e.node_states()[2], NodeState::Waiting);
     }
 }
