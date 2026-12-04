@@ -310,6 +310,7 @@ fn choosing_between() -> Graph {
     };
     let by = Binding::Conditional(Conditional {
         condition: None,
+        by_node: None,
         branches: vec![branch("a", a), branch("b", b)],
         optional: false,
         chosen: None,

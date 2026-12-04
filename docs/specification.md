@@ -493,10 +493,15 @@ the others have do not make the node compute again.
   use* (`Graph::parameter_in_use`). The graph view and the list of parameters show both
   grayed (40%, and "Not used with the choices made" for a parameter); they can still be
   given values. Branch edges are dashed and faint.
-- **Restrictions.** A `persist` node cannot have a conditional input, nor depend on a node
-  which has one (the table of its results would change with the branch): persistence is
-  off, with that as the reason. A server node cannot take a browser node as a branch, like for any binding. Types of branches are not compared with the
-  input, as anywhere else.
+- **Persistence.** A `persist` node may have conditional inputs, or depend on nodes which have.
+  Its table is made of what *every* choice can make a result of, so that it does not change
+  with the choice (see "Caching and persistence"): a column for each parameter of each
+  branch, empty (NULL) in a row where the branch the result was computed with does not have
+  it. The condition always has a value. So `quick_n` is empty in the row of a result computed
+  with `method = "exact"`, and both are found again when the choice is back, also after a
+  restart.
+- **Restrictions.** A server node cannot take a browser node as a branch, like for any binding.
+  Types of branches are not compared with the input, as anywhere else.
 
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
@@ -1217,7 +1222,10 @@ of it, and the path of the database file.
 `<script>@<node>@<version>`, where `<script>` is the path of the script in its git
 repository, or else its full path. It has:
 - a column `p:<name>` per parameter upstream that can be given a value, with the name as in
-  the user interface;
+  the user interface. Where inputs are bound conditionally (see "Conditional bindings"),
+  upstream is that of every branch, and a column which only some branches have may be empty
+  (NULL, no `NOT NULL`): where the result was computed with another branch. Such rows are found
+  with `IS`, not `=`. The same goes for `q:` and `a:` columns;
 - a column `v:<node>` per versioned node upstream;
 - a column `q:<node>` per node queried by it or upstream of it, with a digest of the data;
 - a column `result`;
@@ -1238,9 +1246,12 @@ node are not upstream of the nodes querying it.
 
 **Fingerprint.** Stored with each table is a fingerprint of the node and everything
 upstream of it: the names of the nodes and of their inputs, what each input is bound to
-(of a query only the name of the queried node),
+(of a query only the name of the queried node; of a conditional binding the condition, whether
+the input does without, and each branch with the value which chooses it and what it is, but
+not which one is in use),
 and the Python defaults of the inputs whose parameter cannot be given a value. It does not
-include code, docstrings, annotations or versions.
+include code, docstrings, annotations or versions. Of constants of conditional bindings only
+their labels count: change the `version` when a constant changes.
 
 **When persistence is disabled.** For a `persist` node in these cases, with a warning in its row
 of the output table (see "Output table") that stays and says why. The node is computed (and cached, with

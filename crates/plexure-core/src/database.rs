@@ -10,7 +10,10 @@
 use crate::graph::Query;
 use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
-use crate::graph::{Binding, Graph, MetadataId, Node, NodeId, ParamKey, PersistMode, ResultKind};
+use crate::graph::{
+    Binding, BranchSource, Conditional, Graph, MetadataId, NodeId, ParamKey, PersistMode,
+    ResultKind,
+};
 use crate::protocol::QueryData;
 use crate::table;
 use crate::value::{Choices, ValueType};
@@ -25,6 +28,9 @@ pub enum Cell {
     Int(i64),
     Real(f64),
     Text(String),
+    /// Of a column which only counts for some choices of conditional bindings,
+    /// the others: nothing.
+    Null,
 }
 
 /// The declared type of a column.
@@ -114,11 +120,12 @@ pub(crate) fn json_of(ty: ValueType, cell: &Cell) -> Result<Json, String> {
     // Checks the type.
     let text = typed_text(ty, cell)?;
     Ok(match (ty, cell) {
+        (_, Cell::Null) => Json::Null,
         (ValueType::Bool, Cell::Int(number)) => Json::Bool(*number == 1),
         (_, Cell::Int(number)) => json!(number),
         // JSON has no infinity.
         (_, Cell::Real(number)) if number.is_finite() => json!(number),
-        (_, Cell::Real(_)) | (_, Cell::Text(_)) => Json::String(text),
+        (_, Cell::Real(_) | Cell::Text(_)) => Json::String(text),
     })
 }
 
@@ -127,6 +134,9 @@ pub(crate) fn json_of(ty: ValueType, cell: &Cell) -> Result<Json, String> {
 pub struct Column {
     pub name: String,
     pub ty: ColumnType,
+    /// Whether it may be empty (a [`Cell::Null`]): what it says is not part of
+    /// every result, as the choices of conditional bindings leave it out.
+    pub optional: bool,
 }
 
 /// The column of the result.
@@ -174,6 +184,7 @@ impl Field {
 
 fn typed_text(ty: ValueType, cell: &Cell) -> Result<String, String> {
     Ok(match (ty, cell) {
+        (_, Cell::Null) => String::new(),
         (ValueType::Float, Cell::Real(number)) => format!("{number:?}"),
         (ValueType::Int, Cell::Int(number)) => number.to_string(),
         (ValueType::Bool, Cell::Int(number @ (0 | 1))) => (*number == 1).to_string(),
@@ -229,13 +240,16 @@ impl Table {
             key.params.iter().map(|(param, value)| (*param, value)).collect();
         self.sources
             .iter()
-            .map(|source| {
+            .zip(&self.columns)
+            .map(|(source, column)| {
                 let (param, label, choices) = match source {
                     Source::Version(version) => return Ok(Cell::Text(version.clone())),
                     Source::Data(of) => {
-                        let digest = key.data.iter().find(|(n, _)| n == of);
-                        let (_, digest) = digest.ok_or("a query has no data")?;
-                        return Ok(Cell::Text(digest.clone()));
+                        return match key.data.iter().find(|(n, _)| n == of) {
+                            Some((_, digest)) => Ok(Cell::Text(digest.clone())),
+                            None if column.optional => Ok(Cell::Null),
+                            None => Err("a query has no data".into()),
+                        };
                     }
                     Source::Parameter {
                         key,
@@ -243,10 +257,11 @@ impl Table {
                         choices,
                     } => (key, label, choices),
                 };
-                let value = values
-                    .get(param)
-                    .ok_or_else(|| format!("`{label}` has no value"))?;
-                cell_of(value, choices.as_ref(), label)
+                match values.get(param) {
+                    Some(value) => cell_of(value, choices.as_ref(), label),
+                    None if column.optional => Ok(Cell::Null),
+                    None => Err(format!("`{label}` has no value")),
+                }
             })
             .collect()
     }
@@ -272,7 +287,7 @@ impl Table {
                 // Those of the current values cannot be told by.
                 Source::Data(DataSource::Table { .. }) => None,
             };
-            now.is_some_and(|now| *cell != Cell::Text(now.clone()))
+            *cell != Cell::Null && now.is_some_and(|now| *cell != Cell::Text(now.clone()))
         })
     }
 
@@ -471,7 +486,16 @@ fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
 
 /// The table of `node`, a `persist` node of the script at `script` (in its repository,
 /// or its full path); `Err` says why it has none.
+///
+/// Where inputs are bound conditionally it is made of what any choice can make a
+/// result of (the columns), and what the choices are (the fingerprint); a column
+/// which only some choices have is empty where the choice leaves it out
+/// ([`Column::optional`]).
 pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
+    // Which parameters count depends on the choice, so the table is of those of
+    // all.
+    let always = graph.no_branches();
+    let graph = &graph.all_branches();
     let node = graph.node(id).ok_or("there is no such node")?;
     let version = node.storage.version.as_deref().ok_or("it has no version")?;
     let result = match (ValueType::from_annotation(&node.returns), node.stored_as) {
@@ -497,14 +521,6 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         .collect();
     if let Some(name) = repeated(upstream.iter().map(|n| n.name.as_str())) {
         return Err(format!("two nodes upstream are named `{name}`"));
-    }
-    // The table would have to change with the branch in use.
-    let conditional = |n: &Node| n.inputs.iter().any(|i| matches!(i.binding, Binding::Conditional(_)));
-    if let Some(n) = upstream.iter().chain([&node]).find(|n| conditional(n)) {
-        return Err(format!(
-            "`{}` is bound conditionally, which cannot be stored yet",
-            n.name
-        ));
     }
     let queried: Vec<_> = graph
         .history_set(id)
@@ -558,9 +574,8 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 Binding::Setter { parameter } => json!({
                     "setter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
-                Binding::Implicit | Binding::Progress | Binding::Cancel | Binding::Conditional(_) => {
-                    Json::Null
-                }
+                Binding::Conditional(ref c) => conditional_of(graph, c),
+                Binding::Implicit | Binding::Progress | Binding::Cancel => Json::Null,
             };
             // What the function gets which no column says.
             let fixed = graph
@@ -610,7 +625,13 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                 _ => ValueType::Str,
             },
         });
-        columns.push(Column { name: column, ty });
+        // Not part of the result of every choice.
+        let optional = !always.parameter_set(id).contains(&key);
+        columns.push(Column {
+            name: column,
+            ty,
+            optional,
+        });
         sources.push(Source::Parameter {
             key,
             label,
@@ -630,24 +651,29 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             columns.push(Column {
                 name: column,
                 ty: ColumnType::Text,
+                optional: false,
             });
             sources.push(Source::Version(version.clone()));
         }
     }
     // Which are not part of the data frame: they say nothing to its reader.
+    let always_queried = always.history_set(id);
     for n in queried {
         columns.push(Column {
             name: format!("q:{}", encode(&n.name)),
             ty: ColumnType::Text,
+            optional: !always_queried.contains(&n.id),
         });
         sources.push(Source::Data(DataSource::Query(n.id)));
     }
+    let always_tabled = always.table_set(id);
     for (of, all) in graph.table_set(id) {
         let name = graph.table(of).map_or("", |t| t.name.as_str());
         let scope = if all { ":all" } else { "" };
         columns.push(Column {
             name: format!("a:{}{scope}", encode(name)),
             ty: ColumnType::Text,
+            optional: !always_tabled.contains(&(of, all)),
         });
         sources.push(Source::Data(DataSource::Table { table: of, all }));
     }
@@ -673,6 +699,31 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         result,
         fingerprint: Json::Array(made_of).to_string(),
         fields,
+    })
+}
+
+/// What a conditional binding is, for the fingerprint: what decides and each
+/// branch. Which one is in use is not part of it: the columns say that.
+fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
+    let name = |node: NodeId| graph.node(node).map(|n| n.name.as_str());
+    let branches: Vec<Json> = conditional
+        .branches
+        .iter()
+        .map(|branch| {
+            let source = match branch.source {
+                BranchSource::Node { node } => json!({"node": name(node)}),
+                BranchSource::Parameter { parameter } => {
+                    json!({"parameter": graph.parameter(parameter).map(|p| p.display_name())})
+                }
+                BranchSource::Constant => json!("constant"),
+            };
+            json!({"value": branch.label, "source": source})
+        })
+        .collect();
+    json!({
+        "condition": conditional.condition.and_then(|p| graph.parameter(p)).map(|p| p.display_name()),
+        "optional": conditional.optional,
+        "branches": branches,
     })
 }
 
@@ -1006,6 +1057,105 @@ mod tests {
         let mut g = graph();
         g.nodes[1].inputs[2].default = None;
         assert_ne!(fingerprint(&g), old);
+    }
+
+    /// `quick(q)` and `exact(e)` with versions, `pick` taking one of them by
+    /// `method`, and `total(v)`, stored, taking `pick` too.
+    fn conditional_graph() -> (GraphBuilder, [NodeId; 3]) {
+        use crate::graph::{Branch, Conditional};
+        let mut g = GraphBuilder::new();
+        let method = g.add_parameter("str", Some("method".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let e = g.add_parameter("int", Some("e".into()));
+        let one = |p| vec![input("n", "int", Binding::Parameter { parameter: p })];
+        let quick = g.add_node("quick", None, one(q), "int").unwrap();
+        let exact = g.add_node("exact", None, one(e), "int").unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: crate::graph::BranchSource::Node { node },
+        };
+        let by = Binding::Conditional(Conditional {
+            condition: Some(method),
+            branches: vec![branch("quick", quick), branch("exact", exact)],
+            optional: false,
+            chosen: None,
+            by_node: None,
+        });
+        let total = g.add_node("total", None, vec![input("v", "int", by)], "int").unwrap();
+        g.nodes[total.0].storage = versioned("1");
+        (g, [quick, exact, total])
+    }
+
+    fn chosen(g: &GraphBuilder, total: NodeId, branch: Option<usize>) -> Graph {
+        g.clone().build().unwrap().choose(&[(total, 0, branch)])
+    }
+
+    #[test]
+    fn a_table_of_a_conditional_binding_has_what_all_choices_have() {
+        let (g, [_, _, total]) = conditional_graph();
+        let graph = g.clone().build().unwrap();
+        let table = table(&graph, total, "a.py").unwrap();
+        let columns: Vec<_> = table.columns.iter().map(|c| (c.name.as_str(), c.optional)).collect();
+        // The condition always counts, what only a branch has does not.
+        assert_eq!(columns, [("p:method", false), ("p:q", true), ("p:e", true)]);
+        // The same whichever branch the graph has in use.
+        for branch in [None, Some(0), Some(1)] {
+            assert_eq!(super::table(&chosen(&g, total, branch), total, "a.py").unwrap(), table);
+        }
+    }
+
+    #[test]
+    fn a_row_of_a_conditional_binding_is_empty_where_the_branch_is_not_in_use() {
+        let (g, [.., total]) = conditional_graph();
+        let table = table(&g.clone().build().unwrap(), total, "a.py").unwrap();
+        let value = |param: ParamKey, graph: &Graph| match param {
+            ParamKey::Explicit { parameter } => match graph.parameter(parameter).unwrap().name.as_deref() {
+                Some("method") => Some("quick".to_owned()),
+                _ => Some("7".to_owned()),
+            },
+            ParamKey::Implicit { .. } => None,
+        };
+        let graph = chosen(&g, total, Some(0));
+        let key = Key::of(&graph, total, |p| value(p, &graph)).unwrap();
+        assert_eq!(
+            table.row(&key),
+            Ok(vec![Cell::Text("quick".into()), Cell::Int(7), Cell::Null])
+        );
+        let graph = chosen(&g, total, Some(1));
+        let key = Key::of(&graph, total, |p| value(p, &graph)).unwrap();
+        assert_eq!(
+            table.row(&key),
+            Ok(vec![Cell::Text("quick".into()), Cell::Null, Cell::Int(7)])
+        );
+        // What is not optional has to be there.
+        let none = Key::default();
+        assert!(table.row(&none).unwrap_err().contains("no value"));
+        // Empty cells are shown empty, and are no values in a data frame.
+        assert_eq!(table.fields[1].text(&Cell::Null), Ok(String::new()));
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_conditional_binding_has_all_branches_but_not_the_choice() {
+        let (g, [quick, _, total]) = conditional_graph();
+        let fingerprint = |g: &GraphBuilder, branch| {
+            super::table(&chosen(g, total, branch), total, "a.py").unwrap().fingerprint
+        };
+        let old = fingerprint(&g, None);
+        assert_eq!(fingerprint(&g, Some(1)), old);
+        assert!(old.contains(r#""value":"exact""#) && old.contains(r#""node":"exact""#), "{old}");
+        // A branch bound to something else, another label, or another condition.
+        let mut other = g.clone();
+        let Binding::Conditional(c) = &mut other.nodes[total.0].inputs[0].binding else { panic!() };
+        c.branches[1].source = crate::graph::BranchSource::Node { node: quick };
+        assert_ne!(fingerprint(&other, None), old);
+        let mut other = g.clone();
+        let Binding::Conditional(c) = &mut other.nodes[total.0].inputs[0].binding else { panic!() };
+        c.branches[1].label = "slow".into();
+        assert_ne!(fingerprint(&other, None), old);
+        let mut other = g.clone();
+        let Binding::Conditional(c) = &mut other.nodes[total.0].inputs[0].binding else { panic!() };
+        c.optional = true;
+        assert_ne!(fingerprint(&other, None), old);
     }
 
     #[test]

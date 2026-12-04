@@ -26,14 +26,17 @@ pub(super) struct Index {
     /// Whether nothing which is in use takes from a node: it is only used as a
     /// branch which is not chosen, or by nodes which are not in use.
     pub(super) inactive: Vec<bool>,
+    /// Whether every branch counts as in use, see [`Graph::all_branches`].
+    wide: bool,
 }
 
 impl Index {
     /// The edges of a graph whose references all resolve, by their ends. What
     /// follows from them is for [`Self::sort`] to find.
-    pub(super) fn new(nodes: &[Node], parameters: &[Parameter]) -> Self {
-        let edges: Vec<Edge> = super::edges::declared(nodes, parameters).collect();
+    pub(super) fn new(nodes: &[Node], parameters: &[Parameter], wide: bool) -> Self {
+        let edges: Vec<Edge> = super::edges::declared(nodes, parameters, wide).collect();
         let mut index = Self {
+            wide,
             nodes: nodes.len(),
             incoming: vec![Vec::new(); nodes.len() + parameters.len()],
             outgoing: vec![Vec::new(); nodes.len() + parameters.len()],
@@ -161,7 +164,7 @@ impl Index {
                 found.extend(graph.table_key(table));
                 continue;
             }
-            let edges = input.binding.edges(node.id, i);
+            let edges = input.binding.edges_in(node.id, i, self.wide);
             if edges.is_empty() {
                 // An implicit one, if it is a parameter at all.
                 found.extend(graph.input_parameter(node.id, i));

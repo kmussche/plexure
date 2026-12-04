@@ -2681,6 +2681,7 @@ fn register(
                 }
                 Binding::Conditional(GraphConditional {
                     condition,
+                    by_node: None,
                     branches,
                     optional,
                     chosen: None,

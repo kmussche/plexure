@@ -231,8 +231,13 @@ The condition is a `Parameter` or a node returning one, as the second argument o
 
 A node which only branches take is computed when one of them takes it, or when you open
 a tab of its result or press "▶": like a lazy node, so is what only such nodes take. The
-bound node, which the other nodes depend on as usual, is not lazy. A node cannot be
-`persist` while it, or a node upstream of it, has a conditional input.
+bound node, which the other nodes depend on as usual, is not lazy.
+
+A `persist` node may have conditional inputs. A result is stored with the values of the
+parameters that counted for it, and the condition: the parameters of the branches which
+were not in use are empty in its row, so results of each choice are found again, also after a
+restart. Change the `version` when you change a constant of a `conditional`, which is not
+noticed.
 
 ### Parameter[type](name=None, ...): limits and choices
 

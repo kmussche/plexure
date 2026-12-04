@@ -156,6 +156,7 @@ fn sql_value(cell: &Cell) -> ToSqlOutput<'_> {
         Cell::Int(number) => ToSqlOutput::Owned(Value::Integer(*number)),
         Cell::Real(number) => ToSqlOutput::Owned(Value::Real(*number)),
         Cell::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
+        Cell::Null => ToSqlOutput::Owned(Value::Null),
     }
 }
 
@@ -173,7 +174,8 @@ fn matching(table: &Table) -> String {
     let columns: Vec<String> = table
         .columns
         .iter()
-        .map(|c| format!("{} = ?", quote(&c.name)))
+        // Where the value is none (see [`Column::optional`]), `=` finds nothing.
+        .map(|c| format!("{} {} ?", quote(&c.name), if c.optional { "IS" } else { "=" }))
         .collect();
     format!(" WHERE {}", columns.join(" AND "))
 }
@@ -270,9 +272,13 @@ impl SqliteResults {
             .collect::<rusqlite::Result<_>>()
             .map_err(sql)?;
         if found.is_empty() {
+            let optional = |name: &String| table.columns.iter().any(|c| c.optional && c.name == *name);
             let mut definitions: Vec<String> = expected
                 .iter()
-                .map(|(name, ty)| format!("{} {ty} NOT NULL", quote(name)))
+                .map(|(name, ty)| {
+                    let null = if optional(name) { "" } else { " NOT NULL" };
+                    format!("{} {ty}{null}", quote(name))
+                })
                 .collect();
             if !table.columns.is_empty() {
                 let keys: Vec<String> =
@@ -461,7 +467,8 @@ impl SqliteResults {
                         ValueRef::Text(text) => std::str::from_utf8(text)
                             .ok()
                             .map(|t| Cell::Text(t.to_owned())),
-                        ValueRef::Null | ValueRef::Blob(_) => None,
+                        ValueRef::Null => Some(Cell::Null),
+                        ValueRef::Blob(_) => None,
                     })
                 })
                 .collect()
@@ -907,6 +914,7 @@ impl SqliteResults {
                 Cell::Int(number) => Value::Integer(*number),
                 Cell::Real(number) => Value::Real(*number),
                 Cell::Text(text) => Value::Text(text.clone()),
+                Cell::Null => Value::Null,
             })
         };
         let mut values: Vec<ToSqlOutput<'static>> = row.key.iter().map(owned).collect();
@@ -1439,7 +1447,7 @@ mod tests {
     use super::*;
     use plexure_core::GraphBuilder;
     use plexure_core::cache::Key;
-    use plexure_core::graph::{LayerField, ShapeKind};
+    use plexure_core::graph::{LayerField, ParamKey, ShapeKind};
     use plexure_core::{Binding, Input, NodeId, ResultKind, Shape, Storage};
 
     fn scratch(name: &str) -> PathBuf {
@@ -1531,6 +1539,108 @@ mod tests {
         assert_eq!(results.load(&table, &one), Ok(Some(int(11))));
         results.clear(&table).unwrap();
         assert_eq!(results.load(&table, &row(&table, &graph, "2")), Ok(None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `total(v)`, stored, with `v` from `quick(q)` or `exact(e)` by `method`.
+    fn either() -> Graph {
+        use plexure_core::graph::{Branch, BranchSource, Conditional};
+        let mut g = GraphBuilder::new();
+        let method = g.add_parameter("str", Some("method".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let e = g.add_parameter("int", Some("e".into()));
+        let input = |name: &str, binding| Input {
+            name: name.into(),
+            ty: "int".into(),
+            binding,
+            default: None,
+            choices: None,
+        };
+        let one = |p| vec![input("n", Binding::Parameter { parameter: p })];
+        let quick = g.add_node("quick", None, one(q), "int").unwrap();
+        let exact = g.add_node("exact", None, one(e), "int").unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: BranchSource::Node { node },
+        };
+        let by = Binding::Conditional(Conditional {
+            condition: Some(method),
+            by_node: None,
+            branches: vec![branch("quick", quick), branch("exact", exact)],
+            optional: false,
+            chosen: None,
+        });
+        let total = g.add_node("total", None, vec![input("v", by)], "int").unwrap();
+        g.nodes[total.0].storage = Storage {
+            persist: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
+        g.build().unwrap()
+    }
+
+    #[test]
+    fn results_of_other_branches_are_kept_apart_with_empty_cells() {
+        let dir = scratch("branches");
+        let path = dir.join("r.sqlite3");
+        let graph = either();
+        let total = NodeId(2);
+        let table = database::table(&graph, total, "a.py").unwrap();
+        let mut results = SqliteResults::open(&path).unwrap();
+        results.prepare(&table).unwrap();
+        let row = |branch: usize, method: &str, n: &str| {
+            let graph = graph.choose(&[(total, 0, Some(branch))]);
+            let text = |p: ParamKey| match p {
+                ParamKey::Explicit { parameter } if parameter.0 == 0 => Some(method.to_owned()),
+                _ => Some(n.to_owned()),
+            };
+            table.row(&Key::of(&graph, total, text).unwrap()).unwrap()
+        };
+        let (quick, exact) = (row(0, "quick", "7"), row(1, "exact", "7"));
+        assert!(quick.contains(&Cell::Null) && exact.contains(&Cell::Null));
+        assert_ne!(quick, exact);
+        results.save(&table, &quick, &int(1)).unwrap();
+        results.save(&table, &exact, &int(2)).unwrap();
+        // Empty cells are found as well, and replaced, not added.
+        results.save(&table, &quick, &int(3)).unwrap();
+        assert_eq!(results.count(&table), Ok(2));
+        assert_eq!(results.load(&table, &quick), Ok(Some(int(3))));
+        assert_eq!(results.load(&table, &exact), Ok(Some(int(2))));
+        assert_eq!(results.load(&table, &row(0, "quick", "8")), Ok(None));
+        // Another choice of the same values is another result.
+        assert_eq!(results.load(&table, &row(1, "quick", "7")), Ok(None));
+        // Read back with the empty cells, in the order of the columns.
+        let keys = results.read_keys(&table, None, 0, None).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&quick) && keys.contains(&exact));
+        let rows = results.read(&table, None, 0, None).unwrap();
+        assert!(rows.iter().any(|r| r[..3] == quick[..]));
+        drop(results);
+        // The table is found again as it was made, and the columns which a
+        // choice leaves out may be empty.
+        let mut results = SqliteResults::open(&path).unwrap();
+        results.prepare(&table).unwrap();
+        assert_eq!(results.load(&table, &exact), Ok(Some(int(2))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_conditional_binding_is_another_fingerprint() {
+        let dir = scratch("branch_fingerprint");
+        let graph = either();
+        let total = NodeId(2);
+        let table = database::table(&graph, total, "a.py").unwrap();
+        let mut results = SqliteResults::open(&dir.join("r.sqlite3")).unwrap();
+        results.prepare(&table).unwrap();
+        let mut other = graph.to_builder();
+        let Binding::Conditional(c) = &mut other.nodes[total.0].inputs[0].binding else {
+            panic!()
+        };
+        c.branches[0].label = "fast".into();
+        let other = other.build().unwrap();
+        let again = database::table(&other, total, "a.py").unwrap();
+        let error = results.prepare(&again).unwrap_err();
+        assert!(error.contains("fingerprint"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

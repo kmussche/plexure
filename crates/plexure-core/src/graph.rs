@@ -85,6 +85,9 @@ pub enum Binding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conditional {
     pub condition: Option<ParamId>,
+    /// Instead of `condition`: the node whose result decides, a plain value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_node: Option<NodeId>,
     /// The sources, each with the text of the value of the condition which
     /// chooses it (`true` for a `bool`).
     pub branches: Vec<Branch>,
@@ -1579,6 +1582,7 @@ mod tests {
         };
         let by = Binding::Conditional(Conditional {
             condition: Some(which),
+            by_node: None,
             branches: vec![branch("a", a), branch("b", b)],
             optional: false,
             chosen,
@@ -1638,6 +1642,7 @@ mod tests {
         let branch = Branch { label: "a".into(), source: BranchSource::Node { node: a } };
         let by = Binding::Conditional(Conditional {
             condition: None,
+            by_node: None,
             branches: vec![branch],
             optional: true,
             chosen: None,

@@ -1610,6 +1610,67 @@ fn results_of_db_nodes_survive_the_session() {
 
 
 #[test]
+fn results_of_conditional_bindings_are_kept_by_the_choice() {
+    let path = script(
+        "import itertools\n\
+         from typing import Literal\n\
+         from plexure import Parameter, bind, conditional, node\n\
+         calls = itertools.count()\n\
+         method = Parameter[Literal['quick', 'exact']]('method', default='quick')\n\
+         quick_n = Parameter[int]('quick_n', default=1)\n\
+         exact_n = Parameter[int]('exact_n', default=100)\n\
+         @node()\n@bind(n=quick_n)\n\
+         def quick(n: int) -> int:\n    return n\n\
+         @node()\n@bind(n=exact_n)\n\
+         def exact(n: int) -> int:\n    return n * 2\n\
+         @node(persist=True, version='1')\n\
+         @bind(v=conditional({'quick': quick, 'exact': exact}, method))\n\
+         def total(v: int) -> str:\n    return f'{v} call {next(calls)}'\n",
+    );
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone()).with_database(Some(database.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let origin = |session: &Session| {
+        let snapshot = wait_until(session, |s| finished(s, "total"));
+        match node(&snapshot, "total") {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let first = start();
+    // Stored, though which parameters count depends on the choice.
+    assert_eq!(first.snapshot().storing.disabled.len(), 0);
+    assert_eq!(origin(&first), ("1 call 0".into(), Origin::Computed));
+    set(&first, "method", "exact");
+    assert_eq!(origin(&first), ("200 call 1".into(), Origin::Computed));
+    // What the other branch has does not make a new result, a change of what
+    // counts does.
+    set(&first, "quick_n", "5");
+    wait_until(&first, |s| s.running.is_empty());
+    assert_eq!(origin(&first), ("200 call 1".into(), Origin::Computed));
+    set(&first, "method", "quick");
+    assert_eq!(origin(&first), ("5 call 2".into(), Origin::Computed));
+    set(&first, "quick_n", "1");
+    assert_eq!(origin(&first), ("1 call 0".into(), Origin::Database));
+    drop(first);
+
+    let second = start();
+    assert_eq!(origin(&second), ("1 call 0".into(), Origin::Database));
+    set(&second, "method", "exact");
+    assert_eq!(origin(&second), ("200 call 1".into(), Origin::Database));
+    set(&second, "quick_n", "5");
+    set(&second, "method", "quick");
+    assert_eq!(origin(&second), ("5 call 2".into(), Origin::Database));
+    // Nothing needed the branch which was not in use.
+    assert_eq!(*node(&second.snapshot(), "exact"), NodeState::Idle);
+}
+
+#[test]
 fn other_results_of_db_nodes_survive_the_session() {
     // Structured values need no libraries.
     let path = script(

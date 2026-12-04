@@ -1108,7 +1108,15 @@ impl Engine {
         let Some(values) = self.stored_row(node, sort, query.position) else {
             return;
         };
-        let targets = self.targets_of(&query.table);
+        // What the choices made for the row left out is not restored: it had no say.
+        let counts = |column: &str| {
+            values.iter().any(|(name, value)| name == column && !value.is_null())
+        };
+        let targets: Vec<_> = self
+            .targets_of(&query.table)
+            .into_iter()
+            .filter(|(column, _)| counts(column))
+            .collect();
         // Without parameters upstream there is nothing to restore.
         if targets.is_empty() {
             return;
@@ -2257,6 +2265,7 @@ fn value_of(cell: &database::Cell) -> CellValue {
         database::Cell::Real(number) if !number.is_finite() => format!("{number:?}").into(),
         database::Cell::Real(number) => (*number).into(),
         database::Cell::Text(text) => text.clone().into(),
+        database::Cell::Null => CellValue::Null,
     }
 }
 
@@ -4554,6 +4563,16 @@ mod tests {
     /// `a(p)`, `b(q)` and `pick(v)`, which takes one of them by `which`, where
     /// `all` says whether both are branches.
     fn picking(all: bool, optional: bool) -> Engine {
+        let g = picking_graph(all, optional);
+        let mut e = engine(g.build().unwrap());
+        let key = |parameter| ParamKey::Explicit { parameter };
+        e.set_parameter(key(ParamId(0)), Some("1".into()));
+        e.set_parameter(key(ParamId(1)), Some("2".into()));
+        e.set_parameter(key(ParamId(2)), Some("a".into()));
+        e
+    }
+
+    fn picking_graph(all: bool, optional: bool) -> GraphBuilder {
         use crate::graph::{Branch, BranchSource, Conditional};
         let mut g = GraphBuilder::new();
         let p = g.add_parameter("int", Some("p".into()));
@@ -4577,18 +4596,14 @@ mod tests {
         branches.extend(all.then(|| branch("b", b)));
         let by = Binding::Conditional(Conditional {
             condition: Some(which),
+            by_node: None,
             branches,
             optional,
             chosen: None,
         });
         let pick = g.add_node("pick", None, vec![input("v", "int", by)], "int").unwrap();
         g.nodes[pick.0].storage.cache = true;
-        let mut e = engine(g.build().unwrap());
-        let key = |parameter| ParamKey::Explicit { parameter };
-        e.set_parameter(key(p), Some("1".into()));
-        e.set_parameter(key(q), Some("2".into()));
-        e.set_parameter(key(which), Some("a".into()));
-        e
+        g
     }
 
     fn explicit(parameter: usize) -> ParamKey {
@@ -4685,6 +4700,62 @@ mod tests {
             panic!("{:?}", e.node_states());
         };
         assert!(failure.message.contains("`pick.v` has no source when `which` is `b`"), "{failure:?}");
+    }
+
+    #[test]
+    fn stored_results_of_conditional_bindings_restore_only_what_counted() {
+        let fake = Fake::default();
+        let mut g = picking_graph(true, false);
+        let pick = NodeId(2);
+        g.nodes[pick.0].storage = Storage {
+            persist: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
+        let table = crate::database::table(&g.clone().build().unwrap(), pick, "a.py").unwrap();
+        let mut e = Engine::default();
+        e.set_database(Some(Database {
+            annotations: Default::default(),
+            disabled: Default::default(),
+            results: Box::new(fake.clone()),
+            tables: [(pick, Ok(table))].into(),
+            data: None,
+        }));
+        e.set_graph(g.build().unwrap());
+        let (p, q, which) = (explicit(0), explicit(1), explicit(2));
+        for (choice, value, other, result) in [("a", p, q, "7"), ("b", q, p, "8")] {
+            e.set_parameter(which, Some(choice.into()));
+            e.set_parameter(value, Some("4".into()));
+            // The one which is not in use counts for nothing.
+            e.set_parameter(other, Some("99".into()));
+            for run in runs(&mut e) {
+                e.done(run.0, output("4"));
+            }
+            for run in runs(&mut e) {
+                e.done(run.0, stored(result));
+            }
+        }
+        let rows = fake.0.lock().unwrap().rows.clone();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|(_, row, _)| row.contains(&Cell::Null)));
+
+        e.set_parameter(p, Some("1".into()));
+        e.set_parameter(q, Some("2".into()));
+        e.set_parameter(which, Some("a".into()));
+        let table = TableRef { node: pick, path: Vec::new(), stored: true };
+        let revision = e.stored_tables()[&pick].revision;
+        let query = |position| RowQuery {
+            table: table.clone(),
+            run: revision,
+            sort: None,
+            position,
+        };
+        let texts = |e: &Engine| e.params().into_iter().map(|p| p.state.text).collect::<Vec<_>>();
+        // The row of `b`: `q` and the condition come back, `p` stays as it was.
+        e.select_stored(&query(1));
+        assert_eq!(texts(&e)[..3], [Some("1".into()), Some("4".into()), Some("b".into())]);
+        e.select_stored(&query(0));
+        assert_eq!(texts(&e)[..3], [Some("4".into()), Some("4".into()), Some("a".into())]);
     }
 
     #[test]

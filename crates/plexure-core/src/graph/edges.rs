@@ -235,6 +235,12 @@ impl Binding {
     /// conditional binding, which has the condition, the branch in use and the
     /// others.
     pub fn edges(&self, node: NodeId, input: usize) -> Vec<Edge> {
+        self.edges_in(node, input, false)
+    }
+
+    /// The same; with `wide`, every branch of a conditional binding is taken as
+    /// if it were in use ([`Graph::all_branches`]).
+    pub(super) fn edges_in(&self, node: NodeId, input: usize, wide: bool) -> Vec<Edge> {
         let this = Vertex::Node(node);
         let (from, to, kind) = match self {
             Self::Node { node } => (Vertex::Node(*node), this, EdgeKind::Data),
@@ -254,7 +260,7 @@ impl Binding {
                     .condition
                     .map(|p| edge(Vertex::Parameter(p), EdgeKind::Condition));
                 let branches = conditional.branches.iter().enumerate().filter_map(|(i, branch)| {
-                    let chosen = conditional.chosen == Some(i);
+                    let chosen = wide || conditional.chosen == Some(i);
                     match branch.source {
                         BranchSource::Node { node } => {
                             let kind = if chosen { EdgeKind::Data } else { EdgeKind::Branch };
@@ -286,6 +292,10 @@ impl Binding {
 impl Node {
     /// The edges it declares.
     pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        self.edges_in(false)
+    }
+
+    pub(super) fn edges_in(&self, wide: bool) -> impl Iterator<Item = Edge> + '_ {
         let this = Vertex::Node(self.id);
         let edge = |from, to, kind| Edge {
             from,
@@ -296,7 +306,7 @@ impl Node {
         let inputs = self.inputs.iter().enumerate();
         let feedback = crate::plugin::feedback(&self.returns);
         let bound = inputs
-            .flat_map(|(i, input)| input.binding.edges(self.id, i))
+            .flat_map(move |(i, input)| input.binding.edges_in(self.id, i, wide))
             .map(move |mut edge| {
                 if feedback && edge.kind == EdgeKind::Setter {
                     edge.kind = EdgeKind::Feedback;
@@ -320,8 +330,9 @@ impl Node {
 pub(super) fn declared<'a>(
     nodes: &'a [Node],
     parameters: &'a [Parameter],
+    wide: bool,
 ) -> impl Iterator<Item = Edge> + 'a {
-    let declared = nodes.iter().flat_map(Node::edges);
+    let declared = nodes.iter().flat_map(move |n| n.edges_in(wide));
     // Which nodes edit what a node queries.
     let tabled = nodes.iter().flat_map(move |node| {
         let inputs = node.inputs.iter().enumerate();

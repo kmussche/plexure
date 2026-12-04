@@ -278,7 +278,7 @@ impl Table {
         let values = self.fields.iter().enumerate().map(|(i, field)| {
             let cell = cells.get(after + i);
             let value = match cell.and_then(Option::as_ref) {
-                None => field.default.clone(),
+                None | Some(Cell::Null) => field.default.clone(),
                 Some(Cell::Int(n)) if field_types(field).0 == ValueType::Bool => {
                     (*n != 0).to_string()
                 }
@@ -432,6 +432,7 @@ pub fn table(graph: &Graph, id: MetadataId, script: &str) -> Result<Table, Strin
             column: Column {
                 name: format!("p:{}", database::encode(&label)),
                 ty: ColumnType::of(ty),
+                optional: false,
             },
             label,
             ty,

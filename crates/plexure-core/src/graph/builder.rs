@@ -207,7 +207,39 @@ impl Graph {
             metadata: self.metadata.clone(),
             index: Default::default(),
         };
-        let mut index = Index::new(&graph.nodes, &graph.parameters);
+        let mut index = Index::new(&graph.nodes, &graph.parameters, false);
+        index.sort(&graph).expect("the choice of a branch changes no order");
+        graph.index = Arc::new(index);
+        graph
+    }
+
+    /// The same graph with every branch of the conditional bindings taken as in
+    /// use, none of them only possible: what a node may be made of, whichever
+    /// choice is made. It is the graph a table of stored results is made from
+    /// (its columns and fingerprint do not change with the choice), not one to
+    /// compute with.
+    pub fn all_branches(&self) -> Self {
+        self.with_index(true)
+    }
+
+    /// The same graph with no branch in use, so that what is left are the parameters
+    /// and nodes which count whichever the choice is.
+    pub fn no_branches(&self) -> Self {
+        let none: Vec<_> = self.conditionals().map(|(node, input, _)| (node, input, None)).collect();
+        self.choose(&none)
+    }
+
+    fn with_index(&self, wide: bool) -> Self {
+        if self.conditionals().next().is_none() {
+            return self.clone();
+        }
+        let mut graph = Self {
+            nodes: self.nodes.clone(),
+            parameters: self.parameters.clone(),
+            metadata: self.metadata.clone(),
+            index: Default::default(),
+        };
+        let mut index = Index::new(&graph.nodes, &graph.parameters, wide);
         index.sort(&graph).expect("the choice of a branch changes no order");
         graph.index = Arc::new(index);
         graph
@@ -245,7 +277,7 @@ impl Graph {
             self.check_references(node)?;
             self.check_browser(node)?;
         }
-        let mut index = Index::new(&self.nodes, &self.parameters);
+        let mut index = Index::new(&self.nodes, &self.parameters, false);
         // The latest first: when one is added, it is the one to blame.
         for node in self.nodes.iter().rev() {
             check_targets(&index, node, &self.parameters)?;

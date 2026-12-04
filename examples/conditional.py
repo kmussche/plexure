@@ -4,6 +4,10 @@ source in use is computed.
 The parameters of the others do not count: change `exact_samples` while `method`
 is "quick" and nothing is computed again (it is grayed in the list of parameters).
 
+`pi` is also kept in the database (`persist`): results of both methods are found
+again after a restart, and the parameters of the method which was not in use are
+empty in their rows (see them in the output table of `pi`, or `plexure history pi`).
+
 Run `python examples/conditional.py` to open it in the native UI, or
 `python examples/conditional.py --web` to serve it in the web UI.
 """
@@ -51,7 +55,7 @@ def correction() -> float:
     return 0.999
 
 
-@node()
+@node(persist=True, version="1")
 @bind(
     estimate=conditional({"quick": quick, "exact": exact}, method),
     factor=conditional(correction, corrected),
