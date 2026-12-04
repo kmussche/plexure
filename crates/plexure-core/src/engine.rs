@@ -750,6 +750,7 @@ impl Engine {
             .count(table)
             .map(|rows| TableInfo {
                 rows,
+                array: false,
                 columns: columns.into(),
             })
             .map_err(|error| format!("cannot read the database: {error}"));
@@ -3831,6 +3832,7 @@ mod tests {
         Output {
             table: Some(TableInfo {
                 rows: 3,
+                array: false,
                 columns: [Column {
                     name: column.into(),
                     dtype: dtype.into(),

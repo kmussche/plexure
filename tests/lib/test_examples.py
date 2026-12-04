@@ -71,3 +71,25 @@ def test_plots_example_declares_matplotlib_and_plotnine_plots():
     returns = {n["name"]: n["returns"] for n in nodes}
     assert returns["curves"] == "matplotlib.figure.Figure"
     assert returns["lines"] == returns["scatter"] == "plotnine.ggplot"
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")
+def test_arrays_example_returns_arrays_which_are_tables():
+    if importlib.util.find_spec("numpy") is None:
+        pytest.skip("numpy is not installed")
+    source = (
+        "import json, runpy, sys, plexure; "
+        "runpy.run_path(sys.argv[1], run_name='example'); "
+        "print(json.dumps(plexure.graph()))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    command = [sys.executable, "-c", source, str(EXAMPLES / "arrays.py")]
+    nodes = json.loads(subprocess.check_output(command, env=env))["nodes"]
+    assert [n["name"] for n in nodes] == [
+        "signal",
+        "multiplication",
+        "volumes",
+        "volume",
+        "results",
+    ]
+    assert [n.get("view") for n in nodes] == ["table"] * 4 + ["value"]

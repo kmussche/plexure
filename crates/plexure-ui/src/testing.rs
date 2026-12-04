@@ -730,6 +730,7 @@ pub fn structure(path: &[u64], offset: u64) -> Result<ValuePage, String> {
     let frame = Item {
         table: Some(TableInfo {
             rows: ROWS,
+            array: false,
             columns: [
                 Column {
                     name: "a".into(),

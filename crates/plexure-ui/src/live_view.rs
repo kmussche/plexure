@@ -30,7 +30,12 @@ pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
     let Some(node) = graph.node(id) else {
         return String::new();
     };
-    let supported = node.has_supported_output();
+    // What has a table (such as the array of a torch tensor) can be seen.
+    let tabular = matches!(
+        app.snapshot.nodes.get(id.0),
+        Some(NodeState::Done { output, .. }) if output.table.is_some()
+    );
+    let supported = node.has_supported_output() || tabular;
     let unsupported = || format!("unsupported data type: {}", node.returns);
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),

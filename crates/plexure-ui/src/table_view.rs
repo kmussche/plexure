@@ -379,7 +379,7 @@ fn contents(
         updating,
         // What is being computed anew is not to be selected in.
         selectable: selectable && !updating && connected,
-        sortable: fetches,
+        sortable: fetches && !info.array,
         mark: mark.as_ref(),
     };
     grid(&mut child, node, view, &drawn, &columns, first..end);
@@ -679,7 +679,8 @@ fn grid(
                         egui::WidgetInfo::labeled(egui::Role::Button, sortable, &label)
                     });
                     shown.headers.push((info.name.clone(), button.rect));
-                    if button.on_hover_text("Sort").clicked() {
+                    let button = if sortable { button.on_hover_text("Sort") } else { button };
+                    if button.clicked() {
                         clicked = Some(info.name.clone());
                     }
                     ui.add(egui::Label::new(RichText::new(&info.dtype).weak().small()).truncate());

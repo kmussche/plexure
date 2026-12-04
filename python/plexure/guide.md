@@ -289,6 +289,38 @@ def above(values: list, least: float) -> int:
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
 - Not with `persist` or `browser=True`.
 
+### Arrays as tables
+
+An array without `@image` is shown as a table of its numbers, like a data frame but never
+sorted: the order of an array is what it says.
+
+- One axis is a column `value`, two axes a column per column of the array, named by its
+  number. The row numbers are those of the table. More than 1000 columns are cut off.
+- numpy arrays and torch and jax arrays work (numpy has to be installed; torch tensors
+  are detached and moved to the CPU for it). Not shown are arrays of objects, of
+  structured data types, masked arrays and arrays of other numbers of axes: they are text.
+- To see an array of three or more axes, choose the part to show with a node of your own,
+  by a parameter.
+- Arrays inside a dict, list, tuple or model have a "Show table" button of their own.
+
+```python
+import numpy as np
+from plexure import bind, node
+
+@node()
+def volume(count: int = 4) -> np.ndarray:
+    return np.random.default_rng(0).normal(size=(count, 5, 6))
+
+@node()
+@bind(batch=volume)
+def slice_of(batch: np.ndarray, index: int = 0) -> np.ndarray:
+    return batch[index % len(batch)]
+
+@node()
+def signal(samples: int = 100) -> np.ndarray:
+    return np.sin(np.linspace(0, 6.28, samples))
+```
+
 ### @image(dims=None, vmin=None, vmax=None, overlay=None, annotate=None)
 
 Shows the arrays a node returns as images. It goes below `@node()`.
@@ -794,12 +826,14 @@ Outputs can be any type, and any value is passed to downstream nodes. Besides th
 above, these are shown:
 
 - `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns;
+- numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
+  a grid (see "Arrays as tables");
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
   zoom and pixel values;
 - `matplotlib.figure.Figure` and `plotnine.ggplot`: "Show plot" (📈);
 - `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
-  which data frames, images and figures can be opened too.
+  which data frames, arrays, images and figures can be opened too.
 
 The annotation decides this. Other values are shown as text in the output table, with
 "Show text" (🗗) where it does not fit. Large data stays in the Python process, so size is no

@@ -38,6 +38,9 @@ pub struct TableInfo {
     pub rows: u64,
     /// Shared, as a UI clones this while drawing and there can be very many.
     pub columns: Arc<[Column]>,
+    /// It is a numpy, torch or jax array: its order is its own, so it is not sorted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub array: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

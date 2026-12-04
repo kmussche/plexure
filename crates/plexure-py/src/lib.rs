@@ -2009,6 +2009,8 @@ fn view_kind(
         Some(ResultKind::Frame) => return Ok(Some(ViewKind::Table)),
         Some(ResultKind::Picture) => return Ok(Some(ViewKind::Image)),
         Some(ResultKind::Structured) => return Ok(Some(ViewKind::Value)),
+        // Without `@image` an array is a grid of numbers.
+        Some(ResultKind::Array) if !image => return Ok(Some(ViewKind::Table)),
         Some(ResultKind::Array) | None => {}
     }
     if image || annotation_text(annotation)? == PLEXURE_IMAGE {

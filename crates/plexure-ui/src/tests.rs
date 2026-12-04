@@ -860,6 +860,11 @@ fn the_initial_view_shows_every_box() {
 
 /// A session with a computed data frame of [`ROWS`] rows, its table open.
 fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
+    with_table_of(false)
+}
+
+/// Like [`with_table`], of an array if `array`.
+fn with_table_of(array: bool) -> (Mock, Harness<'static, PlexureApp>) {
     let mut g = GraphBuilder::new();
     g.add_node("frame", None, vec![], "polars.DataFrame")
         .unwrap();
@@ -878,6 +883,7 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
                 mismatch: false,
                 table: Some(TableInfo {
                     rows: ROWS,
+                    array,
                     columns: [column("a"), column("b")].into(),
                 }),
                 ..Output::default()
@@ -888,6 +894,16 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
     (mock, harness)
+}
+
+#[test]
+fn the_columns_of_arrays_cannot_be_sorted() {
+    let (mock, mut harness) = with_table_of(true);
+    harness.get_by_label("c0 r0");
+    assert!(disabled(&harness, "sort by b"));
+    harness.get_by_label("sort by b").click();
+    steps(&mut harness);
+    assert_eq!(mock.0.borrow().queries.last().unwrap().sort, None);
 }
 
 #[test]
@@ -2879,6 +2895,7 @@ fn rows_stay_until_the_new_ones_are_there() {
             Output {
                 table: Some(TableInfo {
                     rows: 3,
+                    array: false,
                     columns: [Column {
                         name: "a".into(),
                         dtype: "Int64".into(),
@@ -3099,6 +3116,7 @@ fn frame_of_file() -> Mock {
                 ty: "DataFrame".into(),
                 table: Some(TableInfo {
                     rows: 1000,
+                    array: false,
                     columns: [column].into(),
                 }),
                 ..Output::default()
@@ -4057,6 +4075,7 @@ fn with_selectable_table() -> (Mock, Harness<'static, PlexureApp>) {
                 ty: "DataFrame".into(),
                 table: Some(TableInfo {
                     rows: ROWS,
+                    array: false,
                     columns: [column("a"), column("b")].into(),
                 }),
                 ..Output::default()

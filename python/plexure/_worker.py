@@ -41,6 +41,8 @@ from plexure._plexure import (
 MAX_TEXT = 10_000
 # Longer table cells are cut off.
 MAX_CELL = 200
+# The most columns of an array shown: a page has the cells of all of them.
+MAX_ARRAY_COLUMNS = 1000
 # The most rows one page has (as in ``plexure-core/src/table.rs``).
 MAX_PAGE = 1000
 # How many sort orders are kept per data frame.
@@ -270,6 +272,22 @@ class Table:
         # Row indices in sorted order, by (column, descending); oldest first.
         self.orders: dict = {}
 
+    ty = "DataFrame"
+
+    @property
+    def height(self) -> int:
+        return self.frame.height
+
+    @property
+    def width(self) -> int:
+        return self.frame.width
+
+    def text(self) -> str:
+        return f"{self.height} rows × {self.width} columns"
+
+    def preview(self) -> str:
+        return f"DataFrame({self.height} × {self.width})"
+
     def info(self) -> dict:
         return {
             "rows": self.frame.height,
@@ -358,6 +376,105 @@ class Table:
         # Column by column: unlike ``page.rows()`` this also works for no columns.
         columns = [[_cell(v) for v in series.to_list()] for series in page]
         return [list(row) for row in zip(*columns)]
+
+
+# The libraries whose arrays are shown like those of numpy, found by the module of
+# their classes, as none of them is to be imported for it.
+ARRAY_LIBRARIES = {"torch", "jax", "jaxlib"}
+# The kinds of data type (``numpy.dtype.kind``) shown in a grid: not objects or
+# structures.
+ARRAY_KINDS = "biufcUSmM"
+
+
+class ArrayTable(Table):
+    """A one or two dimensional array a node returned, shown as a table of its
+    values: one column of a 1D array, a column per column of a 2D array."""
+
+    def __init__(self, array) -> None:
+        # A copy, so that in-place changes downstream do not show up.
+        self.array = array
+        self.lock = threading.Lock()
+        self.orders: dict = {}
+        self.cut = array.ndim == 2 and array.shape[1] > MAX_ARRAY_COLUMNS
+
+    ty = "array"
+
+    @property
+    def height(self) -> int:
+        return self.array.shape[0]
+
+    @property
+    def width(self) -> int:
+        if self.array.ndim == 1:
+            return 1
+        return min(self.array.shape[1], MAX_ARRAY_COLUMNS)
+
+    def text(self) -> str:
+        shape = ", ".join(str(n) for n in self.array.shape)
+        trailing = "," if self.array.ndim == 1 else ""
+        text = f"array of shape ({shape}{trailing}) · {self.array.dtype}"
+        if self.cut:
+            text += f" · the first {MAX_ARRAY_COLUMNS} columns are shown"
+        return text
+
+    def preview(self) -> str:
+        shape = ", ".join(str(n) for n in self.array.shape)
+        return f"array({shape})"
+
+    def info(self) -> dict:
+        dtype = _clean(str(self.array.dtype))
+        names = ["value"] if self.array.ndim == 1 else map(str, range(self.width))
+        return {
+            "rows": self.height,
+            "columns": [{"name": name, "dtype": dtype} for name in names],
+            "array": True,
+        }
+
+    def pick(self, sort: dict | None, position: int, columns: list) -> dict:
+        raise LookupError("the rows of an array cannot be selected")
+
+    def find_row(self, values: list) -> int | None:
+        return None
+
+    def marked(self, query: dict) -> int | None:
+        return None
+
+    def rows(self, sort: dict | None, offset: int, limit: int) -> list:
+        # Not sorted: the order of an array is what it says.
+        page = self.array[offset : offset + min(limit, MAX_PAGE)]
+        if self.array.ndim == 1:
+            return [[_cell(v)] for v in page]
+        return [[_cell(v) for v in row[: self.width]] for row in page]
+
+
+def _array_table(value: Any) -> ArrayTable | None:
+    """The values of a numpy, torch or jax array of one or two axes, to be shown
+    as a table; ``None`` for anything else, which includes failing to read it."""
+    numpy = sys.modules.get("numpy")
+    if numpy is None:
+        return None
+    if type(value) is not numpy.ndarray:
+        # By the module of the class: they are not imported for this.
+        roots = {c.__module__.split(".")[0] for c in type(value).__mro__}
+        if not roots & ARRAY_LIBRARIES or not hasattr(value, "shape"):
+            return None
+        try:
+            if len(value.shape) not in (1, 2):
+                return None
+            # What torch needs of a tensor which is not an array.
+            if hasattr(value, "detach"):
+                value = value.detach()
+            if hasattr(value, "cpu"):
+                value = value.cpu()
+        except Exception:
+            return None
+    try:
+        array = numpy.array(value, copy=True)
+    except Exception:
+        return None
+    if array.ndim not in (1, 2) or array.dtype.kind not in ARRAY_KINDS:
+        return None
+    return ArrayTable(array)
 
 
 def _is_pil_image(value: Any) -> bool:
@@ -1034,6 +1151,10 @@ def _snapshot(result: Any, spec: dict | None):
         if shown is None:
             if _is_dataframe(value):
                 shown = Table(value)
+            elif (spec is None or not _is_array(value)) and (
+                array := _array_table(value)
+            ):
+                shown = array
             elif (
                 _is_pil_image(value)
                 or _is_plexure_image(value)
@@ -1094,7 +1215,7 @@ def _leaf_text(value: Any) -> str:
 def _preview(value: Any, depth: int = 0) -> str:
     """A short one line rendering of a tree, like ``repr``."""
     if isinstance(value, Table):
-        return f"DataFrame({value.frame.height} × {value.frame.width})"
+        return value.preview()
     if isinstance(value, Picture):
         return value.ty
     if isinstance(value, Unreadable):
@@ -1134,9 +1255,7 @@ def _item(value: Any, key: str = "", field: bool = False) -> dict:
             "len": len(value.values),
         }
     if isinstance(value, Table):
-        frame = value.frame
-        text = f"{frame.height} rows × {frame.width} columns"
-        return item | {"ty": "DataFrame", "text": text, "table": value.info()}
+        return item | {"ty": value.ty, "text": value.text(), "table": value.info()}
     if isinstance(value, Picture):
         if value.images is None:
             error = {"image_error": value.error}
@@ -1674,6 +1793,8 @@ class Worker:
                 image_error = _failure(error)["message"]
         elif _is_dataframe(result):
             table = Table(result)
+        else:
+            table = _array_table(result)
         if images is None and _is_structured(result):
             try:
                 tree = _snapshot(result, spec)
@@ -1683,7 +1804,7 @@ class Worker:
             if tree is not None and _has_pictures(tree):
                 image_error = None
         if table is not None:
-            text = f"{result.height} rows × {result.width} columns"
+            text = table.text()
         elif images is not None:
             text = _image_text(images.info)
         elif tree is not None:

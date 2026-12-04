@@ -1386,7 +1386,8 @@ entries for:
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see
 below) are fully supported, plus these node outputs:
-Polars data frames (`polars.DataFrame`), PIL images (`PIL.Image.Image`), `plexure.Image`,
+Polars data frames (`polars.DataFrame`), numpy, torch and jax arrays of one or two axes
+(see "Arrays as tables"), PIL images (`PIL.Image.Image`), `plexure.Image`,
 arrays of nodes decorated with `image`, matplotlib figures, plotnine plots, ImGui views (see
 "ImGui views") and structured values (see
 below). The graph view works with any type. In the live
@@ -1442,8 +1443,8 @@ opens (or closes) a tab with the value as a tree. Several can be open at once.
   deep with at most 20 children start out open.
 - Of a large collection the first 100 children are shown, "Show more" adds 100 more.
 - Data frames and images inside have their own "Show table" and "Show image" button,
-  opening the same tabs as for outputs. Arrays are only images with the `image`
-  decorator, which then applies to every array inside; if the whole result can be seen as
+  opening the same tabs as for outputs. Arrays of one or two axes have "Show table", the
+  others are only images with the `image` decorator, which then applies to every array inside; if the whole result can be seen as
   images (such as a list of equally shaped arrays with `dims` having `B`), it is instead.
 - What is open is kept across recomputations.
 
@@ -1469,6 +1470,34 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
 The UI stays responsive however many rows there are: the data stays in the Python worker,
 which sorts it, and only the rows around those in view are sent to the UI. Sorting a very
 large data frame takes a moment, during which a spinner is shown.
+
+## Arrays as tables
+A result which is a numpy array, a torch tensor or a jax array of one or two axes, and
+not decorated with `image`, is shown like a data frame, with the same "Show table" button
+and tab (the data stays in the worker, and only the rows in view are fetched). The
+annotation does not matter, though one of numpy (`numpy.ndarray`, `NDArray[...]`) also
+makes the button there before there is a result.
+
+- The worker finds them by the class: `numpy.ndarray` itself (not subclasses such as
+  masked arrays) and classes of modules `torch`, `jax` and `jaxlib`, without importing
+  those. Torch tensors are detached and moved to the CPU, and everything is copied, so
+  that changing the array downstream does not change what is shown. A result which
+  cannot be read as a numpy array (such as bfloat16) is shown as text.
+- Data types shown: booleans, integers, floating point and complex numbers, text and
+  bytes, dates and time differences. Arrays of objects or structured data types, and
+  those with no axis or more than two, are shown as text (the output text of one with
+  more axes says its shape). Choosing a part of one with a node of the user is how to see it.
+- One axis is one column, `value`; two axes make a column per column, named by its index.
+  Only the first 1000 columns are shown (the node's text says so). Row numbers are those
+  of the table. Each column has the data type of the array.
+- Cells are `str()` of the numpy value, so floats are shown with the digits they need for
+  their own data type (a `float32` `0.1` is `0.1`), `nan` and `inf` as they are.
+- Sorting is not offered (`TableInfo::array`): the headers are not buttons. Neither can
+  rows be selected (`@select`) by an array. Hidden columns are kept like those of data
+  frames.
+- Arrays inside structured results (without `image`) are tables, with a "Show table"
+  button in the tree.
+- `image` takes precedence: with it, an array is only shown as an image.
 
 ## Images
 A node returning a PIL image, annotated `-> PIL.Image.Image`, shows it as an image.

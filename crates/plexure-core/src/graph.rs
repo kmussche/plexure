@@ -369,7 +369,10 @@ impl Node {
 
     /// Whether the live view can show its results.
     pub fn has_supported_output(&self) -> bool {
-        self.displayable || self.image.is_some() || is_supported_output(&self.returns)
+        self.displayable
+            || self.image.is_some()
+            || self.stored_as == Some(ResultKind::Array)
+            || is_supported_output(&self.returns)
     }
 
     /// Whether it can be asked to stop: it has a [`Binding::Cancel`] input.

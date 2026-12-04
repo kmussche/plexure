@@ -307,6 +307,108 @@ def test_arrays_that_are_no_image_say_why(start):
         assert "image" not in output
 
 
+GRIDS = """
+import numpy as np
+from plexure import bind, node
+
+class Tensor:
+    \"\"\"Like a torch tensor, which is told apart by the module of its class.\"\"\"
+    __module__ = "torch"
+    def __init__(self, array):
+        self.array = array
+        self.shape = array.shape
+    def detach(self):
+        return self
+    def cpu(self):
+        return self
+    def __array__(self, dtype=None, copy=None):
+        return self.array
+
+@node()
+def vector() -> np.ndarray:
+    return np.array([0.1, np.nan, 2.5], dtype=np.float32)
+
+@node()
+def matrix() -> np.ndarray:
+    return np.arange(6).reshape(2, 3)
+
+@node()
+def wide() -> np.ndarray:
+    return np.zeros((2, 1500), dtype=np.uint8)
+
+@node()
+def tensor() -> Tensor:
+    return Tensor(np.array([[True, False]]))
+
+@node()
+def cube() -> np.ndarray:
+    return np.zeros((2, 2, 2))
+
+@node()
+def objects() -> np.ndarray:
+    return np.array([{}, 1], dtype=object)
+
+@node()
+def scalar() -> np.ndarray:
+    return np.array(3)
+
+@node()
+def nested() -> dict:
+    return {"m": np.eye(2), "c": np.zeros((1, 1, 1))}
+
+@node()
+@bind(m=matrix)
+def changed(m: np.ndarray) -> int:
+    m[:] = 0
+    return 0
+"""
+
+
+def test_arrays_of_one_or_two_axes_are_tables(start):
+    require("numpy")
+    worker, _ = start(GRIDS)
+
+    output = run(worker, 0, 1)
+    assert output["text"] == "array of shape (3,) · float32"
+    assert output["table"] == {
+        "rows": 3,
+        "columns": [{"name": "value", "dtype": "float32"}],
+        "array": True,
+    }
+    assert page(worker, 1) == {"Ok": [["0.1"], ["nan"], ["2.5"]]}
+    assert page(worker, 1, offset=2, limit=5) == {"Ok": [["2.5"]]}
+
+    output = run(worker, 1, 2)
+    assert [c["name"] for c in output["table"]["columns"]] == ["0", "1", "2"]
+    assert page(worker, 2, offset=1) == {"Ok": [["3", "4", "5"]]}
+    # Changing the array downstream does not change what is shown.
+    run(worker, 8, 9, [{"kind": "result", "name": "m", "run": 2}])
+    assert page(worker, 2, offset=1) == {"Ok": [["3", "4", "5"]]}
+
+    # Too wide for all of it to be sent with every row.
+    output = run(worker, 2, 3)
+    assert len(output["table"]["columns"]) == 1000
+    assert output["text"].endswith("the first 1000 columns are shown")
+    assert len(page(worker, 3)["Ok"][0]) == 1000
+
+    output = run(worker, 3, 4)
+    assert output["table"]["columns"][0]["dtype"] == "bool"
+    assert page(worker, 4) == {"Ok": [["True", "False"]]}
+
+
+def test_other_arrays_are_not_tables(start):
+    require("numpy")
+    worker, _ = start(GRIDS)
+    for node_id in (4, 5, 6):
+        assert "table" not in run(worker, node_id, node_id)
+    # Inside structured values, arrays are tables of their own.
+    output = run(worker, 7, 7)
+    assert output["tree"] is True
+    matrix, cube = tree(worker, 7)["Ok"]["children"]
+    assert matrix["table"]["array"] is True
+    assert "table" not in cube
+
+
 PICTURES = """
 from PIL import Image
 from plexure import node
@@ -537,7 +639,7 @@ def test_data_frames_and_images_inside_structures(start):
     require("PIL")
     worker, _ = start(NESTED_DATA)
     output = run(worker, 0, 1)
-    assert output["text"] == "{'frame': DataFrame(2 × 1), 'inner': [Image, [0. 0. 0.]]}"
+    assert output["text"] == "{'frame': DataFrame(2 × 1), 'inner': [Image, array(3)]}"
 
     frame = tree(worker, 1, [0])["Ok"]["item"]
     assert frame["table"]["rows"] == 2
@@ -549,6 +651,7 @@ def test_data_frames_and_images_inside_structures(start):
     assert (picture["image"]["width"], picture["text"]) == (2, "image · 2 × 1 pixels")
     # Arrays are only images when asked for.
     assert "image" not in array_item
+    assert array_item["table"]["array"] is True
     send(worker, op="image", id=9, query={"run": 1, "path": [1, 0], "index": 0})
     assert values(receive(worker)["content"], "B") == [7, 7]
     for path in ([1, 1], [0], [5]):
