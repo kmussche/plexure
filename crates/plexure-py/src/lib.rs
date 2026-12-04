@@ -1262,6 +1262,34 @@ fn conditional(
     let none = || py.None();
     let mut branches = Vec::new();
     let mut values = Vec::new();
+    if source.is_instance(&mapping)? && condition.is_none() {
+        // Chosen by the user, as with a list, by the names of the keys.
+        for item in source.call_method0("items")?.try_iter()? {
+            let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+            let label = match key.cast::<PyString>() {
+                Ok(text) => text.to_string(),
+                Err(_) => key.str()?.to_string(),
+            };
+            if branches.iter().any(|(l, _)| *l == label) {
+                return Err(PyValueError::new_err(format!("two of the keys are called `{label}`")));
+            }
+            let branch = branch_of(&value, true)?;
+            values.push(match branch {
+                BranchOf::Constant => value.clone().unbind(),
+                _ => none(),
+            });
+            branches.push((label, branch));
+        }
+        if branches.is_empty() {
+            return Err(PyValueError::new_err("`conditional` needs at least one source"));
+        }
+        return Ok(ConditionalSource {
+            condition: None,
+            branches,
+            values,
+            gaps: false,
+        });
+    }
     if source.is_instance(&mapping)? {
         let condition = target(condition)?;
         let ty = condition.ty(py).unwrap_or_default();

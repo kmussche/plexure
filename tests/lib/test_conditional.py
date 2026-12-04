@@ -309,3 +309,16 @@ def test_what_cannot_decide_is_refused(fast):
 
     with pytest.raises(ValueError, match="not one of the values"):
         conditional({"c": fast}, literal)
+
+
+def test_a_mapping_without_a_condition_makes_the_input_a_choice_by_its_keys(fast, slow):
+    @node()
+    @bind(v=conditional({"quick one": fast, "slow one": slow, "const": 7}))
+    def pick(v: int) -> int:
+        return v
+
+    inp = binding("pick", "v")
+    assert inp["binding"]["condition"] is None
+    assert inp["choices"]["options"] == ["quick one", "slow one", "const"]
+    with pytest.raises(ValueError, match="two of the keys"):
+        conditional({1: fast, "1": slow})

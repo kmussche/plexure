@@ -246,7 +246,9 @@ bound node waits for it. There are three forms:
   parameter, keys which leave a value out are refused unless the input allows `None`.
 - `conditional([a, b, 3.0])`: the same, with the choice made by the user: the input
   becomes a parameter (shown as `node.input`) with the names of the nodes and parameters
-  (and the values of constants) as its choices. The first is chosen at first.
+  (and the values of constants) as its choices. The first is chosen at first. A dict
+  without a condition, `conditional({"quick one": quick, "exact one": exact})`, does the same
+  with the keys (as text) as the choices.
 
 A node which only branches take is computed when one of them takes it, or when you open
 a tab of its result or press "▶": like a lazy node, so is what only such nodes take. The

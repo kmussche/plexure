@@ -461,7 +461,8 @@ the others have do not make the node compute again.
   A mapping with a condition of type `str`, `int`, `bool`, enum or `Literal` (flags
   cannot): the keys are labelled as the values of the condition are (`true`/`false`, the text
   of a number or string, the names of enum members or the text of `Literal` values), a
-  key which is not a value, or has the wrong type, is an error. A list or tuple of options takes
+  key which is not a value, or has the wrong type, is an error. A list or tuple of options, or a mapping without a condition (its keys, as text if they are
+  not, are the labels, two the same are an error), takes
   no condition: the input has an implicit parameter of its own (`node.input`, the
   first option at first) whose choices are the **labels**: the names of nodes, the names of
   `Parameter`s (which need one), `str` of a string and `repr` of any other constant; two the

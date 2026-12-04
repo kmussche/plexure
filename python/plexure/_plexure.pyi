@@ -220,7 +220,7 @@ def conditional(
     condition: Node[..., Any] | Parameter[Any],
 ) -> Conditional: ...
 @overload
-def conditional(source: Sequence[Any]) -> Conditional: ...
+def conditional(source: Sequence[Any] | Mapping[str, Any]) -> Conditional: ...
 def conditional(source: Any, condition: Any = None) -> Conditional:
     """An input which is fed by one of several sources, chosen by the value of a
     parameter. Only the chosen source is computed, and the parameters only the
@@ -238,7 +238,8 @@ def conditional(source: Any, condition: Any = None) -> Conditional:
       the input does without, as above, unless the keys cover all of them.
     - ``conditional([a, b])``: the same, for a parameter of the input itself
       which the user chooses from, by the names of the nodes and parameters (or
-      the values of constants).
+      the values of constants). ``conditional({"name": a, "other": b})`` does so
+      with the keys as the names.
 
     The condition is a Parameter, a node returning one, or a node returning a plain
     value (which that node is computed for first), as a ``condition=`` argument or
