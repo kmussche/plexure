@@ -61,7 +61,12 @@ impl Tab {
         )
     }
 
-    /// Whether the main area is where it is by default.
+    /// Whether it can have the whole window: every tab but the sidebars, which are
+    /// the inputs and outputs and the file browser.
+    fn can_fullscreen(&self) -> bool {
+        !matches!(self, Self::Live | Self::Files)
+    }
+
     /// Whether it is one of the panels of the area below the graph.
     fn is_bottom_panel(&self) -> bool {
         matches!(self, Self::Runs | Self::Logging | Self::Panel { .. })
@@ -186,7 +191,7 @@ pub(crate) struct Docking {
     floating: Vec<(SurfaceIndex, Pos2, Vec2)>,
     /// The tab of the file browser is being dragged.
     dragging_files: bool,
-    /// The document which has the whole window, with no other tab, nor toolbar.
+    /// The tab which has the whole window, with no other tab, nor toolbar.
     pub fullscreen: Option<Tab>,
 }
 
@@ -470,13 +475,21 @@ struct Viewer<'a> {
 }
 
 impl Viewer<'_> {
-    /// Draws a tab, and for documents the means to give them the whole window:
+    /// Draws a tab, and for all but the sidebars the means to give them the whole window:
     /// a button while the pointer is over them, and the F key while it is, or the
     /// tab has the focus and no text is being edited. Escape ends it.
     fn tab_ui(&mut self, ui: &mut Ui, tab: &mut Tab, full: bool) {
         let rect = ui.max_rect();
-        self.draw(ui, tab);
-        if !tab.is_document() {
+        if full {
+            // The dock gives scroll bars to tabs which need them, but not here.
+            let [horizontal, vertical] = self.scroll_bars(tab);
+            egui::ScrollArea::new([horizontal, vertical])
+                .auto_shrink(false)
+                .show(ui, |ui| self.draw(ui, tab));
+        } else {
+            self.draw(ui, tab);
+        }
+        if !tab.can_fullscreen() {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -686,7 +699,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     }
 }
 
-/// Draws one document in all of the window.
+/// Draws one tab in all of the window.
 fn show_fullscreen(app: &mut PlexureApp, ui: &mut Ui, mut tab: Tab) {
     let mut viewer = Viewer {
         app,
@@ -719,6 +732,15 @@ fn end_fullscreen(app: &mut PlexureApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_tabs_but_the_sidebars_can_have_the_whole_window() {
+        assert!(!Tab::Live.can_fullscreen());
+        assert!(!Tab::Files.can_fullscreen());
+        for tab in [Tab::Graph, Tab::Runs, Tab::Logging, Tab::Docs, Tab::Value("v".into())] {
+            assert!(tab.can_fullscreen(), "{tab:?}");
+        }
+    }
 
     fn with_files(right: bool) -> Docking {
         let mut docking = Docking {
