@@ -495,7 +495,7 @@ impl Engine {
                 || self.wanted.contains(&id)
                 || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
-                            EdgeKind::Data => needed[to.0] && !self.settled(to),
+                            EdgeKind::Data | EdgeKind::Decision => needed[to.0] && !self.settled(to),
                             // Drawn on something in view.
                             EdgeKind::Overlay => {
                                 self.demanded.contains(&self.graph.nodes()[to.0].name)
@@ -1820,12 +1820,24 @@ impl Engine {
             .graph
             .conditionals()
             .map(|(node, input, conditional)| {
-                let key = conditional.condition_key(node, input);
-                let branch = self.resolved(key).and_then(|value| conditional.branch_for(&value));
+                let value = match (conditional.condition_key(node, input), conditional.by_node) {
+                    (Some(key), _) => self.resolved(key),
+                    (None, Some(decider)) => self.decision(decider),
+                    (None, None) => None,
+                };
+                let branch = value.and_then(|value| conditional.branch_for(&value));
                 (node, input, branch)
             })
             .collect();
         self.graph = self.graph.choose(&chosen);
+    }
+
+    /// The label of the branch the result of `node` chooses, once it has one.
+    fn decision(&self, node: NodeId) -> Option<String> {
+        match self.nodes.get(node.0)? {
+            NodeState::Done { output, .. } => output.decision.clone(),
+            _ => None,
+        }
     }
 
     /// What is stored for the current values of `id`, which can be shown without
@@ -1964,12 +1976,32 @@ impl Engine {
     /// What input `input` of `id`, bound by `conditional`, is for now.
     fn branch(&self, id: NodeId, input: usize, conditional: &Conditional) -> Resolved {
         let key = conditional.condition_key(id, input);
-        if self.graph.parameter_kind(key).is_none() {
-            return Resolved::Held(vec![Wait::Waiting]);
-        }
-        let value = match self.value_of(key) {
-            Ok(value) => value,
-            Err(waits) => return Resolved::Held(waits),
+        // What says it, for telling the user.
+        let (value, by) = match (key, conditional.by_node) {
+            (Some(key), _) => {
+                if self.graph.parameter_kind(key).is_none() {
+                    return Resolved::Held(vec![Wait::Waiting]);
+                }
+                match self.value_of(key) {
+                    Ok(value) => (value, self.graph.parameter_label(key)),
+                    Err(waits) => return Resolved::Held(waits),
+                }
+            }
+            (None, Some(decider)) => {
+                if let Err(wait) = self.result_of(decider) {
+                    return Resolved::Held(vec![wait]);
+                }
+                let name = self.graph.nodes()[decider.0].name.clone();
+                match &self.nodes[decider.0] {
+                    NodeState::Done { output, .. } => match &output.decision {
+                        Some(label) => (label.clone(), name),
+                        // What the node returned, which none of the branches is for.
+                        None => (output.text.clone(), name),
+                    },
+                    _ => return Resolved::Held(vec![Wait::Waiting]),
+                }
+            }
+            (None, None) => return Resolved::Held(vec![Wait::Waiting]),
         };
         let found = conditional.branch_for(&value);
         match found.and_then(|b| Some((b, conditional.branches.get(b)?))) {
@@ -1984,7 +2016,6 @@ impl Engine {
             None => {
                 let node = &self.graph.nodes()[id.0];
                 let name = &node.inputs[input].name;
-                let by = self.graph.parameter_label(key);
                 Resolved::Missing(format!(
                     "`{}.{name}` has no source when `{by}` is `{value}`",
                     node.name
@@ -2357,7 +2388,7 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
     // What chooses among branches starts with the first.
     if let ParamKey::Implicit { node, input } = key
         && let Some(Binding::Conditional(c)) = graph.node(node).and_then(|n| n.inputs.get(input)).map(|i| &i.binding)
-        && c.condition.is_none()
+        && c.selects_itself()
     {
         return state(c.branches.first().map(|b| b.label.clone()));
     }
@@ -4756,6 +4787,137 @@ mod tests {
         assert_eq!(texts(&e)[..3], [Some("1".into()), Some("4".into()), Some("b".into())]);
         e.select_stored(&query(0));
         assert_eq!(texts(&e)[..3], [Some("4".into()), Some("4".into()), Some("a".into())]);
+    }
+
+    /// `decide(r)`, `a(p)`, `b(q)` and `pick(v)` taking `a` or `b` by what
+    /// `decide` returns; `optional` if `pick` does without.
+    fn deciding(optional: bool) -> Engine {
+        use crate::graph::{Branch, BranchSource, Conditional};
+        let mut g = GraphBuilder::new();
+        let r = g.add_parameter("int", Some("r".into()));
+        let p = g.add_parameter("int", Some("p".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let one = |name: &str, parameter| input(name, "int", Binding::Parameter { parameter });
+        let decide = g.add_node("decide", None, vec![one("r", r)], "str").unwrap();
+        let a = g.add_node("a", None, vec![one("p", p)], "int").unwrap();
+        let b = g.add_node("b", None, vec![one("q", q)], "int").unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: BranchSource::Node { node },
+        };
+        let by = Binding::Conditional(Conditional {
+            condition: None,
+            by_node: Some(decide),
+            branches: vec![branch("a", a), branch("b", b)],
+            optional,
+            chosen: None,
+        });
+        let pick = g.add_node("pick", None, vec![input("v", "int", by)], "int").unwrap();
+        g.nodes[pick.0].storage.cache = true;
+        let mut e = engine(g.build().unwrap());
+        for (parameter, value) in [(r, "1"), (p, "10"), (q, "20")] {
+            e.set_parameter(ParamKey::Explicit { parameter }, Some(value.into()));
+        }
+        e
+    }
+
+    fn decided(label: &str) -> Output {
+        Output {
+            decision: Some(label.into()),
+            ..output(label)
+        }
+    }
+
+    #[test]
+    fn a_node_waits_for_the_result_which_decides_and_takes_the_branch_it_chooses() {
+        let mut e = deciding(false);
+        // Only what decides is computed first.
+        let started = runs(&mut e);
+        assert_eq!(started.iter().map(|r| r.1).collect::<Vec<_>>(), [0]);
+        assert!(!matches!(e.node_states()[3], NodeState::Done { .. }));
+        e.done(started[0].0, decided("b"));
+        // Not `a`, which is not in use.
+        let started = runs(&mut e);
+        assert_eq!(started.iter().map(|r| r.1).collect::<Vec<_>>(), [2]);
+        assert!(e.graph().inactive(NodeId(1)) && !e.graph().inactive(NodeId(2)));
+        e.done(started[0].0, output("20"));
+        let args = args_of(&mut e, 3);
+        assert!(matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0), "{args:?}");
+    }
+
+    #[test]
+    fn what_only_the_other_branch_has_changes_nothing_for_what_a_result_decides() {
+        let mut e = deciding(false);
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, decided("a"));
+        let a = runs(&mut e)[0].0;
+        e.done(a, output("10"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("10"));
+        // `q` is of the branch which is not in use.
+        e.set_parameter(explicit(2), Some("5".into()));
+        assert!(runs(&mut e).is_empty());
+        assert!(matches!(e.node_states()[3], NodeState::Done { .. }));
+        // What decides, and its parameters, count: it decides again.
+        e.set_parameter(explicit(0), Some("2".into()));
+        assert_eq!(started_nodes(&mut e), [0]);
+        assert!(!matches!(e.node_states()[3], NodeState::Done { .. }));
+    }
+
+    #[test]
+    fn another_result_takes_another_branch_and_the_first_is_found_again() {
+        let mut e = deciding(false);
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, decided("a"));
+        let a = runs(&mut e)[0].0;
+        e.done(a, output("10"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("from a"));
+
+        e.set_parameter(explicit(0), Some("2".into()));
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, decided("b"));
+        let b = runs(&mut e)[0].0;
+        e.done(b, output("20"));
+        let pick = runs(&mut e)[0].0;
+        e.done(pick, output("from b"));
+
+        // Back to what decided for `a`: what was kept for it.
+        e.set_parameter(explicit(0), Some("1".into()));
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, decided("a"));
+        assert!(runs(&mut e).is_empty());
+        let NodeState::Done { output, .. } = &e.node_states()[3] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert_eq!(output.text, "from a");
+    }
+
+    #[test]
+    fn a_result_which_chooses_no_branch_leaves_the_input_without_or_fails() {
+        let mut e = deciding(true);
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, Output { decision: None, ..output("c") });
+        let args = args_of(&mut e, 3);
+        assert!(matches!(args[..], [Arg::Absent { .. }]), "{args:?}");
+
+        let mut e = deciding(false);
+        let decide = runs(&mut e)[0].0;
+        e.done(decide, Output { decision: None, ..output("c") });
+        let NodeState::Failed { failure } = &e.node_states()[3] else {
+            panic!("{:?}", e.node_states());
+        };
+        assert!(failure.message.contains("`pick.v` has no source when `decide` is `c`"), "{failure:?}");
+    }
+
+    #[test]
+    fn a_failing_node_which_decides_fails_what_waits_for_it() {
+        let mut e = deciding(false);
+        let decide = runs(&mut e)[0].0;
+        e.failed(decide, failure());
+        assert!(matches!(e.node_states()[3], NodeState::UpstreamFailed { node } if node == NodeId(0)));
+        // Nothing of the branches is computed.
+        assert!(runs(&mut e).is_empty());
     }
 
     #[test]

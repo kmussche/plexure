@@ -24,6 +24,7 @@ async fn main() -> ExitCode {
         | Command::Cancel { .. }
         | Command::Recompute { .. }
         | Command::Resume { .. }
+        | Command::Clear { .. }
         | Command::History { .. }
         | Command::Annotations { .. }
         | Command::Metadata { .. }
@@ -82,6 +83,7 @@ async fn main() -> ExitCode {
         | Command::Cancel { .. }
         | Command::Recompute { .. }
         | Command::Resume { .. }
+        | Command::Clear { .. }
         | Command::History { .. }
         | Command::Annotations { .. }
         | Command::Metadata { .. }
@@ -213,6 +215,7 @@ fn on_session(command: Command) -> Result<u8, String> {
         Command::Cancel { act } => on_node(act, NodeCommand::Cancel),
         Command::Recompute { act } => on_node(act, NodeCommand::Recompute),
         Command::Resume { act } => on_node(act, NodeCommand::Resume),
+        Command::Clear { act } => on_node(act, NodeCommand::Clear),
         Command::History {
             node,
             rows,

@@ -135,6 +135,11 @@ impl Index {
                 });
                 match edge.kind {
                     EdgeKind::Branch => branch = true,
+                    // Decides what is taken: that is of use whichever is.
+                    EdgeKind::Decision => {
+                        other = true;
+                        used = true;
+                    }
                     _ if conditional => {
                         branch = true;
                         used |= !self.inactive[to.0];
@@ -171,7 +176,7 @@ impl Index {
             }
             // The one which decides, by itself.
             if let Binding::Conditional(conditional) = &input.binding
-                && conditional.condition.is_none()
+                && conditional.selects_itself()
             {
                 found.insert(ParamKey::Implicit { node: node.id, input: i });
             }

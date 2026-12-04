@@ -33,6 +33,7 @@ from plexure._plexure import (
     claimed_plugin,
     node_annotations,
     node_choices,
+    node_decisions,
     node_functions,
     table_classes,
 )
@@ -235,6 +236,26 @@ def _str(value: Any) -> str:
 def _text(value: Any) -> str:
     text = _clean(_str(value))
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
+
+
+def _decision(value: Any, spec: tuple[str, list[tuple[str, Any]] | None]) -> str | None:
+    """The label of the branch which a result chooses in a conditional binding the node
+    decides: ``true`` or ``false``, the text of a number or string, the name of an enum
+    member or the text of a ``Literal`` value. ``None`` if it is none of those."""
+    ty, options = spec
+    if options is not None:
+        for label, option in options:
+            # Not ``True`` for ``1``.
+            if type(option) is type(value) and option == value:
+                return label
+        return None
+    if ty == "bool" and isinstance(value, bool):
+        return "true" if value else "false"
+    if ty == "int" and isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if ty == "str" and isinstance(value, str):
+        return value
+    return None
 
 
 def _is_dataframe(value: Any) -> bool:
@@ -1457,6 +1478,7 @@ class Worker:
         self.checks: list = []
         # The values of each node's inputs with choices.
         self.choices: list[dict[str, list]] = []
+        self.decisions: list[tuple[str, list[tuple[str, Any]] | None] | None] = []
         # What the annotations are which each node's inputs are bound to.
         self.annotated: list[dict[str, tuple]] = []
         # Whether each node's return annotation mentions figures.
@@ -1641,6 +1663,7 @@ class Worker:
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
+            self.decisions = node_decisions()
             self.annotated = node_annotations()
             self.table_classes = table_classes()
             self.plots = [_makes_figures(a) for a in annotations]
@@ -1824,6 +1847,10 @@ class Worker:
             "ty": type(result).__qualname__,
             "mismatch": self.mismatch(node, result),
         }
+        if (decides := self.decisions[node]) is not None and (
+            label := _decision(result, decides)
+        ) is not None:
+            output["decision"] = label
         if table is not None:
             output["table"] = table.info()
         if images is not None:

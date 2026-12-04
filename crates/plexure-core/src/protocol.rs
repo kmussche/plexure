@@ -213,6 +213,11 @@ pub struct Output {
     /// Figures were drawn for it, in the colors of the run.
     #[serde(default)]
     pub figures: bool,
+    /// Of a node which decides what a conditional binding is fed by, the label of
+    /// its branch the result chooses (`true`, the text of a number or string, the
+    /// name of an enum member...); none if it chooses none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Of a `persist` node, the result as its database takes it, if it is of the
     /// annotated type; only the engine is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]

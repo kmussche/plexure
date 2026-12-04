@@ -722,6 +722,7 @@ fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
         .collect();
     json!({
         "condition": conditional.condition.and_then(|p| graph.parameter(p)).map(|p| p.display_name()),
+        "decided_by": conditional.by_node.and_then(name),
         "optional": conditional.optional,
         "branches": branches,
     })

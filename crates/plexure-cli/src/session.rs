@@ -974,6 +974,9 @@ impl Session {
                 state.release();
                 state.shown.engine.recompute(node);
             }
+            NodeCommand::Clear => {
+                state.shown.engine.clear_results(node);
+            }
             NodeCommand::Resume => {
                 let cancelled = NodeState::Cancelled { node };
                 if states.get(node.0) != Some(&cancelled) {

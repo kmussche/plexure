@@ -75,6 +75,10 @@ pub enum EdgeKind {
     /// The value of a parameter says what an input is fed by
     /// ([`Binding::Conditional`]).
     Condition,
+    /// The result of a node says what an input is fed by
+    /// ([`Binding::Conditional`] with `by_node`): the node waits for it, as for
+    /// a [`EdgeKind::Data`] edge, but is not given it.
+    Decision,
 }
 
 /// Which of the parameters of what an edge comes from affect the result of the
@@ -93,7 +97,7 @@ impl EdgeKind {
     /// of the one it comes from, and gets it.
     pub fn carries_result(self) -> bool {
         match self {
-            Self::Data => true,
+            Self::Data | Self::Decision => true,
             Self::Query(_)
             | Self::Table
             | Self::Argument
@@ -119,7 +123,8 @@ impl EdgeKind {
             | Self::Setter
             | Self::Select
             | Self::Branch
-            | Self::Condition => true,
+            | Self::Condition
+            | Self::Decision => true,
             Self::Feedback | Self::Table => false,
         }
     }
@@ -127,7 +132,7 @@ impl EdgeKind {
     /// Which type of edge it is to the user choosing what to highlight.
     pub fn group(self) -> EdgeGroup {
         match self {
-            Self::Data => EdgeGroup::Data,
+            Self::Data | Self::Decision => EdgeGroup::Data,
             Self::Argument => EdgeGroup::Parameter,
             Self::Definition => EdgeGroup::Definition,
             Self::Query(Query::History) => EdgeGroup::History,
@@ -151,14 +156,15 @@ impl EdgeKind {
             | Self::Feedback
             | Self::Select
             | Self::Branch
-            | Self::Condition => Followed::Always,
+            | Self::Condition
+            | Self::Decision => Followed::Always,
             Self::Overlay => Followed::AtTheEnd,
         }
     }
 
     pub fn passes(self) -> Passes {
         match self {
-            Self::Data => Passes::All,
+            Self::Data | Self::Decision => Passes::All,
             Self::Argument | Self::Condition => Passes::Itself,
             // The keys of a table are found from the binding, not the edge.
             Self::Query(Query::History)
@@ -256,9 +262,11 @@ impl Binding {
                     kind,
                     input: Some(input),
                 };
-                let condition = conditional
-                    .condition
-                    .map(|p| edge(Vertex::Parameter(p), EdgeKind::Condition));
+                let condition = match (conditional.condition, conditional.by_node) {
+                    (Some(p), _) => Some(edge(Vertex::Parameter(p), EdgeKind::Condition)),
+                    (None, Some(node)) => Some(edge(Vertex::Node(node), EdgeKind::Decision)),
+                    (None, None) => None,
+                };
                 let branches = conditional.branches.iter().enumerate().filter_map(|(i, branch)| {
                     let chosen = wide || conditional.chosen == Some(i);
                     match branch.source {

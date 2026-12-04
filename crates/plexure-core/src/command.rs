@@ -7,7 +7,7 @@
 //! with the names put back.
 
 use crate::annotations;
-use crate::engine::NodeState;
+use crate::engine::{NodeState, Origin};
 use crate::protocol::Output;
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::history::{Outcome, RunRecord};
@@ -86,6 +86,9 @@ pub enum NodeCommand {
     Recompute,
     /// Run it after all, once it was cancelled.
     Resume,
+    /// Remove what is stored of it and what depends on it, in the database
+    /// and in memory.
+    Clear,
 }
 
 /// What [`Command::Content`] asks for.
@@ -294,6 +297,9 @@ pub enum Status {
         /// What more there is to see of it: `table`, `image`, `value` (one with
         /// parts), or what a plugin calls its view (`pipeline`).
         view: Option<String>,
+        /// Whether it was computed, or came from the memory or the database.
+        #[serde(default)]
+        origin: crate::engine::Origin,
     },
     Failed {
         message: String,
@@ -349,6 +355,9 @@ pub struct NodeReport {
     pub status: Status,
     /// What the database had to say about it.
     pub warning: Option<String>,
+    /// Why a `persist` node keeps nothing in the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_off: Option<String>,
     /// What plugins have to say about the result, such as what is wrong with the
     /// description of a pipeline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -498,11 +507,18 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     format!("{name}=records of {table}")
                 }
                 Binding::Conditional(ref conditional) => {
-                    let key = conditional.condition_key(node.id, index);
-                    let by = graph.parameter_label(key);
+                    let by = match (conditional.condition_key(node.id, index), conditional.by_node) {
+                        (Some(key), _) => graph.parameter_label(key),
+                        (None, Some(decider)) => format!("the result of {}", name_of(decider)),
+                        (None, None) => String::new(),
+                    };
                     let labels: Vec<&str> =
                         conditional.branches.iter().map(|b| b.label.as_str()).collect();
-                    format!("{name}=one of {} by {by}", labels.join("|"))
+                    let in_use = match conditional.branch() {
+                        Some(branch) => format!(" (in use: {})", branch.label),
+                        None => " (none in use)".to_owned(),
+                    };
+                    format!("{name}=one of {} by {by}{in_use}", labels.join("|"))
                 }
                 // Not something it is computed from.
                 Binding::Setter { .. } | Binding::Progress | Binding::Cancel => return None,
@@ -527,7 +543,8 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         states().any(|p| p.key == key && (p.state.text.is_none() || p.state.error.is_some()))
     };
     let status = |id: NodeId| match snapshot.nodes.get(id.0) {
-        Some(NodeState::Done { output, .. }) => Status::Done {
+        Some(NodeState::Done { output, origin, .. }) => Status::Done {
+            origin: *origin,
             text: output.text.clone(),
             ty: output.ty.clone(),
             mismatch: output.mismatch,
@@ -593,6 +610,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             returns: node.returns.clone(),
             status: status(node.id),
             warning: snapshot.storing.warnings.get(&node.id).cloned(),
+            persistence_off: snapshot.storing.disabled.get(&node.id).cloned(),
             notes: plugin_notes(snapshot, node.id),
         })
         .collect();
@@ -683,10 +701,18 @@ const RESTORING: &str = "nodes with parameters wait for the UI to restore what i
 fn summary(status: &Status) -> String {
     match status {
         Status::Done {
-            text, mismatch, ..
+            text,
+            mismatch,
+            origin,
+            ..
         } => {
             let warning = if *mismatch { " (not of the annotated type)" } else { "" };
-            format!("done{warning}: {}", one_line(text))
+            let from = match origin {
+                Origin::Computed => "",
+                Origin::Cache => " (from memory)",
+                Origin::Database => " (from the database)",
+            };
+            format!("done{warning}{from}: {}", one_line(text))
         }
         Status::Failed { message, .. } => format!("failed: {}", one_line(message)),
         Status::UpstreamFailed { node } => format!("not run: `{node}` failed"),
@@ -762,6 +788,9 @@ pub fn render(report: &Report) -> String {
             let _ = writeln!(text, "      {}", summary(&node.status));
             if let Some(warning) = &node.warning {
                 let _ = writeln!(text, "      warning: {warning}");
+            }
+            if let Some(why) = &node.persistence_off {
+                let _ = writeln!(text, "      persistence is off: {why}");
             }
         }
     }
@@ -1365,6 +1394,34 @@ mod tests {
 
 
     #[test]
+    fn where_a_result_came_from_and_why_it_is_not_stored_are_told() {
+        let node = |origin| NodeReport {
+            name: "a".into(),
+            inputs: String::new(),
+            returns: "int".into(),
+            status: Status::Done {
+                text: "1".into(),
+                ty: "int".into(),
+                mismatch: false,
+                view: None,
+                origin,
+            },
+            warning: None,
+            persistence_off: Some("the table has other columns".into()),
+            notes: Vec::new(),
+        };
+        let text = |origin| render(&Report { nodes: vec![node(origin)], ..Report::default() });
+        assert!(text(Origin::Computed).contains("      done: 1\n"));
+        assert!(text(Origin::Cache).contains("done (from memory): 1"));
+        let stored = text(Origin::Database);
+        assert!(stored.contains("done (from the database): 1"), "{stored}");
+        assert!(stored.contains("persistence is off: the table has other columns"), "{stored}");
+        // Reports of older sessions have no origin.
+        let json = r#"{"state":"done","text":"1","ty":"int","mismatch":false,"view":null}"#;
+        assert!(matches!(serde_json::from_str(json), Ok(Status::Done { origin: Origin::Computed, .. })));
+    }
+
+    #[test]
     fn long_results_are_shortened_unless_asked_for() {
         let done = Report {
             nodes: vec![NodeReport {
@@ -1376,8 +1433,10 @@ mod tests {
                     ty: Output::default().ty,
                     mismatch: false,
                     view: None,
+                    origin: Origin::Computed,
                 },
                 warning: None,
+                persistence_off: None,
                 notes: Vec::new(),
             }],
             ..Report::default()

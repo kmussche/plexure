@@ -152,10 +152,11 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
 | `resume NODE` | Runs a cancelled node after all. |
 | `recompute NODE` | As in the UI. |
+| `clear NODE` | As 🗑 in the UI: removes the stored results of the node and of what depends on it, in the database (files included) and in memory. What is shown stays. |
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
-| `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings, return type and state, with the parameters a waiting one misses. |
+| `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so. |
 | `reload` | Imports the file again. |
 | `sessions` | Lists the sessions: id, kind and file. |
 | `stop [--all]` | Ends a session, giving cancellable runs the time to stop. |
@@ -451,9 +452,11 @@ the others have do not make the node compute again.
       factor=conditional(correction, corrected))      # None where corrected is false
 @bind(estimate=conditional([quick, exact, 3.0]))      # the user chooses
 ```
-- The **condition** is a `Parameter` or a node returning one, the second argument or
-  `condition=` (both is an error). It is evaluated by the engine from the parameter's value,
-  so that it has to be one: a node returning a plain value cannot be a condition (not yet).
+- The **condition** is a `Parameter`, a node returning one, or a node returning a plain
+  `bool`, `int`, `str`, enum (not flags) or `Literal`, the second argument or
+  `condition=` (both is an error). The engine evaluates a parameter from its value; for a node
+  it has the **worker** say which branch the result chooses (`Output::decision`, see below),
+  and the bound node waits until it has run.
 - **Forms.** One source (a node or a `Parameter`) with a `Parameter[bool]`: one branch, `true`.
   A mapping with a condition of type `str`, `int`, `bool`, enum or `Literal` (flags
   cannot): the keys are labelled as the values of the condition are (`true`/`false`, the text
@@ -472,6 +475,20 @@ the others have do not make the node compute again.
   (a `bool`, enum or `Literal` condition, one source) and some choose nothing, `optional` is
   required when decorating. Where the condition has no value (as long as it is unset), the node
   waits, like for any parameter.
+- **Decided by a result.** A node which decides a conditional binding (`node_decisions()`
+  tells the worker: its type and, for an enum or `Literal`, the labels with their values)
+  has `Output::decision`: the label of the branch its result chooses (`true`/`false`, the
+  text of an `int` or `str`, an enum member's name, the text of a `Literal`), none if it chooses
+  none (no key, or not of the type). `Conditional::by_node` is that node, and the edge from it
+  `EdgeKind::Decision`: like a data edge, the bound node waits for it and it is upstream (so
+  recomputing and clearing it passes on, and its parameters and version count), but nothing is
+  given to the function. The engine finds the branch in use (`Engine::use_branches`)
+  from the result of the node once it is done: until then none is, so that only the
+  parameters of the deciding node count, and the bound node waits (`Engine::branch`). A
+  result no branch is for is the same as a value of a parameter no branch is for. It
+  is no parameter, so that nothing is shown to enter; the label of the result is part of no
+  key (the parameters the node depends on say it, as for all results). The input does not
+  have to be `optional` for what the node returns, as the values are not known.
 - **In the graph.** `Binding::Conditional` has the condition, the branches (each a label
   and a `BranchSource`: node, parameter or constant) and `chosen`, the branch in use, which
   the engine finds from the values of the parameters before it schedules (`Engine::

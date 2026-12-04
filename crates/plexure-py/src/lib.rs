@@ -36,7 +36,20 @@ struct Global {
     input_values: Vec<Vec<Option<Vec<Py<PyAny>>>>>,
     /// The classes of the tables of metadata, indexed like the graph's tables.
     tables: Vec<LayerClass>,
+    /// Of every node whose result can decide a conditional binding, what it returns.
+    deciders: Vec<Option<Decider>>,
     epoch: u64,
+}
+
+/// What a node returns, which can decide what a conditional binding is fed by.
+struct Decider {
+    /// `bool`, `int`, `str`, or the annotation of what has choices.
+    ty: String,
+    /// For an enum or `Literal`.
+    choice: Option<Choice>,
+    /// Whether a conditional binding is decided by it: the worker says what its
+    /// results choose.
+    used: bool,
 }
 
 static GLOBAL: Mutex<Global> = Mutex::new(Global {
@@ -49,6 +62,7 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
     parameter_values: Vec::new(),
     input_values: Vec::new(),
     tables: Vec::new(),
+    deciders: Vec::new(),
     epoch: 0,
 });
 
@@ -96,6 +110,13 @@ impl Choice {
 
     fn clone_values(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
         self.values.iter().map(|v| v.clone_ref(py)).collect()
+    }
+
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        Self {
+            choices: self.choices.clone(),
+            values: self.clone_values(py),
+        }
     }
 
     /// The choices of an `enum.Enum`, `enum.Flag` or `typing.Literal` annotation.
@@ -1040,8 +1061,9 @@ enum BranchOf {
 /// What `conditional` gives to `bind`: sources, and what chooses one.
 #[pyclass(module = "plexure", frozen, name = "Conditional")]
 struct ConditionalSource {
-    /// The parameter whose value chooses; none if the input chooses itself.
-    condition: Option<Target>,
+    /// What chooses: a parameter, or the result of a node; none if the input
+    /// chooses itself.
+    condition: Option<Condition>,
     /// Each with the value of the condition which chooses it.
     branches: Vec<(String, BranchOf)>,
     /// What the branches are for the function, by position: the value of a
@@ -1063,6 +1085,61 @@ impl ConditionalSource {
             },
             values: self.values.iter().map(|v| v.clone_ref(py)).collect(),
         })
+    }
+}
+
+/// What decides which branch of a `conditional` is in use.
+enum Condition {
+    /// The value of a parameter, or of the one a node returns.
+    Target(Target),
+    /// The result of a node returning a plain value.
+    Result(Py<Node>),
+}
+
+impl Condition {
+    /// `value`, given as the condition.
+    fn of(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let what = "the condition of `conditional`";
+        if let Ok(node) = value.cast::<Node>()
+            && node.get().parameter.is_none()
+        {
+            let g = global();
+            let node = node.get();
+            let decider = g.deciders.get(node.id.0).and_then(Option::as_ref);
+            if node.epoch == g.epoch && decider.is_some() {
+                return Ok(Self::Result(value.cast::<Node>()?.clone().unbind()));
+            }
+            return Err(PyTypeError::new_err(format!(
+                "{what} can only be a Parameter, a node returning one, or a node returning \
+                 a bool, int, str, enum or Literal, not {}",
+                value.repr()?
+            )));
+        }
+        Target::of(what, value).map(Self::Target)
+    }
+
+    /// The type, as text.
+    fn ty(&self, py: Python<'_>) -> Option<String> {
+        match self {
+            Self::Target(target) => target.ty(py),
+            Self::Result(node) => {
+                let g = global();
+                let decider = g.deciders.get(node.get().id.0)?.as_ref()?;
+                Some(decider.ty.clone())
+            }
+        }
+    }
+
+    /// The values of an enum or `Literal`.
+    fn choice(&self, py: Python<'_>) -> Option<Choice> {
+        match self {
+            Self::Target(target) => target.choice(py),
+            Self::Result(node) => {
+                let g = global();
+                let decider = g.deciders.get(node.get().id.0)?.as_ref()?;
+                decider.choice.as_ref().map(|c| c.clone_ref(py))
+            }
+        }
     }
 }
 
@@ -1173,13 +1250,14 @@ fn conditional(
     condition: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ConditionalSource> {
     let mapping = py.import("collections.abc")?.getattr("Mapping")?;
-    let target = |condition: Option<&Bound<'_, PyAny>>| -> PyResult<Target> {
+    let target = |condition: Option<&Bound<'_, PyAny>>| -> PyResult<Condition> {
         let condition = condition.ok_or_else(|| {
             PyTypeError::new_err(
-                "`conditional` needs a condition: a Parameter, or a node returning one",
+                "`conditional` needs a condition: a Parameter, or a node returning one \
+                 or a plain value",
             )
         })?;
-        Target::of("the condition of `conditional`", condition)
+        Condition::of(condition)
     };
     let none = || py.None();
     let mut branches = Vec::new();
@@ -1252,8 +1330,8 @@ fn conditional(
     let condition = target(condition)?;
     if condition.ty(py).as_deref() != Some("bool") {
         return Err(PyTypeError::new_err(
-            "`conditional` with one source needs a Parameter[bool] as condition: \
-             to choose by another value, give a mapping",
+            "`conditional` with one source needs a Parameter[bool] or a node returning a \
+             bool as condition: to choose by another value, give a mapping",
         ));
     }
     branches.push(("true".to_owned(), branch_of(source, false)?));
@@ -2506,6 +2584,10 @@ fn register(
     } else {
         view_kind(&returns, stored_as, spec.is_some())?
     };
+    let decider = match &defines {
+        Some(_) => None,
+        None => decider_of(&returns)?,
+    };
     let returns = match &defines {
         Some((ty, _)) => format!("Parameter[{ty}]"),
         None => annotation_text(&returns)?,
@@ -2644,14 +2726,24 @@ fn register(
             Some((_, Source::Cancel)) => Binding::Cancel,
             Some((_, Source::Conditional(c))) => {
                 let c = c.get();
-                let condition = match &c.condition {
-                    Some(target) => {
+                let (condition, by_node) = match &c.condition {
+                    Some(Condition::Target(target)) => {
                         if target.epoch() != epoch {
                             return Err(stale(&iname));
                         }
-                        staged.target(py, target)
+                        (staged.target(py, target), None)
                     }
-                    None => None,
+                    Some(Condition::Result(node)) => {
+                        let node = node.get();
+                        if node.epoch != epoch {
+                            return Err(stale(&iname));
+                        }
+                        if let Some(Some(decider)) = g.deciders.get_mut(node.id.0) {
+                            decider.used = true;
+                        }
+                        (None, Some(node.id))
+                    }
+                    None => (None, None),
                 };
                 let mut branches = Vec::new();
                 for (label, branch) in &c.branches {
@@ -2681,7 +2773,7 @@ fn register(
                 }
                 Binding::Conditional(GraphConditional {
                     condition,
-                    by_node: None,
+                    by_node,
                     branches,
                     optional,
                     chosen: None,
@@ -2766,6 +2858,7 @@ fn register(
     staged.commit(&mut g);
     g.tables.extend(new_classes);
     g.functions.push(func.clone().unbind());
+    g.deciders.push(decider);
     g.input_values.push(input_values);
     Ok(Node {
         id,
@@ -2774,6 +2867,22 @@ fn register(
         name,
         parameter,
     })
+}
+
+/// What a node annotated to return `returns` offers a conditional binding to be
+/// decided by: a `bool`, `int`, `str`, an enum (not flags) or a `Literal`.
+fn decider_of(returns: &Bound<'_, PyAny>) -> PyResult<Option<Decider>> {
+    let choice = Choice::of(returns)?;
+    if choice.as_ref().is_some_and(|c| c.choices.multiple) {
+        return Ok(None);
+    }
+    let ty = annotation_text(returns)?;
+    let plain = matches!(ty.as_str(), "bool" | "int" | "str");
+    Ok((choice.is_some() || plain).then_some(Decider {
+        ty,
+        choice,
+        used: false,
+    }))
 }
 
 /// Whether `annotation` allows `None`: it is `None`, or a union with it.
@@ -2974,6 +3083,7 @@ fn clear_graph() {
             std::mem::take(&mut g.parameter_values),
             std::mem::take(&mut g.input_values),
             std::mem::take(&mut g.tables),
+            std::mem::take(&mut g.deciders),
         )
     };
     // Dropped without the lock: finalizers may call back into plexure.
@@ -2984,6 +3094,34 @@ fn clear_graph() {
 #[pyfunction]
 fn node_functions(py: Python<'_>) -> Vec<Py<PyAny>> {
     global().functions.iter().map(|f| f.clone_ref(py)).collect()
+}
+
+/// For every node, what the worker tells of its result for the conditional
+/// bindings it decides: `None`, or its type and `[(label, value)]` of the
+/// choices if it has any.
+#[pyfunction]
+fn node_decisions(py: Python<'_>) -> PyResult<Vec<Option<Bound<'_, PyTuple>>>> {
+    let g = global();
+    let node_count = g.graph.nodes.len();
+    (0..node_count)
+        .map(|i| {
+            let Some(decider) = g.deciders.get(i).and_then(Option::as_ref).filter(|d| d.used)
+            else {
+                return Ok(None);
+            };
+            let options = match &decider.choice {
+                None => None,
+                Some(choice) => {
+                    let pairs = choice.choices.options.iter().zip(&choice.values);
+                    let pairs: Vec<_> = pairs
+                        .map(|(label, value)| (label.clone(), value.clone_ref(py)))
+                        .collect();
+                    Some(PyList::new(py, pairs)?)
+                }
+            };
+            Ok(Some(PyTuple::new(py, [decider.ty.clone().into_pyobject(py)?.into_any(), options.map_or_else(|| py.None().into_bound(py), Bound::into_any)])?))
+        })
+        .collect()
 }
 
 /// For every node, the values of its inputs with choices, by input name (used by
@@ -3094,6 +3232,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Setter>()?;
     m.add_class::<ConditionalSource>()?;
     m.add_function(wrap_pyfunction!(conditional, m)?)?;
+    m.add_function(wrap_pyfunction!(node_decisions, m)?)?;
     m.add_function(wrap_pyfunction!(progress, m)?)?;
     m.add_class::<Progress>()?;
     m.add_function(wrap_pyfunction!(cancel, m)?)?;

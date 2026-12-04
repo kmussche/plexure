@@ -115,7 +115,12 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
   waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
 - `cancel NODE` asks its run to stop (it needs `cancel()`), `resume NODE` runs it again,
-  `recompute NODE` computes it and what depends on it anew.
+  `recompute NODE` computes it and what depends on it anew. `clear NODE` removes what is
+  stored of it and of what depends on it, in the database and in memory; what is shown
+  stays.
+- `status` says of a done node whether its result came from memory or the database
+  (`done (from the database): ...`), which branch each conditional input takes
+  (`in use: exact`), and why a `persist` node keeps nothing in the database.
 - `history NODE` prints the stored results of a `persist` node, with the options of
   `show` for data frames. `annotations NODE` prints the records of the tables of
   metadata its images have, for the current values; they cannot be changed from the
@@ -211,13 +216,27 @@ def pi(estimate: float, factor: float | None) -> float:
 @bind(estimate=conditional([quick, exact, 3.0]))
 def compared(estimate: float) -> float:
     return abs(estimate - 3.14159)
+
+@node()
+def size() -> Literal["small", "large"]:
+    return "large"
+
+@node()
+@bind(estimate=conditional({"small": quick, "large": exact}, size))
+def by_size(estimate: float) -> float:
+    return estimate
 ```
 
-The condition is a `Parameter` or a node returning one, as the second argument or
-`condition=`. There are three forms:
+The condition is a `Parameter`, a node returning one, or a node returning a `bool`, `int`,
+`str`, an enum or a `Literal` (not flags), as the second argument or `condition=`. A node
+which decides is computed first, and the branch is taken by its **result**, written as a
+parameter's value would be: `true`/`false`, a number, a string, the name of an enum member
+or the value of a `Literal`. What it depends on counts for the bound node, and what only
+the other branches have does not. The branch is not known until the node has run, so the
+bound node waits for it. There are three forms:
 
 - `conditional(source, flag)`: the source (a node or a `Parameter`) where the `bool`
-  parameter is true, and else `None`, or the default of the input. So the input is
+  parameter (or node) is true, and else `None`, or the default of the input. So the input is
   annotated `T | None` or has a default, like `factor` above.
 - `conditional({key: source, ...}, which)`: the source of the key which is the value of
   `which`. Keys are of the type of the parameter: `str`, `int`, `bool`, enum members or

@@ -85,7 +85,9 @@ pub enum Binding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conditional {
     pub condition: Option<ParamId>,
-    /// Instead of `condition`: the node whose result decides, a plain value.
+    /// Instead of `condition`: the node whose result decides, a plain value of
+    /// which [`Output::decision`](crate::protocol::Output::decision) says the
+    /// label of its branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_node: Option<NodeId>,
     /// The sources, each with the text of the value of the condition which
@@ -103,12 +105,20 @@ pub struct Conditional {
 }
 
 impl Conditional {
-    /// The parameter which decides, as input `input` of `node`.
-    pub fn condition_key(&self, node: NodeId, input: usize) -> ParamKey {
-        match self.condition {
-            Some(parameter) => ParamKey::Explicit { parameter },
-            None => ParamKey::Implicit { node, input },
+    /// The parameter which decides, as input `input` of `node`; none if the result
+    /// of a node does.
+    pub fn condition_key(&self, node: NodeId, input: usize) -> Option<ParamKey> {
+        match (self.condition, self.by_node) {
+            (Some(parameter), _) => Some(ParamKey::Explicit { parameter }),
+            (None, None) => Some(ParamKey::Implicit { node, input }),
+            (None, Some(_)) => None,
         }
+    }
+
+    /// Whether the input chooses by itself: it is a parameter with the labels
+    /// of the branches as choices.
+    pub fn selects_itself(&self) -> bool {
+        self.condition.is_none() && self.by_node.is_none()
     }
 
     /// The branch which `value` of the condition chooses.
@@ -147,7 +157,10 @@ impl Binding {
     pub fn same_as(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Conditional(a), Self::Conditional(b)) => {
-                a.condition == b.condition && a.branches == b.branches && a.optional == b.optional
+                a.condition == b.condition
+                    && a.by_node == b.by_node
+                    && a.branches == b.branches
+                    && a.optional == b.optional
             }
             _ => self == other,
         }
@@ -796,7 +809,7 @@ impl Graph {
                 .enumerate()
                 .filter(|(_, input)| match &input.binding {
                     Binding::Implicit => true,
-                    Binding::Conditional(c) => c.condition.is_none(),
+                    Binding::Conditional(c) => c.selects_itself(),
                     _ => false,
                 })
                 .map(move |(i, _)| (n.id, i))
@@ -818,7 +831,7 @@ impl Graph {
     /// The parameter feeding input `input` of `node`, if it is fed by one.
     pub fn input_parameter(&self, node: NodeId, input: usize) -> Option<ParamKey> {
         match self.node(node)?.inputs.get(input)?.binding {
-            Binding::Conditional(ref conditional) => Some(conditional.condition_key(node, input)),
+            Binding::Conditional(ref conditional) => conditional.condition_key(node, input),
             Binding::Node { .. }
             | Binding::Query { .. }
             | Binding::Table { .. }
@@ -1610,6 +1623,91 @@ mod tests {
         assert!(g.upstream_nodes(pick).is_empty());
         // The order and layout do not depend on the choice.
         assert_eq!(g.layers(), picking(Some(0)).0.layers());
+    }
+
+    /// `decide(r)`, `a(p)`, `b(q)` and `pick(v)`, which takes `a` or `b` by what
+    /// `decide` returns.
+    fn deciding(chosen: Option<usize>) -> (Graph, [NodeId; 4], [ParamId; 3]) {
+        let mut g = GraphBuilder::new();
+        let r = g.add_parameter("int", Some("r".into()));
+        let p = g.add_parameter("int", Some("p".into()));
+        let q = g.add_parameter("int", Some("q".into()));
+        let one = |name: &str, parameter| input(name, Binding::Parameter { parameter });
+        let decide = g.add_node("decide", None, vec![one("r", r)], "str").unwrap();
+        let a = g.add_node("a", None, vec![one("p", p)], "int").unwrap();
+        let b = g.add_node("b", None, vec![one("q", q)], "int").unwrap();
+        let branch = |label: &str, node| Branch {
+            label: label.into(),
+            source: BranchSource::Node { node },
+        };
+        let by = Binding::Conditional(Conditional {
+            condition: None,
+            by_node: Some(decide),
+            branches: vec![branch("a", a), branch("b", b)],
+            optional: false,
+            chosen,
+        });
+        let pick = g.add_node("pick", None, vec![input("v", by)], "int").unwrap();
+        (g.build().unwrap(), [decide, a, b, pick], [r, p, q])
+    }
+
+    #[test]
+    fn the_result_of_a_node_can_decide_and_what_it_depends_on_counts() {
+        let ([decide, a, b, pick], [r, p, q]) = {
+            let (_, nodes, parameters) = deciding(None);
+            (nodes, parameters)
+        };
+        let key = |parameter| ParamKey::Explicit { parameter };
+        let (g, ..) = deciding(Some(0));
+        // The node waits for it, and what it depends on counts, and no parameter
+        // is the condition.
+        let edge = g.incoming(Vertex::Node(pick)).find(|e| e.from == Vertex::Node(decide));
+        assert_eq!(edge.map(|e| e.kind), Some(EdgeKind::Decision));
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(r), key(p)]));
+        assert_eq!(g.upstream_nodes(pick), BTreeSet::from([decide, a]));
+        assert_eq!(g.downstream_nodes(decide), BTreeSet::from([pick]));
+        assert_eq!(g.input_parameter(pick, 0), None);
+        assert!(g.parameter_keys().iter().all(|k| !matches!(k, ParamKey::Implicit { node, .. } if *node == pick)));
+        // What decides is not taken as a branch only.
+        assert!(!g.on_demand(decide) && !g.inactive(decide));
+        assert!(g.on_demand(a) && g.on_demand(b) && g.inactive(b));
+
+        let (g, ..) = deciding(Some(1));
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(r), key(q)]));
+        // Nothing chosen yet: what decides, only.
+        let (g, ..) = deciding(None);
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(r)]));
+        assert_eq!(g.upstream_nodes(pick), BTreeSet::from([decide]));
+        // Every choice may be made.
+        let wide = g.all_branches();
+        assert_eq!(*wide.parameter_set(pick), BTreeSet::from([key(r), key(p), key(q)]));
+        assert_eq!(wide.upstream_nodes(pick), BTreeSet::from([decide, a, b]));
+        assert_eq!(*g.no_branches().parameter_set(pick), BTreeSet::from([key(r)]));
+    }
+
+    #[test]
+    fn what_decides_has_to_make_sense() {
+        let (g, [decide, _, _, pick], [.., q]) = deciding(None);
+        let change = |edit: &dyn Fn(&mut GraphBuilder)| {
+            let mut builder = g.to_builder();
+            edit(&mut builder);
+            builder.build()
+        };
+        fn conditional(b: &mut GraphBuilder, pick: NodeId) -> &mut Conditional {
+            match &mut b.nodes[pick.0].inputs[0].binding {
+                Binding::Conditional(c) => c,
+                _ => unreachable!(),
+            }
+        }
+        // By a parameter and by a node.
+        assert!(matches!(change(&|b| conditional(b, pick).condition = Some(q)), Err(GraphError::BadConditional(_))));
+        // A node taking itself, or one which is later.
+        assert!(matches!(change(&|b| conditional(b, pick).by_node = Some(pick)), Err(GraphError::BadConditional(_))));
+        assert!(matches!(change(&|b| conditional(b, pick).by_node = Some(NodeId(9))), Err(GraphError::UnknownNode(_))));
+        // A server node waits for what decides: not a browser node.
+        let mut builder = g.to_builder();
+        builder.nodes[decide.0].browser = true;
+        assert!(matches!(builder.build(), Err(GraphError::BrowserInput { .. })));
     }
 
     #[test]

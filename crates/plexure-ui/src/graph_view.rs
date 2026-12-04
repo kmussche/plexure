@@ -161,7 +161,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             }
         };
         match edge.kind {
-            EdgeKind::Data | EdgeKind::Overlay => curve(ui, from, to, edge_stroke),
+            EdgeKind::Data | EdgeKind::Overlay | EdgeKind::Decision => curve(ui, from, to, edge_stroke),
             // Dashed: not the result of the node, but all that is stored.
             // A table of metadata is not a result of the node either.
             EdgeKind::Query(_) | EdgeKind::Table => {
@@ -340,7 +340,9 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 }
                 Binding::Conditional(ref conditional) => {
                     let key = conditional.condition_key(node.id, i);
-                    if conditional.condition.is_none() {
+                    if conditional.selects_itself()
+                        && let Some(key) = key
+                    {
                         // Chooses by itself, like an implicit parameter.
                         let id = Id::unique(("implicit-parameter", node.id.0, i));
                         if ui.interact(row, id, Sense::click()).clicked() {
@@ -354,10 +356,19 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                             );
                         }
                     }
-                    let by = graph.parameter_label(key);
-                    let text = match conditional.condition {
-                        None => format!("{}: {}  · choice", input.name, input.ty),
-                        Some(_) => format!("{}: {}  · by {by}", input.name, input.ty),
+                    let text = match (key, conditional.by_node) {
+                        _ if conditional.selects_itself() => {
+                            format!("{}: {}  · choice", input.name, input.ty)
+                        }
+                        (Some(key), _) => {
+                            let by = graph.parameter_label(key);
+                            format!("{}: {}  · by {by}", input.name, input.ty)
+                        }
+                        (None, Some(decider)) => {
+                            let by = graph.node(decider).map_or("?", |n| n.name.as_str());
+                            format!("{}: {}  · by result of {by}", input.name, input.ty)
+                        }
+                        (None, None) => format!("{}: {}", input.name, input.ty),
                     };
                     (text, visuals.text_color())
                 }

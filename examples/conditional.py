@@ -66,6 +66,23 @@ def pi(estimate: float, factor: float | None) -> str:
     return f"{estimate * (factor or 1.0):.5f}"
 
 
+budget = Parameter[int]("budget", min=1, max=100, default=10)
+
+
+@node()
+@bind(seconds=budget)
+def plan(seconds: int) -> Literal["quick", "exact"]:
+    """What decides is a node: the branch taken is what its result is, so `plan` is
+    computed first. Set `budget` to 50 or more for the exact one."""
+    return "quick" if seconds < 50 else "exact"
+
+
+@node()
+@bind(estimate=conditional({"quick": quick, "exact": exact}, plan))
+def planned(estimate: float) -> str:
+    return f"{estimate:.5f}"
+
+
 @node()
 @bind(estimate=conditional([quick, exact, 3.0]))
 def compared(estimate: float) -> str:

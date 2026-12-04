@@ -387,6 +387,96 @@ fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     );
 }
 
+const CHOOSING: &str = "
+from typing import Literal
+from plexure import Parameter, bind, conditional, node
+
+mode = Parameter[Literal['quick', 'exact']]('mode', default='quick')
+quick_n = Parameter[int]('quick_n', default=10)
+exact_n = Parameter[int]('exact_n', default=1000)
+size = Parameter[int]('size', default=5)
+
+@node()
+@bind(n=quick_n)
+def quick(n: int) -> float:
+    return n * 0.5
+
+@node()
+@bind(n=exact_n)
+def exact(n: int) -> float:
+    return n * 0.25
+
+@node()
+@bind(n=size)
+def method(n: int) -> Literal['quick', 'exact']:
+    return 'quick' if n < 50 else 'exact'
+
+@node(persist=True, version='1')
+@bind(est=conditional({'quick': quick, 'exact': exact}, mode))
+def by_mode(est: float) -> float:
+    return est + 1
+
+@node(persist=True, version='1')
+@bind(est=conditional({'quick': quick, 'exact': exact}, method))
+def by_result(est: float) -> float:
+    return est + 2
+";
+
+#[test]
+fn conditional_bindings_are_driven_and_inspected_from_the_command_line() {
+    let project = Project::new();
+    project.write(CHOOSING);
+    let database = project.dir.join("results.sqlite");
+    let start = || project.ok(&["start", "model.py", "--database", database.to_str().unwrap()]);
+    let status = |project: &Project| project.ok(&["status"]);
+
+    let started = start();
+    // Which branch is in use, and where the results came from.
+    assert!(started.contains("est=one of quick|exact by mode (in use: quick)"), "{started}");
+    assert!(started.contains("by the result of method (in use: quick)"), "{started}");
+    assert!(started.contains("done: 6.0") && started.contains("done: 7.0"), "{started}");
+    // What is not in use is not computed.
+    assert!(started.contains("exact(n=exact_n) -> float\n      idle"), "{started}");
+
+    // Two results, each with the parameters of its branch alone.
+    project.ok(&["set", "mode=exact"]);
+    assert_eq!(project.ok(&["show", "by_mode"]), "251.0\n");
+    let history = project.ok(&["history", "by_mode", "--sort", "mode"]);
+    assert!(history.contains("of 2 ("), "{history}");
+    let lines: Vec<&str> = history.lines().collect();
+    assert_eq!(lines[1].split_whitespace().collect::<Vec<_>>(), ["quick_n", "(Int64)", "exact_n", "(Int64)", "mode", "(String)", "result", "(Float64)"], "{history}");
+    assert_eq!(lines[2].split_whitespace().collect::<Vec<_>>(), ["1000", "exact", "251.0"], "{history}");
+    assert_eq!(lines[3].split_whitespace().collect::<Vec<_>>(), ["10", "quick", "6.0"], "{history}");
+
+    // What the result of a node decides takes the same ways.
+    project.ok(&["set", "size=60"]);
+    assert_eq!(project.ok(&["show", "by_result"]), "252.0\n");
+    assert!(status(&project).contains("by the result of method (in use: exact)"));
+    project.ok(&["set", "size=5"]);
+    assert_eq!(project.ok(&["show", "by_result"]), "7.0\n");
+
+    // After a restart all of it comes from the database.
+    project.ok(&["stop"]);
+    let again = start();
+    assert!(again.contains("done (from the database): 6.0"), "{again}");
+    assert!(again.contains("done (from the database): 7.0"), "{again}");
+    project.ok(&["set", "mode=exact", "size=60"]);
+    let text = status(&project);
+    assert!(text.contains("done (from the database): 251.0"), "{text}");
+    assert!(text.contains("done (from the database): 252.0"), "{text}");
+
+    // Removed, it is computed again.
+    project.ok(&["clear", "by_mode"]);
+    assert!(project.ok(&["history", "by_mode"]).contains("no rows"));
+    project.ok(&["recompute", "by_mode"]);
+    assert_eq!(project.ok(&["show", "by_mode"]), "251.0\n");
+    let text = status(&project);
+    assert!(!text.contains("persistence is off"), "{text}");
+    assert!(project.ok(&["history", "by_mode"]).contains("of 1 ("));
+    // The other node was not touched.
+    assert!(project.ok(&["history", "by_result"]).contains("of 2 ("));
+}
+
 const BOXES: &str = "
 import dataclasses
 import numpy

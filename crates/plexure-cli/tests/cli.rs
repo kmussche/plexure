@@ -354,6 +354,135 @@ fn conditional_bindings_compute_only_the_source_in_use() {
     assert_eq!(result(&session, "either").0, "c=15");
 }
 
+/// Inputs bound to one of several sources by the result of a node.
+const DECIDED: &str = "
+import enum, itertools
+from typing import Literal
+from plexure import Parameter, bind, conditional, node
+
+size = Parameter[int]('size', default=10)
+quick_n = Parameter[int]('quick_n', default=1)
+exact_n = Parameter[int]('exact_n', default=100)
+calls = itertools.count()
+
+class Level(enum.Enum):
+    LOW = 1
+    HIGH = 2
+
+@node()
+@bind(n=size)
+def method(n: int) -> Literal['quick', 'exact']:
+    return 'quick' if n < 50 else 'exact'
+
+@node()
+@bind(n=size)
+def big(n: int) -> bool:
+    return n >= 50
+
+@node()
+@bind(n=size)
+def level(n: int) -> Level:
+    return Level.LOW if n < 50 else Level.HIGH
+
+@node()
+@bind(n=size)
+def tens(n: int) -> int:
+    return n // 10
+
+@node()
+@bind(n=quick_n)
+def quick(n: int) -> int:
+    return n
+
+@node()
+@bind(n=exact_n)
+def exact(n: int) -> int:
+    return n * 2
+
+@node(persist=True, version='1')
+@bind(v=conditional({'quick': quick, 'exact': exact}, method))
+def by_literal(v: int) -> str:
+    return f'literal {v} call {next(calls)}'
+
+@node()
+@bind(v=conditional(exact, big))
+def by_bool(v: int | None) -> str:
+    return f'bool {v}'
+
+@node()
+@bind(v=conditional({Level.LOW: quick, Level.HIGH: exact}, level))
+def by_enum(v: int) -> str:
+    return f'enum {v}'
+
+@node()
+@bind(v=conditional({1: quick, 5: exact}, tens))
+def by_int(v: int | None) -> str:
+    return f'int {v}'
+";
+
+#[test]
+fn conditional_bindings_can_be_decided_by_the_result_of_a_node() {
+    let path = script(DECIDED);
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let session = Session::new(source(path.clone()).with_database(Some(database.clone())));
+        session.wait_loaded();
+        session
+    };
+    let session = start();
+    assert_eq!(session.snapshot().error, None);
+    assert_eq!(result(&session, "by_literal").0, "literal 1 call 0");
+    assert_eq!(result(&session, "by_bool").0, "bool None");
+    assert_eq!(result(&session, "by_enum").0, "enum 1");
+    assert_eq!(result(&session, "by_int").0, "int 1");
+    // Only what the results choose is computed.
+    let snapshot = session.snapshot();
+    assert_eq!(*node(&snapshot, "exact"), NodeState::Idle);
+
+    set(&session, "size", "60");
+    assert_eq!(result(&session, "by_literal").0, "literal 200 call 1");
+    assert_eq!(result(&session, "by_bool").0, "bool 200");
+    assert_eq!(result(&session, "by_enum").0, "enum 200");
+    // `tens` is 6: nothing for it, and the input does without.
+    assert_eq!(result(&session, "by_int").0, "int None");
+    let snapshot = session.snapshot();
+    assert!(matches!(node(&snapshot, "exact"), NodeState::Done { .. }));
+    // The parameters of the one which is not in use do not matter.
+    let NodeState::Done { run: before, .. } = *node(&snapshot, "by_enum") else {
+        panic!("{snapshot:#?}");
+    };
+    set(&session, "quick_n", "7");
+    let snapshot = wait_until(&session, |s| s.running.is_empty());
+    assert!(matches!(node(&snapshot, "by_enum"), NodeState::Done { run, .. } if *run == before));
+
+    set(&session, "size", "5");
+    assert_eq!(result(&session, "by_literal").0, "literal 7 call 2");
+    assert_eq!(result(&session, "by_enum").0, "enum 7");
+    // Where the result chooses nothing, the node says so.
+    assert_eq!(result(&session, "by_int").0, "int None");
+    set(&session, "size", "15");
+    assert_eq!(result(&session, "by_int").0, "int 7");
+    drop(session);
+
+    // What was stored is found again by what decided.
+    let session = start();
+    let origin = |name: &str| {
+        let snapshot = wait_until(&session, |s| finished(s, name));
+        match node(&snapshot, name) {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+    set(&session, "size", "60");
+    assert_eq!(origin("by_literal"), ("literal 200 call 1".into(), Origin::Database));
+    set(&session, "size", "5");
+    set(&session, "quick_n", "7");
+    assert_eq!(origin("by_literal"), ("literal 7 call 2".into(), Origin::Database));
+    set(&session, "size", "10");
+    set(&session, "quick_n", "1");
+    assert_eq!(origin("by_literal"), ("literal 1 call 0".into(), Origin::Database));
+}
+
 #[test]
 fn nodes_to_be_confirmed_wait_for_it() {
     let source = "

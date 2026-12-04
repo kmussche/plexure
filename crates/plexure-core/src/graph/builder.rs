@@ -422,6 +422,16 @@ impl Graph {
         if let Some(branch) = conditional.branches.iter().find(|b| !seen.insert(b.label.as_str())) {
             return bad(format!("has more than one branch for `{}`", branch.label));
         }
+        if conditional.condition.is_some() && conditional.by_node.is_some() {
+            return bad("is decided by a parameter and by a node".into());
+        }
+        if conditional.by_node == Some(node.id) {
+            return bad("is decided by its own node".into());
+        }
+        // What the result of a node says is the label of a branch, whatever it is.
+        if conditional.by_node.is_some() {
+            return Ok(());
+        }
         let options = match conditional.condition {
             // Which the input has as choices, whatever it is typed as.
             None => input.choices.as_ref().map(|c| &c.options),
@@ -456,7 +466,10 @@ impl Graph {
             let from = node.edges().find_map(|edge| {
                 let (from, _) = edge.nodes()?;
                 let needed =
-                    matches!(edge.kind, EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay);
+                    matches!(
+                        edge.kind,
+                        EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay | EdgeKind::Decision
+                    );
                 self.node(from).filter(|from| needed && from.browser)
             });
             return match from {

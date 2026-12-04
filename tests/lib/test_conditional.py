@@ -196,3 +196,116 @@ def test_the_marker_is_only_for_bind(fast, slow):
         @bind(nope=conditional([fast, slow]))
         def pick(v: int) -> int:
             return v
+
+
+def test_the_result_of_a_node_can_be_the_condition(fast, slow):
+    @node()
+    def method() -> Literal["fast", "slow"]:
+        return "fast"
+
+    @node()
+    @bind(v=conditional({"fast": fast, "slow": slow}, method))
+    def pick(v: int) -> int:
+        return v
+
+    inp = binding("pick", "v")
+    assert inp["binding"]["kind"] == "conditional"
+    assert inp["binding"]["by_node"] == 2
+    assert "condition" not in inp["binding"] or inp["binding"]["condition"] is None
+    assert [b["label"] for b in inp["binding"]["branches"]] == ["fast", "slow"]
+    # Nothing to choose by the user: it is no parameter of the input.
+    assert inp.get("choices") is None
+    assert inp["binding"]["optional"] is False
+
+
+def test_a_node_which_returns_a_bool_chooses_one_source(fast):
+    @node()
+    def ready() -> bool:
+        return True
+
+    @node()
+    @bind(v=conditional(fast, ready))
+    def use(v: int | None) -> int:
+        return v or 0
+
+    inp = binding("use", "v")
+    assert inp["binding"]["by_node"] == 1
+    assert [b["label"] for b in inp["binding"]["branches"]] == ["true"]
+    assert inp["binding"]["optional"] is True
+    with pytest.raises(TypeError, match="needs a default"):
+
+        @node()
+        @bind(v=conditional(fast, ready))
+        def strict(v: int) -> int:
+            return v
+
+
+def test_the_result_of_a_node_says_which_branch_it_chooses(fast, slow):
+    from plexure import _plexure
+
+    class Level(enum.Enum):
+        LOW = 1
+        HIGH = 2
+
+    @node()
+    def literal() -> Literal["fast", "slow"]:
+        return "fast"
+
+    @node()
+    def level() -> Level:
+        return Level.LOW
+
+    @node()
+    def count() -> int:
+        return 3
+
+    @node()
+    def unused() -> bool:
+        return True
+
+    @node()
+    @bind(
+        a=conditional({"fast": fast, "slow": slow}, literal),
+        b=conditional({Level.LOW: fast, Level.HIGH: slow}, level),
+        c=conditional({3: fast}, count),
+    )
+    def pick(a: int, b: int, c: int | None) -> int:
+        return a
+
+    decisions = _plexure.node_decisions()
+    by_name = {n["name"]: d for n, d in zip(plexure.graph()["nodes"], decisions)}
+    # Only what decides something is asked for.
+    assert by_name["unused"] is None and by_name["fast"] is None
+    assert by_name["count"] == ("int", None)
+    assert by_name["literal"][1] == [("fast", "fast"), ("slow", "slow")]
+    assert by_name["level"][1] == [("LOW", Level.LOW), ("HIGH", Level.HIGH)]
+
+
+def test_what_cannot_decide_is_refused(fast):
+    @node()
+    def real() -> float:
+        return 1.0
+
+    @node()
+    def frame() -> list[int]:
+        return [1]
+
+    class Mode(enum.Flag):
+        A = 1
+        B = 2
+
+    @node()
+    def mode() -> Mode:
+        return Mode.A
+
+    for bad in (real, frame, mode):
+        with pytest.raises(TypeError, match="can only be a Parameter"):
+            conditional({"a": fast}, bad)
+
+    # A key which is not a value of what the node returns.
+    @node()
+    def literal() -> Literal["a", "b"]:
+        return "a"
+
+    with pytest.raises(ValueError, match="not one of the values"):
+        conditional({"c": fast}, literal)

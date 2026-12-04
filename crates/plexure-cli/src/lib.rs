@@ -177,6 +177,13 @@ pub enum Command {
         #[command(flatten)]
         act: Act,
     },
+    /// Remove what is stored of a node and of what depends on it: its results in
+    /// the database (`persist`, files included) and in memory (`cache`). What is shown
+    /// stays until the node is computed again.
+    Clear {
+        #[command(flatten)]
+        act: Act,
+    },
     /// Print the stored results of a `persist` node.
     History {
         node: String,
