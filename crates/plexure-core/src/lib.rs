@@ -81,8 +81,7 @@ pub use select::{
 };
 pub use shapes::{Shape, parse_color};
 pub use state::{
-    ChangeRoot, Demand, ForgetRecent, NodeAction, OpenFile, OpenSession, PyodideMode, Run,
-    RunAction, SetParameter, SetPyodide, SetTheme, Shutdown, Snapshot, StoredTable, Storing,
+    Demand, NodeAction, OpenSession, PyodideMode, Run, Snapshot, StoredTable, Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

@@ -2,7 +2,7 @@
 
 use crate::annotations::NodeAnnotations;
 use crate::engine::{Display, Flushes, NodeState, Param};
-use crate::graph::{Graph, GraphError, NodeId, ParamKey};
+use crate::graph::{Graph, GraphError, NodeId};
 use crate::history::RunParam;
 use crate::progress::Progress;
 use crate::select::Selected;
@@ -36,29 +36,8 @@ pub struct Run {
     pub started: String,
 }
 
-/// Gives a parameter a value (`None` unsets it): the body of `POST /parameter`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetParameter {
-    pub key: ParamKey,
-    pub text: Option<String>,
-}
-
-/// Removes a value from the recent ones of a parameter: the body of
-/// `POST /forget`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForgetRecent {
-    pub key: ParamKey,
-    pub value: String,
-}
-
-/// Chooses the dark or light theme: the body of `POST /theme`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetTheme {
-    pub dark: bool,
-}
-
-/// Something to do with a node of the graph shown: the body of `POST /recompute`
-/// and `POST /clear`.
+/// Something to do with a node of the graph shown: what
+/// [`crate::UiAction::Recompute`], `ClearResults` and `Resume` come to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeAction {
     /// That of the graph the node is of, see [`Snapshot::graph_version`].
@@ -66,14 +45,8 @@ pub struct NodeAction {
     pub node: NodeId,
 }
 
-/// Says something about a run: the body of `POST /cancel` and `POST /confirm`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunAction {
-    pub run: u64,
-}
-
 /// Which results a UI has in view, for lazy nodes, and which nodes it wants the
-/// displays of: the body of `POST /demand`.
+/// displays of: what [`crate::UiAction::Demand`] comes to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Demand {
     /// Tells the UIs of a server apart.
@@ -85,24 +58,6 @@ pub struct Demand {
     /// The nodes debug display is on for, by name.
     #[serde(default)]
     pub debug: std::collections::BTreeSet<String>,
-}
-
-/// Shows another file, given relative to the root: the body of `POST /open`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenFile {
-    pub file: String,
-}
-
-/// Makes another directory the root: the body of `POST /root`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeRoot {
-    pub root: String,
-}
-
-/// Chooses a [`PyodideMode`]: the body of `POST /pyodide-mode`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetPyodide {
-    pub mode: PyodideMode,
 }
 
 /// Whether the web UI computes browser nodes in the browser, and with how many web
@@ -126,13 +81,6 @@ pub struct OpenSession {
     pub file: String,
     /// That of the graph it has, see [`Snapshot::graph_version`].
     pub graph_version: u64,
-}
-
-/// Shuts down the session of a file: the body of `POST /shutdown`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Shutdown {
-    /// As [`OpenSession::file`] names it.
-    pub file: String,
 }
 
 /// About the database of the graph shown (see [`crate::database`]).

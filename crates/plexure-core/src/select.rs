@@ -25,7 +25,7 @@ pub struct TableRef {
     pub stored: bool,
 }
 
-/// A click on a row: the body of `POST /select`, but for the graph version.
+/// A click on a row: [`crate::UiAction::SelectRow`], but for the graph version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowQuery {
     pub table: TableRef,
@@ -36,7 +36,7 @@ pub struct RowQuery {
     pub position: u64,
 }
 
-/// The body of `POST /select`.
+/// What [`crate::UiAction::SelectRow`] comes to for the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectRow {
     /// That of the graph the node is of, see [`crate::Snapshot::graph_version`].
@@ -44,7 +44,7 @@ pub struct SelectRow {
     pub row: RowQuery,
 }
 
-/// The body of `POST /unselect`.
+/// What [`crate::UiAction::Unselect`] comes to for the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unselect {
     pub graph_version: u64,

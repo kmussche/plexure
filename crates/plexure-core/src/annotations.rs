@@ -508,7 +508,7 @@ pub enum Change {
 }
 
 /// A change to the records of the tables of a node: the body of
-/// `POST /annotate`, but for the graph version.
+/// [`crate::UiAction::Annotate`], but for the graph version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub node: NodeId,
@@ -518,7 +518,7 @@ pub struct Edit {
     pub change: Change,
 }
 
-/// The body of `POST /annotate`.
+/// What [`crate::UiAction::Annotate`] comes to for the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnnotateRequest {
     /// That of the graph the node is of, see [`crate::Snapshot::graph_version`].

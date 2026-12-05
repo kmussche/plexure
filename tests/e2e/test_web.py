@@ -261,7 +261,12 @@ def test_tabs_share_the_session(page: Page, serve_script):
     _, url = serve_script(MATHS)
     canvas = canvas_of(page, url)
     key = {"kind": "implicit", "node": 0, "input": 0}
-    page.request.post(f"{url}/parameter", data={"key": key, "text": "5"})
+    graph_version = page.request.get(f"{url}/state.json").json()["graph_version"]
+    action = {"action": "set_parameter", "key": key, "text": "5"}
+    page.request.post(
+        f"{url}/action",
+        data={"graph_version": graph_version, "client": 0, "action": action},
+    )
     expect_output(canvas, "double", "10.0")
 
 
@@ -715,7 +720,10 @@ def test_changes_made_elsewhere_are_shown_and_a_lost_server_found_again(
         expect(canvas).to_have_attribute("data-nodes", "1")
         # Not by this page.
         script.write_text(nodebook("one", "two"))
-        page.request.post(f"{url}/reload")
+        page.request.post(
+            f"{url}/action",
+            data={"graph_version": 0, "client": 0, "action": {"action": "reload"}},
+        )
         expect(canvas).to_have_attribute("data-nodes", "2")
 
     expect(canvas).to_have_attribute("data-offline", "true")

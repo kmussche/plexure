@@ -15,11 +15,8 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::command::SessionKind;
 use plexure_core::{
-    ActionRequest, AnnotateRequest, Batch, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, Demand,
-    DirQuery, DocQuery, ExportQuery, FolderQuery, Folders, ForgetRecent, ImageQuery, InteractQuery,
-    LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, PathQuery, PluginAllQuery, PluginQuery,
-    RUNS_EVENT, Restore, RunAction, SearchQuery, SelectRow, SetParameter, SetPyodide, SetTheme,
-    Shutdown, UiAction, UiQuery, UiReply, Unselect, ValueQuery,
+    ActionRequest, Batch, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ExportQuery, LOG_EVENT, LogCursor,
+    RUNS_EVENT, UiAction, UiQuery, UiReply,
 };
 use rust_embed::Embed;
 use serde::Serialize;
@@ -172,90 +169,6 @@ async fn query(
     (kind, bytes).into_response()
 }
 
-/// The rows a [`PageQuery`] asks for, once the worker has them.
-async fn table(State(session): State<Session>, Json(query): Json<PageQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.page(query, move |page| {
-        let _ = sender.send(page);
-    });
-    match receiver.await {
-        Ok(page) => Json(page).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// The image an [`ImageQuery`] asks for, once the worker has it, as
-/// [`ImageData::into_bytes`](plexure_core::ImageData::into_bytes) puts it.
-async fn image(State(session): State<Session>, Json(query): Json<ImageQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.image(query, move |image| {
-        let _ = sender.send(image);
-    });
-    match receiver.await {
-        Ok(image) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
-            image.into_bytes(),
-        )
-            .into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// What an interactive plot looks like after what an [`InteractQuery`] says was
-/// done with it, as [`FrameData::into_bytes`] puts it; compressed, as a drawing is
-/// large and mostly one color.
-async fn interact(
-    State(session): State<Session>,
-    headers: HeaderMap,
-    Json(query): Json<InteractQuery>,
-) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.interact(query, move |frame| {
-        let _ = sender.send(frame);
-    });
-    let Ok(frame) = receiver.await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let kind = [(header::CONTENT_TYPE, "application/octet-stream")];
-    let bytes = frame.into_bytes();
-    if accepts_gzip(&headers) {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        if let Ok(compressed) = encoder.write_all(&bytes).and_then(|()| encoder.finish()) {
-            let encoding = [(header::CONTENT_ENCODING, "gzip")];
-            return (kind, encoding, compressed).into_response();
-        }
-    }
-    (kind, bytes).into_response()
-}
-
-/// What a plugin answers a [`PluginQuery`], as [`PluginReply::into_bytes`] puts it.
-async fn plugin(State(session): State<Session>, Json(query): Json<PluginQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.plugin(query, move |data| {
-        let _ = sender.send(data);
-    });
-    match receiver.await {
-        Ok(data) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
-            data.reply.into_bytes(),
-        )
-            .into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// What a plugin answers about all files the session keeps.
-async fn plugin_all(State(session): State<Session>, Json(query): Json<PluginAllQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.plugin_all(query, move |data| {
-        let _ = sender.send(data);
-    });
-    match receiver.await {
-        Ok(data) => Json(data).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
 /// The result of a run, encoded for a browser to compute with.
 async fn data(State(session): State<Session>, Json(query): Json<ExportQuery>) -> Response {
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -322,42 +235,6 @@ async fn pyodide(
     }
 }
 
-/// What a directory below the root contains.
-async fn files(State(session): State<Session>, Json(query): Json<DirQuery>) -> Response {
-    Json(session.list_dir(query)).into_response()
-}
-
-/// What there is to pick paths from in a directory: outside the root only for
-/// those who may change it.
-async fn browse(
-    State(session): State<Session>,
-    Extension(access): Extension<Access>,
-    headers: HeaderMap,
-    Json(query): Json<PathQuery>,
-) -> Response {
-    let confined = refusal(&session, access, &headers).is_some();
-    match tokio::task::spawn_blocking(move || session.browse(query, confined)).await {
-        Ok(listing) => Json(listing).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// The docstring of a file below the root.
-async fn doc(State(session): State<Session>, Json(query): Json<DocQuery>) -> Response {
-    match tokio::task::spawn_blocking(move || session.file_doc(query)).await {
-        Ok(doc) => Json(doc).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// Which Python files there are below the root.
-async fn search(State(session): State<Session>, Json(query): Json<SearchQuery>) -> Response {
-    match tokio::task::spawn_blocking(move || session.search(query)).await {
-        Ok(found) => Json(found).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
 /// Whether a request with this `Host` header is for this machine, rather than for
 /// a name which some other machine or web page made point here.
 fn is_local_host(host: &str) -> bool {
@@ -389,51 +266,6 @@ fn refusal(session: &Session, access: Access, headers: &HeaderMap) -> Option<&'s
              `plexure web --allow-root-change`)",
         ),
         RootAccess::Nobody => Some("this server does not allow changing the root"),
-    }
-}
-
-async fn folders(
-    State(session): State<Session>,
-    Extension(access): Extension<Access>,
-    headers: HeaderMap,
-    Json(query): Json<FolderQuery>,
-) -> Json<Folders> {
-    Json(match refusal(&session, access, &headers) {
-        None => session.folders(query),
-        Some(why) => Folders {
-            path: query.path.clone(),
-            query,
-            parent: None,
-            entries: Err(why.into()),
-        },
-    })
-}
-
-async fn root(
-    State(session): State<Session>,
-    Extension(access): Extension<Access>,
-    headers: HeaderMap,
-    Json(body): Json<ChangeRoot>,
-) -> Response {
-    if let Some(why) = refusal(&session, access, &headers) {
-        return (StatusCode::FORBIDDEN, why).into_response();
-    }
-    // One which cannot be used changes nothing, as the snapshot says.
-    if let Err(error) = session.set_root(&body.root) {
-        eprintln!("error: {error}");
-    }
-    state(&session)
-}
-
-/// The part of a structured result a [`ValueQuery`] asks for.
-async fn value(State(session): State<Session>, Json(query): Json<ValueQuery>) -> Response {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    session.value(query, move |value| {
-        let _ = sender.send(value);
-    });
-    match receiver.await {
-        Ok(value) => Json(value).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -569,31 +401,18 @@ async fn add_headers(mut response: Response) -> Response {
 
 /// Router serving the web UI. The UI is told what to show by `GET /events` (a
 /// stream of server-sent events with snapshots of the session and what is logged;
-/// `/state.json` has the current snapshot) and posts to `/parameter` (JSON, which browsers do not send
-/// cross-origin without permission), `/reload`, or `/check` (reload if the file
-/// changed) or `/changes` (only note whether it did). Loading and computing carry on
-/// in the background. All but `/check` and `/changes`
-/// answer with a snapshot. `POST /table` answers a page query with rows of a data
-/// frame, `POST /image` an image query with the pixels of an image (in binary), `POST /value` a
-/// value query with part of a structured result. `GET /stats` says how much memory
-/// is used. `POST /files` lists a directory below the root, `POST /doc` gives a file's docstring, `POST /search` the files
-/// below it, all or those which define nodes, `POST /doc` gives a file's docstring, and `POST /open` shows
-/// another file below it, keeping the Python session of the one before, which
-/// `POST /demand` says what a UI has in view,
-/// `POST /confirm` confirms a call, `POST /cancel` asks a run to stop and `POST /resume` runs a node which was.
-/// `POST /shutdown` ends. `POST /browse` lists a directory to pick a path from (outside
-/// the root only where that may be changed), `POST /forget` removes a recent value of
-/// a parameter. Where allowed, `POST /folders` lists the directories of
-/// any directory and `POST /root` makes one the root. `POST /theme` chooses the dark or light theme, which
-/// figures are drawn for. `POST /pyodide-mode` chooses whether browsers compute the
-/// browser nodes. `POST /reset` gives all
-/// parameters their defaults again. `POST /select` sets parameters from a row of a data frame and
-/// `POST /unselect` unsets them. `POST /recompute` computes a node and what depends on it again,
-/// and `POST /clear` removes what is stored of them. `POST /logs/clear` forgets what was logged,
-/// `POST /runs/clear` the runs which ended. `POST /restore` is how a browser hands a new server what
-/// it stored of an earlier one. For computing browser nodes in the browser:
-/// `GET /browser` has the sources to import, `POST /data` the result of a run to
-/// compute with, and `GET /pyodide/FILE` the files of Pyodide.
+/// `/state.json` has the current snapshot). What the user does it posts to
+/// `POST /action` (an [`ActionRequest`] as JSON, which browsers do not send
+/// cross-origin without permission): loading and computing carry on in the
+/// background, and all actions but those which only look for changes or forget
+/// what was logged are answered with a snapshot. What the UI asks it posts to
+/// `POST /query` (a [`UiQuery`]): rows of a data frame, images, frames of
+/// interactive plots (compressed) and what plugins answer (in binary), parts of
+/// structured results, files below the root, directories to choose the root from
+/// and paths to pick from, where those are allowed. `GET /stats` says how much
+/// memory is used. For computing browser nodes in the browser: `GET /browser` has
+/// the sources to import, `POST /data` the result of a run to compute with, and
+/// `GET /pyodide/FILE` the files of Pyodide.
 pub fn router(session: Session) -> Router {
     routes(session, Access(None))
 }
@@ -604,194 +423,7 @@ fn routes(session: Session, access: Access) -> Router {
             "/state.json",
             get(|State(s): State<Session>| async move { state(&s) }),
         )
-        .route(
-            "/parameter",
-            post(
-                |State(s): State<Session>, Json(body): Json<SetParameter>| async move {
-                    s.set_parameter(body.key, body.text);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/forget",
-            post(
-                |State(s): State<Session>, Json(body): Json<ForgetRecent>| async move {
-                    s.forget_recent(body.key, &body.value);
-                    state(&s)
-                },
-            ),
-        )
-        .route("/browse", post(browse))
-        .route(
-            "/reset",
-            post(|State(s): State<Session>| async move {
-                s.reset_parameters();
-                state(&s)
-            }),
-        )
-        .route(
-            "/select",
-            post(
-                |State(s): State<Session>, Json(body): Json<SelectRow>| async move {
-                    s.select(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/annotate",
-            post(
-                |State(s): State<Session>, Json(body): Json<AnnotateRequest>| async move {
-                    s.annotate(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/unselect",
-            post(
-                |State(s): State<Session>, Json(body): Json<Unselect>| async move {
-                    s.unselect(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/recompute",
-            post(
-                |State(s): State<Session>, Json(body): Json<NodeAction>| async move {
-                    s.recompute(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/cancel",
-            post(
-                |State(s): State<Session>, Json(body): Json<RunAction>| async move {
-                    s.cancel(body.run);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/demand",
-            post(
-                |State(s): State<Session>, Json(body): Json<Demand>| async move {
-                    s.demand(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/confirm",
-            post(
-                |State(s): State<Session>, Json(body): Json<RunAction>| async move {
-                    s.confirm(body.run);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/resume",
-            post(
-                |State(s): State<Session>, Json(body): Json<NodeAction>| async move {
-                    s.resume(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/clear",
-            post(
-                |State(s): State<Session>, Json(body): Json<NodeAction>| async move {
-                    s.clear_results(body);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/reload",
-            post(|State(s): State<Session>| async move {
-                s.reload();
-                state(&s)
-            }),
-        )
-        .route(
-            "/check",
-            post(|State(s): State<Session>| async move {
-                s.reload_if_changed();
-                StatusCode::NO_CONTENT
-            }),
-        )
-        .route(
-            "/changes",
-            post(|State(s): State<Session>| async move {
-                s.check_changes();
-                StatusCode::NO_CONTENT
-            }),
-        )
         .route("/events", get(events))
-        .route(
-            "/runs/clear",
-            post(|State(s): State<Session>| async move {
-                s.clear_runs();
-                StatusCode::NO_CONTENT
-            }),
-        )
-        .route(
-            "/logs/clear",
-            post(|State(s): State<Session>| async move {
-                s.clear_logs();
-                StatusCode::NO_CONTENT
-            }),
-        )
-        .route(
-            "/theme",
-            post(
-                |State(s): State<Session>, Json(body): Json<SetTheme>| async move {
-                    s.set_theme(body.dark);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/pyodide-mode",
-            post(
-                |State(s): State<Session>, Json(body): Json<SetPyodide>| async move {
-                    s.set_pyodide(body.mode);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/shutdown",
-            post(
-                |State(s): State<Session>, Json(body): Json<Shutdown>| async move {
-                    s.shutdown(&body.file);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/open",
-            post(
-                |State(s): State<Session>, Json(body): Json<OpenFile>| async move {
-                    s.open(&body.file);
-                    state(&s)
-                },
-            ),
-        )
-        .route(
-            "/restore",
-            post(
-                |State(s): State<Session>, Json(body): Json<Restore>| async move {
-                    s.restore(body);
-                    state(&s)
-                },
-            ),
-        )
         .route(
             "/stats",
             get(|State(s): State<Session>| async move { Json(s.stats()) }),
@@ -804,17 +436,6 @@ fn routes(session: Session, access: Access) -> Router {
         .route("/query", post(query))
         .route("/data", post(data))
         .route("/pyodide/{file}", get(pyodide))
-        .route("/files", post(files))
-        .route("/doc", post(doc))
-        .route("/search", post(search))
-        .route("/folders", post(folders))
-        .route("/root", post(root))
-        .route("/table", post(table))
-        .route("/image", post(image))
-        .route("/interact", post(interact))
-        .route("/value", post(value))
-        .route("/plugin", post(plugin))
-        .route("/plugin-all", post(plugin_all))
         .layer(Extension(access))
         .with_state(session)
         .fallback(serve_asset)

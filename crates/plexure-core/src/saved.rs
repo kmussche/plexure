@@ -29,7 +29,7 @@ pub struct SavedValue {
 }
 
 /// Brings a new session back to where an earlier one was: the body of
-/// `POST /restore`.
+/// [`crate::UiAction::Restore`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restore {
     /// The file that was chosen, relative to the root. Ignored if the session was

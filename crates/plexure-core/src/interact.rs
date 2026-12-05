@@ -204,7 +204,7 @@ impl FrameData {
         }
     }
 
-    /// How `POST /interact` answers, like [`crate::ImageData::into_bytes`]: the
+    /// How `POST /query` answers an [`InteractQuery`], like [`crate::ImageData::into_bytes`]: the
     /// length of a header, the header and then the pixels.
     pub fn into_bytes(mut self) -> Vec<u8> {
         let data = match &mut self.content {

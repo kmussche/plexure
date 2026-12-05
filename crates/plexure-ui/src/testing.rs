@@ -312,7 +312,7 @@ impl Mock {
 
     /// Answers right away: cell `c<column> r<row>`, the row counted from the end
     /// when sorted descending.
-    fn request_page(&mut self, query: PageQuery) {
+    fn answer_page(&mut self, query: PageQuery) {
         let mut state = self.0.borrow_mut();
         state.queries.push(query.clone());
         if query.stored.is_some() {
@@ -348,7 +348,7 @@ impl Mock {
     /// Answers right away, unless told to hold frames back: a picture of the size
     /// asked for, with one navigable area in its middle. The tool mode follows
     /// the toolbar buttons, and the message says how many requests there were.
-    fn request_frame(&mut self, query: InteractQuery) {
+    fn answer_frame(&mut self, query: InteractQuery) {
         let mut state = self.0.borrow_mut();
         for event in &query.events {
             let toggled = |mode, wanted| {
@@ -407,7 +407,7 @@ impl Mock {
 
     /// Answers right away with a 4 × 2 RGB image; its red values count the pixels,
     /// green is the index in the batch.
-    fn request_image(&mut self, query: ImageQuery) {
+    fn answer_image(&mut self, query: ImageQuery) {
         let mut state = self.0.borrow_mut();
         state.image_queries.push(query.clone());
         let index = query.index as u8;
@@ -469,7 +469,7 @@ impl Mock {
         });
     }
 
-    fn request_file_doc(&mut self, query: DocQuery) {
+    fn answer_file_doc(&mut self, query: DocQuery) {
         let mut state = self.0.borrow_mut();
         state.docs_asked.push(query.file.clone());
         let doc = state.file_docs.get(&query.file).cloned();
@@ -505,7 +505,7 @@ impl Mock {
     }
 
     /// Answers right away from the handler of the state.
-    fn request_plugin(&mut self, query: plexure_core::PluginQuery) {
+    fn answer_plugin(&mut self, query: plexure_core::PluginQuery) {
         let mut state = self.0.borrow_mut();
         state.plugin_queries.push(query.clone());
         let reply = match state.plugin_handler.clone() {
@@ -517,7 +517,7 @@ impl Mock {
             .push(plexure_core::PluginData { query, reply });
     }
 
-    fn request_plugin_all(&mut self, query: plexure_core::PluginAllQuery) {
+    fn answer_plugin_all(&mut self, query: plexure_core::PluginAllQuery) {
         let mut state = self.0.borrow_mut();
         state.plugin_all_queries.push(query.clone());
         let content = match state.plugin_all_handler.clone() {
@@ -529,7 +529,7 @@ impl Mock {
             .push(plexure_core::PluginAllData { query, content });
     }
 
-    fn request_value(&mut self, query: ValueQuery) {
+    fn answer_value(&mut self, query: ValueQuery) {
         let mut state = self.0.borrow_mut();
         state.value_queries.push(query.clone());
         let page = structure(&query.path, query.offset);
@@ -618,12 +618,12 @@ impl Backend for Mock {
     }
     fn ask(&mut self, _: &Context, query: UiQuery) {
         match query {
-            UiQuery::Page(query) => self.request_page(query),
-            UiQuery::Image(query) => self.request_image(query),
-            UiQuery::Frame(query) => self.request_frame(query),
-            UiQuery::Value(query) => self.request_value(query),
-            UiQuery::Plugin(query) => self.request_plugin(query),
-            UiQuery::PluginAll(query) => self.request_plugin_all(query),
+            UiQuery::Page(query) => self.answer_page(query),
+            UiQuery::Image(query) => self.answer_image(query),
+            UiQuery::Frame(query) => self.answer_frame(query),
+            UiQuery::Value(query) => self.answer_value(query),
+            UiQuery::Plugin(query) => self.answer_plugin(query),
+            UiQuery::PluginAll(query) => self.answer_plugin_all(query),
             UiQuery::Stats => {
                 let mut state = self.0.borrow_mut();
                 state.stats_asked += 1;
@@ -631,7 +631,7 @@ impl Backend for Mock {
             }
             UiQuery::Dir(query) => self.list_dir(query),
             UiQuery::Search(query) => self.search_files(query),
-            UiQuery::Doc(query) => self.request_file_doc(query),
+            UiQuery::Doc(query) => self.answer_file_doc(query),
             UiQuery::Folders(query) => self.list_folders(query),
             UiQuery::Paths(query) => self.browse_paths(query),
         }

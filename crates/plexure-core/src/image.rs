@@ -558,7 +558,7 @@ pub struct ImageData {
     pub content: Result<ImageContent, String>,
 }
 
-/// How `POST /image` answers: images are large, and as text (the values in base64,
+/// How `POST /query` answers an [`ImageQuery`]: images are large, and as text (the values in base64,
 /// within JSON) take a browser long to read. So it is binary: the length of a header
 /// (4 bytes, little endian), the header, which is the JSON of everything but the
 /// values, and then the values as they are.
