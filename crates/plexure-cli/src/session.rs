@@ -5,18 +5,18 @@ use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::command::{self, Answer, Assignment, NodeCommand};
+use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc,
     FileReply, FolderQuery, Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery,
     Listing, LogBatch, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey,
     PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
-    PluginReply, PyodideMode, RecentValues, Restore, RowQuery, Run, RunBatch, RunBuffer, RunRecord,
-    SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats,
-    Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc, file_key, files,
-    search,
+    PyodideMode, RecentValues, Restore, RunBatch, RunBuffer, RunRecord, SavedSelection, SavedValue,
+    Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats, Storing, UiAction, UiQuery,
+    UiReply, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -60,11 +60,10 @@ impl Drop for Worker {
 struct Computed {
     /// The file the graph came from, with where it is; `None` before there is one.
     source: Option<Source>,
-    engine: Engine,
+    /// The engine, and what it takes to compute with the worker.
+    driver: Driver<Token>,
     /// `None` if it exited.
     worker: Option<Worker>,
-    /// When the runs underway started, and at what time of day that was.
-    started: HashMap<u64, (Instant, String)>,
     graph_version: u64,
     /// What browsers need to compute the browser nodes of the graph.
     browser: Option<Box<BrowserSources>>,
@@ -74,94 +73,60 @@ struct Computed {
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
-    /// What `str()` of the instance of each record says, by table and the key
-    /// of [`plexure_core::annotations::Item::describe`]; empty if the worker
-    /// could not tell.
-    texts: HashMap<(usize, String), String>,
-    /// What the worker was asked, which is not answered yet or is.
-    described: HashSet<(usize, String)>,
 }
 
 impl Computed {
-    /// The records of the nodes, with what the worker said of them so far.
-    fn annotation_views(
-        &self,
-    ) -> BTreeMap<plexure_core::graph::NodeId, plexure_core::NodeAnnotations> {
-        let mut views = self.engine.annotation_views();
-        for (&node, view) in &mut views {
-            let tables = self
-                .engine
-                .graph()
-                .node(node)
-                .and_then(|n| n.annotate.as_ref());
-            let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
-            for (table, items) in tables.iter().zip(&mut view.layers) {
-                for item in items {
-                    let key = (table.0, item.describe().key);
-                    item.text = self.texts.get(&key).filter(|t| !t.is_empty()).cloned();
-                }
-            }
-        }
-        views
+    fn engine(&self) -> &Engine {
+        self.driver.engine()
     }
 
-    /// The requests for what `str()` says of the records which were not asked
-    /// about, per table.
-    fn undescribed(&mut self) -> Vec<(usize, Vec<plexure_core::annotations::Describe>)> {
-        let mut wanted: BTreeMap<usize, Vec<_>> = BTreeMap::new();
-        for (node, view) in self.engine.annotation_views() {
-            let tables = self
-                .engine
-                .graph()
-                .node(node)
-                .and_then(|n| n.annotate.as_ref());
-            let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
-            for (table, items) in tables.iter().zip(&view.layers) {
-                for item in items {
-                    let describe = item.describe();
-                    if self.described.insert((table.0, describe.key.clone())) {
-                        wanted.entry(table.0).or_default().push(describe);
-                    }
-                }
-            }
-        }
-        wanted.into_iter().collect()
+    fn engine_mut(&mut self) -> &mut Engine {
+        self.driver.engine_mut()
     }
 
     fn path(&self) -> Option<PathBuf> {
         self.source.as_ref()?.file()
     }
 
-    /// The runs which ended since the last call.
-    fn ended(&mut self) -> Vec<RunRecord> {
-        let ended = self.engine.take_ended().into_iter();
+    /// The runs which ended since the last call, as of `now`.
+    fn ended(&mut self, now: f64) -> Vec<RunRecord> {
+        let mut ended = self.driver.ended(now);
+        for run in &mut ended {
+            run.started = time_of_day(run.duration_secs);
+        }
         ended
-            .filter_map(|ended| {
-                // Nothing to say about what never started.
-                let (at, started) = self.started.remove(&ended.run)?;
-                Some(RunRecord {
-                    node: ended.node,
-                    params: ended.params,
-                    started,
-                    duration_secs: at.elapsed().as_secs_f64(),
-                    outcome: ended.outcome,
-                })
-            })
-            .collect()
     }
 
     /// Sends what the engine wants.
-    fn send(&mut self) {
-        for request in self.engine.take_requests() {
-            if let Request::Run { run, .. } = request {
-                let clock = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
-                self.started.insert(run, (Instant::now(), clock));
-            }
+    fn send(&mut self, now: f64) {
+        for request in self.driver.take_requests(now) {
             if let Some(worker) = &self.worker {
                 let _ = worker.requests.send(request);
             }
         }
     }
+
+    /// Answers every query which waits: the worker is gone or replaced.
+    fn drop_queries(&mut self) {
+        for (answer, token) in self.driver.drop_queries(GONE) {
+            token(answer);
+        }
+    }
+}
+
+/// What delivers the answer to a query of the worker.
+type Token = Box<dyn FnOnce(driver::Answer) + Send>;
+
+/// Why queries of a worker which is gone fail.
+const GONE: &str = "this result is no longer available";
+
+/// The time of day it was `ago` seconds, e.g. `13:05:09`.
+fn time_of_day(ago: f64) -> String {
+    let now = jiff::ZonedDateTime::now();
+    let then = now
+        .checked_sub(jiff::SignedDuration::from_secs_f64(ago.max(0.0)))
+        .unwrap_or(now);
+    then.strftime("%H:%M:%S").to_string()
 }
 
 /// A file kept while another one is shown.
@@ -199,9 +164,6 @@ struct State {
     next_engine: u64,
     next_worker: u64,
     notify: Option<Box<dyn Fn() + Send>>,
-    /// Requests for data not answered yet, by id, with the worker asked.
-    queries: HashMap<u64, (u64, Pending)>,
-    next_query: u64,
     /// Whether a UI still has to say what to restore.
     awaiting_restore: bool,
     /// Whether the dark theme was chosen.
@@ -214,6 +176,8 @@ struct State {
     selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
+    /// What the clock of the drivers counts from.
+    epoch: Epoch,
     /// Which nodes engines compute.
     place: Place,
     /// What the workers of each file logged, with a number telling the logs apart.
@@ -227,6 +191,15 @@ struct State {
     root_access: RootAccess,
 }
 
+/// The start of the session's clock, which its drivers measure time by.
+struct Epoch(Instant);
+
+impl Default for Epoch {
+    fn default() -> Self {
+        Self(Instant::now())
+    }
+}
+
 /// Who may make another directory the root of a session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RootAccess {
@@ -237,101 +210,17 @@ pub enum RootAccess {
     Anyone,
 }
 
-/// A request for data of a result, with what receives the answer.
-enum Pending {
-    Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
-    Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
-    Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
-    Value(ValueQuery, Box<dyn FnOnce(ValueData) + Send>),
-    Plugin(PluginQuery, Box<dyn FnOnce(PluginData) + Send>),
-    /// What a plugin says of one file, one of those it keeps: its payload (the
-    /// query says which plugin and what).
-    PluginFile(
-        PluginQuery,
-        Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>,
-    ),
-    Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
-    /// A row which was selected, with the columns wanted.
-    Row(RowQuery, Vec<String>),
-    /// What `str()` says of records of a table.
-    Describe(usize, Vec<plexure_core::annotations::Describe>),
-}
-
-impl Pending {
-    fn request(&self, id: u64) -> Request {
-        match self {
-            Self::Page(query, _) => Request::Page {
-                id,
-                query: query.clone(),
-            },
-            Self::Image(query, _) => Request::Image {
-                id,
-                query: query.clone(),
-            },
-            Self::Interact(query, _) => Request::Interact {
-                id,
-                query: query.clone(),
-            },
-            Self::Value(query, _) => Request::Value {
-                id,
-                query: query.clone(),
-            },
-            Self::Plugin(query, _) | Self::PluginFile(query, _) => Request::Plugin {
-                id,
-                plugin: query.plugin.clone(),
-                what: query.op.clone(),
-                payload: query.payload.clone(),
-            },
-            Self::Export(run, _) => Request::Export { id, run: *run },
-            Self::Row(query, columns) => Request::Row {
-                id,
-                query: query.clone(),
-                columns: columns.clone(),
-            },
-            Self::Describe(table, items) => Request::Describe {
-                id,
-                table: *table,
-                items: items.clone(),
-            },
-        }
-    }
-
-    /// Answers that there is no data, and why.
-    fn fail(self, error: &str) {
-        match self {
-            Self::Page(query, reply) => reply(Page {
-                query,
-                rows: Err(error.into()),
-                marked: None,
-                outdated: Vec::new(),
-            }),
-            Self::Image(query, reply) => reply(ImageData {
-                query,
-                content: Err(error.into()),
-            }),
-            Self::Interact(query, reply) => reply(FrameData::new(&query, Err(error.into()))),
-            Self::Value(query, reply) => reply(ValueData {
-                query,
-                page: Err(error.into()),
-            }),
-            Self::Plugin(query, reply) => reply(PluginData {
-                query,
-                reply: PluginReply::failed(error),
-            }),
-            Self::PluginFile(_, reply) => reply(Err(error.into())),
-            Self::Export(_, reply) => reply(DataReply::Gone),
-            // Nothing gets selected, and the records are listed without text.
-            Self::Row(..) | Self::Describe(..) => {}
-        }
-    }
-}
-
 /// How a file is identified when storing its values.
 fn key_of(path: &Path) -> String {
     file_key(None, &path.display().to_string())
 }
 
 impl State {
+    /// Seconds since the session started, by which drivers measure time.
+    fn now(&self) -> f64 {
+        self.epoch.0.elapsed().as_secs_f64()
+    }
+
     /// An engine for another file.
     fn new_engine(&mut self) -> Engine {
         let mut engine = Engine::new(self.place);
@@ -365,8 +254,8 @@ impl State {
             let path = self.shown.path();
             let values = self.recalled(path.as_deref());
             let selections = self.recalled_selections(path.as_deref());
-            self.shown.engine.release(&values);
-            self.shown.engine.restore_selections(&selections);
+            self.shown.engine_mut().release(&values);
+            self.shown.engine_mut().restore_selections(&selections);
         }
     }
 
@@ -374,26 +263,6 @@ impl State {
     fn recalled_selections(&self, path: Option<&Path>) -> Vec<SavedSelection> {
         path.and_then(|path| self.selections.get(&key_of(path)).cloned())
             .unwrap_or_default()
-    }
-
-    /// Answers every outstanding query of `worker`: it is gone.
-    fn drop_queries(&mut self, worker: Option<u64>) {
-        let gone: Vec<u64> = self
-            .queries
-            .iter()
-            .filter(|(_, (asked, _))| Some(*asked) == worker)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in gone {
-            if let Some((_, query)) = self.queries.remove(&id) {
-                query.fail("this result is no longer available");
-            }
-        }
-    }
-
-    /// The reply to query `id`.
-    fn answered(&mut self, id: u64) -> Option<Pending> {
-        self.queries.remove(&id).map(|(_, query)| query)
     }
 
     /// Whose log is shown: that of the chosen file, which may still be loading.
@@ -421,9 +290,9 @@ impl State {
 
     /// Puts what is shown aside, if there is something to keep.
     fn park(&mut self) {
-        let computed = std::mem::take(&mut self.shown);
+        let mut computed = std::mem::take(&mut self.shown);
         let Some(path) = computed.path().filter(|_| computed.worker.is_some()) else {
-            self.drop_queries(computed.worker.as_ref().map(|w| w.id));
+            computed.drop_queries();
             return;
         };
         // What went wrong with it, unless that was about another file.
@@ -455,7 +324,7 @@ impl State {
         self.loaded = parked.loaded;
         self.changed = false;
         self.error = parked.error;
-        self.apply_settings(&mut computed.engine);
+        self.apply_settings(computed.engine_mut());
         self.shown = computed;
         true
     }
@@ -466,41 +335,29 @@ impl State {
         let of_it = || self.demands.values().filter(|w| w.version == version);
         let demanded = of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
         let debug = of_it().flat_map(|w| w.debug.iter().cloned()).collect();
-        self.shown.engine.set_demand(&demanded);
-        self.shown.engine.set_debug(&debug);
+        self.shown.engine_mut().set_demand(&demanded);
+        self.shown.engine_mut().set_debug(&debug);
     }
 
-    /// Whether any run which was asked to stop has not yet.
     /// Asks the worker what `str()` says of the records of the file shown which
     /// it was not asked about.
     fn describe_records(&mut self) {
-        let wanted = self.shown.undescribed();
-        for (table, items) in wanted {
-            self.next_query += 1;
-            let id = self.next_query;
-            let query = Pending::Describe(table, items);
-            match &self.shown.worker {
-                Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
-                    self.queries.insert(id, (worker.id, query));
-                }
-                _ => {
-                    // Not to be asked again, and listed without text.
-                    if let Pending::Describe(table, items) = query {
-                        for item in items {
-                            self.shown.texts.insert((table, item.key), String::new());
-                        }
-                    }
-                }
-            }
-        }
+        let computed = &mut self.shown;
+        let worker = computed.worker.as_ref().map(|w| w.requests.clone());
+        computed.driver.describe_records(|request| {
+            worker
+                .as_ref()
+                .is_some_and(|requests| requests.send(request).is_ok())
+        });
     }
 
+    /// Whether any run which was asked to stop has not yet.
     fn stopping(&self) -> bool {
         let parked = self.parked.values().map(|p| &p.computed);
         !self.retiring.is_empty()
             || std::iter::once(&self.shown)
                 .chain(parked)
-                .any(|c| c.worker.is_some() && c.engine.stopping())
+                .any(|c| c.worker.is_some() && c.engine().stopping())
     }
 
     /// The names and workers of the files kept, ordered by name.
@@ -579,7 +436,7 @@ impl Session {
             .duration_since(UNIX_EPOCH)
             // Exact in a browser's numbers too.
             .map_or(0, |t| t.as_micros() as u64 % (1 << 53));
-        state.shown.engine = state.new_engine();
+        state.shown.driver = Driver::new(state.new_engine());
         let session = Self {
             gpu: Gpu::default(),
             inner: Arc::new(Inner {
@@ -605,13 +462,13 @@ impl Session {
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
-            state.shown.engine.set_dark(dark);
+            state.shown.engine_mut().set_dark(dark);
         }
         if let (None, Some(mode)) = (state.pyodide, restore.pyodide) {
             state.pyodide = Some(mode);
             state
                 .shown
-                .engine
+                .engine_mut()
                 .set_without_browsers(mode == PyodideMode::Off);
         }
         let file = restore.file.filter(|_| state.source.file_name().is_none());
@@ -738,18 +595,18 @@ impl Session {
         let named = |state: &State, path: &Path| state.source.name_of(path) == file;
         let parked = state.parked.keys().find(|p| named(&state, p)).cloned();
         if let Some(path) = parked {
-            if let Some(parked) = state.parked.remove(&path) {
-                state.drop_queries(parked.computed.worker.as_ref().map(|w| w.id));
+            if let Some(mut parked) = state.parked.remove(&path) {
+                parked.computed.drop_queries();
                 self.retire(&mut state, parked.computed);
             }
             state.runs.remove(&Some(path.clone()));
             state.logs.remove(&Some(path));
         }
         if let Some(path) = state.shown.path().filter(|p| named(&state, p)) {
-            let computed = std::mem::take(&mut state.shown);
-            state.drop_queries(computed.worker.as_ref().map(|w| w.id));
+            let mut computed = std::mem::take(&mut state.shown);
+            computed.drop_queries();
             self.retire(&mut state, computed);
-            state.shown.engine = state.new_engine();
+            state.shown.driver = Driver::new(state.new_engine());
             state.graph_version += 1;
             state.shown.graph_version = state.graph_version;
             state.runs.remove(&Some(path.clone()));
@@ -772,15 +629,15 @@ impl Session {
         let Some(id) = computed.worker.as_ref().map(|w| w.id) else {
             return;
         };
-        if !computed.engine.cancel_all() {
+        if !computed.engine_mut().cancel_all() {
             return;
         }
-        computed.send();
+        computed.send(state.now());
         state.retiring.push(computed);
         let inner = self.inner.clone();
         std::thread::spawn(move || {
             let is = |c: &Computed| c.worker.as_ref().is_some_and(|w| w.id == id);
-            let waiting = |s: &mut State| s.retiring.iter().any(|c| is(c) && c.engine.stopping());
+            let waiting = |s: &mut State| s.retiring.iter().any(|c| is(c) && c.engine().stopping());
             let state = inner.lock();
             let (mut state, _) = inner
                 .changed
@@ -795,11 +652,12 @@ impl Session {
     /// them, before the program exits.
     pub fn close(&self) {
         let mut state = self.lock();
+        let now = state.now();
         let State { shown, parked, .. } = &mut *state;
         let parked = parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(shown).chain(parked) {
-            computed.engine.cancel_all();
-            computed.send();
+            computed.engine_mut().cancel_all();
+            computed.send(now);
         }
         let _state = self
             .inner
@@ -811,7 +669,7 @@ impl Session {
     /// Asks a run of the graph shown to stop.
     pub fn cancel(&self, run: RunId) {
         let mut state = self.lock();
-        state.shown.engine.cancel(run);
+        state.shown.engine_mut().cancel(run);
         self.inner.publish(&mut state);
     }
 
@@ -858,7 +716,7 @@ impl Session {
     /// Confirms a call of the graph shown, asked about as `run`.
     pub fn confirm(&self, run: RunId) {
         let mut state = self.lock();
-        state.shown.engine.confirm(run);
+        state.shown.engine_mut().confirm(run);
         self.inner.publish(&mut state);
     }
 
@@ -866,7 +724,7 @@ impl Session {
     pub fn resume(&self, action: NodeAction) {
         let mut state = self.lock();
         if action.graph_version == state.shown.graph_version {
-            state.shown.engine.resume(action.node);
+            state.shown.engine_mut().resume(action.node);
             self.inner.publish(&mut state);
         }
     }
@@ -955,7 +813,7 @@ impl Session {
         let mut state = self.lock();
         // First, as it may bring back what limits the values.
         state.release();
-        let engine = &state.shown.engine;
+        let engine = state.shown.engine();
         let changes = changes
             .iter()
             .map(|change| {
@@ -966,7 +824,7 @@ impl Session {
                 Ok((key, change.value.clone()))
             })
             .collect::<Result<Vec<_>, String>>();
-        let result = changes.map(|changes| state.shown.engine.set_parameters(changes));
+        let result = changes.map(|changes| state.shown.engine_mut().set_parameters(changes));
         self.inner.publish(&mut state);
         result
     }
@@ -975,7 +833,7 @@ impl Session {
     /// it cannot be.
     pub fn act(&self, action: NodeCommand, name: &str) -> Result<(), String> {
         let mut state = self.lock();
-        let engine = &state.shown.engine;
+        let engine = state.shown.engine();
         let node = command::resolve_node(engine.graph(), name)?;
         let states = engine.node_states();
         match action {
@@ -984,7 +842,7 @@ impl Session {
                     return Err(format!("`{name}` does not wait to be confirmed"));
                 };
                 let run = *run;
-                state.shown.engine.confirm(run);
+                state.shown.engine_mut().confirm(run);
             }
             NodeCommand::Cancel => {
                 let run = engine
@@ -997,21 +855,21 @@ impl Session {
                         "`{name}` cannot be told to stop: it has no input annotated `plexure.Run` or `plexure.ShouldStop`"
                     ));
                 }
-                state.shown.engine.cancel(run);
+                state.shown.engine_mut().cancel(run);
             }
             NodeCommand::Recompute => {
                 state.release();
-                state.shown.engine.recompute(node);
+                state.shown.engine_mut().recompute(node);
             }
             NodeCommand::Clear => {
-                state.shown.engine.clear_results(node);
+                state.shown.engine_mut().clear_results(node);
             }
             NodeCommand::Resume => {
                 let cancelled = NodeState::Cancelled { node };
                 if states.get(node.0) != Some(&cancelled) {
                     return Err(format!("`{name}` was not cancelled"));
                 }
-                state.shown.engine.resume(node);
+                state.shown.engine_mut().resume(node);
             }
         }
         self.inner.publish(&mut state);
@@ -1082,14 +940,14 @@ impl Session {
     pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
         let mut state = self.lock();
         state.release();
-        state.shown.engine.set_parameter(key, text);
+        state.shown.engine_mut().set_parameter(key, text);
         self.inner.publish(&mut state);
     }
 
     /// Removes a value from the recent ones of a parameter.
     pub fn forget_recent(&self, key: ParamKey, value: &str) {
         let mut state = self.lock();
-        state.shown.engine.forget_recent(key, value);
+        state.shown.engine_mut().forget_recent(key, value);
         self.inner.publish(&mut state);
     }
 
@@ -1104,12 +962,12 @@ impl Session {
             state.release();
             // Stored results are in the database, which the engine reads.
             if action.row.table.stored {
-                state.shown.engine.select_stored(&action.row);
+                state.shown.engine_mut().select_stored(&action.row);
                 self.inner.publish(&mut state);
                 return;
             }
             let node = action.row.table.node;
-            let targets = plexure_core::select::targets(state.shown.engine.graph(), node);
+            let targets = plexure_core::select::targets(state.shown.engine().graph(), node);
             self.inner.publish(&mut state);
             targets
                 .into_iter()
@@ -1117,7 +975,12 @@ impl Session {
                 .collect::<Vec<_>>()
         };
         if !columns.is_empty() {
-            self.ask(Pending::Row(action.row, columns));
+            let mut state = self.lock();
+            let shown = &mut state.shown;
+            let worker = shown.worker.as_ref().map(|w| w.requests.clone());
+            shown.driver.ask_row(action.row, columns, |request| {
+                worker.is_some_and(|requests| requests.send(request).is_ok())
+            });
         }
     }
 
@@ -1126,7 +989,7 @@ impl Session {
         let mut state = self.lock();
         if action.graph_version == state.shown.graph_version {
             state.release();
-            state.shown.engine.unselect(&action.table);
+            state.shown.engine_mut().unselect(&action.table);
             self.inner.publish(&mut state);
         }
     }
@@ -1136,7 +999,7 @@ impl Session {
         let mut state = self.lock();
         if action.graph_version == state.shown.graph_version {
             state.release();
-            state.shown.engine.annotate(&action.edit);
+            state.shown.engine_mut().annotate(&action.edit);
             self.inner.publish(&mut state);
         }
     }
@@ -1148,12 +1011,12 @@ impl Session {
         let mut state = self.lock();
         state.release();
         let answer = match action {
-            MetadataAction::List => Answer::Metadata(state.shown.engine.metadata_status()),
+            MetadataAction::List => Answer::Metadata(state.shown.engine_mut().metadata_status()),
             MetadataAction::Migrate { model } => {
-                Answer::Done(state.shown.engine.migrate_metadata(model)?)
+                Answer::Done(state.shown.engine_mut().migrate_metadata(model)?)
             }
             MetadataAction::Archive { model } => {
-                Answer::Done(state.shown.engine.archive_metadata(model)?)
+                Answer::Done(state.shown.engine_mut().archive_metadata(model)?)
             }
         };
         self.inner.publish(&mut state);
@@ -1164,7 +1027,7 @@ impl Session {
     pub fn reset_parameters(&self) {
         let mut state = self.lock();
         state.release();
-        state.shown.engine.reset_parameters();
+        state.shown.engine_mut().reset_parameters();
         self.inner.publish(&mut state);
     }
 
@@ -1173,7 +1036,7 @@ impl Session {
         let mut state = self.lock();
         if state.dark != Some(dark) {
             state.dark = Some(dark);
-            state.shown.engine.set_dark(dark);
+            state.shown.engine_mut().set_dark(dark);
             self.inner.publish(&mut state);
         }
     }
@@ -1186,7 +1049,7 @@ impl Session {
             state.pyodide = Some(mode);
             state
                 .shown
-                .engine
+                .engine_mut()
                 .set_without_browsers(mode == PyodideMode::Off);
             self.inner.publish(&mut state);
         }
@@ -1198,7 +1061,7 @@ impl Session {
         // Not another node which a reload put there meanwhile.
         if action.graph_version == state.shown.graph_version {
             state.release();
-            state.shown.engine.recompute(action.node);
+            state.shown.engine_mut().recompute(action.node);
             self.inner.publish(&mut state);
         }
     }
@@ -1207,7 +1070,7 @@ impl Session {
     pub fn clear_results(&self, action: NodeAction) {
         let mut state = self.lock();
         if action.graph_version == state.shown.graph_version {
-            state.shown.engine.clear_results(action.node);
+            state.shown.engine_mut().clear_results(action.node);
             self.inner.publish(&mut state);
         }
     }
@@ -1217,33 +1080,68 @@ impl Session {
     pub fn page(&self, query: PageQuery, reply: impl FnOnce(Page) + Send + 'static) {
         // Stored results are read here, without the worker.
         if query.stored.is_some() {
-            let page = self.lock().shown.engine.stored_page(query);
+            let page = self.lock().shown.engine_mut().stored_page(query);
             reply(page);
             return;
         }
-        self.ask(Pending::Page(query, Box::new(reply)));
+        self.ask(
+            Asked::Page(query),
+            Box::new(move |answer| {
+                if let driver::Answer::Page(page) = answer {
+                    reply(page);
+                }
+            }),
+        );
     }
 
     /// Fetches an image of a result, like [`Self::page`] does rows.
     pub fn image(&self, query: ImageQuery, reply: impl FnOnce(ImageData) + Send + 'static) {
-        self.ask(Pending::Image(query, Box::new(reply)));
+        self.ask(
+            Asked::Image(query),
+            Box::new(move |answer| {
+                if let driver::Answer::Image(image) = answer {
+                    reply(image);
+                }
+            }),
+        );
     }
 
     /// Deals with what was done with an interactive plot, answering with what it
     /// then looks like, like [`Self::page`] does with rows.
     pub fn interact(&self, query: InteractQuery, reply: impl FnOnce(FrameData) + Send + 'static) {
-        self.ask(Pending::Interact(query, Box::new(reply)));
+        self.ask(
+            Asked::Interact(query),
+            Box::new(move |answer| {
+                if let driver::Answer::Frame(frame) = answer {
+                    reply(frame);
+                }
+            }),
+        );
     }
 
     /// Fetches part of a structured result, like [`Self::page`] does rows.
     pub fn value(&self, query: ValueQuery, reply: impl FnOnce(ValueData) + Send + 'static) {
-        self.ask(Pending::Value(query, Box::new(reply)));
+        self.ask(
+            Asked::Value(query),
+            Box::new(move |answer| {
+                if let driver::Answer::Value(value) = answer {
+                    reply(value);
+                }
+            }),
+        );
     }
 
     /// Asks a plugin of the worker of the file shown, like [`Self::page`] does
     /// for rows.
     pub fn plugin(&self, query: PluginQuery, reply: impl FnOnce(PluginData) + Send + 'static) {
-        self.ask(Pending::Plugin(query, Box::new(reply)));
+        self.ask(
+            Asked::Plugin(query),
+            Box::new(move |answer| {
+                if let driver::Answer::Plugin(data) = answer {
+                    reply(data);
+                }
+            }),
+        );
     }
 
     /// Asks a plugin of the workers of all files kept, also those which are not
@@ -1282,32 +1180,38 @@ impl Session {
             }
         }
         let mut state = self.lock();
-        let files: Vec<_> = state
-            .sessions()
-            .into_iter()
-            .filter_map(|(name, computed)| {
-                let nodes: Vec<String> = computed
-                    .engine
-                    .graph()
-                    .nodes()
-                    .iter()
-                    .map(|n| n.name.clone())
-                    .collect();
-                let shown = std::ptr::eq(computed, &state.shown);
-                let worker = computed.worker.as_ref()?;
-                Some((name, shown, nodes, worker.id, worker.requests.clone()))
-            })
-            .collect();
+        let State {
+            shown,
+            parked,
+            source,
+            ..
+        } = &mut *state;
+        let parked = parked.values_mut().map(|p| &mut p.computed);
+        let mut computeds: Vec<(bool, &mut Computed)> = vec![(true, shown)];
+        computeds.extend(parked.map(|c| (false, c)));
+        // Those with a worker, a file and so a name.
+        computeds.retain(|(_, c)| c.worker.is_some() && c.path().is_some());
         let gathered = Arc::new(Mutex::new(Gathered {
             files: Vec::new(),
-            waiting: files.len(),
+            waiting: computeds.len(),
             reply: Some(Box::new(reply)),
             query: query.clone(),
         }));
-        if files.is_empty() {
+        if computeds.is_empty() {
             gathered.lock().unwrap_or_else(|e| e.into_inner()).finish();
         }
-        for (file, shown, nodes, worker, requests) in files {
+        for (is_shown, computed) in computeds {
+            let Some(path) = computed.path() else {
+                continue;
+            };
+            let file = source.name_of(&path);
+            let nodes: Vec<String> = computed
+                .engine()
+                .graph()
+                .nodes()
+                .iter()
+                .map(|n| n.name.clone())
+                .collect();
             let payload = match &query.target {
                 Some((named, payload)) if *named == file => payload.clone(),
                 _ => query.payload.clone(),
@@ -1317,7 +1221,7 @@ impl Session {
                 let mut gathered = gathered.lock().unwrap_or_else(|e| e.into_inner());
                 gathered.files.push(FileReply {
                     file,
-                    shown,
+                    shown: is_shown,
                     nodes,
                     content,
                 });
@@ -1326,20 +1230,22 @@ impl Session {
                     gathered.finish();
                 }
             };
-            state.next_query += 1;
-            let id = state.next_query;
-            let asked = Pending::PluginFile(
-                PluginQuery {
-                    plugin: query.plugin.clone(),
-                    op: query.op.clone(),
-                    payload,
-                },
-                Box::new(answer),
-            );
-            if requests.send(asked.request(id)).is_ok() {
-                state.queries.insert(id, (worker, asked));
-            } else {
-                asked.fail("the Python worker is not running");
+            let token: Token = Box::new(move |answer_of| {
+                if let driver::Answer::PluginFile(content) = answer_of {
+                    answer(content);
+                }
+            });
+            let asked = Asked::PluginFile(PluginQuery {
+                plugin: query.plugin.clone(),
+                op: query.op.clone(),
+                payload,
+            });
+            let requests = computed.worker.as_ref().map(|w| w.requests.clone());
+            let failed = computed.driver.ask(asked, token, |request| {
+                requests.is_some_and(|requests| requests.send(request).is_ok())
+            });
+            if let Some((answer, token)) = failed {
+                token(answer);
             }
         }
     }
@@ -1350,12 +1256,19 @@ impl Session {
         let current = self
             .lock()
             .shown
-            .engine
+            .engine()
             .node_states()
             .iter()
             .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
         if current {
-            self.ask(Pending::Export(run, Box::new(reply)));
+            self.ask(
+                Asked::Export(run),
+                Box::new(move |answer| {
+                    if let driver::Answer::Export(data) = answer {
+                        reply(data);
+                    }
+                }),
+            );
         } else {
             reply(DataReply::Gone);
         }
@@ -1499,16 +1412,17 @@ impl Session {
         }
     }
 
-    fn ask(&self, query: Pending) {
+    /// Asks the worker of the file shown; the answer, or why there is none, is
+    /// given to `token` later (a failure at once).
+    fn ask(&self, asked: Asked, token: Token) {
         let mut state = self.lock();
-        state.next_query += 1;
-        let id = state.next_query;
-        match &state.shown.worker {
-            Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
-                let worker = worker.id;
-                state.queries.insert(id, (worker, query));
-            }
-            _ => query.fail("the Python worker is not running"),
+        let shown = &mut state.shown;
+        let worker = shown.worker.as_ref().map(|w| w.requests.clone());
+        let failed = shown.driver.ask(asked, token, |request| {
+            worker.is_some_and(|requests| requests.send(request).is_ok())
+        });
+        if let Some((answer, token)) = failed {
+            token(answer);
         }
     }
 
@@ -1575,11 +1489,12 @@ impl Session {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.lock();
         let shown = &state.shown;
+        let now = state.now();
         Snapshot {
             session: state.id,
             revision: state.revision,
             graph_version: shown.graph_version,
-            graph: shown.engine.graph().clone(),
+            graph: shown.engine().graph().clone(),
             root: Some(state.source.root_name()),
             can_change_root: state.root_access != RootAccess::Nobody,
             file: state.source.file_name(),
@@ -1599,19 +1514,19 @@ impl Session {
             dark: state.dark,
             pyodide: state.pyodide,
             computes_browser_nodes: state.place != Place::Server,
-            params: shown.engine.params(),
-            selected: shown.engine.selected().to_vec(),
-            annotations: shown.annotation_views(),
-            displays: shown.engine.displays().clone(),
-            nodes: shown.engine.node_states().to_vec(),
-            flushes: shown.engine.flushes().clone(),
+            params: shown.engine().params(),
+            selected: shown.engine().selected().to_vec(),
+            annotations: shown.driver.annotation_views(),
+            displays: shown.engine().displays().clone(),
+            nodes: shown.engine().node_states().to_vec(),
+            flushes: shown.engine().flushes().clone(),
             storing: Storing {
                 database: shown.database.as_ref().map(|p| p.display().to_string()),
                 data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
-                disabled: shown.engine.disabled(),
+                disabled: shown.engine().disabled(),
                 warnings: {
-                    let mut warnings = shown.engine.warnings().clone();
-                    for (node, why) in shown.engine.selection_warnings() {
+                    let mut warnings = shown.engine().warnings().clone();
+                    for (node, why) in shown.engine().selection_warnings() {
                         warnings
                             .entry(node)
                             .and_modify(|old| *old = format!("{old}\n{why}"))
@@ -1619,26 +1534,16 @@ impl Session {
                     }
                     warnings
                 },
-                tables: shown.engine.stored_tables().clone(),
-                digests: shown.engine.digests().clone(),
+                tables: shown.engine().stored_tables().clone(),
+                digests: shown.engine().digests().clone(),
             },
             running: shown
-                .engine
-                .active()
-                .map(|a| {
-                    let started = shown.started.get(&a.run);
-                    let elapsed_secs = started.map_or(0.0, |(t, _)| t.elapsed().as_secs_f64());
-                    Run {
-                        id: a.run,
-                        node: a.node,
-                        elapsed_secs,
-                        stale: a.stale,
-                        cancellable: shown.engine.is_cancellable(a.run),
-                        cancelling: a.cancelling,
-                        progress: a.progress.map(|p| p.progress(elapsed_secs)),
-                        params: a.params.clone(),
-                        started: started.map_or_else(String::new, |(_, clock)| clock.clone()),
-                    }
+                .driver
+                .running(now)
+                .into_iter()
+                .map(|mut run| {
+                    run.started = time_of_day(run.elapsed_secs);
+                    run
                 })
                 .collect(),
         }
@@ -1683,16 +1588,22 @@ impl Inner {
         let mut values = Vec::new();
         let mut selections = Vec::new();
         let mut ended = Vec::new();
+        let now = state.now();
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
         for computed in std::iter::once(&mut state.shown).chain(parked) {
-            computed.send();
+            computed.send(now);
             let path = computed.path();
-            ended.extend(computed.ended().into_iter().map(|run| (path.clone(), run)));
+            ended.extend(
+                computed
+                    .ended(now)
+                    .into_iter()
+                    .map(|run| (path.clone(), run)),
+            );
             if !state.awaiting_restore
                 && let Some(path) = computed.path()
             {
-                values.push((key_of(&path), computed.engine.saved_values()));
-                selections.push((key_of(&path), computed.engine.saved_selections()));
+                values.push((key_of(&path), computed.engine().saved_values()));
+                selections.push((key_of(&path), computed.engine().saved_selections()));
             }
         }
         state.values.extend(values);
@@ -1753,12 +1664,11 @@ impl Inner {
         let recent = recent.map(|r| Box::new(r) as Box<dyn RecentValues>);
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
-            let old = state.shown.worker.as_ref().map(|w| w.id);
-            state.drop_queries(old);
+            state.shown.drop_queries();
             state.graph_version += 1;
-            state.shown.engine.set_database(database);
-            state.shown.engine.set_recent_values(recent);
-            state.shown.engine.set_graph(graph);
+            state.shown.engine_mut().set_database(database);
+            state.shown.engine_mut().set_recent_values(recent);
+            state.shown.engine_mut().set_graph(graph);
         } else {
             state.park();
             state.graph_version += 1;
@@ -1767,14 +1677,14 @@ impl Inner {
             engine.set_recent_values(recent);
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
-            state.shown.engine = engine;
+            state.shown.driver = Driver::new(engine);
         }
         state.shown.graph_version = state.graph_version;
         state.shown.source = Some(state.source.clone());
         state.shown.fingerprint = state.loaded;
         // Without nodes there is nothing a session would be for: dropping the
         // worker ends it.
-        state.shown.worker = worker.filter(|_| !state.shown.engine.graph().nodes().is_empty());
+        state.shown.worker = worker.filter(|_| !state.shown.engine().graph().nodes().is_empty());
         state.shown.browser = browser;
         state.shown.database = database_path;
         state.shown.data_storage = data_storage;
@@ -1790,7 +1700,7 @@ impl Inner {
     /// of the old one which can be told to stop [`RELOAD_GRACE`] to do so.
     fn wind_down<'a>(&self, mut state: MutexGuard<'a, State>, id: u64) -> MutexGuard<'a, State> {
         let reload = state.source.file() == state.shown.path();
-        if !reload || state.shown.worker.is_none() || !state.shown.engine.cancel_all() {
+        if !reload || state.shown.worker.is_none() || !state.shown.engine_mut().cancel_all() {
             return state;
         }
         self.publish(&mut state);
@@ -1799,7 +1709,7 @@ impl Inner {
         let waiting = |s: &mut State| {
             s.loading.as_ref().is_some_and(|w| w.id == id)
                 && s.shown.worker.as_ref().map(|w| w.id) == old
-                && s.shown.engine.stopping()
+                && s.shown.engine().stopping()
         };
         let (state, _) = self
             .changed
@@ -1811,14 +1721,17 @@ impl Inner {
     /// What a retired worker says: only that its runs are over matters.
     fn retired(&self, state: &mut State, id: u64, event: Option<Result<Event, String>>) {
         let is = |c: &Computed| c.worker.as_ref().is_some_and(|w| w.id == id);
+        let now = state.now();
         let Some(computed) = state.retiring.iter_mut().find(|c| is(c)) else {
             return;
         };
         match event {
             // What the engine then wants is never sent.
-            Some(Ok(Event::Done { run, output })) => computed.engine.done(run, output),
-            Some(Ok(Event::Failed { run, failure })) => computed.engine.failed(run, failure),
-            Some(Ok(Event::Cancelled { run })) => computed.engine.cancelled(run),
+            Some(Ok(
+                event @ (Event::Done { .. } | Event::Failed { .. } | Event::Cancelled { .. }),
+            )) => {
+                computed.driver.event(event, now);
+            }
             None => state.retiring.retain(|c| !is(c)),
             _ => return,
         }
@@ -1872,124 +1785,27 @@ impl Inner {
                 Ok(graph) => self.loaded(&mut state, graph, browser),
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
-            Some(Ok(Event::Export { id: export, data })) if running => {
-                if let Some(Pending::Export(_, reply)) = state.answered(export) {
-                    reply(match data {
-                        Ok(data) => DataReply::Value(data),
-                        Err(error) => DataReply::Error(error),
-                    });
-                }
-                return;
-            }
             Some(Ok(Event::LoadError { error })) if loading => {
                 self.load_failed(&mut state, error);
             }
-            Some(Ok(Event::Done { run, output })) if running => {
-                let computed = computed(&mut state, &parked);
-                computed.engine.done(run, output);
-            }
-            Some(Ok(Event::Failed { run, failure })) if running => {
-                let computed = computed(&mut state, &parked);
-                computed.engine.failed(run, failure);
-            }
-            Some(Ok(Event::Cancelled { run })) if running => {
-                let computed = computed(&mut state, &parked);
-                computed.engine.cancelled(run);
-            }
-            Some(Ok(Event::Debug { run, shown })) if running => {
-                let computed = computed(&mut state, &parked);
-                computed.engine.displayed(run, shown);
-            }
-            Some(Ok(Event::Progress { run, n, total })) if running => {
-                let computed = computed(&mut state, &parked);
-                let Some((started, _)) = computed.started.get(&run) else {
-                    return;
-                };
-                let at = started.elapsed().as_secs_f64();
-                computed.engine.progress(run, n, total, at);
-            }
-            Some(Ok(Event::Described { id: asked, texts })) if running => {
-                let Some(Pending::Describe(table, items)) = state.answered(asked) else {
-                    return;
-                };
-                let computed = computed(&mut state, &parked);
-                let texts = texts.unwrap_or_default();
-                for (i, item) in items.into_iter().enumerate() {
-                    let text = texts.get(i).cloned().unwrap_or_default();
-                    computed.texts.insert((table, item.key), text);
+            // What the driver handles, of the worker of a file kept.
+            Some(Ok(event)) if running => {
+                let now = state.now();
+                match computed(&mut state, &parked).driver.event(event, now) {
+                    Handled::Changed => {}
+                    Handled::Answer {
+                        answer,
+                        token,
+                        changed,
+                    } => {
+                        token(answer);
+                        // What the worker said about a plot may have set parameters.
+                        if !changed {
+                            return;
+                        }
+                    }
+                    Handled::Nothing | Handled::Unhandled(_) => return,
                 }
-            }
-            Some(Ok(Event::Row { id: asked, row })) if running => {
-                let (Some(Pending::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {
-                    return;
-                };
-                let computed = computed(&mut state, &parked);
-                computed.engine.select_row(query.table, query.run, row);
-            }
-            Some(Ok(Event::Page {
-                id: page,
-                rows,
-                marked,
-            })) if running => {
-                if let Some(Pending::Page(query, reply)) = state.answered(page) {
-                    reply(Page {
-                        query,
-                        rows,
-                        marked,
-                        outdated: Vec::new(),
-                    });
-                }
-                // Nothing a snapshot shows changed.
-                return;
-            }
-            Some(Ok(Event::Image { id: image, content })) if running => {
-                if let Some(Pending::Image(query, reply)) = state.answered(image) {
-                    reply(ImageData { query, content });
-                }
-                return;
-            }
-            Some(Ok(Event::Frame {
-                id: frame,
-                mut content,
-                ..
-            })) if running => {
-                let Some(Pending::Interact(query, reply)) = state.answered(frame) else {
-                    return;
-                };
-                // What callbacks set is for the engine, not the UI.
-                let set = content
-                    .as_mut()
-                    .map(|frame| std::mem::take(&mut frame.set))
-                    .unwrap_or_default();
-                reply(FrameData::new(&query, content));
-                if set.is_empty() {
-                    return;
-                }
-                computed(&mut state, &parked)
-                    .engine
-                    .set_by_plot(query.run, set);
-            }
-            Some(Ok(Event::Value { id: value, page })) if running => {
-                if let Some(Pending::Value(query, reply)) = state.answered(value) {
-                    reply(ValueData { query, page });
-                }
-                return;
-            }
-            Some(Ok(Event::Plugin {
-                id: asked,
-                content,
-                data,
-                ..
-            })) if running => {
-                match state.answered(asked) {
-                    Some(Pending::Plugin(query, reply)) => reply(PluginData {
-                        query,
-                        reply: PluginReply { content, data },
-                    }),
-                    Some(Pending::PluginFile(_, reply)) => reply(content),
-                    _ => {}
-                }
-                return;
             }
             Some(Err(error)) if loading => self.load_failed(&mut state, error),
             None if loading => {
@@ -2007,20 +1823,20 @@ impl Inner {
             }
             None if current => {
                 state.shown.worker = None;
-                state.drop_queries(Some(id));
+                state.shown.drop_queries();
                 let message = "the Python worker exited; reload to restart it".to_owned();
                 eprintln!("error: {message}");
                 state.error = Some(message.clone());
-                state.shown.engine.worker_lost(Failure {
+                state.shown.engine_mut().worker_lost(Failure {
                     details: message.clone(),
                     message,
                 });
             }
             // Not worth keeping without its worker.
             None if parked.is_some() => {
-                state.drop_queries(Some(id));
-                if let Some(path) = parked {
-                    state.parked.remove(&path);
+                let gone = parked.and_then(|path| state.parked.remove(&path));
+                if let Some(mut gone) = gone {
+                    gone.computed.drop_queries();
                 }
             }
             // From a worker that has been replaced.
