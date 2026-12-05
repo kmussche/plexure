@@ -18,6 +18,7 @@ use crate::protocol::{
 use crate::table::DATAFRAME;
 
 mod annotating;
+mod demand;
 mod remembering;
 mod runs;
 use crate::recent::RecentValues;
@@ -28,6 +29,7 @@ use crate::select::{
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::{Kind, Limits, ValueType};
+use demand::Demand;
 use runs::Runs;
 pub use runs::{Active, Ended};
 use serde::{Deserialize, Serialize};
@@ -197,15 +199,7 @@ pub struct Engine {
     /// The selected rows of data frames.
     selected: Vec<Selected>,
     runs: Runs,
-    /// The names of the nodes whose results are in view, for the lazy ones.
-    demanded: BTreeSet<String>,
-    /// Lazy nodes asked to be computed once, until their inputs change.
-    wanted: BTreeSet<NodeId>,
-    /// The names of the nodes whose displays are kept. Their results are neither
-    /// cached nor stored, as what a run displays is only there if it runs.
-    debug: BTreeSet<String>,
-    /// What those have displayed, by node.
-    displays: BTreeMap<NodeId, Display>,
+    demand: Demand,
     /// The node whose call was just confirmed.
     confirmed: Option<NodeId>,
     requests: Vec<Request>,
@@ -406,7 +400,7 @@ impl Engine {
             return;
         };
         if self
-            .displays
+            .displays()
             .get(&active.node)
             .is_some_and(|d| d.source == source)
         {
@@ -449,15 +443,14 @@ impl Engine {
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
         if self.graph.on_demand(node) {
-            self.wanted.insert(node);
+            self.demand.want(node);
         }
         self.schedule();
     }
 
     /// Says which nodes have their results in view, by name.
     pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
-        if self.demanded != *demanded {
-            self.demanded.clone_from(demanded);
+        if self.demand.set_demanded(demanded) {
             self.schedule();
         }
     }
@@ -465,10 +458,9 @@ impl Engine {
     /// Says which nodes keep what they display, by name. Computes those which
     /// are new to it again, and what depends on them, as their results lack it.
     pub fn set_debug(&mut self, names: &BTreeSet<String>) {
-        if self.debug == *names {
+        let Some(old) = self.demand.set_debug(names) else {
             return;
-        }
-        let old = std::mem::replace(&mut self.debug, names.clone());
+        };
         let mut again = BTreeSet::new();
         let mut dropped = Vec::new();
         let nodes: Vec<(NodeId, bool, bool)> = self
@@ -501,20 +493,17 @@ impl Engine {
             && self
                 .graph
                 .node(node)
-                .is_some_and(|n| self.debug.contains(&n.name))
+                .is_some_and(|n| self.demand.is_debug(&n.name))
     }
 
     /// Forgets what `node` displayed; returns the runs to have the worker forget.
     fn drop_display(&mut self, node: NodeId) -> Vec<RunId> {
-        match self.displays.remove(&node) {
-            Some(display) => vec![display.run, display.source],
-            None => Vec::new(),
-        }
+        self.demand.drop_display(node)
     }
 
     /// What nodes have displayed.
     pub fn displays(&self) -> &BTreeMap<NodeId, Display> {
-        &self.displays
+        self.demand.displays()
     }
 
     /// A run, which was asked to keep what it displays, has displayed something
@@ -542,7 +531,7 @@ impl Engine {
             of: run,
             shown,
         };
-        if let Some(old) = self.displays.insert(node, display) {
+        if let Some(old) = self.demand.show(node, display) {
             let mut runs = vec![old.run];
             if old.source != source {
                 runs.push(old.source);
@@ -558,14 +547,14 @@ impl Engine {
         for &id in order.iter().rev() {
             let node = &self.graph.nodes()[id.0];
             needed[id.0] = !self.graph.on_demand(id)
-                || self.demanded.contains(&node.name)
-                || self.wanted.contains(&id)
+                || self.demand.is_demanded(&node.name)
+                || self.demand.is_wanted(id)
                 || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
                         EdgeKind::Data | EdgeKind::Decision => needed[to.0] && !self.settled(to),
                         // Drawn on something in view.
                         EdgeKind::DisplayData => {
-                            self.demanded.contains(&self.graph.nodes()[to.0].name)
+                            self.demand.is_demanded(&self.graph.nodes()[to.0].name)
                         }
                         // Neither waits for it.
                         EdgeKind::Query(_) | EdgeKind::Table => false,
@@ -753,8 +742,7 @@ impl Engine {
         self.recent.clear();
         self.selected.clear();
         self.nodes.clear();
-        self.demanded.clear();
-        self.wanted.clear();
+        self.demand.forget();
         self.runs.clear();
         self.requests.clear();
         self.database = None;
@@ -1025,9 +1013,9 @@ impl Engine {
         }
         self.nodes = vec![NodeState::Waiting; graph.nodes().len()];
         self.graph = graph;
-        self.wanted.clear();
+        self.demand.clear_wanted();
         self.interrupt();
-        self.displays.clear();
+        self.demand.clear_displays();
         self.requests.clear();
         self.broken = None;
         for key in self.graph.parameter_keys() {
@@ -1396,7 +1384,7 @@ impl Engine {
         let mut nodes = BTreeSet::new();
         for (i, state) in self.nodes.iter().enumerate() {
             let displayed = self
-                .displays
+                .displays()
                 .get(&NodeId(i))
                 .is_some_and(|d| d.shown.figures);
             if self.owns(NodeId(i))
@@ -1443,7 +1431,7 @@ impl Engine {
     fn invalidate(&mut self, nodes: BTreeSet<NodeId>) {
         let mut forget = Vec::new();
         for node in nodes {
-            self.wanted.remove(&node);
+            self.demand.unwant(node);
             if !self.owns(node) {
                 continue;
             }
@@ -1560,7 +1548,7 @@ impl Engine {
         let dropped = self.redo(&owned);
         self.invalidate(owned);
         if had && self.graph.on_demand(node) {
-            self.wanted.insert(node);
+            self.demand.want(node);
         }
         self.forget_unused(dropped);
         self.schedule();
@@ -1614,7 +1602,7 @@ impl Engine {
         // Figures drawn before the colors changed are drawn again.
         let drawn = output.figures
             || self
-                .displays
+                .displays()
                 .get(&active.node)
                 .is_some_and(|d| d.of == run && d.shown.figures);
         let outdated = drawn && active.dark != self.dark;
