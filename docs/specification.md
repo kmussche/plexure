@@ -2143,11 +2143,12 @@ A plugin has a name (`gstreamer`) and three halves:
 `ui_plugins()` makes the egui halves. What passes between the halves is JSON in one
 envelope: `Request::Plugin { id, plugin, what, payload }` answered with
 `Event::Plugin { id, content, bytes }` (binary data follows the line), what a plugin
-says of a result is `Output::plugin[NAME]`. Over HTTP it is `POST /plugin`
-(`PluginReply::into_bytes`: the length of the JSON, the JSON, the data) and, for the
-workers of all files a session keeps, `POST /plugin-all`
-(`Session::plugin_all`, `PluginAllQuery`). Backends have `request_plugin`/`poll_plugin`
-and `request_plugin_all`/`poll_plugin_all`. Browsers (Pyodide) run no plugin.
+says of a result is `Output::plugin[NAME]`. Over HTTP it is `POST /query` with
+`UiQuery::Plugin` (answered with `PluginReply::into_bytes`: the length of the JSON, the
+JSON, the data) and, for the workers of all files a session keeps, with
+`UiQuery::PluginAll` (`Session::plugin_all`, `PluginAllQuery`). Backends take both in
+`Backend::ask` and give the answers through `poll_replies`. Browsers (Pyodide) run no
+plugin.
 
 ## GStreamer pipelines
 
@@ -2278,7 +2279,7 @@ changing to), how many elements it has, how many errors and warnings its bus sai
 the play, pause and stop buttons, which work for the pipelines of the files which are not
 shown too. The node of a pipeline of the shown file opens its tab; for another file the
 file has to be shown first. While the panel is drawn it asks every second (twice a second
-while something plays), once for all workers (`POST /plugin-all`, `Session::plugin_all`);
+while something plays), once for all workers (`UiQuery::PluginAll`, `Session::plugin_all`);
 nothing is asked while it is hidden. A file whose worker has gone is not listed.
 
 ### From the command line
@@ -2334,7 +2335,7 @@ is looked at, in the worker.
   `ctypes` through the C library, which depends on its structures. A test checks them
   for the version in nix.
 - The picture travels as bytes after the JSON line, like those of interactive plots,
-  and in `POST /plugin` as the data of a `PluginReply`, uncompressed. Over
+  and in `POST /query` as the data of a `PluginReply`, uncompressed. Over
   loopback the worker and server answer in about 35 ms up to 1080p and 50 ms at 4K (the
   wait for the next buffer is most of it), and a frozen 4K picture of 25 MB in 130 ms.
 

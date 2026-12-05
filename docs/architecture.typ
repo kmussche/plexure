@@ -186,12 +186,12 @@ Queries for pages, images or values take a reply closure; the session records it
 
 = Frontends
 
-`PlexureApp` (`plexure-ui`) is an immediate-mode egui app that renders the latest `Snapshot` and turns user actions into calls on `Box<dyn Backend>`. The trait is the whole contract between UI and frontend: `poll` returns a new snapshot if there is one, and methods such as `set_parameter`, `recompute`, `demand`, `request_page`/`poll_pages`, `request_image`/`poll_images` send actions or queries whose answers are polled on later frames. Panels and tabs are an `egui_dock` layout; the `open` flags of the views are the truth, and `sync_dock` makes the tabs match them. What survives a restart is decided in `persist.rs` and kept by a `Store` per frontend (SQLite on a thread of its own natively, IndexedDB on the web); `SCHEMA_VERSION` is bumped whenever stored shapes change, and old versions are discarded.
+`PlexureApp` (`plexure-ui`) is an immediate-mode egui app that renders the latest `Snapshot` and turns user actions into calls on `Box<dyn Backend>`. The trait is the whole contract between UI and frontend, and small: `send` takes a `UiAction` (what the user did: set a parameter, recompute, report what is in view; the outcome comes back as a snapshot), `ask` takes a `UiQuery` (rows of a data frame, an image, a plugin's answer, a directory listing; every query is answered exactly once), `poll` returns a new snapshot if there is one and `poll_replies` the `UiReply`s which arrived since the last frame; the vocabulary is in `plexure-core/src/frontend.rs`, and logs and runs are streams with `poll_logs`/`poll_runs`. Panels and tabs are an `egui_dock` layout; the `open` flags of the views are the truth, and `sync_dock` makes the tabs match them. What survives a restart is decided in `persist.rs` and kept by a `Store` per frontend (SQLite on a thread of its own natively, IndexedDB on the web); `SCHEMA_VERSION` is bumped whenever stored shapes change, and old versions are discarded.
 
 - *Native* (`plexure-cli/src/ui.rs`): the backend holds a `Session` and calls it directly; `poll` compares revisions and takes a snapshot under the lock. The session's change callback requests a repaint.
-- *Web* (`plexure-cli/src/web.rs` and `plexure-web`): the server is axum on tokio; `/events` is a server-sent event stream that sends a whole snapshot after each revision (throttled to 20 ms), plus streams of log and run records. Actions are `POST`s with JSON bodies; images are binary and frames gzipped. The wasm `ServerBackend` keeps a `Connection` and serves the same trait. The bundle is embedded into the binary at compile time (`build.rs`, `rust-embed`).
+- *Web* (`plexure-cli/src/web.rs` and `plexure-web`): the server is axum on tokio; `/events` is a server-sent event stream that sends a whole snapshot after each revision (throttled to 20 ms), plus streams of log and run records. Actions are `POST /action` (an `ActionRequest` with JSON) and queries `POST /query`; images, frames and plugin replies are binary and frames gzipped. `Session::apply` and `Session::query` take what arrives. The wasm `ServerBackend` keeps a `Connection` and serves the same trait. The bundle is embedded into the binary at compile time (`build.rs`, `rust-embed`).
 
-The UI never decides computation: e.g. which lazy nodes run is the engine's answer to the set of tabs the UI reports open (`Backend::demand`), which the web server unions over clients. Hence any number of browser tabs and the command line can watch one session consistently.
+The UI never decides computation: e.g. which lazy nodes run is the engine's answer to the set of tabs the UI reports open (`UiAction::Demand`), which the web server unions over clients. Hence any number of browser tabs and the command line can watch one session consistently.
 
 = Browser nodes
 
@@ -208,7 +208,7 @@ The in-memory `cache=True` keeps results in the worker under their run; the engi
 
 = Plugins
 
-Optional integrations (GStreamer pipelines, Dear ImGui views) live in crates and Python packages of their own, and the core names none of them. `plexure-core/src/plugin.rs` has a `Plugin` trait (which return annotations it claims, how `plexure show` renders its results) and a process-wide registry filled by `plexure_ext::register()` at start-up. Traffic is one opaque envelope through every layer: `Request::Plugin`/`Event::Plugin` to the worker, `Backend::request_plugin`/`poll_plugin` in the UI, `POST /plugin` on the web. A plugin's egui half implements `UiPlugin` and is lent a narrow `Host`, so `PlexureApp` has no field for any plugin. On the Python side, `_plugin.py` imports `plexure/ext/NAME` only when a node is shown with it. Disabling a feature turns the claimed annotations into unsupported outputs, and `clippy-no-features` keeps that build compiling.
+Optional integrations (GStreamer pipelines, Dear ImGui views) live in crates and Python packages of their own, and the core names none of them. `plexure-core/src/plugin.rs` has a `Plugin` trait (which return annotations it claims, how `plexure show` renders its results) and a process-wide registry filled by `plexure_ext::register()` at start-up. Traffic is one opaque envelope through every layer: `Request::Plugin`/`Event::Plugin` to the worker, `UiQuery::Plugin` (`Backend::ask`, answered through `poll_replies`) in the UI, `POST /query` on the web. A plugin's egui half implements `UiPlugin` and is lent a narrow `Host`, so `PlexureApp` has no field for any plugin. On the Python side, `_plugin.py` imports `plexure/ext/NAME` only when a node is shown with it. Disabling a feature turns the claimed annotations into unsupported outputs, and `clippy-no-features` keeps that build compiling.
 
 = Build, test and CI
 
@@ -228,7 +228,7 @@ Everything builds with Nix flakes (Blueprint, Crane); the toolchain is pinned, b
   [what runs when], [`engine.rs`: `schedule`, `next_state`, `needed`, `key`],
   [a message to Python], [`protocol.rs` and `_worker.py`, both sides in one change],
   [what the UI sees], [`state.rs` (`Snapshot`), then `session.rs` and the `Backend` impls in `ui.rs` and `plexure-web`],
-  [a new HTTP action], [`web.rs` route, `ServerBackend` in `plexure-web`, a `Backend` method],
+  [a new action or query of the UI], [a variant of `UiAction` or `UiQuery` (`frontend.rs`), its arm in `Session::apply` or `Session::query`, and in `ServerBackend` and the test `Mock` where it needs more than being posted],
   [persistence], [`database.rs` (pure decisions), `results_db.rs` (SQLite), `_store.py`],
   [browser nodes], [`browser.rs` (`Follower`), `pyodide_worker.js`, `_browser.py`],
   [an optional integration], [a new plugin crate, listed in `plexure-ext`; `docs/plugins.md`],

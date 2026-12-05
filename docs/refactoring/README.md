@@ -4,14 +4,14 @@ Three refactorings that came out of reviewing `docs/architecture.typ` against
 the code (December 2026). Each plan is self-contained and meant to be executed
 by an agent step by step. **Do them in this order**:
 
-1. [`01-actions-and-queries.md`](01-actions-and-queries.md): one `Action` /
-   `Query` / `Reply` vocabulary between the UI and its frontend, instead of
-   about 50 `Backend` methods mirrored by three implementations, 40 routes and the
-   session.
+1. Done: one `UiAction` / `UiQuery` / `UiReply` vocabulary between the UI and its
+   frontend (`crates/plexure-core/src/frontend.rs`), in place of about 50 `Backend`
+   methods mirrored by three implementations, 40 routes and the session. The names
+   differ from the plan's `Action`, `Query` and `Reply`, which core already has.
 2. [`02-engine-driver.md`](02-engine-driver.md): one pure `Driver` in
    `plexure-core` that connects an `Engine` to one worker. `Session` and
    `Follower` both use it instead of each having their own copy. Uses the
-   `Reply` type of plan 1.
+   `UiReply` type of plan 1.
 3. [`03-engine-split.md`](03-engine-split.md): split `Engine` (34 fields) into
    sub-structs that own their state. Independent of 1 and 2: it can be done at
    any time.

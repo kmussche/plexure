@@ -101,8 +101,8 @@ Output::plugin: BTreeMap<String, Json>                 // by plugin name
 three `Output` fields are gone. The binary trailer already exists; it is kept
 as `PluginReply { content, data: Vec<u8> }`. The session has one `Query::Plugin`
 and one fan-out query (`Query::PluginAll`: every file's worker, parked ones too,
-which the Pipelines panel needs). Backends have `request_plugin` /
-`poll_plugin`, the web server `POST /plugin/<name>`, the control socket
+which the Pipelines panel needs). Backends take them as `UiQuery::Plugin` /
+`PluginAll` in `Backend::ask`, the web server in `POST /query`, the control socket
 `Content::Plugin`.
 
 ### Worker (`python/plexure/_plugin.py`)
@@ -201,7 +201,7 @@ differs from the sketches above:
   and `drawing`; a panel has an icon.
 * Fan-out over the workers of all files is `Session::plugin_all` with
   `PluginAllQuery { target }`, answered with a `FileReply` per file (the plugin reads
-  the node names from it), `POST /plugin-all`.
+  the node names from it), `UiQuery::PluginAll` (`POST /query`).
 * The interactive frame source of ImGui: `Claim::plot` (shown in the tab of a plot),
   `ImageInfo::source` (the plugin drawing the frames), `Frame::drawn` (the plugin's JSON
   and how many bytes come along), `InteractQuery::held` (what the UI holds, as the
