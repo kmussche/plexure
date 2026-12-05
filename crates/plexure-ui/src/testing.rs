@@ -11,8 +11,7 @@ use plexure_core::RunRecord;
 use plexure_core::protocol::Request;
 use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
 use plexure_core::{
-    Binding, Column, Engine, Input, NodeId, ParamId, PickedRow, Restore, RowQuery, TableInfo,
-    TableRef,
+    Binding, Column, Engine, Input, ParamId, PickedRow, Restore, RowQuery, TableInfo,
 };
 use plexure_core::{DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery};
 use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, Pixels, Shape};
@@ -20,6 +19,7 @@ use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Page, PageQuery};
 use plexure_core::{PathListing, PathQuery};
 use plexure_core::{PlotBackend, PlotRender, PyodideMode};
+use plexure_core::{UiAction, UiQuery, UiReply};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -266,21 +266,9 @@ impl Mock {
     }
 }
 
-impl Backend for Mock {
-    fn offline(&self) -> bool {
-        self.0.borrow().offline
-    }
-    fn computes_in_browser(&self) -> bool {
-        self.0.borrow().in_browser
-    }
-    fn recompute(&mut self, _: &Context, node: NodeId) {
-        self.update(|s| {
-            s.calls.push(format!("recompute {}", node.0));
-            s.engine.recompute(node);
-        });
-    }
+impl Mock {
     /// Row `i` of a data frame has `i` in every column.
-    fn select_row(&mut self, _: &Context, row: RowQuery) {
+    fn select_row(&mut self, row: RowQuery) {
         self.update(|s| {
             s.calls.push(format!("select {}", row.position));
             if row.table.stored {
@@ -299,14 +287,9 @@ impl Backend for Mock {
             s.engine.select_row(row.table, row.run, picked);
         });
     }
-    fn forget_recent(&mut self, _: &Context, key: ParamKey, value: String) {
-        self.update(|s| {
-            s.calls.push(format!("forget {value}"));
-            s.engine.forget_recent(key, &value);
-        });
-    }
+
     /// `data/` with `a.csv` and `notes.txt` in the working directory `/work`.
-    fn browse_paths(&mut self, _: &Context, query: PathQuery) {
+    fn browse_paths(&mut self, query: PathQuery) {
         let below = matches!(query.dir.as_str(), "data" | "/work/data");
         let entry = |name: &str, is_dir| plexure_core::files::Entry {
             name: name.into(),
@@ -326,37 +309,10 @@ impl Backend for Mock {
         };
         self.0.borrow_mut().paths.push(listing);
     }
-    fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
-        std::mem::take(&mut self.0.borrow_mut().paths)
-    }
-    fn reset_parameters(&mut self, _: &Context) {
-        self.update(|s| {
-            s.calls.push("reset".into());
-            s.engine.reset_parameters();
-        });
-    }
-    fn unselect(&mut self, _: &Context, table: TableRef) {
-        self.update(|s| {
-            s.calls.push("unselect".into());
-            s.engine.unselect(&table);
-        });
-    }
-    fn clear_results(&mut self, _: &Context, node: NodeId) {
-        self.update(|s| {
-            s.calls.push(format!("clear {}", node.0));
-            s.engine.clear_results(node);
-        });
-    }
-    fn set_pyodide(&mut self, _: &Context, mode: PyodideMode) {
-        self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));
-        self.update(|s| s.pyodide = Some(mode));
-    }
-    fn restore(&mut self, _: &Context, restore: Restore) {
-        self.0.borrow_mut().restores.push(restore);
-    }
+
     /// Answers right away: cell `c<column> r<row>`, the row counted from the end
     /// when sorted descending.
-    fn request_page(&mut self, _: &Context, query: PageQuery) {
+    fn request_page(&mut self, query: PageQuery) {
         let mut state = self.0.borrow_mut();
         state.queries.push(query.clone());
         if query.stored.is_some() {
@@ -388,13 +344,11 @@ impl Backend for Mock {
             outdated: Vec::new(),
         });
     }
-    fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
-        std::mem::take(&mut self.0.borrow_mut().pages)
-    }
+
     /// Answers right away, unless told to hold frames back: a picture of the size
     /// asked for, with one navigable area in its middle. The tool mode follows
     /// the toolbar buttons, and the message says how many requests there were.
-    fn request_frame(&mut self, _: &Context, query: InteractQuery) {
+    fn request_frame(&mut self, query: InteractQuery) {
         let mut state = self.0.borrow_mut();
         for event in &query.events {
             let toggled = |mode, wanted| {
@@ -450,16 +404,10 @@ impl Backend for Mock {
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
     }
-    fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
-        let mut state = self.0.borrow_mut();
-        if state.hold_frames {
-            return Vec::new();
-        }
-        std::mem::take(&mut state.frames)
-    }
+
     /// Answers right away with a 4 × 2 RGB image; its red values count the pixels,
     /// green is the index in the batch.
-    fn request_image(&mut self, _: &Context, query: ImageQuery) {
+    fn request_image(&mut self, query: ImageQuery) {
         let mut state = self.0.borrow_mut();
         state.image_queries.push(query.clone());
         let index = query.index as u8;
@@ -510,41 +458,8 @@ impl Backend for Mock {
             content: Ok(content),
         });
     }
-    fn annotate(&mut self, _: &Context, edit: plexure_core::Edit) {
-        self.0.borrow_mut().edits.push(edit);
-    }
-    fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
-        std::mem::take(&mut self.0.borrow_mut().images)
-    }
-    fn request_stats(&mut self, _: &Context) {
-        let mut state = self.0.borrow_mut();
-        state.stats_asked += 1;
-        state.stats_due = true;
-    }
-    fn poll_stats(&mut self, _: &Context) -> Option<plexure_core::Stats> {
-        let mut state = self.0.borrow_mut();
-        std::mem::take(&mut state.stats_due).then(|| state.stats.clone())
-    }
-    fn shutdown(&mut self, _: &Context, file: String) {
-        self.update(|s| {
-            s.calls.push(format!("shutdown {file}"));
-            s.sessions.retain(|session| session.file != file);
-        });
-    }
-    fn set_theme(&mut self, _: &Context, dark: bool) {
-        self.update(|s| {
-            s.themes.push(dark);
-            s.dark = Some(dark);
-            s.engine.set_dark(dark);
-        });
-    }
-    fn open_file(&mut self, _: &Context, file: String) {
-        self.update(|s| {
-            s.calls.push(format!("open {file}"));
-            s.file = Some(file);
-        });
-    }
-    fn list_dir(&mut self, _: &Context, query: DirQuery) {
+
+    fn list_dir(&mut self, query: DirQuery) {
         let mut state = self.0.borrow_mut();
         state.calls.push(format!("list {:?}", query.dir));
         let entries = state.dirs.get(&query.dir).cloned();
@@ -553,16 +468,15 @@ impl Backend for Mock {
             entries: entries.ok_or_else(|| "no such directory".into()),
         });
     }
-    fn request_file_doc(&mut self, _: &Context, query: DocQuery) {
+
+    fn request_file_doc(&mut self, query: DocQuery) {
         let mut state = self.0.borrow_mut();
         state.docs_asked.push(query.file.clone());
         let doc = state.file_docs.get(&query.file).cloned();
         state.doc_answers.push(FileDoc { query, doc });
     }
-    fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
-        std::mem::take(&mut self.0.borrow_mut().doc_answers)
-    }
-    fn search_files(&mut self, _: &Context, query: SearchQuery) {
+
+    fn search_files(&mut self, query: SearchQuery) {
         let mut state = self.0.borrow_mut();
         let (call, files) = if query.nodes_only {
             ("search", &state.node_files)
@@ -577,11 +491,9 @@ impl Backend for Mock {
         });
         state.modules.push(Search { query, found });
     }
-    fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
-        std::mem::take(&mut self.0.borrow_mut().modules)
-    }
+
     /// Every folder has the folders `a` and `b`.
-    fn list_folders(&mut self, _: &Context, query: plexure_core::FolderQuery) {
+    fn list_folders(&mut self, query: plexure_core::FolderQuery) {
         let path = query.path.clone();
         let inside = |name: &str| (name.to_owned(), format!("{path}/{name}"));
         self.0.borrow_mut().folders.push(plexure_core::Folders {
@@ -591,20 +503,9 @@ impl Backend for Mock {
             query,
         });
     }
-    fn poll_folders(&mut self, _: &Context) -> Vec<plexure_core::Folders> {
-        std::mem::take(&mut self.0.borrow_mut().folders)
-    }
-    fn change_root(&mut self, _: &Context, root: String) {
-        self.update(|s| {
-            s.calls.push(format!("root {root}"));
-            s.root = Some(root);
-        });
-    }
-    fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
-        std::mem::take(&mut self.0.borrow_mut().listings)
-    }
-    /// Answers right away from [`structure`].
-    fn request_plugin(&mut self, _: &Context, query: plexure_core::PluginQuery) {
+
+    /// Answers right away from the handler of the state.
+    fn request_plugin(&mut self, query: plexure_core::PluginQuery) {
         let mut state = self.0.borrow_mut();
         state.plugin_queries.push(query.clone());
         let reply = match state.plugin_handler.clone() {
@@ -615,10 +516,8 @@ impl Backend for Mock {
             .plugin_answers
             .push(plexure_core::PluginData { query, reply });
     }
-    fn poll_plugin(&mut self, _: &Context) -> Vec<plexure_core::PluginData> {
-        std::mem::take(&mut self.0.borrow_mut().plugin_answers)
-    }
-    fn request_plugin_all(&mut self, _: &Context, query: plexure_core::PluginAllQuery) {
+
+    fn request_plugin_all(&mut self, query: plexure_core::PluginAllQuery) {
         let mut state = self.0.borrow_mut();
         state.plugin_all_queries.push(query.clone());
         let content = match state.plugin_all_handler.clone() {
@@ -629,41 +528,21 @@ impl Backend for Mock {
             .plugin_all_answers
             .push(plexure_core::PluginAllData { query, content });
     }
-    fn poll_plugin_all(&mut self, _: &Context) -> Vec<plexure_core::PluginAllData> {
-        std::mem::take(&mut self.0.borrow_mut().plugin_all_answers)
-    }
-    fn request_value(&mut self, _: &Context, query: ValueQuery) {
+
+    fn request_value(&mut self, query: ValueQuery) {
         let mut state = self.0.borrow_mut();
         state.value_queries.push(query.clone());
         let page = structure(&query.path, query.offset);
         state.values.push(ValueData { query, page });
     }
-    fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
-        std::mem::take(&mut self.0.borrow_mut().values)
+}
+
+impl Backend for Mock {
+    fn offline(&self) -> bool {
+        self.0.borrow().offline
     }
-    fn cancel(&mut self, _: &Context, run: u64) {
-        self.update(|s| s.engine.cancel(run));
-    }
-    fn demand(
-        &mut self,
-        _: &Context,
-        _: u64,
-        nodes: &std::collections::BTreeSet<String>,
-        debug: &std::collections::BTreeSet<String>,
-    ) {
-        self.update(|s| {
-            s.engine.set_demand(nodes);
-            s.engine.set_debug(debug);
-        });
-    }
-    fn confirm(&mut self, _: &Context, run: u64) {
-        self.update(|s| s.engine.confirm(run));
-    }
-    fn resume(&mut self, _: &Context, node: NodeId) {
-        self.update(|s| s.engine.resume(node));
-    }
-    fn reload(&mut self, _: &Context) {
-        self.0.borrow_mut().calls.push("reload".into());
+    fn computes_in_browser(&self) -> bool {
+        self.0.borrow().in_browser
     }
     fn watch(&mut self, _: &Context, on_change: OnChange) {
         let mut state = self.0.borrow_mut();
@@ -672,12 +551,155 @@ impl Backend for Mock {
             state.calls.push(format!("watch {on_change:?}"));
         }
     }
-    fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
-        self.update(|s| {
-            let label = s.engine.graph().parameter_label(key);
-            s.calls.push(format!("set {label} {text:?}"));
-            s.engine.set_parameter(key, text);
-        });
+    fn send(&mut self, _: &Context, action: UiAction) {
+        match action {
+            UiAction::Reload => self.0.borrow_mut().calls.push("reload".into()),
+            // The watcher of a frontend sends these.
+            UiAction::ReloadIfChanged | UiAction::CheckChanges => {}
+            UiAction::Restore(restore) => self.0.borrow_mut().restores.push(restore),
+            UiAction::SetParameter { key, text } => self.update(|s| {
+                let label = s.engine.graph().parameter_label(key);
+                s.calls.push(format!("set {label} {text:?}"));
+                s.engine.set_parameter(key, text);
+            }),
+            UiAction::ForgetRecent { key, value } => self.update(|s| {
+                s.calls.push(format!("forget {value}"));
+                s.engine.forget_recent(key, &value);
+            }),
+            UiAction::ResetParameters => self.update(|s| {
+                s.calls.push("reset".into());
+                s.engine.reset_parameters();
+            }),
+            UiAction::SelectRow(row) => self.select_row(row),
+            UiAction::Unselect(table) => self.update(|s| {
+                s.calls.push("unselect".into());
+                s.engine.unselect(&table);
+            }),
+            UiAction::Annotate(edit) => self.0.borrow_mut().edits.push(edit),
+            UiAction::Recompute { node } => self.update(|s| {
+                s.calls.push(format!("recompute {}", node.0));
+                s.engine.recompute(node);
+            }),
+            UiAction::ClearResults { node } => self.update(|s| {
+                s.calls.push(format!("clear {}", node.0));
+                s.engine.clear_results(node);
+            }),
+            UiAction::Resume { node } => self.update(|s| s.engine.resume(node)),
+            UiAction::Cancel { run } => self.update(|s| s.engine.cancel(run)),
+            UiAction::Confirm { run } => self.update(|s| s.engine.confirm(run)),
+            UiAction::Demand { nodes, debug, .. } => self.update(|s| {
+                s.engine.set_demand(&nodes);
+                s.engine.set_debug(&debug);
+            }),
+            UiAction::SetTheme { dark } => self.update(|s| {
+                s.themes.push(dark);
+                s.dark = Some(dark);
+                s.engine.set_dark(dark);
+            }),
+            UiAction::SetPyodide { mode } => {
+                self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));
+                self.update(|s| s.pyodide = Some(mode));
+            }
+            UiAction::OpenFile { file } => self.update(|s| {
+                s.calls.push(format!("open {file}"));
+                s.file = Some(file);
+            }),
+            UiAction::ChangeRoot { root } => self.update(|s| {
+                s.calls.push(format!("root {root}"));
+                s.root = Some(root);
+            }),
+            UiAction::Shutdown { file } => self.update(|s| {
+                s.calls.push(format!("shutdown {file}"));
+                s.sessions.retain(|session| session.file != file);
+            }),
+            UiAction::ClearLogs => self.0.borrow_mut().calls.push("clear logs".into()),
+            UiAction::ClearRuns => self.0.borrow_mut().calls.push("clear runs".into()),
+        }
+    }
+    fn ask(&mut self, _: &Context, query: UiQuery) {
+        match query {
+            UiQuery::Page(query) => self.request_page(query),
+            UiQuery::Image(query) => self.request_image(query),
+            UiQuery::Frame(query) => self.request_frame(query),
+            UiQuery::Value(query) => self.request_value(query),
+            UiQuery::Plugin(query) => self.request_plugin(query),
+            UiQuery::PluginAll(query) => self.request_plugin_all(query),
+            UiQuery::Stats => {
+                let mut state = self.0.borrow_mut();
+                state.stats_asked += 1;
+                state.stats_due = true;
+            }
+            UiQuery::Dir(query) => self.list_dir(query),
+            UiQuery::Search(query) => self.search_files(query),
+            UiQuery::Doc(query) => self.request_file_doc(query),
+            UiQuery::Folders(query) => self.list_folders(query),
+            UiQuery::Paths(query) => self.browse_paths(query),
+        }
+    }
+    fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
+        let mut state = self.0.borrow_mut();
+        let mut replies = Vec::new();
+        replies.extend(
+            std::mem::take(&mut state.values)
+                .into_iter()
+                .map(UiReply::Value),
+        );
+        replies.extend(
+            std::mem::take(&mut state.listings)
+                .into_iter()
+                .map(UiReply::Dir),
+        );
+        replies.extend(
+            std::mem::take(&mut state.paths)
+                .into_iter()
+                .map(UiReply::Paths),
+        );
+        replies.extend(
+            std::mem::take(&mut state.doc_answers)
+                .into_iter()
+                .map(UiReply::Doc),
+        );
+        replies.extend(
+            std::mem::take(&mut state.modules)
+                .into_iter()
+                .map(UiReply::Search),
+        );
+        replies.extend(
+            std::mem::take(&mut state.folders)
+                .into_iter()
+                .map(UiReply::Folders),
+        );
+        if std::mem::take(&mut state.stats_due) {
+            replies.push(UiReply::Stats(state.stats.clone()));
+        }
+        replies.extend(
+            std::mem::take(&mut state.plugin_answers)
+                .into_iter()
+                .map(UiReply::Plugin),
+        );
+        replies.extend(
+            std::mem::take(&mut state.plugin_all_answers)
+                .into_iter()
+                .map(UiReply::PluginAll),
+        );
+        replies.extend(
+            std::mem::take(&mut state.pages)
+                .into_iter()
+                .map(UiReply::Page),
+        );
+        replies.extend(
+            std::mem::take(&mut state.images)
+                .into_iter()
+                .map(UiReply::Image),
+        );
+        if !state.hold_frames {
+            replies.extend(
+                std::mem::take(&mut state.frames)
+                    .into_iter()
+                    .map(UiReply::Frame),
+            );
+        }
+        replies
     }
     fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
         std::mem::take(&mut self.0.borrow_mut().logs)
@@ -689,12 +711,6 @@ impl Backend for Mock {
             replaces: false,
         };
         vec![update]
-    }
-    fn clear_runs(&mut self, _: &Context) {
-        self.0.borrow_mut().calls.push("clear runs".into());
-    }
-    fn clear_logs(&mut self, _: &Context) {
-        self.0.borrow_mut().calls.push("clear logs".into());
     }
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
         let changed = std::mem::take(&mut self.0.borrow_mut().changed);

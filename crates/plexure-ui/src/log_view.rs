@@ -4,6 +4,7 @@
 use crate::PlexureApp;
 use crate::records::{Records, Update};
 use egui::{RichText, Ui};
+use plexure_core::UiAction;
 use plexure_core::{LogRecord, MAX_LOG_ENTRIES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -103,7 +104,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         if clear.clicked() {
             app.log.records.clear();
             if let Some(backend) = &mut app.backend {
-                backend.clear_logs(ui.ctx());
+                backend.send(ui.ctx(), UiAction::ClearLogs);
             }
         }
         ui.separator();

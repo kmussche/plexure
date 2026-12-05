@@ -51,14 +51,9 @@ pub use log_view::LogUpdate;
 use persist::Persistence;
 pub use persist::{Store, Window};
 use plexure_core::PyodideMode;
-use plexure_core::{
-    DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData, Graph, ImageData,
-    ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page, PageQuery, ParamKey, PathListing,
-    PathQuery, Restore, RowQuery, Search, SearchQuery, Snapshot, Stats, TableRef, ValueData,
-    ValueQuery, file_key, is_browser_run,
-};
+use plexure_core::{Graph, NodeId, NodeState, ParamKey, Snapshot, file_key, is_browser_run};
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{PluginAllData, PluginAllQuery, PluginData, PluginQuery};
+use plexure_core::{UiAction, UiQuery, UiReply};
 pub use plot_view::ShownPlot;
 pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
 pub use runs_view::RunUpdate;
@@ -110,7 +105,9 @@ pub enum OnChange {
 pub const WATCH_INTERVAL: f64 = 0.25;
 
 /// How a frontend connects the app to a session. Everything happens
-/// asynchronously: outcomes arrive as snapshots from [`Backend::poll`].
+/// asynchronously: what the user does ([`Backend::send`]) arrives as a snapshot
+/// from [`Backend::poll`], what the app asks ([`Backend::ask`]) as a reply from
+/// [`Backend::poll_replies`].
 pub trait Backend {
     /// Whether the session cannot be reached. The app then asks nothing which needs
     /// it (but still what is for runs of the browser, see
@@ -118,152 +115,40 @@ pub trait Backend {
     fn offline(&self) -> bool {
         false
     }
-    /// Loads the file again, unconditionally.
-    fn reload(&mut self, ctx: &Context);
+    /// Whether it computes browser nodes in workers of its own, so that there is
+    /// something to choose about that (see [`UiAction::SetPyodide`]).
+    fn computes_in_browser(&self) -> bool {
+        false
+    }
     /// Says what a changed file is to do, called every frame. Unless it is
     /// [`OnChange::Ignore`], the backend looks every [`WATCH_INTERVAL`] on a timer of
     /// its own, as frames for that would keep the UI from idling: with
-    /// [`OnChange::Reload`] it loads a changed file again, with
-    /// [`OnChange::Highlight`] it finds out for [`Snapshot::changed`].
+    /// [`OnChange::Reload`] it loads a changed file again
+    /// ([`UiAction::ReloadIfChanged`]), with [`OnChange::Highlight`] it finds out for
+    /// [`Snapshot::changed`] ([`UiAction::CheckChanges`]).
     fn watch(&mut self, ctx: &Context, on_change: OnChange);
-    /// Tells a session that awaits it (see [`Snapshot::awaiting_restore`]) what to
-    /// restore from an earlier one.
-    fn restore(&mut self, ctx: &Context, restore: Restore);
-    /// Gives a parameter a value, `None` to unset it.
-    fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>);
-    /// Removes a value from the recent ones of a parameter.
-    fn forget_recent(&mut self, _ctx: &Context, _key: ParamKey, _value: String) {}
-    /// Asks what there is to pick paths from in a directory; answered through
-    /// [`Backend::poll_paths`].
-    fn browse_paths(&mut self, _ctx: &Context, _query: PathQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_paths(&mut self, _ctx: &Context) -> Vec<PathListing> {
-        Vec::new()
-    }
-    /// Gives all parameters their defaults again, or unsets them.
-    fn reset_parameters(&mut self, _ctx: &Context) {}
+    /// Does something; the outcome arrives as a snapshot.
+    fn send(&mut self, ctx: &Context, action: UiAction);
+    /// Asks something. Every query is answered exactly once, through
+    /// [`Backend::poll_replies`].
+    fn ask(&mut self, ctx: &Context, query: UiQuery);
     /// The latest snapshot, if it is new. Called every frame; an implementation has
     /// to get a repaint requested when there is something new.
     fn poll(&mut self, ctx: &Context) -> Option<Snapshot>;
-    /// Sets what `@select` maps the columns of a data frame to, from a row.
-    fn select_row(&mut self, _ctx: &Context, _row: RowQuery) {}
-    /// Unsets what selecting in a data frame set.
-    fn unselect(&mut self, _ctx: &Context, _table: TableRef) {}
-    /// Changes the records of the tables of metadata of a node, or saves them.
-    fn annotate(&mut self, _ctx: &Context, _edit: Edit) {}
-    /// Computes a node, and what depends on it, again.
-    fn recompute(&mut self, _ctx: &Context, _node: NodeId) {}
-    /// Removes everything stored of a node and what depends on it.
-    fn clear_results(&mut self, _ctx: &Context, _node: NodeId) {}
-    /// Asks a run to stop.
-    fn cancel(&mut self, _ctx: &Context, _run: u64) {}
-    /// Says which results of the graph shown are in view, by node name: lazy
-    /// nodes are only computed for those. And for which nodes debug display is
-    /// on, by name, which are computed again to keep what they display.
-    fn demand(
-        &mut self,
-        _ctx: &Context,
-        _graph_version: u64,
-        _nodes: &BTreeSet<String>,
-        _debug: &BTreeSet<String>,
-    ) {
-    }
-    /// Confirms a call, see [`NodeState::Blocked`].
-    fn confirm(&mut self, _ctx: &Context, _run: u64) {}
-    /// Runs a node which was stopped after all.
-    fn resume(&mut self, _ctx: &Context, _node: NodeId) {}
-    /// Asks for rows of a data frame. Every request must be answered, through
-    /// [`Backend::poll_pages`].
-    fn request_page(&mut self, ctx: &Context, query: PageQuery);
-    /// The answers that arrived since the last call. Like [`Backend::poll`], an
-    /// implementation has to get a repaint requested.
-    fn poll_pages(&mut self, ctx: &Context) -> Vec<Page>;
-    /// Asks for an image of a result; answered like [`Backend::request_page`],
-    /// through [`Backend::poll_images`].
-    fn request_image(&mut self, ctx: &Context, query: ImageQuery);
-    /// The answers that arrived since the last call.
-    fn poll_images(&mut self, ctx: &Context) -> Vec<ImageData>;
-    /// Tells an interactive plot what was done with it; answered like
-    /// [`Backend::request_page`], through [`Backend::poll_frames`].
-    fn request_frame(&mut self, ctx: &Context, query: InteractQuery);
-    /// The answers that arrived since the last call.
-    fn poll_frames(&mut self, ctx: &Context) -> Vec<FrameData>;
-    /// Asks for part of a structured result; answered like
-    /// [`Backend::request_page`], through [`Backend::poll_values`].
-    fn request_value(&mut self, ctx: &Context, query: ValueQuery);
-    /// The answers that arrived since the last call.
-    fn poll_values(&mut self, ctx: &Context) -> Vec<ValueData>;
-    /// Asks a plugin of the worker of the file shown; answered like
-    /// [`Backend::request_page`], through [`Backend::poll_plugin`].
-    fn request_plugin(&mut self, _ctx: &Context, _query: PluginQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_plugin(&mut self, _ctx: &Context) -> Vec<PluginData> {
-        Vec::new()
-    }
-    /// Asks a plugin of the workers of all files the session keeps, shown or
-    /// not; answered through [`Backend::poll_plugin_all`].
-    fn request_plugin_all(&mut self, _ctx: &Context, _query: PluginAllQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_plugin_all(&mut self, _ctx: &Context) -> Vec<PluginAllData> {
-        Vec::new()
-    }
-    /// Asks how much memory is used; the answer comes through
-    /// [`Backend::poll_stats`], if at all.
-    fn request_stats(&mut self, ctx: &Context);
-    /// The latest answer not yet handed to the app.
-    fn poll_stats(&mut self, ctx: &Context) -> Option<Stats>;
-    /// Chooses the dark or light theme, which figures are drawn for.
-    fn set_theme(&mut self, ctx: &Context, dark: bool);
-    /// Shows the file at this path below the root.
-    fn open_file(&mut self, ctx: &Context, file: String);
-    /// Asks what a directory below the root contains; answered like
-    /// [`Backend::request_page`], through [`Backend::poll_listings`].
-    fn list_dir(&mut self, ctx: &Context, query: DirQuery);
-    /// The answers that arrived since the last call.
-    fn poll_listings(&mut self, ctx: &Context) -> Vec<Listing>;
-    /// Asks which Python files there are below the root; answered through
-    /// [`Backend::poll_searches`].
-    fn search_files(&mut self, ctx: &Context, query: SearchQuery);
-    /// The answers that arrived since the last call.
-    fn poll_searches(&mut self, ctx: &Context) -> Vec<Search>;
-    /// Asks for the docstring of a file below the root; answered through
-    /// [`Backend::poll_file_docs`].
-    fn request_file_doc(&mut self, _ctx: &Context, _query: DocQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_file_docs(&mut self, _ctx: &Context) -> Vec<FileDoc> {
-        Vec::new()
-    }
-    /// Asks what directories there are in one, to choose another root; answered
-    /// through [`Backend::poll_folders`].
-    fn list_folders(&mut self, _ctx: &Context, _query: FolderQuery) {}
-    /// The answers that arrived since the last call.
-    fn poll_folders(&mut self, _ctx: &Context) -> Vec<Folders> {
-        Vec::new()
-    }
-    /// Makes another directory the root, see [`Snapshot::can_change_root`].
-    fn change_root(&mut self, _ctx: &Context, _root: String) {}
-    /// Ends the Python session of a file, named as in [`Snapshot::sessions`].
-    fn shutdown(&mut self, _ctx: &Context, _file: String) {}
+    /// The replies that arrived since the last call. Like [`Backend::poll`], an
+    /// implementation has to get a repaint requested when there are some, except
+    /// for [`UiReply::Stats`], which the app asks for once a second and which is
+    /// not worth a frame.
+    fn poll_replies(&mut self, ctx: &Context) -> Vec<UiReply>;
     /// What was logged since the last call. Like [`Backend::poll`], an
     /// implementation has to get a repaint requested.
     fn poll_logs(&mut self, _ctx: &Context) -> Vec<LogUpdate> {
         Vec::new()
     }
-    /// Forgets what was logged so far.
-    fn clear_logs(&mut self, _ctx: &Context) {}
     /// The runs which ended since the last call, like [`Backend::poll_logs`].
     fn poll_runs(&mut self, _ctx: &Context) -> Vec<RunUpdate> {
         Vec::new()
     }
-    /// Forgets the runs which ended so far.
-    fn clear_runs(&mut self, _ctx: &Context) {}
-    /// Whether it computes browser nodes in workers of its own, so that there is
-    /// something to choose about that.
-    fn computes_in_browser(&self) -> bool {
-        false
-    }
-    /// Chooses that for the session, see [`PyodideMode`].
-    fn set_pyodide(&mut self, _ctx: &Context, _mode: PyodideMode) {}
 }
 
 /// Where the toolbar widgets were drawn last frame, in points (CSS pixels on the
@@ -864,7 +749,7 @@ impl PlexureApp {
             param.state.entered = true;
         }
         if let Some(backend) = &mut self.backend {
-            backend.set_parameter(ctx, key, text);
+            backend.send(ctx, UiAction::SetParameter { key, text });
         }
         ctx.request_repaint();
     }
@@ -888,67 +773,64 @@ impl PlexureApp {
             return false;
         };
         if let Some(restore) = restore {
-            backend.restore(ctx, restore);
+            backend.send(ctx, UiAction::Restore(restore));
         }
         if let Some(dark) = theme {
             self.told_theme = Some(dark);
-            backend.set_theme(ctx, dark);
+            backend.send(ctx, UiAction::SetTheme { dark });
         }
         if tell_mode && backend.computes_in_browser() {
             self.told_pyodide = Some(mode);
-            backend.set_pyodide(ctx, mode);
+            backend.send(ctx, UiAction::SetPyodide { mode });
         }
         let now = ctx.input(|i| i.time);
         backend.watch(ctx, self.on_change);
-        for value in backend.poll_values(ctx) {
-            self.values.receive(value);
-        }
-        for listing in backend.poll_listings(ctx) {
-            self.files.receive(listing);
-        }
-        for listing in backend.poll_paths(ctx) {
-            if let Some(dialog) = &mut self.path_dialog {
-                dialog.receive(listing);
-            }
-        }
-        for doc in backend.poll_file_docs(ctx) {
-            self.files.receive_doc(doc);
-        }
-        for search in backend.poll_searches(ctx) {
-            self.files.receive_search(search);
-        }
-        for folders in backend.poll_folders(ctx) {
-            if let Some(dialog) = &mut self.folder_dialog {
-                dialog.receive(folders);
-            }
-        }
         if self.status.due(now) {
-            backend.request_stats(ctx);
+            backend.ask(ctx, UiQuery::Stats);
         }
-        if let Some(stats) = backend.poll_stats(ctx) {
-            self.status.stats = Some(stats);
-        }
-        for data in backend.poll_plugin(ctx) {
-            if let Some(plugin) = self
-                .plugins
-                .iter_mut()
-                .find(|p| p.name() == data.query.plugin)
-            {
-                plugin.receive(&data);
+        let mut pages = Vec::new();
+        let mut images = Vec::new();
+        let mut frames = Vec::new();
+        for reply in backend.poll_replies(ctx) {
+            match reply {
+                UiReply::Value(value) => self.values.receive(value),
+                UiReply::Dir(listing) => self.files.receive(listing),
+                UiReply::Paths(listing) => {
+                    if let Some(dialog) = &mut self.path_dialog {
+                        dialog.receive(listing);
+                    }
+                }
+                UiReply::Doc(doc) => self.files.receive_doc(doc),
+                UiReply::Search(search) => self.files.receive_search(search),
+                UiReply::Folders(folders) => {
+                    if let Some(dialog) = &mut self.folder_dialog {
+                        dialog.receive(folders);
+                    }
+                }
+                UiReply::Stats(stats) => self.status.stats = Some(stats),
+                UiReply::Plugin(data) => {
+                    if let Some(plugin) = self
+                        .plugins
+                        .iter_mut()
+                        .find(|p| p.name() == data.query.plugin)
+                    {
+                        plugin.receive(&data);
+                    }
+                }
+                UiReply::PluginAll(data) => {
+                    if let Some(plugin) = self
+                        .plugins
+                        .iter_mut()
+                        .find(|p| p.name() == data.query.plugin)
+                    {
+                        plugin.receive_all(&data);
+                    }
+                }
+                UiReply::Page(page) => pages.push(page),
+                UiReply::Image(image) => images.push(image),
+                UiReply::Frame(frame) => frames.push(frame),
             }
         }
-        for data in backend.poll_plugin_all(ctx) {
-            if let Some(plugin) = self
-                .plugins
-                .iter_mut()
-                .find(|p| p.name() == data.query.plugin)
-            {
-                plugin.receive_all(&data);
-            }
-        }
-        let pages = backend.poll_pages(ctx);
-        let images = backend.poll_images(ctx);
-        let frames = backend.poll_frames(ctx);
         let snapshot = backend.poll(ctx);
         let offline = backend.offline();
         // After polling, which may hear of more from a browser's worker.
@@ -1166,7 +1048,14 @@ impl PlexureApp {
         if self.demanded.as_ref() != Some(&demand)
             && let Some(backend) = &mut self.backend
         {
-            backend.demand(ctx, demand.0, &demand.1, &demand.2);
+            backend.send(
+                ctx,
+                UiAction::Demand {
+                    graph_version: demand.0,
+                    nodes: demand.1.clone(),
+                    debug: demand.2.clone(),
+                },
+            );
             self.demanded = Some(demand);
         }
     }
@@ -1251,7 +1140,7 @@ impl PlexureApp {
                 // To be wanted again.
                 self.values.forget(&query);
             } else if let Some(backend) = &mut self.backend {
-                backend.request_value(ctx, query);
+                backend.ask(ctx, UiQuery::Value(query));
             }
         }
     }
@@ -1330,7 +1219,7 @@ impl PlexureApp {
             if reload.clicked()
                 && let Some(backend) = &mut self.backend
             {
-                backend.reload(ui.ctx());
+                backend.send(ui.ctx(), UiAction::Reload);
             }
             let open = self.reload_settings.is_some();
             let settings = ui.add(egui::Button::new("⚙").selected(open));

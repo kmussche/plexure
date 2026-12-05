@@ -14,6 +14,7 @@ use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
+use plexure_core::{UiAction, UiQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -202,16 +203,16 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
                 run,
                 sort,
                 position,
-            } => backend.select_row(
+            } => backend.send(
                 ui.ctx(),
-                RowQuery {
+                UiAction::SelectRow(RowQuery {
                     table,
                     run,
                     sort,
                     position,
-                },
+                }),
             ),
-            Clicked::Unselect => backend.unselect(ui.ctx(), table),
+            Clicked::Unselect => backend.send(ui.ctx(), UiAction::Unselect(table)),
         }
     }
 }
@@ -358,7 +359,7 @@ fn contents(
                 query.stored = nodes.find(|n| n.name == target.node).map(|n| n.id);
             }
             view.pending = Some((query.clone(), info.clone()));
-            backend.request_page(ui.ctx(), query);
+            backend.ask(ui.ctx(), UiQuery::Page(query));
         }
     }
 

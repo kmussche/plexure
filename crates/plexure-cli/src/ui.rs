@@ -6,16 +6,9 @@ use crate::source::Source;
 use crate::state_db::{BackgroundStore, StateDb};
 use eframe::egui::Context;
 use plexure_core::command::SessionKind;
-use plexure_core::{
-    AnnotateRequest, Demand, DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData,
-    ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId, Page, PageQuery,
-    ParamKey, PathListing, PathQuery, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
-    Restore, RowQuery, Search, SearchQuery, SelectRow, Snapshot, Stats, TableRef, Unselect,
-    ValueData, ValueQuery,
-};
+use plexure_core::{ActionRequest, LogCursor, Snapshot, UiAction, UiQuery, UiReply};
 use plexure_ui::{Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window};
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -56,37 +49,15 @@ struct LocalBackend {
     seen: u64,
     /// Of the graph in it.
     graph_version: u64,
-    /// Answers to page requests arrive here, from the session's threads.
-    pages: (Sender<Page>, Receiver<Page>),
-    /// Likewise for image requests.
-    images: (Sender<ImageData>, Receiver<ImageData>),
-    /// And for the frames of interactive plots.
-    frames: (Sender<FrameData>, Receiver<FrameData>),
-    /// Likewise for parts of structured results.
-    values: (Sender<ValueData>, Receiver<ValueData>),
-    /// And for what plugins were asked, of one file and of all.
-    plugin: (Sender<PluginData>, Receiver<PluginData>),
-    plugin_all: (Sender<PluginAllData>, Receiver<PluginAllData>),
-    /// Directory listings not yet handed to the app.
-    listings: Vec<Listing>,
-    file_docs: Vec<FileDoc>,
-    /// Searches for files arrive here, from threads of their own.
-    searches: (Sender<Search>, Receiver<Search>),
-    /// Likewise for directories to choose a root from.
-    folders: Vec<Folders>,
-    paths: Vec<PathListing>,
-    /// Memory use not yet handed to the app.
-    stats: Option<Stats>,
+    /// Replies arrive here, from the session's threads and from those of slow
+    /// queries.
+    replies: (Sender<UiReply>, Receiver<UiReply>),
     /// How much of the log the app was handed.
     logged: LogCursor,
     ran: LogCursor,
 }
 
 impl Backend for LocalBackend {
-    fn reload(&mut self, _: &Context) {
-        self.session.reload();
-    }
-
     fn watch(&mut self, _: &Context, on_change: OnChange) {
         let watched = self
             .watcher
@@ -98,236 +69,36 @@ impl Backend for LocalBackend {
         }
     }
 
-    fn restore(&mut self, _: &Context, restore: Restore) {
-        self.session.restore(restore);
-    }
-
-    fn set_parameter(&mut self, _: &Context, key: ParamKey, text: Option<String>) {
-        self.session.set_parameter(key, text);
-    }
-
-    fn forget_recent(&mut self, _: &Context, key: ParamKey, value: String) {
-        self.session.forget_recent(key, &value);
-    }
-
-    fn browse_paths(&mut self, ctx: &Context, query: PathQuery) {
-        // The user of the native app may see all there is.
-        self.paths.push(self.session.browse(query, false));
-        ctx.request_repaint();
-    }
-
-    fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
-        std::mem::take(&mut self.paths)
-    }
-
-    fn reset_parameters(&mut self, _: &Context) {
-        self.session.reset_parameters();
-    }
-
-    fn select_row(&mut self, _: &Context, row: RowQuery) {
-        self.session.select(SelectRow {
+    fn send(&mut self, _: &Context, action: UiAction) {
+        self.session.apply(ActionRequest {
             graph_version: self.graph_version,
-            row,
-        });
-    }
-
-    fn unselect(&mut self, _: &Context, table: TableRef) {
-        self.session.unselect(Unselect {
-            graph_version: self.graph_version,
-            table,
-        });
-    }
-
-    fn annotate(&mut self, _: &Context, edit: Edit) {
-        self.session.annotate(AnnotateRequest {
-            graph_version: self.graph_version,
-            edit,
-        });
-    }
-
-    fn recompute(&mut self, _: &Context, node: NodeId) {
-        let graph_version = self.graph_version;
-        self.session.recompute(NodeAction {
-            graph_version,
-            node,
-        });
-    }
-
-    fn cancel(&mut self, _: &Context, run: u64) {
-        self.session.cancel(run);
-    }
-
-    fn demand(
-        &mut self,
-        _: &Context,
-        graph_version: u64,
-        nodes: &BTreeSet<String>,
-        debug: &BTreeSet<String>,
-    ) {
-        self.session.demand(Demand {
             // The only UI of the session.
             client: 0,
-            graph_version,
-            nodes: nodes.clone(),
-            debug: debug.clone(),
+            action,
         });
     }
 
-    fn confirm(&mut self, _: &Context, run: u64) {
-        self.session.confirm(run);
-    }
-
-    fn resume(&mut self, _: &Context, node: NodeId) {
-        let graph_version = self.graph_version;
-        self.session.resume(NodeAction {
-            graph_version,
-            node,
-        });
-    }
-
-    fn clear_results(&mut self, _: &Context, node: NodeId) {
-        let graph_version = self.graph_version;
-        self.session.clear_results(NodeAction {
-            graph_version,
-            node,
-        });
-    }
-
-    fn request_page(&mut self, ctx: &Context, query: PageQuery) {
-        let (pages, ctx) = (self.pages.0.clone(), ctx.clone());
-        self.session.page(query, move |page| {
-            let _ = pages.send(page);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
-        self.pages.1.try_iter().collect()
-    }
-
-    fn request_frame(&mut self, ctx: &Context, query: InteractQuery) {
-        let (frames, ctx) = (self.frames.0.clone(), ctx.clone());
-        self.session.interact(query, move |frame| {
-            let _ = frames.send(frame);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
-        self.frames.1.try_iter().collect()
-    }
-
-    fn request_image(&mut self, ctx: &Context, query: ImageQuery) {
-        let (images, ctx) = (self.images.0.clone(), ctx.clone());
-        self.session.image(query, move |image| {
-            let _ = images.send(image);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
-        self.images.1.try_iter().collect()
-    }
-
-    fn request_value(&mut self, ctx: &Context, query: ValueQuery) {
-        let (values, ctx) = (self.values.0.clone(), ctx.clone());
-        self.session.value(query, move |value| {
-            let _ = values.send(value);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
-        self.values.1.try_iter().collect()
-    }
-
-    fn request_plugin(&mut self, ctx: &Context, query: PluginQuery) {
-        let (answers, ctx) = (self.plugin.0.clone(), ctx.clone());
-        self.session.plugin(query, move |data| {
-            let _ = answers.send(data);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_plugin(&mut self, _: &Context) -> Vec<PluginData> {
-        self.plugin.1.try_iter().collect()
-    }
-
-    fn request_plugin_all(&mut self, ctx: &Context, query: PluginAllQuery) {
-        let (answers, ctx) = (self.plugin_all.0.clone(), ctx.clone());
-        self.session.plugin_all(query, move |data| {
-            let _ = answers.send(data);
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_plugin_all(&mut self, _: &Context) -> Vec<PluginAllData> {
-        self.plugin_all.1.try_iter().collect()
-    }
-
-    fn request_stats(&mut self, _: &Context) {
-        self.stats = Some(self.session.stats());
-    }
-
-    fn poll_stats(&mut self, _: &Context) -> Option<Stats> {
-        self.stats.take()
-    }
-
-    fn set_theme(&mut self, _: &Context, dark: bool) {
-        self.session.set_theme(dark);
-    }
-
-    fn open_file(&mut self, _: &Context, file: String) {
-        self.session.open(&file);
-    }
-
-    fn list_dir(&mut self, ctx: &Context, query: DirQuery) {
-        self.listings.push(self.session.list_dir(query));
-        ctx.request_repaint();
-    }
-
-    fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
-        std::mem::take(&mut self.listings)
-    }
-
-    fn request_file_doc(&mut self, ctx: &Context, query: DocQuery) {
-        self.file_docs.push(self.session.file_doc(query));
-        ctx.request_repaint();
-    }
-
-    fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
-        std::mem::take(&mut self.file_docs)
-    }
-
-    fn search_files(&mut self, ctx: &Context, query: SearchQuery) {
-        let (session, found, ctx) = (self.session.clone(), self.searches.0.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = found.send(session.search(query));
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
-        self.searches.1.try_iter().collect()
-    }
-
-    fn list_folders(&mut self, ctx: &Context, query: FolderQuery) {
-        self.folders.push(self.session.folders(query));
-        ctx.request_repaint();
-    }
-
-    fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
-        std::mem::take(&mut self.folders)
-    }
-
-    fn change_root(&mut self, _: &Context, root: String) {
-        if let Err(error) = self.session.set_root(&root) {
-            eprintln!("error: {error}");
+    fn ask(&mut self, ctx: &Context, query: UiQuery) {
+        let (replies, ctx) = (self.replies.0.clone(), ctx.clone());
+        // Memory use is asked every second, and not worth a frame.
+        let repaint = !matches!(query, UiQuery::Stats);
+        let answer = move |reply| {
+            let _ = replies.send(reply);
+            if repaint {
+                ctx.request_repaint();
+            }
+        };
+        if query.slow() {
+            let session = self.session.clone();
+            // The user of the native app may see all there is.
+            std::thread::spawn(move || session.query(query, false, answer));
+        } else {
+            self.session.query(query, false, answer);
         }
     }
 
-    fn shutdown(&mut self, _: &Context, file: String) {
-        self.session.shutdown(&file);
+    fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
+        self.replies.1.try_iter().collect()
     }
 
     fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
@@ -343,10 +114,6 @@ impl Backend for LocalBackend {
         }
     }
 
-    fn clear_logs(&mut self, _: &Context) {
-        self.session.clear_logs();
-    }
-
     fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
         let mut batch = self.session.runs(self.ran.after);
         // Other runs are read from their start.
@@ -358,10 +125,6 @@ impl Backend for LocalBackend {
         } else {
             Vec::new()
         }
-    }
-
-    fn clear_runs(&mut self, _: &Context) {
-        self.session.clear_runs();
     }
 
     fn poll(&mut self, _: &Context) -> Option<Snapshot> {
@@ -433,18 +196,7 @@ pub fn run(source: Source) -> eframe::Result {
                     watcher: None,
                     seen,
                     graph_version,
-                    pages: channel(),
-                    images: channel(),
-                    frames: channel(),
-                    listings: Vec::new(),
-                    file_docs: Vec::new(),
-                    folders: Vec::new(),
-                    paths: Vec::new(),
-                    stats: None,
-                    values: channel(),
-                    plugin: channel(),
-                    plugin_all: channel(),
-                    searches: channel(),
+                    replies: channel(),
                     logged: LogCursor::default(),
                     ran: LogCursor::default(),
                 });

@@ -2,6 +2,7 @@
 
 use crate::PlexureApp;
 use egui::Context;
+use plexure_core::UiAction;
 
 pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     let Some(id) = app.confirm_clear else {
@@ -59,7 +60,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     if answer == Some(true)
         && let Some(backend) = &mut app.backend
     {
-        backend.clear_results(ctx, id);
+        backend.send(ctx, UiAction::ClearResults { node: id });
     }
     if answer.is_some() || !open {
         app.confirm_clear = None;

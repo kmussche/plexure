@@ -4,6 +4,7 @@
 use crate::spinner::spinner;
 use crate::{PlexureApp, pick_list};
 use egui::{Context, Key};
+use plexure_core::UiQuery;
 use plexure_core::{Limits, ParamKey, PathListing, PathQuery, PathType};
 
 #[derive(Debug)]
@@ -123,7 +124,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         dialog.asked = Some(dialog.wanted.clone());
         let query = dialog.wanted.clone();
         if let Some(backend) = &mut app.backend {
-            backend.browse_paths(ctx, query);
+            backend.ask(ctx, UiQuery::Paths(query));
         }
     }
     let mut open = true;

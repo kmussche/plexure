@@ -24,6 +24,7 @@ use plexure_core::{
     Edit, ImageContent, ImageData, ImageInfo, ImageQuery, NodeId, PLOT_SIZES, Pixels, PlotBackend,
     PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
 };
+use plexure_core::{UiAction, UiQuery};
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -722,7 +723,7 @@ fn contents(
             && let Some(backend) = &mut app.backend
         {
             view.pending = Some((query.clone(), info.clone()));
-            backend.request_image(ui.ctx(), query);
+            backend.ask(ui.ctx(), UiQuery::Image(query));
         }
     }
     let updating = view
@@ -766,7 +767,7 @@ fn contents(
                 at: at.clone(),
                 change,
             };
-            backend.annotate(ui.ctx(), edit);
+            backend.send(ui.ctx(), UiAction::Annotate(edit));
         }
     }
 }
@@ -817,7 +818,7 @@ fn fetch_overlays(
             && let Some(backend) = &mut app.backend
         {
             overlay.pending = Some(query.clone());
-            backend.request_image(ctx, query);
+            backend.ask(ctx, UiQuery::Image(query));
         }
         if let Some((_, Err(error))) = &overlay.got {
             problems.push(format!("overlay `{name}`: {error}"));
@@ -1150,7 +1151,7 @@ fn interactive(
     if let Some(query) = query
         && let Some(backend) = &mut app.backend
     {
-        backend.request_frame(ui.ctx(), query);
+        backend.ask(ui.ctx(), UiQuery::Frame(query));
     }
     if run.is_none() {
         updating_overlay(ui, shown_at, node);

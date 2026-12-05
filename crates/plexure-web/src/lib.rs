@@ -5,14 +5,9 @@ mod web {
     use eframe::egui::Context;
     use js_sys::{Array, Uint8Array};
     use plexure_core::{
-        Action, AnnotateRequest, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER,
-        ChangeRoot, Connection, DataReply, Demand, DirQuery, DocQuery, Edit, Event, ExportQuery,
-        FileDoc, FolderQuery, Folders, Follower, ForgetRecent, FrameData, ImageData, ImageQuery,
-        InteractQuery, LOG_EVENT, Listing, LogBatch, NodeAction, NodeId, OpenFile, Page,
-        PageAction, PageQuery, ParamKey, PathListing, PathQuery, PluginAllData, PluginAllQuery,
-        PluginData, PluginQuery, PluginReply, PyodideMode, RUNS_EVENT, Restore, RowQuery,
-        RunAction, RunBatch, SCHEMA_VERSION, Search, SearchQuery, SelectRow, SetParameter,
-        SetPyodide, SetTheme, Shutdown, Snapshot, Stats, TableRef, Unselect, ValueData, ValueQuery,
+        Action, ActionRequest, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER,
+        Connection, DataReply, Event, ExportQuery, Follower, LOG_EVENT, LogBatch, PageAction,
+        RUNS_EVENT, RunBatch, SCHEMA_VERSION, Snapshot, Stats, UiAction, UiQuery, UiReply,
         is_browser_run, page_action, wants_mirror,
     };
     use plexure_ui::{
@@ -239,26 +234,17 @@ mod web {
         Ok((header, values))
     }
 
-    /// Asks for an image, see [`ImageData::into_bytes`].
-    async fn fetch_image(query: &ImageQuery) -> Result<ImageData, String> {
+    /// Asks the server's `POST /query` and reads what it answers, in binary
+    /// (see [`UiReply::into_body`]) or as JSON, as the kind of the query is.
+    async fn fetch_reply(query: &UiQuery) -> Result<UiReply, String> {
         let body = serde_json::to_string(query).expect("serializable");
-        let (header, values) = fetch_binary("/image", body).await?;
-        ImageData::from_parts(&header, values)
-    }
-
-    /// Asks a plugin, see [`PluginReply::into_bytes`].
-    async fn fetch_plugin(query: &PluginQuery) -> Result<PluginReply, String> {
-        let body = serde_json::to_string(query).expect("serializable");
-        let (header, data) = fetch_binary("/plugin", body).await?;
-        let content = serde_json::from_slice(&header).map_err(|e| e.to_string())?;
-        Ok(PluginReply { content, data })
-    }
-
-    /// Asks for a frame of an interactive plot, see [`FrameData::into_bytes`].
-    async fn fetch_frame(query: &InteractQuery) -> Result<FrameData, String> {
-        let body = serde_json::to_string(query).expect("serializable");
-        let (header, values) = fetch_binary("/interact", body).await?;
-        FrameData::from_parts(&header, values)
+        if query.binary() {
+            let (header, data) = fetch_binary("/query", body).await?;
+            query.clone().decode_parts(&header, data)
+        } else {
+            let text = fetch_text("/query", Some(body), true).await?;
+            query.clone().decode_json(&text)
+        }
     }
 
     /// Requests `path` and parses the JSON the server answers with.
@@ -690,27 +676,8 @@ mod web {
         checking: Rc<Cell<bool>>,
         /// Looks for changes of the file, unless they are ignored.
         watcher: Option<Watcher>,
-        /// Page answers not yet handed to the app.
-        pages: Rc<RefCell<Vec<Page>>>,
-        /// Image answers not yet handed to the app.
-        images: Rc<RefCell<Vec<ImageData>>>,
-        /// Frames of interactive plots not yet handed to the app.
-        frames: Rc<RefCell<Vec<FrameData>>>,
-        /// Parts of structured results not yet handed to the app.
-        values: Rc<RefCell<Vec<ValueData>>>,
-        plugin: Rc<RefCell<Vec<PluginData>>>,
-        plugin_all: Rc<RefCell<Vec<PluginAllData>>>,
-        /// Directory listings not yet handed to the app.
-        listings: Rc<RefCell<Vec<Listing>>>,
-        /// Docstrings of files not yet handed to the app.
-        file_docs: Rc<RefCell<Vec<FileDoc>>>,
-        /// Searches for files, not yet handed to the app.
-        searches: Rc<RefCell<Vec<Search>>>,
-        /// Directories to choose a root from, not yet handed to the app.
-        folders: Rc<RefCell<Vec<Folders>>>,
-        paths: Rc<RefCell<Vec<PathListing>>>,
-        /// The server's latest answer about memory, not yet handed to the app.
-        stats: Rc<RefCell<Option<Stats>>>,
+        /// Replies not yet handed to the app.
+        replies: Rc<RefCell<Vec<UiReply>>>,
         /// The server answered about memory before.
         stats_answered: Rc<Cell<bool>>,
     }
@@ -730,15 +697,22 @@ mod web {
         }
     }
 
-    /// Posts to `/check` or `/changes`, unless such a check is underway. What it
-    /// finds is told by the events, which draw a frame.
-    fn check(path: &'static str, checking: &Rc<Cell<bool>>, server: &Server, ctx: &Context) {
+    /// Posts `action` (to see whether the file changed, see [`UiAction::CheckChanges`])
+    /// unless such a check is underway. What it finds is told by the events, which
+    /// draw a frame.
+    fn check(action: UiAction, checking: &Rc<Cell<bool>>, server: &Server, ctx: &Context) {
         if gone(server) || checking.replace(true) {
             return;
         }
+        let request = ActionRequest {
+            graph_version: 0,
+            client: 0,
+            action,
+        };
+        let body = serde_json::to_string(&request).expect("serializable");
         let (checking, server, ctx) = (checking.clone(), server.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let outcome = fetch_text(path, None, true).await;
+            let outcome = fetch_text("/action", Some(body), true).await;
             checking.set(false);
             if let Err(error) = outcome
                 && !RELOADING.get()
@@ -751,49 +725,30 @@ mod web {
         });
     }
 
-    /// Posts `query` and puts the answer, or what `failed` makes of an error, into
-    /// `answers`. Nothing is asked of or said about a server which cannot be
-    /// reached: the app asks again once it can.
-    fn query<Q, A>(
-        server: &Server,
-        ctx: &Context,
-        path: &'static str,
-        query: Q,
-        answers: Rc<RefCell<Vec<A>>>,
-        failed: fn(Q, String) -> A,
-    ) where
-        Q: serde::Serialize + Clone + 'static,
-        A: serde::de::DeserializeOwned + 'static,
-    {
-        if gone(server) {
-            return;
-        }
-        let (server, ctx) = (server.clone(), ctx.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let body = serde_json::to_string(&query).expect("serializable");
-            let query = query.clone();
-            let answer = fetch_text(path, Some(body), true)
-                .await
-                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
-            if answer.is_err() && gone(&server) {
-                ctx.request_repaint();
-                return;
-            }
-            let answer = answer.unwrap_or_else(|error| failed(query, error));
-            answers.borrow_mut().push(answer);
-            ctx.request_repaint();
-        });
-    }
-
     impl ServerBackend {
-        /// Posts to `path`, which answers with a snapshot.
-        fn request(&mut self, path: &'static str, body: Option<String>, ctx: &Context) {
+        /// Posts what the user did to the server. The answer is a snapshot, if
+        /// the action is one the UI waits for.
+        fn post(&mut self, action: UiAction, ctx: &Context) {
             if gone(&self.server) {
                 return;
             }
+            let answers = action.answers_with_snapshot();
+            let request = ActionRequest {
+                graph_version: self.graph_version,
+                client: self.client(),
+                action,
+            };
+            let body = serde_json::to_string(&request).expect("serializable");
             let (server, ctx) = (self.server.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let outcome = fetch(path, body, true).await;
+                if !answers {
+                    if let Err(error) = fetch_text("/action", Some(body), true).await {
+                        web_sys::console::warn_1(&error.into());
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                let outcome = fetch("/action", Some(body), true).await;
                 // The page is going away: do not act on what the new server says.
                 if RELOADING.get() {
                     return;
@@ -820,24 +775,66 @@ mod web {
             let Some((graph_version, nodes, debug)) = self.demand.clone() else {
                 return;
             };
-            let demand = Demand {
-                client: self.client(),
+            let demand = UiAction::Demand {
                 graph_version,
                 nodes,
                 debug,
             };
-            let body = serde_json::to_string(&demand).expect("serializable");
-            self.request("/demand", Some(body), ctx);
+            self.post(demand, ctx);
         }
 
-        /// Posts something to do with a node of the graph shown.
-        fn node_action(&mut self, path: &'static str, node: NodeId, ctx: &Context) {
-            let action = NodeAction {
-                graph_version: self.graph_version,
-                node,
+        /// Asks how much memory is used: the server's answer, with what the
+        /// browser knows added.
+        fn ask_stats(&mut self, ctx: &Context) {
+            let (replies, ctx) = (self.replies.clone(), ctx.clone());
+            let answered = self.stats_answered.clone();
+            let memory = |worker: Option<&PyWorker>| {
+                let worker = worker.filter(|w| !w.failed.get())?;
+                worker.memory.get()
             };
-            let body = serde_json::to_string(&action).expect("serializable");
-            self.request(path, Some(body), ctx);
+            let pyodide = self
+                .browser
+                .workers
+                .values()
+                .filter_map(|w| memory(Some(w)))
+                .reduce(u64::saturating_add);
+            let pyodide_spare = memory(self.browser.spare.as_ref());
+            let by_file: BTreeMap<String, u64> = self
+                .browser
+                .follower
+                .workers()
+                .into_iter()
+                .filter_map(|(file, generation)| {
+                    Some((file, memory(self.browser.workers.get(&generation))?))
+                })
+                .collect();
+            let offline = gone(&self.server);
+            wasm_bindgen_futures::spawn_local(async move {
+                // Failures show as the server's part being unknown.
+                let answer = match offline {
+                    true => None,
+                    false => fetch_text("/stats", None, false).await.ok(),
+                };
+                let server = answer
+                    .and_then(|t| serde_json::from_str::<Stats>(&t).ok())
+                    .unwrap_or_default();
+                let mut sessions = server.sessions.clone();
+                for session in &mut sessions {
+                    session.pyodide = by_file.get(&session.file).copied();
+                }
+                replies.borrow_mut().push(UiReply::Stats(Stats {
+                    sessions,
+                    browser: Some(browser_memory()),
+                    pyodide,
+                    pyodide_spare,
+                    ..server
+                }));
+                // Later ones wait for the next frame, one is due every second: asking
+                // for more would keep the UI from idling at that.
+                if !answered.replace(true) {
+                    ctx.request_repaint();
+                }
+            });
         }
 
         /// Opens the stream of events, again if need be. A broken one means that
@@ -903,15 +900,6 @@ mod web {
             self.server.borrow().offline()
         }
 
-        fn set_pyodide(&mut self, ctx: &Context, mode: PyodideMode) {
-            let body = serde_json::to_string(&SetPyodide { mode }).expect("serializable");
-            self.request("/pyodide-mode", Some(body), ctx);
-        }
-
-        fn reload(&mut self, ctx: &Context) {
-            self.request("/reload", None, ctx);
-        }
-
         fn watch(&mut self, ctx: &Context, on_change: OnChange) {
             // Nothing to ask: looked for again as soon as there is.
             let on_change = if self.offline() {
@@ -927,15 +915,16 @@ mod web {
                 return;
             }
             self.watcher = None;
-            let path = match on_change {
+            let action = match on_change {
                 OnChange::Ignore => return,
-                OnChange::Highlight => "/changes",
-                OnChange::Reload => "/check",
+                OnChange::Highlight => UiAction::CheckChanges,
+                OnChange::Reload => UiAction::ReloadIfChanged,
             };
             let (checking, server) = (self.checking.clone(), self.server.clone());
             let context = ctx.clone();
+            let again = action.clone();
             let tick = Closure::<dyn FnMut()>::new(move || {
-                check(path, &checking, &server, &context);
+                check(again.clone(), &checking, &server, &context);
             });
             let millis = (WATCH_INTERVAL * 1000.0) as i32;
             let timer = web_sys::window().and_then(|window| {
@@ -945,7 +934,7 @@ mod web {
                     .ok()
             });
             // The first time right away.
-            check(path, &self.checking, &self.server, ctx);
+            check(action, &self.checking, &self.server, ctx);
             self.watcher = timer.map(|timer| Watcher {
                 on_change,
                 timer,
@@ -953,427 +942,96 @@ mod web {
             });
         }
 
-        fn restore(&mut self, ctx: &Context, restore: Restore) {
-            let body = serde_json::to_string(&restore).expect("serializable");
-            self.request("/restore", Some(body), ctx);
+        fn send(&mut self, ctx: &Context, action: UiAction) {
+            // What the browser does itself, besides telling the server.
+            match &action {
+                // This browser tab's own.
+                UiAction::Confirm { run } if is_browser_run(*run) => {
+                    self.browser.follower.confirm(*run);
+                    ctx.request_repaint();
+                    return;
+                }
+                // A browser node is computed here, with what the server computes
+                // for it.
+                UiAction::Resume { node } => self.browser.follower.resume(*node),
+                UiAction::Demand {
+                    graph_version,
+                    nodes,
+                    debug,
+                } => {
+                    self.browser.follower.set_demand(nodes);
+                    self.browser.follower.set_debug(debug);
+                    self.demand = Some((*graph_version, nodes.clone(), debug.clone()));
+                }
+                // This browser tab's own results.
+                UiAction::Recompute { node } if self.browser.follower.recompute(*node) => {
+                    // Done on the next frame.
+                    ctx.request_repaint();
+                    return;
+                }
+                UiAction::ClearLogs => self.browser.follower.clear_logs(),
+                UiAction::ClearRuns => self.browser.follower.clear_runs(),
+                // Also for browser nodes: all browser tabs follow the server.
+                _ => {}
+            }
+            match action {
+                UiAction::ReloadIfChanged | UiAction::CheckChanges => {
+                    check(action, &self.checking, &self.server, ctx);
+                }
+                action => self.post(action, ctx),
+            }
         }
 
-        fn cancel(&mut self, ctx: &Context, run: u64) {
-            let body = serde_json::to_string(&RunAction { run }).expect("serializable");
-            self.request("/cancel", Some(body), ctx);
-        }
-
-        fn confirm(&mut self, ctx: &Context, run: u64) {
-            // This browser tab's own.
-            if is_browser_run(run) {
-                self.browser.follower.confirm(run);
+        fn ask(&mut self, ctx: &Context, query: UiQuery) {
+            if query.run().is_some_and(is_browser_run) {
+                // Answered by this browser tab's own worker.
+                let follower = &mut self.browser.follower;
+                match query {
+                    UiQuery::Page(q) => follower.page(q),
+                    UiQuery::Image(q) => follower.image(q),
+                    UiQuery::Value(q) => follower.value(q),
+                    UiQuery::Frame(q) => {
+                        follower.interact(q);
+                        // Sent right away: waiting for the next frame would cost one.
+                        let offline = self.offline();
+                        self.browser.update(ctx, offline);
+                    }
+                    _ => {}
+                }
+                // Otherwise sent on the next frame.
                 ctx.request_repaint();
                 return;
             }
-            let body = serde_json::to_string(&RunAction { run }).expect("serializable");
-            self.request("/confirm", Some(body), ctx);
-        }
-
-        fn resume(&mut self, ctx: &Context, node: NodeId) {
-            // A browser node is computed here, with what the server computes for it.
-            self.browser.follower.resume(node);
-            self.node_action("/resume", node, ctx);
-        }
-
-        fn demand(
-            &mut self,
-            ctx: &Context,
-            graph_version: u64,
-            nodes: &BTreeSet<String>,
-            debug: &BTreeSet<String>,
-        ) {
-            self.browser.follower.set_demand(nodes);
-            self.browser.follower.set_debug(debug);
-            self.demand = Some((graph_version, nodes.clone(), debug.clone()));
-            self.post_demand(ctx);
-        }
-
-        fn recompute(&mut self, ctx: &Context, node: NodeId) {
-            // This browser tab's own results.
-            if self.browser.follower.recompute(node) {
-                // Done on the next frame.
-                ctx.request_repaint();
+            if matches!(query, UiQuery::Stats) {
+                self.ask_stats(ctx);
                 return;
             }
-            self.node_action("/recompute", node, ctx);
-        }
-
-        fn clear_results(&mut self, ctx: &Context, node: NodeId) {
-            // Also for browser nodes: all browser tabs follow the server.
-            self.node_action("/clear", node, ctx);
-        }
-
-        fn reset_parameters(&mut self, ctx: &Context) {
-            self.request("/reset", None, ctx);
-        }
-
-        fn select_row(&mut self, ctx: &Context, row: RowQuery) {
-            let action = SelectRow {
-                graph_version: self.graph_version,
-                row,
-            };
-            let body = serde_json::to_string(&action).expect("serializable");
-            self.request("/select", Some(body), ctx);
-        }
-
-        fn unselect(&mut self, ctx: &Context, table: TableRef) {
-            let action = Unselect {
-                graph_version: self.graph_version,
-                table,
-            };
-            let body = serde_json::to_string(&action).expect("serializable");
-            self.request("/unselect", Some(body), ctx);
-        }
-
-        fn annotate(&mut self, ctx: &Context, edit: Edit) {
-            let action = AnnotateRequest {
-                graph_version: self.graph_version,
-                edit,
-            };
-            let body = serde_json::to_string(&action).expect("serializable");
-            self.request("/annotate", Some(body), ctx);
-        }
-
-        fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
-            let body = serde_json::to_string(&SetParameter { key, text }).expect("serializable");
-            self.request("/parameter", Some(body), ctx);
-        }
-
-        fn request_page(&mut self, ctx: &Context, q: PageQuery) {
-            if is_browser_run(q.run) {
-                self.browser.follower.page(q);
-                // Sent on the next frame.
-                ctx.request_repaint();
-                return;
-            }
-            query(
-                &self.server,
-                ctx,
-                "/table",
-                q,
-                self.pages.clone(),
-                |query, error| Page {
-                    query,
-                    rows: Err(error),
-                    marked: None,
-                    outdated: Vec::new(),
-                },
-            );
-        }
-
-        fn request_image(&mut self, ctx: &Context, q: ImageQuery) {
-            if is_browser_run(q.run) {
-                self.browser.follower.image(q);
-                // Sent on the next frame.
-                ctx.request_repaint();
-                return;
-            }
+            // Nothing is asked of or said about a server which cannot be reached:
+            // the app asks again once it can.
             if gone(&self.server) {
                 return;
             }
-            let (server, images, ctx) = (self.server.clone(), self.images.clone(), ctx.clone());
+            let (server, replies, ctx) = (self.server.clone(), self.replies.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_image(&q).await;
+                let answer = fetch_reply(&query).await;
                 if answer.is_err() && gone(&server) {
                     ctx.request_repaint();
                     return;
                 }
-                let answer = answer.unwrap_or_else(|error| ImageData {
-                    query: q,
-                    content: Err(error),
-                });
-                images.borrow_mut().push(answer);
+                let reply = answer.unwrap_or_else(|error| query.fail(error));
+                replies.borrow_mut().push(reply);
                 ctx.request_repaint();
             });
         }
 
-        fn request_frame(&mut self, ctx: &Context, q: InteractQuery) {
-            if is_browser_run(q.run) {
-                self.browser.follower.interact(q);
-                // Sent right away: waiting for the next frame would cost one.
-                let offline = self.offline();
-                self.browser.update(ctx, offline);
-                ctx.request_repaint();
-                return;
-            }
-            if gone(&self.server) {
-                return;
-            }
-            let (server, frames, ctx) = (self.server.clone(), self.frames.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_frame(&q).await;
-                if answer.is_err() && gone(&server) {
-                    ctx.request_repaint();
-                    return;
-                }
-                let answer = answer.unwrap_or_else(|error| FrameData::new(&q, Err(error)));
-                frames.borrow_mut().push(answer);
-                ctx.request_repaint();
-            });
-        }
-
-        fn poll_frames(&mut self, _: &Context) -> Vec<FrameData> {
-            let mut frames = std::mem::take(&mut *self.frames.borrow_mut());
-            frames.extend(self.browser.follower.take_frames());
-            frames
-        }
-
-        fn request_value(&mut self, ctx: &Context, q: ValueQuery) {
-            if is_browser_run(q.run) {
-                self.browser.follower.value(q);
-                // Sent on the next frame.
-                ctx.request_repaint();
-                return;
-            }
-            query(
-                &self.server,
-                ctx,
-                "/value",
-                q,
-                self.values.clone(),
-                |query, error| ValueData {
-                    query,
-                    page: Err(error),
-                },
-            );
-        }
-
-        fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
-            let mut values = std::mem::take(&mut *self.values.borrow_mut());
-            values.extend(self.browser.follower.take_values());
-            values
-        }
-
-        /// Browsers run no plugins, so these are the server's.
-        fn request_plugin(&mut self, ctx: &Context, q: PluginQuery) {
-            if gone(&self.server) {
-                return;
-            }
-            let (server, answers, ctx) = (self.server.clone(), self.plugin.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let reply = fetch_plugin(&q).await;
-                if reply.is_err() && gone(&server) {
-                    ctx.request_repaint();
-                    return;
-                }
-                let reply = reply.unwrap_or_else(PluginReply::failed);
-                answers.borrow_mut().push(PluginData { query: q, reply });
-                ctx.request_repaint();
-            });
-        }
-
-        fn poll_plugin(&mut self, _: &Context) -> Vec<PluginData> {
-            std::mem::take(&mut *self.plugin.borrow_mut())
-        }
-
-        fn request_plugin_all(&mut self, ctx: &Context, q: PluginAllQuery) {
-            let answers = self.plugin_all.clone();
-            query(
-                &self.server,
-                ctx,
-                "/plugin-all",
-                q,
-                answers,
-                |query, error| PluginAllData {
-                    query,
-                    content: Err(error),
-                },
-            );
-        }
-
-        fn poll_plugin_all(&mut self, _: &Context) -> Vec<PluginAllData> {
-            std::mem::take(&mut *self.plugin_all.borrow_mut())
-        }
-
-        fn shutdown(&mut self, ctx: &Context, file: String) {
-            let body = serde_json::to_string(&Shutdown { file }).expect("serializable");
-            self.request("/shutdown", Some(body), ctx);
-        }
-
-        fn request_stats(&mut self, ctx: &Context) {
-            let (stats, ctx) = (self.stats.clone(), ctx.clone());
-            let answered = self.stats_answered.clone();
-            let memory = |worker: Option<&PyWorker>| {
-                let worker = worker.filter(|w| !w.failed.get())?;
-                worker.memory.get()
-            };
-            let pyodide = self
-                .browser
-                .workers
-                .values()
-                .filter_map(|w| memory(Some(w)))
-                .reduce(u64::saturating_add);
-            let pyodide_spare = memory(self.browser.spare.as_ref());
-            let by_file: BTreeMap<String, u64> = self
-                .browser
-                .follower
-                .workers()
-                .into_iter()
-                .filter_map(|(file, generation)| {
-                    Some((file, memory(self.browser.workers.get(&generation))?))
-                })
-                .collect();
-            let offline = gone(&self.server);
-            wasm_bindgen_futures::spawn_local(async move {
-                // Failures show as the server's part being unknown.
-                let answer = match offline {
-                    true => None,
-                    false => fetch_text("/stats", None, false).await.ok(),
-                };
-                let server = answer
-                    .and_then(|t| serde_json::from_str::<Stats>(&t).ok())
-                    .unwrap_or_default();
-                let mut sessions = server.sessions.clone();
-                for session in &mut sessions {
-                    session.pyodide = by_file.get(&session.file).copied();
-                }
-                *stats.borrow_mut() = Some(Stats {
-                    sessions,
-                    browser: Some(browser_memory()),
-                    pyodide,
-                    pyodide_spare,
-                    ..server
-                });
-                // Later ones wait for the next frame, one is due every second: asking
-                // for more would keep the UI from idling at that.
-                if !answered.replace(true) {
-                    ctx.request_repaint();
-                }
-            });
-        }
-
-        fn poll_stats(&mut self, _: &Context) -> Option<Stats> {
-            self.stats.borrow_mut().take()
-        }
-
-        fn set_theme(&mut self, ctx: &Context, dark: bool) {
-            let body = serde_json::to_string(&SetTheme { dark }).expect("serializable");
-            self.request("/theme", Some(body), ctx);
-        }
-
-        fn open_file(&mut self, ctx: &Context, file: String) {
-            let body = serde_json::to_string(&OpenFile { file }).expect("serializable");
-            self.request("/open", Some(body), ctx);
-        }
-
-        fn list_dir(&mut self, ctx: &Context, q: DirQuery) {
-            query(
-                &self.server,
-                ctx,
-                "/files",
-                q,
-                self.listings.clone(),
-                |query, error| Listing {
-                    query,
-                    entries: Err(error),
-                },
-            );
-        }
-
-        fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
-            std::mem::take(&mut *self.listings.borrow_mut())
-        }
-
-        fn request_file_doc(&mut self, ctx: &Context, q: DocQuery) {
-            query(
-                &self.server,
-                ctx,
-                "/doc",
-                q,
-                self.file_docs.clone(),
-                |query, _| FileDoc { query, doc: None },
-            );
-        }
-
-        fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
-            std::mem::take(&mut *self.file_docs.borrow_mut())
-        }
-
-        fn search_files(&mut self, ctx: &Context, q: SearchQuery) {
-            query(
-                &self.server,
-                ctx,
-                "/search",
-                q,
-                self.searches.clone(),
-                |query, error| Search {
-                    query,
-                    found: Err(error),
-                },
-            );
-        }
-
-        fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
-            std::mem::take(&mut *self.searches.borrow_mut())
-        }
-
-        fn poll_images(&mut self, _: &Context) -> Vec<ImageData> {
-            let mut images = std::mem::take(&mut *self.images.borrow_mut());
-            images.extend(self.browser.follower.take_images());
-            images
-        }
-
-        fn poll_pages(&mut self, _: &Context) -> Vec<Page> {
-            let mut pages = std::mem::take(&mut *self.pages.borrow_mut());
-            pages.extend(self.browser.follower.take_pages());
-            pages
-        }
-
-        fn list_folders(&mut self, ctx: &Context, q: FolderQuery) {
-            query(
-                &self.server,
-                ctx,
-                "/folders",
-                q,
-                self.folders.clone(),
-                |query, error| Folders {
-                    path: query.path.clone(),
-                    query,
-                    parent: None,
-                    entries: Err(error),
-                },
-            );
-        }
-
-        fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
-            std::mem::take(&mut *self.folders.borrow_mut())
-        }
-
-        fn browse_paths(&mut self, ctx: &Context, q: PathQuery) {
-            query(
-                &self.server,
-                ctx,
-                "/browse",
-                q,
-                self.paths.clone(),
-                |query, error| PathListing {
-                    path: query.dir.clone(),
-                    parent: None,
-                    prefix: String::new(),
-                    entries: Err(error),
-                    incomplete: false,
-                    query,
-                },
-            );
-        }
-
-        fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
-            std::mem::take(&mut *self.paths.borrow_mut())
-        }
-
-        fn forget_recent(&mut self, ctx: &Context, key: ParamKey, value: String) {
-            let body = serde_json::to_string(&ForgetRecent { key, value }).expect("serializable");
-            self.request("/forget", Some(body), ctx);
-        }
-
-        fn change_root(&mut self, ctx: &Context, root: String) {
-            let body = serde_json::to_string(&ChangeRoot { root }).expect("serializable");
-            self.request("/root", Some(body), ctx);
+        fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
+            let mut replies = std::mem::take(&mut *self.replies.borrow_mut());
+            let follower = &mut self.browser.follower;
+            replies.extend(follower.take_pages().into_iter().map(UiReply::Page));
+            replies.extend(follower.take_images().into_iter().map(UiReply::Image));
+            replies.extend(follower.take_frames().into_iter().map(UiReply::Frame));
+            replies.extend(follower.take_values().into_iter().map(UiReply::Value));
+            replies
         }
 
         fn poll_logs(&mut self, _: &Context) -> Vec<LogUpdate> {
@@ -1383,20 +1041,6 @@ mod web {
                 updates.push(LogUpdate::Browser { records, replaces });
             }
             updates
-        }
-
-        fn clear_logs(&mut self, ctx: &Context) {
-            self.browser.follower.clear_logs();
-            if gone(&self.server) {
-                return;
-            }
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Err(error) = fetch_text("/logs/clear", None, true).await {
-                    web_sys::console::warn_1(&error.into());
-                }
-                ctx.request_repaint();
-            });
         }
 
         fn poll_runs(&mut self, _: &Context) -> Vec<RunUpdate> {
@@ -1409,20 +1053,6 @@ mod web {
                 updates.push(RunUpdate::Browser { records, replaces });
             }
             updates
-        }
-
-        fn clear_runs(&mut self, ctx: &Context) {
-            self.browser.follower.clear_runs();
-            if gone(&self.server) {
-                return;
-            }
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Err(error) = fetch_text("/runs/clear", None, true).await {
-                    web_sys::console::warn_1(&error.into());
-                }
-                ctx.request_repaint();
-            });
         }
 
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {

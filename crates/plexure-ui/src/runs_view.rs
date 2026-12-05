@@ -6,6 +6,7 @@ use crate::records::Update;
 use crate::spinner::spinner;
 use crate::{PlexureApp, icons};
 use egui::{Align, Layout, RichText, Ui};
+use plexure_core::UiAction;
 use plexure_core::{NodeId, NodeState, Outcome, Run, RunParam, RunRecord};
 
 pub type RunUpdate = Update<RunRecord>;
@@ -26,7 +27,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         if clear.on_hover_text("Forget the runs which ended").clicked() {
             app.runs.clear();
             if let Some(backend) = &mut app.backend {
-                backend.clear_runs(ui.ctx());
+                backend.send(ui.ctx(), UiAction::ClearRuns);
             }
             ui.ctx().request_repaint();
         }
@@ -61,11 +62,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         });
     if let Some(backend) = &mut app.backend {
         if let Some(run) = confirm {
-            backend.confirm(ui.ctx(), run);
+            backend.send(ui.ctx(), UiAction::Confirm { run });
             ui.ctx().request_repaint();
         }
         if let Some(run) = cancel {
-            backend.cancel(ui.ctx(), run);
+            backend.send(ui.ctx(), UiAction::Cancel { run });
             ui.ctx().request_repaint();
         }
     }

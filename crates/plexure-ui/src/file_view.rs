@@ -14,6 +14,7 @@ use egui::{
 use plexure_core::{
     DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery, format_bytes, fuzzy,
 };
+use plexure_core::{UiAction, UiQuery};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How many matches are listed at most.
@@ -268,7 +269,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     if let Some(file) = actions.doc
         && let Some(backend) = &mut app.backend
     {
-        backend.request_file_doc(ui.ctx(), DocQuery { file });
+        backend.ask(ui.ctx(), UiQuery::Doc(DocQuery { file }));
     }
     if change_root {
         app.folder_dialog = Some(folder_dialog::FolderDialog::new(&root));
@@ -277,25 +278,25 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     for dir in actions.list {
         if let Some(backend) = &mut app.backend {
             app.files.dirs.insert(dir.clone(), None);
-            backend.list_dir(ui.ctx(), DirQuery { dir });
+            backend.ask(ui.ctx(), UiQuery::Dir(DirQuery { dir }));
         }
     }
     if let Some(query) = actions.search
         && let Some(backend) = &mut app.backend
     {
         app.files.found = Some((query, None));
-        backend.search_files(ui.ctx(), query);
+        backend.ask(ui.ctx(), UiQuery::Search(query));
     }
     if let Some(file) = actions.shutdown
         && let Some(backend) = &mut app.backend
     {
-        backend.shutdown(ui.ctx(), file);
+        backend.send(ui.ctx(), UiAction::Shutdown { file });
         ui.ctx().request_repaint();
     }
     if let Some(file) = actions.file
         && let Some(backend) = &mut app.backend
     {
-        backend.open_file(ui.ctx(), file);
+        backend.send(ui.ctx(), UiAction::OpenFile { file });
         ui.ctx().request_repaint();
     }
 }

@@ -11,6 +11,7 @@ use crate::image_view::ShownImage;
 use crate::value_view::{self, NotThere};
 use crate::{PlexureApp, Request};
 use egui::{Context, Ui};
+use plexure_core::UiQuery;
 use plexure_core::protocol::Output;
 use plexure_core::{NodeId, PluginAllData, PluginAllQuery, PluginData, PluginQuery, Snapshot};
 use serde_json::Value as Json;
@@ -155,7 +156,7 @@ impl<'a> Host<'a> {
     /// [`UiPlugin::receive`].
     pub fn request(&mut self, ctx: &Context, query: PluginQuery) {
         if let Some(backend) = &mut self.app.backend {
-            backend.request_plugin(ctx, query);
+            backend.ask(ctx, UiQuery::Plugin(query));
         }
     }
 
@@ -163,7 +164,7 @@ impl<'a> Host<'a> {
     /// [`UiPlugin::receive_all`].
     pub fn request_all(&mut self, ctx: &Context, query: PluginAllQuery) {
         if let Some(backend) = &mut self.app.backend {
-            backend.request_plugin_all(ctx, query);
+            backend.ask(ctx, UiQuery::PluginAll(query));
         }
     }
 

@@ -13,6 +13,7 @@ use egui::{
     Align, Color32, Id, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
     TextStyle, TextWrapMode, Ui, UiBuilder,
 };
+use plexure_core::UiAction;
 use plexure_core::database::unversioned;
 use plexure_core::{
     Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run,
@@ -113,7 +114,7 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
         && let Some(backend) = &mut app.backend
     {
         app.drafts.clear();
-        backend.reset_parameters(ui.ctx());
+        backend.send(ui.ctx(), UiAction::ResetParameters);
         ui.ctx().request_repaint();
     }
 }
@@ -747,7 +748,7 @@ fn recent_button(
     if let Some(value) = forgotten
         && let Some(backend) = &mut app.backend
     {
-        backend.forget_recent(ui.ctx(), key, value);
+        backend.send(ui.ctx(), UiAction::ForgetRecent { key, value });
         ui.ctx().request_repaint();
     }
 }
@@ -1084,7 +1085,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool
         "Recompute: this node and what depends on it, without using stored results",
     );
     if clicked && let Some(backend) = &mut app.backend {
-        backend.recompute(ui.ctx(), id);
+        backend.send(ui.ctx(), UiAction::Recompute { node: id });
         ui.ctx().request_repaint();
     }
 }
@@ -1278,7 +1279,7 @@ fn cancel_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         .clicked()
         && let Some(backend) = &mut app.backend
     {
-        backend.cancel(ui.ctx(), run);
+        backend.send(ui.ctx(), UiAction::Cancel { run });
         ui.ctx().request_repaint();
     }
 }
@@ -1311,7 +1312,7 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         if button.on_hover_text("Confirm: run this node").clicked()
             && let Some(backend) = &mut app.backend
         {
-            backend.confirm(ui.ctx(), run);
+            backend.send(ui.ctx(), UiAction::Confirm { run });
             ui.ctx().request_repaint();
         }
         return;
@@ -1391,7 +1392,7 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
             if button.on_hover_text("Compute").clicked()
                 && let Some(backend) = &mut app.backend
             {
-                backend.resume(ui.ctx(), id);
+                backend.send(ui.ctx(), UiAction::Resume { node: id });
                 ui.ctx().request_repaint();
             }
         }
@@ -1407,7 +1408,7 @@ fn run_again_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
     if button.on_hover_text("Run again").clicked()
         && let Some(backend) = &mut app.backend
     {
-        backend.resume(ui.ctx(), id);
+        backend.send(ui.ctx(), UiAction::Resume { node: id });
         ui.ctx().request_repaint();
     }
 }

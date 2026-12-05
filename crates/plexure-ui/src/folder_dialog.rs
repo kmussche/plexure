@@ -5,6 +5,7 @@ use crate::PlexureApp;
 use crate::spinner::spinner;
 use egui::{Context, Key};
 use plexure_core::{FolderQuery, Folders};
+use plexure_core::{UiAction, UiQuery};
 
 #[derive(Debug)]
 pub(crate) struct FolderDialog {
@@ -67,7 +68,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         dialog.asked = Some(dialog.wanted.clone());
         let path = dialog.wanted.clone();
         if let Some(backend) = &mut app.backend {
-            backend.list_folders(ctx, FolderQuery { path });
+            backend.ask(ctx, UiQuery::Folders(FolderQuery { path }));
         }
     }
     let current = app.snapshot.root.clone().unwrap_or_default();
@@ -162,7 +163,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     match chosen {
         Some(Chosen::Root(root)) => {
             if let Some(backend) = &mut app.backend {
-                backend.change_root(ctx, root);
+                backend.send(ctx, UiAction::ChangeRoot { root });
             }
             open = false;
         }
