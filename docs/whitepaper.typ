@@ -257,7 +257,7 @@ selective:
   title: Selective applicative functors
   author: ['Mokhov, Andrey', 'Lukyanov, Georgy', 'Marlow, Simon', 'Dimino, Jeremie']
   date: 2019
-  parent: {type: periodical, title: Proceedings of the ACM on Programming Languages, volume: 3, issue: OOPSLA}
+  parent: {type: periodical, title: Proceedings of the ACM on Programming Languages, volume: 3, issue: ICFP}
 acar:
   type: thesis
   title: Self-adjusting computation
@@ -268,7 +268,7 @@ acar:
 adapton:
   type: article
   title: 'Adapton: composable, demand-driven incremental computation'
-  author: ['Hammer, Matthew A.', 'Phang, Khoo Yit', 'Hicks, Michael', 'Foster, Jeffrey S.']
+  author: ['Hammer, Matthew A.', 'Khoo, Yit Phang', 'Hicks, Michael', 'Foster, Jeffrey S.']
   date: 2014
   parent: {type: proceedings, title: PLDI}
 nix:
