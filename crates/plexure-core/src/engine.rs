@@ -8,8 +8,7 @@ use crate::cache::{Entry, Key};
 use crate::database::{self, Database};
 use crate::graph::Query;
 use crate::graph::{
-    Binding, BranchSource, Conditional, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey,
-    Vertex,
+    Binding, BranchSource, Conditional, EdgeKind, Graph, NodeId, ParamId, ParamKey, Vertex,
 };
 use crate::history::{Outcome, RunParam};
 use crate::protocol::{
@@ -217,11 +216,7 @@ pub struct Engine {
     stored: Stored,
     /// About the results of nodes and the database.
     warnings: BTreeMap<NodeId, String>,
-    /// All records and drafts of the tables of metadata of the database, or why
-    /// there are none.
-    annotations: BTreeMap<MetadataId, Result<annotating::Records, String>>,
-    /// What can be taken back, by node and parameter values.
-    history: BTreeMap<(NodeId, String), annotating::History>,
+    metadata: annotating::Metadata,
 }
 
 impl Engine {
@@ -698,8 +693,7 @@ impl Engine {
         self.flushes = Flushes::default();
         self.stored.clear();
         self.warnings.clear();
-        self.annotations.clear();
-        self.history.clear();
+        self.metadata.clear();
     }
 
     /// The stored results which can be seen as tables.

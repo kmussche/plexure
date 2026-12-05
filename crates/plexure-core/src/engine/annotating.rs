@@ -36,6 +36,41 @@ pub(super) struct History {
     redo: Vec<Step>,
 }
 
+/// What the engine keeps of the tables of metadata. Only this file looks into
+/// it; the rest of the engine clears it.
+#[derive(Debug, Default)]
+pub(super) struct Metadata {
+    /// All records and drafts of the tables of metadata of the database, or why
+    /// there are none.
+    records: BTreeMap<MetadataId, Result<Records, String>>,
+    /// What can be taken back, by node and parameter values.
+    history: BTreeMap<(NodeId, String), History>,
+}
+
+impl Metadata {
+    pub(super) fn clear(&mut self) {
+        self.records.clear();
+        self.history.clear();
+    }
+
+    /// Reads all records and drafts of the database.
+    fn read(&mut self, database: &mut database::Database) {
+        self.clear();
+        for (&of, table) in &database.annotations {
+            let records = match table {
+                Err(why) => Err(why.clone()),
+                Ok(table) => {
+                    let read = |error: String| format!("cannot read the database: {error}");
+                    let saved = database.results.annotations(table).map_err(read);
+                    let drafts = database.results.drafts(table).map_err(read);
+                    saved.and_then(|saved| Ok(Records::new(saved, drafts?)))
+                }
+            };
+            self.records.insert(of, records);
+        }
+    }
+}
+
 /// What the database has of a table.
 #[derive(Debug)]
 pub(super) struct Records {
@@ -91,22 +126,9 @@ fn same(a: &Row, b: &Row) -> bool {
 impl Engine {
     /// Reads all records and drafts of the database.
     pub(super) fn read_annotations(&mut self) {
-        self.annotations.clear();
-        self.history.clear();
-        let Some(database) = self.stored.database_mut() else {
-            return;
-        };
-        for (&of, table) in &database.annotations {
-            let records = match table {
-                Err(why) => Err(why.clone()),
-                Ok(table) => {
-                    let read = |error: String| format!("cannot read the database: {error}");
-                    let saved = database.results.annotations(table).map_err(read);
-                    let drafts = database.results.drafts(table).map_err(read);
-                    saved.and_then(|saved| Ok(Records::new(saved, drafts?)))
-                }
-            };
-            self.annotations.insert(of, records);
+        match self.stored.database_mut() {
+            Some(database) => self.metadata.read(database),
+            None => self.metadata.clear(),
         }
     }
 
@@ -118,7 +140,7 @@ impl Engine {
             .get(&id)
             .ok_or("there is no database")?
             .as_ref()?;
-        match self.annotations.get(&id) {
+        match self.metadata.records.get(&id) {
             Some(Ok(records)) => Ok((table, records)),
             Some(Err(why)) => Err(why.clone()),
             None => Err("there is no database".into()),
@@ -255,7 +277,7 @@ impl Engine {
         }
         match at {
             Some(at) => {
-                let history = self.history.get(&(node, at.clone()));
+                let history = self.metadata.history.get(&(node, at.clone()));
                 view.undo = history.is_some_and(|h| !h.undo.is_empty());
                 view.redo = history.is_some_and(|h| !h.redo.is_empty());
                 view.at = Some(at);
@@ -297,7 +319,7 @@ impl Engine {
                 return;
             }
         };
-        let history = self.history.entry((node, at)).or_default();
+        let history = self.metadata.history.entry((node, at)).or_default();
         match edit.change {
             Change::Undo => {
                 history.undo.pop();
@@ -360,7 +382,8 @@ impl Engine {
             };
             match saved {
                 Ok(rows) => {
-                    self.annotations
+                    self.metadata
+                        .records
                         .insert(table, Ok(Records::new(rows, Vec::new())));
                     self.forget_steps(table);
                 }
@@ -390,7 +413,7 @@ impl Engine {
             };
             match reverted {
                 Ok(()) => {
-                    if let Some(Ok(records)) = self.annotations.get_mut(&table) {
+                    if let Some(Ok(records)) = self.metadata.records.get_mut(&table) {
                         records.drafts.clear();
                         records.rebuild();
                     }
@@ -418,7 +441,9 @@ impl Engine {
             })
             .map(|n| n.id)
             .collect();
-        self.history.retain(|(node, _), _| !editing.contains(node));
+        self.metadata
+            .history
+            .retain(|(node, _), _| !editing.contains(node));
     }
 
     /// What `change` does; `None` if it does nothing.
@@ -442,7 +467,7 @@ impl Engine {
                 .find(|r| r.id == id && r.key == *key)
                 .cloned()
         };
-        let history = || self.history.get(&(node, at.to_owned()));
+        let history = || self.metadata.history.get(&(node, at.to_owned()));
         Some(match change {
             Change::Add {
                 layer,
@@ -516,7 +541,7 @@ impl Engine {
             .get(&table)
             .ok_or("there is no database")?
             .as_ref()?;
-        let Some(Ok(records)) = self.annotations.get_mut(&table) else {
+        let Some(Ok(records)) = self.metadata.records.get_mut(&table) else {
             return Err("they could not be read".into());
         };
         let results = &mut database.results;
@@ -606,7 +631,7 @@ impl Engine {
                 _ => database.disabled.get(&metadata.id).map(|t| t.name.clone()),
             };
             known.extend(name);
-            let records = self.annotations.get(&metadata.id);
+            let records = self.metadata.records.get(&metadata.id);
             let (saved, unsaved) = match records {
                 Some(Ok(records)) => (records.saved.len(), records.drafts.len()),
                 _ => (0, 0),
