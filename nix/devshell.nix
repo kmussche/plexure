@@ -114,6 +114,7 @@ craneLib.devShell {
       build-licenses
       build-pyodide
       cargo-about
+      typst
       jq
       e2e
       rust-analyzer

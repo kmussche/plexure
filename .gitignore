@@ -20,3 +20,6 @@ __pycache__
 python/plexure/bin
 python/plexure/THIRD_PARTY_LICENSES.txt
 python/plexure/pyodide_dist
+
+# Background document built by `just pdf`
+docs/whitepaper.pdf
