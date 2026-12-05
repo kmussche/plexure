@@ -10,9 +10,9 @@ use plexure_core::{
     ActionRequest, Demand, NodeAction, NodeId, Origin, PageQuery, UiAction, UiQuery, UiReply,
 };
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState,
-    OpenFile, ParamKey, Restore, SavedValue, Search, SearchQuery, SetParameter, Snapshot,
-    ValueData, ValueQuery, file_key,
+    COMMIT, COMMIT_EVENT, DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery,
+    InteractQuery, Listing, NodeState, ParamKey, Restore, SavedValue, Search, SearchQuery,
+    Snapshot, ValueData, ValueQuery, file_key,
 };
 use plexure_core::{Outcome, RUNS_EVENT};
 use std::io::Read;
@@ -771,26 +771,24 @@ async fn reload_and_check_load_again() {
     let path = script(SAMPLE);
     let session = session(&path);
     let router = web::router(session.clone());
-    let post = |path| request("POST", path);
-
     // Nothing changed: checking does not reload, reloading does.
     assert_eq!(
-        send(&router, post("/check")).await.0,
+        send(&router, act(UiAction::ReloadIfChanged)).await.0,
         StatusCode::NO_CONTENT
     );
     assert!(!session.snapshot().loading);
-    send(&router, post("/reload")).await;
+    send(&router, act(UiAction::Reload)).await;
     session.wait_loaded();
     assert_eq!(session.snapshot().graph_version, 2);
 
     let bigger = format!("{SAMPLE}\n@plexure.node()\ndef other() -> int:\n    return 1\n");
     std::fs::write(&path, bigger).unwrap();
     assert_eq!(
-        send(&router, post("/changes")).await.0,
+        send(&router, act(UiAction::CheckChanges)).await.0,
         StatusCode::NO_CONTENT
     );
     assert!(session.snapshot().changed);
-    send(&router, post("/check")).await;
+    send(&router, act(UiAction::ReloadIfChanged)).await;
     session.wait_loaded();
     assert_eq!(names(&session.snapshot()), ["compute", "other"]);
 }
@@ -895,15 +893,15 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
 async fn parameters_are_only_accepted_as_json() {
     let session = session(&script(MATHS));
     let router = web::router(session.clone());
-    let body = serde_json::to_string(&SetParameter {
+    let body = serde_json::to_string(&request_of(UiAction::SetParameter {
         key: key(&session.snapshot(), "double.x"),
         text: Some("4".into()),
-    })
+    }))
     .unwrap();
     let post = |content_type: &str| {
         Request::builder()
             .method("POST")
-            .uri("/parameter")
+            .uri("/action")
             .header(header::CONTENT_TYPE, content_type)
             .body(Body::from(body.clone()))
             .unwrap()
@@ -1064,14 +1062,7 @@ async fn restores_over_http_only_once() {
     let session = Session::awaiting_restore(source(root.join("a.py")).with_root(&root));
     session.wait_loaded();
     let router = web::router(session.clone());
-    let post = |restore: &Restore| {
-        Request::builder()
-            .method("POST")
-            .uri("/restore")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_string(restore).unwrap()))
-            .unwrap()
-    };
+    let post = |restore: &Restore| act(UiAction::Restore(restore.clone()));
     let snapshot = snapshot_of(send(&router, post(&Restore::default())).await);
     assert!(!snapshot.awaiting_restore);
     assert_eq!(snapshot.params[0].state.text.as_deref(), Some("1"));
@@ -1118,6 +1109,25 @@ fn nothing_outside_the_root_can_be_opened() {
     assert!(listing.entries.is_err());
 }
 
+/// An action as the UI of a native app sends it, for the graph of any version.
+fn request_of(action: UiAction) -> ActionRequest {
+    ActionRequest {
+        graph_version: 0,
+        client: 0,
+        action,
+    }
+}
+
+/// `POST /action`.
+fn act(action: UiAction) -> Request<Body> {
+    post_json("/action", &request_of(action))
+}
+
+/// `POST /query`.
+fn ask(query: UiQuery) -> Request<Body> {
+    post_json("/query", &query)
+}
+
 fn post_json(path: &str, body: &impl serde::Serialize) -> Request<Body> {
     Request::builder()
         .method("POST")
@@ -1134,7 +1144,7 @@ async fn the_web_lists_and_opens_files() {
     let router = web::router(session.clone());
 
     let query = DirQuery { dir: String::new() };
-    let (status, _, body) = send(&router, post_json("/files", &query)).await;
+    let (status, _, body) = send(&router, ask(UiQuery::Dir(query.clone()))).await;
     assert_eq!(status, StatusCode::OK);
     let listing: Listing = serde_json::from_slice(&body).unwrap();
     let found: Vec<_> = listing
@@ -1149,16 +1159,16 @@ async fn the_web_lists_and_opens_files() {
         request: 7,
         nodes_only: true,
     };
-    let (status, _, body) = send(&router, post_json("/search", &query)).await;
+    let (status, _, body) = send(&router, ask(UiQuery::Search(query))).await;
     assert_eq!(status, StatusCode::OK);
     let answer: Search = serde_json::from_slice(&body).unwrap();
     assert_eq!(answer.query, query);
     assert_eq!(answer.found.unwrap().files, ["a.py", "sub/b.py"]);
 
-    let open = OpenFile {
+    let open = UiAction::OpenFile {
         file: "sub/b.py".into(),
     };
-    let snapshot = snapshot_of(send(&router, post_json("/open", &open)).await);
+    let snapshot = snapshot_of(send(&router, act(open)).await);
     assert_eq!(snapshot.file.as_deref(), Some("sub/b.py"));
     session.wait_loaded();
     assert_eq!(names(&session.snapshot()), ["compute"]);
@@ -1172,11 +1182,11 @@ async fn the_root_is_only_changed_by_whom_it_is_allowed() {
     let session = Session::for_web(source(root.join("a.py")).with_root(&root));
     session.wait_loaded();
     let router = web::router(session.clone());
-    let change = ChangeRoot {
+    let change = UiAction::ChangeRoot {
         root: other.display().to_string(),
     };
     let from = |host: &str| {
-        let mut request = post_json("/root", &change);
+        let mut request = act(change.clone());
         request
             .headers_mut()
             .insert(header::HOST, host.parse().unwrap());
@@ -1230,7 +1240,7 @@ async fn images_are_answered_in_binary() {
         plot: None,
         overlay: false,
     };
-    let (status, ctype, body) = send(&router, post_json("/image", &query)).await;
+    let (status, ctype, body) = send(&router, ask(UiQuery::Image(query.clone()))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ctype.unwrap(), "application/octet-stream");
     let (length, rest) = body.split_first_chunk::<4>().unwrap();
@@ -1238,6 +1248,68 @@ async fn images_are_answered_in_binary() {
     let image = ImageData::from_parts(header, values.to_vec()).unwrap();
     assert_eq!(image.query, query);
     assert!(image.content.is_err());
+}
+
+#[tokio::test]
+async fn folders_are_not_listed_to_who_may_not_choose_the_root() {
+    let root = project();
+    let session = Session::for_web(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let router = web::router(session);
+    let query = FolderQuery { path: "/".into() };
+    let (status, ctype, body) = send(&router, ask(UiQuery::Folders(query.clone()))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ctype.unwrap(), "application/json");
+    let folders: Folders = serde_json::from_slice(&body).unwrap();
+    assert_eq!(folders.query, query);
+    assert!(folders.entries.is_err());
+}
+
+#[tokio::test]
+async fn frames_are_gzipped_for_who_takes_that() {
+    let session = session(&script(MATHS));
+    let router = web::router(session);
+    let query = InteractQuery {
+        run: 1_000,
+        path: Vec::new(),
+        serial: 3,
+        width: 4,
+        height: 4,
+        dpi_percent: 100,
+        full: true,
+        events: Vec::new(),
+        held: serde_json::Value::Null,
+    };
+    let frame = |gzip: bool| {
+        let mut request = ask(UiQuery::Frame(query.clone()));
+        if gzip {
+            request
+                .headers_mut()
+                .insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+        }
+        request
+    };
+    let answer = |request: Request<Body>| async {
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let encoding = response.headers().get(header::CONTENT_ENCODING).cloned();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (encoding, body.to_vec())
+    };
+    let (encoding, plain) = answer(frame(false)).await;
+    assert!(encoding.is_none());
+    let (encoding, packed) = answer(frame(true)).await;
+    assert_eq!(encoding.unwrap(), "gzip");
+    let mut unpacked = Vec::new();
+    flate2::read::GzDecoder::new(&packed[..])
+        .read_to_end(&mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, plain);
+    let (length, rest) = plain.split_first_chunk::<4>().unwrap();
+    let (header, values) = rest.split_at(u32::from_le_bytes(*length) as usize);
+    let frame = FrameData::from_parts(header, values.to_vec()).unwrap();
+    assert_eq!(frame.serial, 3);
+    assert!(frame.content.is_err());
 }
 
 #[tokio::test]
@@ -1256,7 +1328,7 @@ async fn parts_of_structured_results_can_be_fetched() {
         path: Vec::new(),
         offset: 0,
     };
-    let (status, _, body) = send(&router, post_json("/value", &query)).await;
+    let (status, _, body) = send(&router, ask(UiQuery::Value(query.clone()))).await;
     assert_eq!(status, StatusCode::OK);
     let data: ValueData = serde_json::from_slice(&body).unwrap();
     let children: Vec<_> = data
@@ -1311,7 +1383,7 @@ def work(n: int = 3) -> int:
             path: Vec::new(),
             offset: 0,
         };
-        post_json("/value", &query)
+        ask(UiQuery::Value(query.clone()))
     };
     let (status, _, body) = send(&router, fetch(shown.run)).await;
     assert_eq!(status, StatusCode::OK);

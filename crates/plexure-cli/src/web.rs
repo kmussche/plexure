@@ -15,11 +15,11 @@ use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
 use plexure_core::command::SessionKind;
 use plexure_core::{
-    AnnotateRequest, Batch, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, Demand, DirQuery,
-    DocQuery, ExportQuery, FolderQuery, Folders, ForgetRecent, ImageQuery, InteractQuery,
+    ActionRequest, AnnotateRequest, Batch, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, Demand,
+    DirQuery, DocQuery, ExportQuery, FolderQuery, Folders, ForgetRecent, ImageQuery, InteractQuery,
     LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, PathQuery, PluginAllQuery, PluginQuery,
     RUNS_EVENT, Restore, RunAction, SearchQuery, SelectRow, SetParameter, SetPyodide, SetTheme,
-    Shutdown, Unselect, ValueQuery,
+    Shutdown, UiAction, UiQuery, UiReply, Unselect, ValueQuery,
 };
 use rust_embed::Embed;
 use serde::Serialize;
@@ -92,6 +92,84 @@ async fn serve_asset(uri: Uri, headers: HeaderMap) -> Response {
         Ok(_) => (cached, kind, content).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// What the user did, as an [`ActionRequest`] says: answered with a snapshot, or
+/// with nothing if the action is one the UI does not wait for. Changing the root
+/// is only done for those who may.
+async fn action(
+    State(session): State<Session>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+    Json(request): Json<ActionRequest>,
+) -> Response {
+    if matches!(request.action, UiAction::ChangeRoot { .. })
+        && let Some(why) = refusal(&session, access, &headers)
+    {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    let answers = request.action.answers_with_snapshot();
+    session.apply(request);
+    if answers {
+        state(&session)
+    } else {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+/// What the UI asks, as a [`UiQuery`] says, answered as [`UiReply::into_body`] has
+/// it: binary replies as such, and frames compressed, as a drawing is large and
+/// mostly one color.
+async fn query(
+    State(session): State<Session>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+    Json(query): Json<UiQuery>,
+) -> Response {
+    let refused = refusal(&session, access, &headers);
+    let reply = if let (UiQuery::Folders(_), Some(why)) = (&query, refused) {
+        // The directories outside the root are not told to who may not choose it.
+        query.fail(why.into())
+    } else {
+        // Paths are then only those below the root.
+        let confined = refused.is_some();
+        let slow = query.slow();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let ask = move || {
+            session.query(query, confined, move |reply| {
+                let _ = sender.send(reply);
+            });
+        };
+        if slow {
+            if tokio::task::spawn_blocking(ask).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        } else {
+            ask();
+        }
+        match receiver.await {
+            Ok(reply) => reply,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    };
+    let frame = matches!(reply, UiReply::Frame(_));
+    let (binary, bytes) = reply.into_body();
+    let kind = [(
+        header::CONTENT_TYPE,
+        if binary {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        },
+    )];
+    if frame && accepts_gzip(&headers) {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        if let Ok(compressed) = encoder.write_all(&bytes).and_then(|()| encoder.finish()) {
+            let encoding = [(header::CONTENT_ENCODING, "gzip")];
+            return (kind, encoding, compressed).into_response();
+        }
+    }
+    (kind, bytes).into_response()
 }
 
 /// The rows a [`PageQuery`] asks for, once the worker has them.
@@ -722,6 +800,8 @@ fn routes(session: Session, access: Access) -> Router {
             "/browser",
             get(|State(s): State<Session>| async move { Json(s.bundle()) }),
         )
+        .route("/action", post(action))
+        .route("/query", post(query))
         .route("/data", post(data))
         .route("/pyodide/{file}", get(pyodide))
         .route("/files", post(files))
