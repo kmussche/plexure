@@ -4793,9 +4793,10 @@ fn turn_debug(harness: &mut Harness<'static, PlexureApp>, of: &str, on: bool) {
 #[test]
 fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
     let (mock, mut harness) = displaying();
-    assert!(!has(&harness, "Debug"));
+    assert!(!has(&harness, "🐞 displays (0)"));
     turn_debug(&mut harness, "work", true);
-    harness.get_by_label("Debug");
+    // Under the node, collapsible.
+    harness.get_by_label("🐞 displays (0)");
     // The node runs again, to display.
     let run = mock.run_of(0);
     harness.get_by_label("Waiting for the node to run…");
@@ -4884,7 +4885,7 @@ fn debug_display_comes_back_after_a_restart_and_says_what_it_does_to_stored_resu
     let mock = of_file(graph);
     let harness = started(&mock, &memory);
     assert!(harness.state().debug.contains("work"));
-    harness.get_by_label("Debug");
+    harness.get_by_label("🐞 displays (0)");
     // Not for another file.
     mock.update(|s| s.graph_file = Some("b.py".into()));
     let mut harness = harness;

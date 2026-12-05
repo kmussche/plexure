@@ -1266,9 +1266,9 @@ and lists of those, plain values), as it is when `display` is called.
 - Turn it on per node with "Debug display" in the node's "…" menu (kept per file, like open
   tabs). Until then `display` does nothing. Turning it on runs the node again, and what
   depends on it.
-- Inputs & Outputs then has a "Debug" section with a row per such node, saying what it
-  displayed. Its 🐞 button opens a tab with the values, named by their labels; data frames
-  and images in it open in tabs of their own.
+- Inputs & Outputs then has, under the row of such a node, a collapsible "🐞 displays"
+  saying what it displayed. Its 🐞 button opens a tab with the values, named by their
+  labels; data frames and images in it open in tabs of their own.
 - The tab is updated as the node runs, also if it fails or is cancelled, and again when it
   runs next. Nothing is stored: after a reload it is empty until the node has run.
 - A value displayed again with the same label replaces the first, so a loop shows how

@@ -738,13 +738,13 @@ The menu of a node has:
   only where they apply, and "Debug display" (see "Debug display"). Choosing one closes the
   menu, as does clicking outside it.
 
-### Debug table
-Below the output table, under the title "Debug", is a row for each node with debug display
-on (see "Debug display"); there is no such title without one. The columns are those of the
-output table, with one button: the name, what the node displayed as text (`label=value, ...`,
-cut off if it does not fit, with all of it on hover; else why there is none, such as "Waiting
-for the node to run…"), and a 🐞 button which shows it in a tab. The button is there once
-the node displayed something.
+### Debug displays in the output table
+Under the row of each node with debug display on (see "Debug display") in the output table
+is a collapsible, open at first, titled "🐞 displays (N)" with the number of values kept.
+Its row has what the node displayed as text (`label=value, ...`, cut off if it does not
+fit, with all of it on hover; else why there is none, such as "Waiting for the node to
+run…"), and a 🐞 button which shows it in a tab. The button is there once the node
+displayed something. There is no separate section.
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
@@ -1165,7 +1165,7 @@ displayed and computes nothing. While it is on:
 Per run, at most 25 things: the values by their label. A value shown under a label which was
 used replaces the value of that label, keeping its place; calls without a label are named
 "display 1", "display 2" and so on in the order of the calls. A value with a new label after
-there are 25 is not kept; the row of the Debug table says how many were not ("(+3 not
+there are 25 is not kept; the collapsible under the node in the output table says how many were not ("(+3 not
 kept)"). A value is described when `display` is called, as a result is when the node is
 done: later changes to it do not show. A value which cannot be shown is shown as an error
 in its place, and does not fail the node. A figure is drawn then, in the colors of the run,
@@ -1183,7 +1183,7 @@ while debug display is on).
 
 ### Showing it
 The values of a run are the children of one structured value (see "Structured values"),
-named by their labels, which the 🐞 button of the Debug table shows in a tab titled
+named by their labels, which the 🐞 button under the node in the output table shows in a tab titled
 "🐞 <node> displays". Data frames, images and plots in it have buttons which open tabs, as
 those in results do. The tab shows nothing else of the node.
 
