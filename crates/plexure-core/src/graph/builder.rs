@@ -3,7 +3,7 @@
 use super::traverse::reach;
 use super::{
     Binding, Conditional, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata,
-    MetadataId, Node, NodeId, ParamId, ParamKey, Parameter, Vertex,
+    MetadataId, Node, NodeId, ParamId, ParamKey, Parameter, Vertex, ViewKind,
 };
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
@@ -525,7 +525,25 @@ impl Graph {
         if node.annotate.is_some() || queries_table {
             return Err(GraphError::BrowserAnnotations(name()));
         }
-        if has(|kind| matches!(kind, EdgeKind::Setter | EdgeKind::Select)) {
+        // What a plugin draws, and what its callbacks set, is for the server's
+        // worker. A plugin may show a result in the tab of a plot, so that the view
+        // does not say it: the annotation does.
+        let plugin = match node.view {
+            Some(ViewKind::Plugin(plugin)) => Some(plugin.as_str()),
+            _ => crate::plugin::claimed(&node.returns).map(|(plugin, _)| plugin.name()),
+        };
+        if let Some(plugin) = plugin {
+            return Err(GraphError::BrowserPlugin {
+                node: name(),
+                plugin: plugin.into(),
+            });
+        }
+        if has(|kind| {
+            matches!(
+                kind,
+                EdgeKind::Setter | EdgeKind::Select | EdgeKind::Feedback
+            )
+        }) {
             return Err(GraphError::BrowserSelect(name()));
         }
         Ok(())

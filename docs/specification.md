@@ -548,7 +548,8 @@ def selected(frame: pl.DataFrame, low: float = 0.0) -> pl.DataFrame:
 ```
 
 Only browser nodes can be bound to browser nodes; binding another node to one is an error
-when the file is imported. Browser nodes can be bound to any node and parameter.
+when the file is imported. Browser nodes can be bound to any node and parameter. A
+browser node cannot be shown by a plugin either, as browsers run no plugins.
 
 **Installing.** Pyodide is not distributed with plexure. The plexure wheel (that of the
 Python which runs the files, `$PLEXURE_PYTHON`) has plexure built for Pyodide and
@@ -2525,7 +2526,9 @@ These fail the import of the file:
   upstream of the node (see "Targets");
 - `select` on a node whose return annotation is neither a data frame nor a structured
   value, unless it is a `persist` node returning `float`, `int`, `bool` or `str`;
-- `select` or `setter` on a browser node;
+- `select` or `setter` on a browser node, or a browser node which a plugin shows (a
+  return annotation a plugin claims, such as `plexure.ext.imgui.ImGui`, or `view`):
+  browsers run no plugins;
 - `setter` on a `persist` node (callbacks cannot be stored; `cache` is fine, and `persist` is fine
   with `select`);
 - `setter` together with a `plot` decorator which makes the plots pictures. With

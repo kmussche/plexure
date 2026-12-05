@@ -567,6 +567,11 @@ pub enum GraphError {
     BrowserHistory(String),
     /// A node which runs in the browser sets parameters.
     BrowserSelect(String),
+    /// A node which runs in the browser is shown by a plugin.
+    BrowserPlugin {
+        node: String,
+        plugin: String,
+    },
     /// A node sets a parameter which is upstream of it.
     SelectUpstream {
         node: String,
@@ -610,6 +615,11 @@ impl fmt::Display for GraphError {
                     "node `{node}` cannot set parameters: it is a browser node"
                 )
             }
+            Self::BrowserPlugin { node, plugin } => write!(
+                f,
+                "node `{node}` cannot be a browser node: it is shown by the plugin `{plugin}`, \
+                 and browsers run no plugins"
+            ),
             Self::SelectUpstream { node, parameter } => write!(
                 f,
                 "node `{node}` cannot set `{parameter}`, which is upstream of it: selecting \
@@ -1051,6 +1061,47 @@ mod tests {
             default: None,
             choices: None,
         }
+    }
+
+    /// A plugin which shows nothing, for the name of one.
+    struct Shows;
+
+    impl crate::plugin::Plugin for Shows {
+        fn name(&self) -> &'static str {
+            "shows"
+        }
+        fn claims(&self) -> &'static [crate::plugin::Claim] {
+            &[crate::plugin::Claim {
+                annotation: "shows.Plot",
+                class: "Plot",
+                module_root: "shows",
+                module_suffix: "",
+                plot: true,
+            }]
+        }
+    }
+
+    #[test]
+    fn a_browser_node_shown_by_a_plugin_is_refused() {
+        static SHOWS: Shows = Shows;
+        crate::plugin::register(&[&SHOWS]);
+        let plugin = crate::plugin::PluginName::new("shows").unwrap();
+        let mut g = GraphBuilder::new();
+        let shown = g.add_node("shown", None, vec![], "float").unwrap();
+        g.nodes[shown.0].view = Some(ViewKind::Plugin(plugin));
+        assert!(g.clone().build().is_ok());
+        g.nodes[shown.0].browser = true;
+        let refused = Err(GraphError::BrowserPlugin {
+            node: "shown".into(),
+            plugin: "shows".into(),
+        });
+        assert_eq!(g.clone().build(), refused);
+        // Shown in the tab of a plot, which the view does not say; the annotation does.
+        g.nodes[shown.0].view = Some(ViewKind::Plot);
+        g.nodes[shown.0].returns = "shows.Plot".into();
+        assert_eq!(g.clone().build(), refused);
+        g.nodes[shown.0].browser = false;
+        assert!(g.build().is_ok());
     }
 
     #[test]

@@ -178,8 +178,7 @@ Each step compiles and passes its tests.
 
 ## Open points
 
-* Browsers (Pyodide) run no plugin: `browser.rs` ignores plugin events, as it
-  ignores pipeline ones now.
+* Browsers (Pyodide) run no plugin: a browser node shown by one fails the import.
 * `SCHEMA_VERSION` is increased by step 4 (tabs and saved entries change).
 
 ## As built

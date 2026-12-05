@@ -1026,6 +1026,29 @@ def test_setters_refuse_what_cannot_be_set():
         plexure.setter(uses)
 
 
+def test_browser_nodes_are_not_shown_by_plugins():
+    pytest.importorskip("imgui_bundle")
+    from plexure.ext.imgui import ImGui
+
+    before = plexure.graph()
+
+    def draw() -> ImGui:
+        return ImGui(lambda: None)
+
+    def plain() -> int:
+        return 1
+
+    # Browsers run no plugins: what the annotation claims and what `view` says.
+    with pytest.raises(ValueError, match="browser.*plugin `imgui`"):
+        node(browser=True)(draw)
+    with pytest.raises(ValueError, match="browsers have no plugins"):
+        node(browser=True)(plexure.view("gstreamer")(plain))
+    assert plexure.graph() == before
+    # The same nodes are fine where they run on the server.
+    node()(draw)
+    node()(plexure.view("gstreamer")(plain))
+
+
 def test_nodes_say_whether_calls_are_confirmed():
     plexure.clear_graph()
 

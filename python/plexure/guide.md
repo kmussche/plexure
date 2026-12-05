@@ -855,7 +855,8 @@ def large(values: list, least: int = 100) -> int:
     return sum(value >= least for value in values)
 ```
 
-- Only browser nodes can be bound to a browser node.
+- Only browser nodes can be bound to a browser node. They cannot be shown by a plugin
+  (such as `plexure.ext.imgui.ImGui`) or set parameters (`select`, `setter`).
 - The browser imports the whole file, and the modules it imported from its directory, so
   anyone who can open the page can read them. Import what only the server has (such as
   torch) inside the functions using it. There are no data files in the browser.
