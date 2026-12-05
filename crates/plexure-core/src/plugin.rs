@@ -218,11 +218,13 @@ impl PluginReply {
             return Err("the answer is cut short".into());
         }
         let (json, data) = rest.split_at(length);
-        let content = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-        Ok(Self {
-            content,
-            data: data.to_vec(),
-        })
+        Self::from_parts(json, data.to_vec())
+    }
+
+    /// [`Self::from_bytes`] given the JSON and the data after it.
+    pub fn from_parts(header: &[u8], data: Vec<u8>) -> Result<Self, String> {
+        let content = serde_json::from_slice(header).map_err(|e| e.to_string())?;
+        Ok(Self { content, data })
     }
 }
 

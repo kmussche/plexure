@@ -12,6 +12,7 @@ pub mod database;
 pub mod doc;
 pub mod engine;
 pub mod files;
+pub mod frontend;
 pub mod fuzzy;
 pub mod graph;
 pub mod history;
@@ -45,6 +46,7 @@ pub use engine::{
     Active, Display, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place,
 };
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
+pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};
 pub use graph::{
     Binding, DefaultValue, Direction, Edge, EdgeGroup, EdgeKind, Followed, Graph, GraphBuilder,
     GraphError, Input, Metadata, MetadataId, Node, NodeId, ParamId, ParamKey, ParamOrNode,
