@@ -142,7 +142,9 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
             ui.strong("Recent");
             for &path in &recent {
                 ui.horizontal(|ui| {
-                    let remove = ui.small_button("✖").on_hover_text("Remove from the history");
+                    let remove = ui
+                        .small_button("✖")
+                        .on_hover_text("Remove from the history");
                     remove.widget_info(|| {
                         let label = format!("remove {path} from the history");
                         egui::WidgetInfo::labeled(egui::Role::Button, true, label)

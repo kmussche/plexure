@@ -1,20 +1,19 @@
 use super::*;
-use crate::testing::*;
 use crate::icons;
+use crate::testing::*;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use plexure_core::protocol::{Failure, Output, Request};
-use plexure_core::{EdgeGroup, GraphBuilder};
-use plexure_core::{
-    Binding, Column, Input, NodeId, ParamId, TableInfo};
-use plexure_core::{Limits, ValueChoice};
 use plexure_core::Entry;
-use plexure_core::{Shape, ImageInfo, ImageSpec};
+use plexure_core::ItemState;
+use plexure_core::Sort;
+use plexure_core::protocol::{Failure, Output, Request};
+use plexure_core::{Binding, Column, Input, NodeId, ParamId, TableInfo};
+use plexure_core::{EdgeGroup, GraphBuilder};
+use plexure_core::{ImageInfo, ImageSpec, Shape};
+use plexure_core::{Limits, ValueChoice};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{PlotEvent, ToolMode};
-use plexure_core::Sort;
-use plexure_core::ItemState;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -272,7 +271,10 @@ fn nodes_defining_parameters_can_be_left_out_of_the_outputs() {
     assert_eq!(rows(&harness), [true, false, true]);
 
     // But not what there is to see to.
-    mock.update(|s| s.engine.set_parameter(s.engine.graph().parameter_keys()[1], Some("Fast".into())));
+    mock.update(|s| {
+        s.engine
+            .set_parameter(s.engine.graph().parameter_keys()[1], Some("Fast".into()))
+    });
     steps(&mut harness);
     let n = mock.run_of(0);
     mock.update(|s| s.engine.done(n, Output::default()));
@@ -299,10 +301,20 @@ fn choosing_between() -> Graph {
     let p = g.add_parameter("int", Some("p".into()));
     let q = g.add_parameter("int", Some("q".into()));
     let a = g
-        .add_node("a", None, vec![input("p", "int", Binding::Parameter { parameter: p })], "int")
+        .add_node(
+            "a",
+            None,
+            vec![input("p", "int", Binding::Parameter { parameter: p })],
+            "int",
+        )
         .unwrap();
     let b = g
-        .add_node("b", None, vec![input("q", "int", Binding::Parameter { parameter: q })], "int")
+        .add_node(
+            "b",
+            None,
+            vec![input("q", "int", Binding::Parameter { parameter: q })],
+            "int",
+        )
         .unwrap();
     let branch = |label: &str, node| Branch {
         label: label.into(),
@@ -316,7 +328,10 @@ fn choosing_between() -> Graph {
         chosen: None,
     });
     let mut c = input("c", "int", by);
-    c.choices = Some(plexure_core::Choices { options: vec!["a".into(), "b".into()], multiple: false });
+    c.choices = Some(plexure_core::Choices {
+        options: vec!["a".into(), "b".into()],
+        multiple: false,
+    });
     g.add_node("pick", None, vec![c], "int").unwrap();
     g.build().unwrap()
 }
@@ -329,12 +344,21 @@ fn an_input_choosing_its_branch_is_a_parameter_and_what_is_not_in_use_is_known()
     let in_use = |mock: &Mock, label: &str| {
         let state = mock.0.borrow();
         let graph = state.engine.graph();
-        let key = graph.parameter_keys().into_iter().find(|&k| graph.parameter_label(k) == label);
+        let key = graph
+            .parameter_keys()
+            .into_iter()
+            .find(|&k| graph.parameter_label(k) == label);
         graph.parameter_in_use(key.expect("there is such a parameter"))
     };
     assert!(in_use(&mock, "p") && !in_use(&mock, "q"));
     mock.update(|s| {
-        let key = s.engine.graph().parameter_keys().into_iter().last().unwrap();
+        let key = s
+            .engine
+            .graph()
+            .parameter_keys()
+            .into_iter()
+            .last()
+            .unwrap();
         s.engine.set_parameter(key, Some("b".into()));
     });
     steps(&mut harness);
@@ -359,7 +383,10 @@ fn bool_parameters_have_an_unset_state() {
     steps(&mut harness);
     harness.get_by_label("unset").click();
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set n.flag Some(\"true\")", "set n.flag None"]);
+    assert_eq!(
+        mock.calls(),
+        ["set n.flag Some(\"true\")", "set n.flag None"]
+    );
 }
 
 #[test]
@@ -474,7 +501,12 @@ fn choose_highlight(harness: &mut Harness<'static, PlexureApp>, label: &str) {
     // The tables have headings of the same names.
     harness
         .query_all_by_label(label)
-        .find(|n| matches!(n.accesskit_node().role(), Role::CheckBox | Role::RadioButton))
+        .find(|n| {
+            matches!(
+                n.accesskit_node().role(),
+                Role::CheckBox | Role::RadioButton
+            )
+        })
         .unwrap()
         .click();
     steps(harness);
@@ -585,8 +617,12 @@ fn the_view_of_the_graph_is_reset_below_it() {
 
     // Next to the highlight buttons of the graph, and only there.
     let button = harness.get_by_label("Reset view");
-    let rects: BTreeMap<String, Rect> =
-        harness.state().highlight_button_rects().iter().cloned().collect();
+    let rects: BTreeMap<String, Rect> = harness
+        .state()
+        .highlight_button_rects()
+        .iter()
+        .cloned()
+        .collect();
     assert!(button.rect().left() > rects["graph settings"].right());
     assert_eq!(button.rect().center().y, rects["graph settings"].center().y);
     button.click();
@@ -598,14 +634,21 @@ fn the_view_of_the_graph_is_reset_below_it() {
 fn the_graph_and_the_tables_have_linked_highlight_toggles() {
     let (_, mut harness) = connected(sample());
     steps(&mut harness);
-    let rects: BTreeMap<String, Rect> =
-        harness.state().highlight_button_rects().iter().cloned().collect();
+    let rects: BTreeMap<String, Rect> = harness
+        .state()
+        .highlight_button_rects()
+        .iter()
+        .cloned()
+        .collect();
     let live = tab_rect(&harness, "Inputs & Outputs");
     // One bar in each of the two panels, at their bottom.
     for button in ["highlight", "settings"] {
         assert!(rects[&format!("graph {button}")].right() < live.left());
         let outputs = rects[&format!("outputs {button}")];
-        assert!(outputs.left() >= live.left() && outputs.bottom() > 650.0, "{outputs:?}");
+        assert!(
+            outputs.left() >= live.left() && outputs.bottom() > 650.0,
+            "{outputs:?}"
+        );
     }
     for (index, expected) in [(0, true), (1, false)] {
         harness
@@ -733,7 +776,10 @@ fn boxes_can_be_dragged_and_stay_there_after_a_reload() {
     harness.drop_at(start + egui::vec2(30.0, 40.0));
     steps(&mut harness);
     let after = harness.state().layout().nodes[0].min;
-    assert!(after.y > before.y && after.x > before.x, "{before:?} {after:?}");
+    assert!(
+        after.y > before.y && after.x > before.x,
+        "{before:?} {after:?}"
+    );
 
     // A changed graph that still has the node keeps its position.
     let mut bigger = sample().to_builder();
@@ -820,7 +866,12 @@ fn watching_checks_for_changes_and_disables_reload() {
     harness.run_steps(20);
     assert_eq!(harness.state().on_change(), OnChange::Reload);
     assert_eq!(mock.calls(), ["watch Reload"]);
-    assert!(harness.get_by_label("Reload").accesskit_node().is_disabled());
+    assert!(
+        harness
+            .get_by_label("Reload")
+            .accesskit_node()
+            .is_disabled()
+    );
 }
 
 #[test]
@@ -865,7 +916,11 @@ fn without_a_backend_reloading_is_disabled() {
     open_reload_settings(&mut harness);
     // Nor is there a browser to compute in.
     assert!(harness.query_by_label("Browser nodes").is_none());
-    for label in ["Reload", "Highlight the Reload button", "Reload automatically"] {
+    for label in [
+        "Reload",
+        "Highlight the Reload button",
+        "Reload automatically",
+    ] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
 }
@@ -873,7 +928,8 @@ fn without_a_backend_reloading_is_disabled() {
 #[test]
 fn failed_load_shows_the_complete_error_and_keeps_the_graph() {
     let (mock, mut harness) = connected(sample());
-    let traceback = "Traceback (most recent call last):\n  File \"nodebook.py\", line 3\nRuntimeError: boom";
+    let traceback =
+        "Traceback (most recent call last):\n  File \"nodebook.py\", line 3\nRuntimeError: boom";
     mock.update(|s| s.error = Some(traceback.into()));
     steps(&mut harness);
     harness.get_by_label("Failed to load the graph");
@@ -907,8 +963,6 @@ fn the_initial_view_shows_every_box() {
         assert!(screen.contains_rect(shown), "{shown:?} not in {screen:?}");
     }
 }
-
-
 
 /// A session with a computed data frame of [`ROWS`] rows, its table open.
 fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
@@ -1176,7 +1230,11 @@ fn overlays_of_nodes_are_drawn_on_images_and_can_be_hidden() {
     steps(&mut harness);
     assert_eq!(shown_image(&harness).shapes.len(), 1);
     let queries = mock.0.borrow().image_queries.clone();
-    let overlays: Vec<u64> = queries.iter().filter(|q| q.overlay).map(|q| q.index).collect();
+    let overlays: Vec<u64> = queries
+        .iter()
+        .filter(|q| q.overlay)
+        .map(|q| q.index)
+        .collect();
     assert_eq!(overlays, [0, 1]);
 
     harness.get_by_label("overlays of img").click();
@@ -1194,9 +1252,14 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
     g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
     let mut table = Metadata::new("Rectangle", Vec::new(), true);
-    table.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+    table.region = Some(Region {
+        field: "area".into(),
+        shape: ShapeKind::Rectangle,
+    });
     let table = g.push_table(table);
-    g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+    g.nodes[img.0].annotate = Some(Annotate {
+        tables: vec![table],
+    });
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
@@ -1337,9 +1400,13 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
     steps(&mut harness);
     assert_eq!(edits(&mock), [Change::Remove { layer: 0, id: 7 }]);
     // Its form is where the list's line is selected.
-    harness.get_by_label("selection of annotation 1 of img").click();
+    harness
+        .get_by_label("selection of annotation 1 of img")
+        .click();
     steps(&mut harness);
-    harness.get_by_label("removal of annotation 1 of img").click();
+    harness
+        .get_by_label("removal of annotation 1 of img")
+        .click();
     steps(&mut harness);
     harness.get_by_label("undo of img").click();
     steps(&mut harness);
@@ -1358,16 +1425,19 @@ fn rectangles_are_drawn_moved_removed_and_listed_on_annotated_images() {
 
 #[test]
 fn points_are_clicked_and_polygons_drawn_corner_by_corner() {
+    use plexure_core::Change;
     use plexure_core::annotations::NodeAnnotations;
     use plexure_core::graph::{Annotate, Metadata, Region, ShapeKind};
-    use plexure_core::Change;
 
     let mut g = GraphBuilder::new();
     let img = g.add_node("img", None, vec![], "ndarray").unwrap();
     g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
     let mut layer = |name: &str, shape| {
         let mut table = Metadata::new(name, Vec::new(), true);
-        table.region = Some(Region { field: "where".into(), shape });
+        table.region = Some(Region {
+            field: "where".into(),
+            shape,
+        });
         g.push_table(table)
     };
     let tables = vec![
@@ -1490,13 +1560,18 @@ fn annotations_of_models_have_widgets_for_their_fields() {
         default: default.into(),
     };
     let mut table = Metadata::new("Defect", Vec::new(), true);
-    table.region = Some(Region { field: "where".into(), shape: ShapeKind::Point });
+    table.region = Some(Region {
+        field: "where".into(),
+        shape: ShapeKind::Point,
+    });
     table.fields = vec![
         field("verdict", "Verdict", Some(&["GOOD", "BAD"]), "GOOD"),
         field("seen", "bool", None, "false"),
     ];
     let table = g.push_table(table);
-    g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+    g.nodes[img.0].annotate = Some(Annotate {
+        tables: vec![table],
+    });
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
     mock.update(|s| {
@@ -1542,7 +1617,9 @@ fn annotations_of_models_have_widgets_for_their_fields() {
     // Without a label, the first choice is shown.
     harness.get_by_label("new verdict of img");
     // Selecting a record shows its form where the one for a new one was.
-    harness.get_by_label("selection of annotation 1 of img").click();
+    harness
+        .get_by_label("selection of annotation 1 of img")
+        .click();
     steps(&mut harness);
     assert!(harness.query_by_label("new verdict of img").is_none());
     harness.get_by_label("seen of annotation 1 of img").click();
@@ -1595,7 +1672,13 @@ fn annotated(
             height: 50,
             ..batch_info()
         }));
-        s.engine.done(run, Output { image, ..Output::default() })
+        s.engine.done(
+            run,
+            Output {
+                image,
+                ..Output::default()
+            },
+        )
     });
     if let Some(boxes) = boxes.and_then(|b| run_of(b.0)) {
         mock.update(|s| s.engine.done(boxes, Output::default()));
@@ -1607,7 +1690,10 @@ fn annotated(
 fn rectangles_table(name: &str, many: bool) -> plexure_core::graph::Metadata {
     use plexure_core::graph::{Metadata, Region, ShapeKind};
     let mut table = Metadata::new(name, Vec::new(), many);
-    table.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+    table.region = Some(Region {
+        field: "area".into(),
+        shape: ShapeKind::Rectangle,
+    });
     table
 }
 
@@ -1618,18 +1704,29 @@ fn taken_edits(mock: &Mock) -> Vec<plexure_core::Change> {
 
 #[test]
 fn what_is_not_saved_is_marked_and_saved_or_dropped_by_the_user() {
-    use plexure_core::annotations::{Item, NodeAnnotations};
     use plexure_core::Change;
+    use plexure_core::annotations::{Item, NodeAnnotations};
 
     let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], false);
-    let rectangle = Shape::Rectangle { x: 1.0, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let rectangle = Shape::Rectangle {
+        x: 1.0,
+        y: 1.0,
+        w: 4.0,
+        h: 3.0,
+        label: None,
+        color: None,
+    };
     let show = |mock: &Mock, unsaved: usize| {
         let item = Item {
             id: if unsaved > 0 { -1 } else { 4 },
             index: None,
             shape: Some(rectangle.clone()),
             values: Vec::new(),
-            state: if unsaved > 0 { ItemState::New } else { ItemState::Saved },
+            state: if unsaved > 0 {
+                ItemState::New
+            } else {
+                ItemState::Saved
+            },
             ..Item::default()
         };
         let annotations = NodeAnnotations {
@@ -1707,7 +1804,10 @@ fn a_table_which_cannot_be_used_says_why_and_is_not_edited() {
     harness.get_by_label_contains("Box: cannot be used: the records in the database");
     // Nothing is drawn on it, and no list of records is there.
     let shown = shown_image(&harness);
-    let (from, to) = (shown.image_rect.min + egui::vec2(5.0, 5.0), shown.image_rect.center());
+    let (from, to) = (
+        shown.image_rect.min + egui::vec2(5.0, 5.0),
+        shown.image_rect.center(),
+    );
     harness.drag_at(from);
     harness.step();
     harness.hover_at(to);
@@ -1720,8 +1820,8 @@ fn a_table_which_cannot_be_used_says_why_and_is_not_edited() {
 
 #[test]
 fn what_is_drawn_on_the_image_can_be_selected_and_copied_into_records() {
-    use plexure_core::annotations::{Item, NodeAnnotations};
     use plexure_core::Change;
+    use plexure_core::annotations::{Item, NodeAnnotations};
 
     let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], true);
     let annotations = NodeAnnotations {
@@ -1754,7 +1854,12 @@ fn what_is_drawn_on_the_image_can_be_selected_and_copied_into_records() {
         label: Some("box".into()),
         color: None,
     };
-    let add = Change::Add { layer: 0, index: Some(0), shape: Some(taken.clone()), values: Vec::new() };
+    let add = Change::Add {
+        layer: 0,
+        index: Some(0),
+        shape: Some(taken.clone()),
+        values: Vec::new(),
+    };
     assert_eq!(taken_edits(&mock), std::slice::from_ref(&add));
 
     // Once there is a record of it, the overlay is still there, and drawn.
@@ -1766,20 +1871,30 @@ fn what_is_drawn_on_the_image_can_be_selected_and_copied_into_records() {
         state: ItemState::New,
         ..Item::default()
     };
-    let annotations = NodeAnnotations { layers: vec![vec![record]], unsaved: vec![1], ..annotations };
+    let annotations = NodeAnnotations {
+        layers: vec![vec![record]],
+        unsaved: vec![1],
+        ..annotations
+    };
     mock.update(|s| s.annotations = [(img, annotations)].into());
     steps(&mut harness);
     harness.get_by_label("overlay 1 of img");
     assert_eq!(shown_image(&harness).shapes.len(), 1);
     assert_eq!(shown_image(&harness).annotations.len(), 1);
     // Either an overlay or a record is selected, not both.
-    harness.get_by_label("selection of annotation 1 of img").click();
+    harness
+        .get_by_label("selection of annotation 1 of img")
+        .click();
     steps(&mut harness);
     assert!(harness.query_by_label("copy overlay 1 of img").is_none());
     harness.get_by_label("removal of annotation 1 of img");
     harness.get_by_label("overlay 1 of img").click();
     steps(&mut harness);
-    assert!(harness.query_by_label("removal of annotation 1 of img").is_none());
+    assert!(
+        harness
+            .query_by_label("removal of annotation 1 of img")
+            .is_none()
+    );
     harness.get_by_label("copy overlay 1 of img");
 }
 
@@ -1788,10 +1903,21 @@ fn annotations_and_the_sidebar_can_be_hidden() {
     use plexure_core::annotations::{Item, NodeAnnotations};
 
     let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], true);
-    let rectangle = Shape::Rectangle { x: 1.0, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let rectangle = Shape::Rectangle {
+        x: 1.0,
+        y: 1.0,
+        w: 4.0,
+        h: 3.0,
+        label: None,
+        color: None,
+    };
     let annotations = NodeAnnotations {
         at: Some("here".into()),
-        layers: vec![vec![Item { id: 4, shape: Some(rectangle), ..Item::default() }]],
+        layers: vec![vec![Item {
+            id: 4,
+            shape: Some(rectangle),
+            ..Item::default()
+        }]],
         unsaved: vec![0],
         unusable: vec![None],
         ..NodeAnnotations::default()
@@ -1814,7 +1940,11 @@ fn annotations_and_the_sidebar_can_be_hidden() {
     harness.get_by_label("sidebar of img").click();
     steps(&mut harness);
     assert!(harness.query_by_label("overlay 1 of img").is_none());
-    assert!(harness.query_by_label("selection of annotation 1 of img").is_none());
+    assert!(
+        harness
+            .query_by_label("selection of annotation 1 of img")
+            .is_none()
+    );
     harness.get_by_label("sidebar of img").click();
     harness.get_by_label("annotations of img").click();
     steps(&mut harness);
@@ -1828,7 +1958,10 @@ fn an_overlay_is_only_copied_into_a_table_of_its_own_kind() {
     use plexure_core::graph::{Metadata, Region, ShapeKind};
 
     let mut points = Metadata::new("Spot", Vec::new(), true);
-    points.region = Some(Region { field: "at".into(), shape: ShapeKind::Point });
+    points.region = Some(Region {
+        field: "at".into(),
+        shape: ShapeKind::Point,
+    });
     let (mock, mut harness, img) = annotated(vec![points], true);
     let annotations = NodeAnnotations {
         at: Some("here".into()),
@@ -1854,7 +1987,14 @@ fn changes_are_listed_and_drawn_where_they_are_until_they_are_saved() {
     use plexure_core::annotations::{Item, NodeAnnotations};
 
     let (mock, mut harness, img) = annotated(vec![rectangles_table("Box", true)], false);
-    let rectangle = |x: f64| Shape::Rectangle { x, y: 1.0, w: 4.0, h: 3.0, label: None, color: None };
+    let rectangle = |x: f64| Shape::Rectangle {
+        x,
+        y: 1.0,
+        w: 4.0,
+        h: 3.0,
+        label: None,
+        color: None,
+    };
     let item = |id, x, state, text: Option<&str>| Item {
         id,
         shape: Some(rectangle(x)),
@@ -1883,21 +2023,32 @@ fn changes_are_listed_and_drawn_where_they_are_until_they_are_saved() {
         harness.get_by_label(&format!("selection of annotation {number} of img"));
     }
     // A removed one is selected to be looked at, not edited.
-    harness.get_by_label("selection of annotation 4 of img").click();
+    harness
+        .get_by_label("selection of annotation 4 of img")
+        .click();
     steps(&mut harness);
     harness.get_by_label_contains("Removed: it is deleted when you save");
-    assert!(harness.query_by_label("removal of annotation 4 of img").is_none());
+    assert!(
+        harness
+            .query_by_label("removal of annotation 4 of img")
+            .is_none()
+    );
     // All of them are on the image, and so is where the changed one was.
     assert_eq!(shown_image(&harness).annotations.len(), 4);
 }
 
 #[test]
 fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
+    use plexure_core::Change;
     use plexure_core::annotations::{Item, NodeAnnotations};
     use plexure_core::graph::{LayerField, Metadata};
-    use plexure_core::Change;
 
-    let field = LayerField { name: "remark".into(), ty: "str".into(), choices: None, default: "none".into() };
+    let field = LayerField {
+        name: "remark".into(),
+        ty: "str".into(),
+        choices: None,
+        default: "none".into(),
+    };
     let mut once = Metadata::new("Label", Vec::new(), false);
     once.fields = vec![field.clone()];
     let mut many = Metadata::new("Note", Vec::new(), true);
@@ -1921,16 +2072,29 @@ fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
     assert!(harness.query_by_label("pan tool of img").is_none());
     harness.get_by_label("add label of img").click();
     steps(&mut harness);
-    let add = Change::Add { layer: 0, index: Some(0), shape: None, values: vec!["none".into()] };
+    let add = Change::Add {
+        layer: 0,
+        index: Some(0),
+        shape: None,
+        values: vec!["none".into()],
+    };
     assert_eq!(taken_edits(&mock), [add]);
 
     // With a record, no other is added to that table: it is changed.
-    let record = |id| Item { id, index: None, shape: None, values: vec!["fine".into()], ..Item::default() };
+    let record = |id| Item {
+        id,
+        index: None,
+        shape: None,
+        values: vec!["fine".into()],
+        ..Item::default()
+    };
     show(&mock, vec![record(3)], Vec::new());
     steps(&mut harness);
     assert!(harness.query_by_label("add label of img").is_none());
     // Its form is shown once it is selected.
-    harness.get_by_label("selection of annotation 1 of img").click();
+    harness
+        .get_by_label("selection of annotation 1 of img")
+        .click();
     steps(&mut harness);
     harness.get_by_label("removal of annotation 1 of img");
     harness.get_by_label("remark of annotation 1 of img");
@@ -1950,7 +2114,14 @@ fn a_table_without_a_shape_has_records_made_in_a_list_and_one_has_a_form() {
     steps(&mut harness);
     let added: Vec<_> = taken_edits(&mock);
     assert_eq!(added.len(), 2);
-    assert!(added.iter().all(|c| matches!(c, Change::Add { layer: 1, shape: None, .. })));
+    assert!(added.iter().all(|c| matches!(
+        c,
+        Change::Add {
+            layer: 1,
+            shape: None,
+            ..
+        }
+    )));
 }
 
 fn disabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
@@ -2133,9 +2304,8 @@ fn text_which_does_not_fit_can_be_opened_in_a_tab() {
     harness.get_by_label("show text of lines");
 
     // The buttons are right of the values, however long these are.
-    let rect = |harness: &Harness<'static, PlexureApp>, label: &str| {
-        harness.get_by_label(label).rect()
-    };
+    let rect =
+        |harness: &Harness<'static, PlexureApp>, label: &str| harness.get_by_label(label).rect();
     let open = rect(&harness, "show text of long");
     let menu = rect(&harness, "details of long");
     assert!(open.right() <= menu.left());
@@ -2284,15 +2454,23 @@ fn files_show_their_docstring_on_hover() {
 #[test]
 fn names_show_their_documentation_on_hover_and_long_ones_in_a_window() {
     let mut g = GraphBuilder::new();
-    let long = format!("First part.\n\nMore to know.\n\n{}\nThe very end.", "More.\n\n".repeat(30));
+    let long = format!(
+        "First part.\n\nMore to know.\n\n{}\nThe very end.",
+        "More.\n\n".repeat(30)
+    );
     g.add_node("long", Some(long), vec![], "int").unwrap();
-    g.add_node("brief", Some("Brief.\n\nBriefly said.".into()), vec![], "int")
-        .unwrap();
+    g.add_node(
+        "brief",
+        Some("Brief.\n\nBriefly said.".into()),
+        vec![],
+        "int",
+    )
+    .unwrap();
     let p = g.add_parameter("int", Some("count".into()));
     g.parameters[p.0].limits = Limits {
-            description: Some("How many.".into()),
-            ..Limits::default()
-        };
+        description: Some("How many.".into()),
+        ..Limits::default()
+    };
     let x = input("x", "int", Binding::Parameter { parameter: p });
     g.add_node("uses", None, vec![x], "int").unwrap();
     let (_, mut harness) = connected(g.build().unwrap());
@@ -2355,7 +2533,9 @@ fn files_with_a_session_can_be_shut_down() {
     assert!(!has(&harness, "shut down top.py"));
     // Also of a file which is not below the root.
     harness.get_by_label("Running outside this folder");
-    harness.get_by_label("shut down /elsewhere/model.py").click();
+    harness
+        .get_by_label("shut down /elsewhere/model.py")
+        .click();
     steps(&mut harness);
     let calls = mock.calls();
     assert_eq!(
@@ -2484,8 +2664,10 @@ fn another_file_resets_where_boxes_were_moved_to() {
     mock.update(|s| s.graph_file = Some("a.py".into()));
     let mut app = PlexureApp::from_snapshot(mock.snapshot());
     let at = app.layout.nodes[0].min;
-    app.moved
-        .insert(node_identity(&app.snapshot.graph, 0), at + egui::vec2(50.0, 0.0));
+    app.moved.insert(
+        node_identity(&app.snapshot.graph, 0),
+        at + egui::vec2(50.0, 0.0),
+    );
     app.apply(mock.snapshot());
     assert_eq!(app.moved.len(), 1);
     mock.update(|s| s.graph_file = Some("b.py".into()));
@@ -2523,13 +2705,18 @@ fn structured_results_are_shown_as_a_tree_fetched_as_it_is_opened() {
     steps(&mut harness);
     harness.get_by_label("show more of config['many']").click();
     steps(&mut harness);
-    let offsets: Vec<u64> = mock.0.borrow().value_queries.iter().map(|q| q.offset).collect();
+    let offsets: Vec<u64> = mock
+        .0
+        .borrow()
+        .value_queries
+        .iter()
+        .map(|q| q.offset)
+        .collect();
     assert_eq!(offsets[5..], [100]);
 
     // Only the rows in view are drawn.
-    let rows = |harness: &Harness<'static, PlexureApp>| {
-        harness.state().shown_values()[0].rows.clone()
-    };
+    let rows =
+        |harness: &Harness<'static, PlexureApp>| harness.state().shown_values()[0].rows.clone();
     let drawn = |harness: &Harness<'static, PlexureApp>, key: &str| {
         let row = format!("config{key}: ");
         rows(harness).iter().any(|r| r.starts_with(&row))
@@ -2555,7 +2742,10 @@ fn structured_results_are_shown_as_a_tree_fetched_as_it_is_opened() {
     // Rows keep their place, and work, when they were not drawn.
     let before = harness.get_by_label("show more of config['many']").rect();
     harness.run_steps(2);
-    assert_eq!(harness.get_by_label("show more of config['many']").rect(), before);
+    assert_eq!(
+        harness.get_by_label("show more of config['many']").rect(),
+        before
+    );
     scroll(&mut harness, 10_000.0);
     assert!(drawn(&harness, "['count']"));
     harness.get_by_label("toggle config['many']").click();
@@ -2572,7 +2762,9 @@ fn structured_results_are_shown_as_a_tree_fetched_as_it_is_opened() {
 #[test]
 fn data_frames_and_images_in_a_tree_open_windows_of_their_own() {
     let (mock, mut harness, run) = structured();
-    harness.get_by_label("show table of config['frame']").click();
+    harness
+        .get_by_label("show table of config['frame']")
+        .click();
     steps(&mut harness);
     let table_shown = harness.state().shown_tables();
     assert_eq!(table_shown[0].node, "config['frame']");
@@ -2580,7 +2772,9 @@ fn data_frames_and_images_in_a_tree_open_windows_of_their_own() {
     // The table is in front of the tree now.
     assert!(harness.state().shown_values().is_empty());
     click_tab(&mut harness, "🔍 config");
-    harness.get_by_label("show image of config['picture']").click();
+    harness
+        .get_by_label("show image of config['picture']")
+        .click();
     steps(&mut harness);
 
     let state = mock.0.borrow();
@@ -2595,7 +2789,9 @@ fn data_frames_and_images_in_a_tree_open_windows_of_their_own() {
 #[test]
 fn a_tree_is_fetched_again_for_a_new_result() {
     let (mock, mut harness, run) = structured();
-    harness.get_by_label("show table of config['frame']").click();
+    harness
+        .get_by_label("show table of config['frame']")
+        .click();
     steps(&mut harness);
     // The same node, computed again.
     mock.update(|s| {
@@ -2605,7 +2801,10 @@ fn a_tree_is_fetched_again_for_a_new_result() {
     steps(&mut harness);
     harness.get_by_label_contains("🔍 config");
     // What there was stays while it is computed.
-    assert_eq!(harness.state().shown_tables()[0].rows[0], ["c0 r0", "c1 r0"]);
+    assert_eq!(
+        harness.state().shown_tables()[0].rows[0],
+        ["c0 r0", "c1 r0"]
+    );
     harness.get_by_label("updating config['frame']");
     let next = mock.run_of(0);
     assert_ne!(next, run);
@@ -2937,7 +3136,10 @@ fn rows_stay_until_the_new_ones_are_there() {
     let (mock, mut harness) = with_table();
     let run = compute_again(&mock, &mut harness);
     harness.get_by_label("updating frame");
-    assert_eq!(harness.state().shown_tables()[0].rows[0], ["c0 r0", "c1 r0"]);
+    assert_eq!(
+        harness.state().shown_tables()[0].rows[0],
+        ["c0 r0", "c1 r0"]
+    );
     // Nothing is asked of a result that is not there.
     assert!(mock.0.borrow().queries.iter().all(|q| q.run != run));
 
@@ -3055,10 +3257,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let app = harness.state();
     assert_eq!(app.on_change(), OnChange::Highlight);
     assert_eq!(app.pyodide_mode(), PyodideMode::Two);
-    assert_eq!(
-        mock.0.borrow().restores[0].pyodide,
-        Some(PyodideMode::Two)
-    );
+    assert_eq!(mock.0.borrow().restores[0].pyodide, Some(PyodideMode::Two));
     assert!(app.highlighting());
     assert!(app.hide_pixel_tooltip);
     assert_eq!(app.highlight_settings().directions, Directions::Downstream);
@@ -3198,7 +3397,9 @@ fn has_tab(harness: &Harness<'static, PlexureApp>, title: &str) -> bool {
 }
 
 fn tab_rect(harness: &Harness<'static, PlexureApp>, title: &str) -> Rect {
-    harness.get_by_role_and_label(Role::Tab, &titled(title)).rect()
+    harness
+        .get_by_role_and_label(Role::Tab, &titled(title))
+        .rect()
 }
 
 /// Drags a tab by its title to `to`.
@@ -3263,7 +3464,11 @@ fn panels_can_be_closed_and_shown_again() {
         toggle_view(&mut harness, title);
         assert!(!has_tab(&harness, title), "{title}");
     }
-    assert!(harness.query_by_label("Some very complex computation").is_none());
+    assert!(
+        harness
+            .query_by_label("Some very complex computation")
+            .is_none()
+    );
     for title in panels {
         toggle_view(&mut harness, title);
         assert!(has_tab(&harness, title), "{title}");
@@ -3329,7 +3534,11 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     // The running computations join the group of the inputs, the table floats.
     let inputs = tab_rect(&harness, "Inputs & Outputs");
-    drag_tab(&mut harness, "Runs", inputs.right_center() + egui::vec2(40.0, 0.0));
+    drag_tab(
+        &mut harness,
+        "Runs",
+        inputs.right_center() + egui::vec2(40.0, 0.0),
+    );
     let running = tab_rect(&harness, "Runs");
     assert_eq!(running.top(), inputs.top());
     let surface = harness
@@ -3338,11 +3547,10 @@ fn the_layout_is_as_it_was_after_restarts() {
         .state()
         .find_tab(&Tab::Table(value_view::Target::result("frame")))
         .unwrap();
-    harness
-        .state_mut()
-        .docking
-        .state()
-        .detach_tab(surface, Rect::from_min_size(egui::pos2(60.0, 120.0), egui::vec2(500.0, 400.0)));
+    harness.state_mut().docking.state().detach_tab(
+        surface,
+        Rect::from_min_size(egui::pos2(60.0, 120.0), egui::vec2(500.0, 400.0)),
+    );
     steps(&mut harness);
     harness.get_by_label("sort by n").click();
     steps(&mut harness);
@@ -3465,7 +3673,12 @@ fn kept_results_say_where_they_are_from_and_can_be_cleared() {
 
     // Any node with values can be computed again.
     open_details(&mut harness, "bar");
-    assert!(harness.get_by_label("recompute bar").accesskit_node().is_disabled());
+    assert!(
+        harness
+            .get_by_label("recompute bar")
+            .accesskit_node()
+            .is_disabled()
+    );
     open_details(&mut harness, "compute");
     harness.get_by_label("recompute compute").click();
     harness.run_steps(3);
@@ -3688,11 +3901,13 @@ impl plexure_core::Results for TwoRows {
     ) -> Result<Vec<Vec<plexure_core::database::Cell>>, String> {
         let rows = self.read(table, sort, offset, limit)?;
         // The fields but the result, which is all there is to these.
-        Ok(rows.into_iter().map(|mut row| {
-            row.truncate(table.columns.len());
-            row
-        })
-        .collect())
+        Ok(rows
+            .into_iter()
+            .map(|mut row| {
+                row.truncate(table.columns.len());
+                row
+            })
+            .collect())
     }
 
     fn clear(&mut self, _: &plexure_core::database::Table) -> Result<(), String> {
@@ -3736,7 +3951,9 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let node = NodeId(1);
     graph.nodes[node.0].storage = storage;
     graph.nodes[1].returns = "int".into();
-    graph.nodes[1].inputs.push(input("which", "int", Binding::Implicit));
+    graph.nodes[1]
+        .inputs
+        .push(input("which", "int", Binding::Implicit));
     let graph = graph.build().unwrap();
     let table = plexure_core::database::table(&graph, node, "a.py").unwrap();
     let columns: Vec<String> = table.fields.iter().map(|f| f.name.clone()).collect();
@@ -3756,7 +3973,9 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let mut harness = harness(app);
     steps(&mut harness);
     open_details(&mut harness, "answer");
-    harness.get_by_label("show stored results of answer").click();
+    harness
+        .get_by_label("show stored results of answer")
+        .click();
     // Its rows can be selected without `select`: they restore the parameters.
     steps(&mut harness);
     steps(&mut harness);
@@ -3772,7 +3991,9 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     steps(&mut harness);
     assert!(mock.calls().contains(&"select 1".to_owned()));
     assert_eq!(harness.state().shown_tables()[0].selected, Some(1));
-    harness.get_by_label("unselect row of answer (stored)").click();
+    harness
+        .get_by_label("unselect row of answer (stored)")
+        .click();
     steps(&mut harness);
     steps(&mut harness);
     assert_eq!(harness.state().shown_tables()[0].selected, None);
@@ -3870,17 +4091,31 @@ fn panning_is_previewed_and_events_wait_for_the_answer() {
     }
     // One request until it is answered, and the picture moves meanwhile.
     assert_eq!(mock.0.borrow().frame_queries.len(), before + 1);
-    assert!(harness.state().shown_images()[0].plot.as_ref().unwrap().preview);
+    assert!(
+        harness.state().shown_images()[0]
+            .plot
+            .as_ref()
+            .unwrap()
+            .preview
+    );
     mock.0.borrow_mut().hold_frames = false;
     harness.drop_at(from + egui::vec2(40.0, 0.0));
     steps(&mut harness);
     // The motions meanwhile were merged.
     let state = mock.0.borrow();
     let next = &state.frame_queries[before + 1].events;
-    let motions = next.iter().filter(|e| matches!(e, PlotEvent::Motion { .. }));
+    let motions = next
+        .iter()
+        .filter(|e| matches!(e, PlotEvent::Motion { .. }));
     assert_eq!(motions.count(), 1);
     drop(state);
-    assert!(!harness.state().shown_images()[0].plot.as_ref().unwrap().preview);
+    assert!(
+        !harness.state().shown_images()[0]
+            .plot
+            .as_ref()
+            .unwrap()
+            .preview
+    );
 }
 
 #[test]
@@ -3941,26 +4176,26 @@ fn limited() -> Graph {
     let mut g = GraphBuilder::new();
     let k = g.add_parameter("int", Some("k".into()));
     g.parameters[k.0].limits = Limits {
-            min: Some("1".into()),
-            max: Some("9".into()),
-            step: Some("2".into()),
-            default: Some("3".into()),
-            ..Limits::default()
-        };
+        min: Some("1".into()),
+        max: Some("9".into()),
+        step: Some("2".into()),
+        default: Some("3".into()),
+        ..Limits::default()
+    };
     let mode = g.add_parameter("float", Some("mode".into()));
     g.parameters[mode.0].limits = Limits {
-            choices: Some(vec![
-                ValueChoice {
-                    label: "Fast".into(),
-                    value: "0.1".into(),
-                },
-                ValueChoice {
-                    label: "Exact".into(),
-                    value: "0.001".into(),
-                },
-            ]),
-            ..Limits::default()
-        };
+        choices: Some(vec![
+            ValueChoice {
+                label: "Fast".into(),
+                value: "0.1".into(),
+            },
+            ValueChoice {
+                label: "Exact".into(),
+                value: "0.001".into(),
+            },
+        ]),
+        ..Limits::default()
+    };
     let n = g
         .add_node(
             "n",
@@ -3987,7 +4222,9 @@ fn value_of(mock: &Mock, label: &str) -> Option<String> {
     let state = mock.0.borrow();
     let graph = state.engine.graph();
     let params = state.engine.params();
-    let param = params.iter().find(|p| graph.parameter_label(p.key) == label);
+    let param = params
+        .iter()
+        .find(|p| graph.parameter_label(p.key) == label);
     param.expect("there is such a parameter").state.text.clone()
 }
 
@@ -4096,7 +4333,11 @@ fn highlighting_follows_definitions_when_chosen() {
     assert_eq!(
         harness.state().highlight(),
         highlighted(
-            &[(explicit(0), Upstream), (explicit(1), Upstream), (bounds, Upstream)],
+            &[
+                (explicit(0), Upstream),
+                (explicit(1), Upstream),
+                (bounds, Upstream)
+            ],
             &[(0, Upstream), (1, Upstream), (2, Selected)]
         )
     );
@@ -4250,7 +4491,10 @@ fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
     // The previous result stays, said to be outdated.
     mock.update(|s| s.engine.recompute(NodeId(0)));
     steps(&mut harness);
-    assert!(has(&harness, "costly is outdated: waiting for confirmation"));
+    assert!(has(
+        &harness,
+        "costly is outdated: waiting for confirmation"
+    ));
     harness.get_by_label("confirm costly").click();
     steps(&mut harness);
     assert!(!has(&harness, "needs confirmation"));
@@ -4383,8 +4627,12 @@ fn picking() -> Graph {
         enable_search: true,
         ..Limits::default()
     };
-    let inputs = [(data, "data", "pathlib.Path"), (name, "name", "str"), (size, "size", "str")]
-        .map(|(parameter, n, ty)| input(n, ty, Binding::Parameter { parameter }));
+    let inputs = [
+        (data, "data", "pathlib.Path"),
+        (name, "name", "str"),
+        (size, "size", "str"),
+    ]
+    .map(|(parameter, n, ty)| input(n, ty, Binding::Parameter { parameter }));
     g.add_node("n", None, inputs.into(), "int").unwrap();
     g.build().unwrap()
 }
@@ -4435,7 +4683,10 @@ fn recent_values_are_searched_picked_and_forgotten() {
     steps(&mut harness);
     assert!(!has(&harness, "name: alpha"));
     assert!(has(&harness, "name: gamma"));
-    assert_eq!(mock.calls().last().map(String::as_str), Some("forget alpha"));
+    assert_eq!(
+        mock.calls().last().map(String::as_str),
+        Some("forget alpha")
+    );
 }
 
 #[test]
@@ -4477,7 +4728,9 @@ fn structured() -> (Mock, Harness<'static, PlexureApp>, u64) {
 }
 
 fn click_tab(harness: &mut Harness<'static, PlexureApp>, title: &str) {
-    harness.get_by_role_and_label(Role::Tab, &titled(title)).click();
+    harness
+        .get_by_role_and_label(Role::Tab, &titled(title))
+        .click();
     steps(harness);
 }
 
@@ -4498,4 +4751,143 @@ fn finish(mock: &Mock, run: u64, tree: bool) {
 fn paths(mock: &Mock) -> Vec<Vec<u64>> {
     let state = mock.0.borrow();
     state.value_queries.iter().map(|q| q.path.clone()).collect()
+}
+
+// --- Debug display -----------------------------------------------------------
+
+/// `work`, a node which displays things, with its run done.
+fn displaying() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = GraphBuilder::new();
+    g.add_node("work", None, vec![], "int").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "5".into(),
+            ty: "int".into(),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn say(mock: &Mock, run: u64, count: u64, text: &str) {
+    let shown = plexure_core::Displayed {
+        count,
+        text: text.into(),
+        figures: false,
+    };
+    mock.update(|s| s.engine.displayed(run, shown));
+}
+
+/// Clicks "Debug display" in the menu of `work`, and checks what it came to.
+fn turn_debug(harness: &mut Harness<'static, PlexureApp>, of: &str, on: bool) {
+    open_details(harness, of);
+    harness.get_by_label("debug display of work").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().debug.contains("work"), on);
+}
+
+#[test]
+fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
+    let (mock, mut harness) = displaying();
+    assert!(!has(&harness, "Debug"));
+    turn_debug(&mut harness, "work", true);
+    harness.get_by_label("Debug");
+    // The node runs again, to display.
+    let run = mock.run_of(0);
+    harness.get_by_label("Waiting for the node to run…");
+    assert!(harness.query_by_label("show displays of work").is_none());
+
+    say(&mock, run, 2, "loss=1.5, steps=[1, 2]");
+    steps(&mut harness);
+    harness.get_by_label("loss=1.5, steps=[1, 2]");
+    harness.get_by_label("show displays of work").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("dict · 5 items");
+    let shown = mock.0.borrow().engine.displays()[&NodeId(0)].run;
+    assert!(mock.0.borrow().value_queries.iter().all(|q| q.run == shown));
+    assert_eq!(harness.state().shown_values()[0].node, "debug:work");
+    click_tab(&mut harness, "🐞 work displays");
+
+    // Displaying more asks for it again, as another run.
+    mock.0.borrow_mut().value_queries.clear();
+    say(&mock, run, 3, "loss=1.2");
+    steps(&mut harness);
+    steps(&mut harness);
+    let next = mock.0.borrow().engine.displays()[&NodeId(0)].run;
+    assert_ne!(next, shown);
+    assert!(mock.0.borrow().value_queries.iter().all(|q| q.run == next));
+    harness.get_by_label("loss=1.2");
+
+    // What is in the tree opens like what a result has.
+    harness
+        .get_by_label("show table of debug:work['frame']")
+        .click();
+    steps(&mut harness);
+    assert_eq!(
+        harness.state().shown_tables()[0].rows[0],
+        ["c0 r0", "c1 r0"]
+    );
+    let query = mock.0.borrow().queries.last().cloned().unwrap();
+    assert_eq!((query.run, query.path), (next, vec![1]));
+
+    // Off, it is not listed.
+    turn_debug(&mut harness, "work", false);
+    assert!(!has(&harness, "loss=1.2"));
+}
+
+#[test]
+fn a_tab_of_displays_says_why_there_is_nothing_to_show() {
+    let (mock, mut harness) = displaying();
+    mock.update(|_| {});
+    harness.state_mut().requests.push(crate::Request {
+        tab: Tab::Value("debug:work".into()),
+        figure: false,
+    });
+    steps(&mut harness);
+    harness.get_by_label("Debug display is off for this node.");
+    turn_debug(&mut harness, "work", true);
+    steps(&mut harness);
+    assert!(has(&harness, "Waiting for the node to run…"));
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        s.engine.done(run, Output::default());
+    });
+    steps(&mut harness);
+    assert!(has(&harness, "The node has not displayed anything."));
+}
+
+#[test]
+fn debug_display_comes_back_after_a_restart_and_says_what_it_does_to_stored_results() {
+    let mut g = GraphBuilder::new();
+    let node = g.add_node("work", None, vec![], "int").unwrap();
+    g.nodes[node.0].storage = plexure_core::Storage {
+        cache: true,
+        ..plexure_core::Storage::default()
+    };
+    let graph = g.build().unwrap();
+    let memory = Memory::default();
+    let mock = of_file(graph.clone());
+    let mut harness = started(&mock, &memory);
+    assert!(!has(&harness, "details of work, with warnings"));
+    turn_debug(&mut harness, "work", true);
+    // Told to the session, which runs the node again with a place for it.
+    assert!(mock.0.borrow().engine.displays().is_empty());
+    open_details(&mut harness, "work, with warnings");
+    harness.get_by_label_contains("neither taken from the cache");
+    drop(harness);
+
+    let mock = of_file(graph);
+    let harness = started(&mock, &memory);
+    assert!(harness.state().debug.contains("work"));
+    harness.get_by_label("Debug");
+    // Not for another file.
+    mock.update(|s| s.graph_file = Some("b.py".into()));
+    let mut harness = harness;
+    steps(&mut harness);
+    assert!(harness.state().debug.is_empty());
 }

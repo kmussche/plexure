@@ -3,20 +3,21 @@
 
 use crate::session::Session;
 use crate::web;
-use std::net::SocketAddr;
 use plexure_core::command::{
     self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, RunningReport,
     SessionKind, TableRows, ValuePart,
 };
 use plexure_core::table::MAX_PAGE;
 use plexure_core::{
-    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, PluginQuery, ShowHost, Snapshot, Sort, TableInfo, ValueQuery,
+    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, PluginQuery, ShowHost, Snapshot, Sort,
+    TableInfo, ValueQuery,
 };
-use std::sync::mpsc::channel;
 use std::io::{BufRead, BufReader, Write};
+use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -286,9 +287,7 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         | Command::Reload { wait } => seconds(wait),
         // Only for the file to be imported.
         Command::Status => STATUS_LOAD_WAIT,
-        Command::Content(_) | Command::Annotations { .. } | Command::Metadata { .. } => {
-            ANSWER_WAIT
-        }
+        Command::Content(_) | Command::Annotations { .. } | Command::Metadata { .. } => ANSWER_WAIT,
         Command::Hello
         | Command::Stop
         | Command::Serve { .. }
@@ -304,7 +303,11 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     // Nothing is asked of an outdated graph, but how it is.
     let outdated = loaded.error.is_some() || loaded.loading;
     if outdated {
-        return Ok(Answer::Report(command::report(&loaded, name(session), None)));
+        return Ok(Answer::Report(command::report(
+            &loaded,
+            name(session),
+            None,
+        )));
     }
     if let Command::Annotations { node } = &command {
         return command::annotations_report(&loaded, node).map(Answer::Annotations);
@@ -333,9 +336,7 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     }
     let node = node.map(|(_, id)| id);
     if let Command::Act {
-        action,
-        node: name,
-        ..
+        action, node: name, ..
     } = &command
     {
         still_shows(session, file)?;
@@ -364,7 +365,11 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     let snapshot = session.wait_for(left, settled);
     // Another file may be shown by now.
     still_shows(session, file)?;
-    Ok(Answer::Report(command::report(&snapshot, name(session), node)))
+    Ok(Answer::Report(command::report(
+        &snapshot,
+        name(session),
+        node,
+    )))
 }
 
 fn logs(session: &Session, node: Option<String>, level: u32, tail: usize) -> Answer {
@@ -380,7 +385,12 @@ fn logs(session: &Session, node: Option<String>, level: u32, tail: usize) -> Ans
 }
 
 fn runs(session: &Session, tail: usize) -> Answer {
-    let mut ended: Vec<_> = session.runs(0).entries.into_iter().map(|e| e.record).collect();
+    let mut ended: Vec<_> = session
+        .runs(0)
+        .entries
+        .into_iter()
+        .map(|e| e.record)
+        .collect();
     ended.drain(..ended.len().saturating_sub(tail));
     let snapshot = session.snapshot();
     let running = snapshot
@@ -411,7 +421,11 @@ fn answered<T: Send + 'static>(ask: impl FnOnce(Box<dyn FnOnce(T) + Send>)) -> R
 }
 
 /// Part of the current result of a node.
-fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Result<Content, String> {
+fn content(
+    session: &Session,
+    snapshot: &Snapshot,
+    query: &ContentQuery,
+) -> Result<Content, String> {
     let node = command::resolve_node(&snapshot.graph, &query.node)?;
     if query.stored {
         return stored(session, snapshot, node, query);
@@ -465,7 +479,10 @@ fn content(session: &Session, snapshot: &Snapshot, query: &ContentQuery) -> Resu
     let info = *image.ok_or("there is nothing to show")?;
     let batch = info.batch.unwrap_or(1);
     if query.index >= batch {
-        return Err(format!("there is no image {}: there are {batch}", query.index));
+        return Err(format!(
+            "there is no image {}: there are {batch}",
+            query.index
+        ));
     }
     let wanted = ImageQuery {
         run,
@@ -495,7 +512,9 @@ impl ShowHost for PluginHost<'_> {
             op: op.to_owned(),
             payload,
         };
-        answered(|reply| self.session.plugin(query, reply))?.reply.content
+        answered(|reply| self.session.plugin(query, reply))?
+            .reply
+            .content
     }
 }
 
@@ -547,11 +566,21 @@ fn stored(
         let why = snapshot.storing.disabled.get(&node);
         return Err(match why {
             Some(why) => format!("`{}` has no history: {why}", query.node),
-            None => format!("`{}` has no history: it is not a `persist` node", query.node),
+            None => format!(
+                "`{}` has no history: it is not a `persist` node",
+                query.node
+            ),
         });
     };
     let info = table.info.clone()?;
-    rows(session, &info, query, table.revision, Vec::new(), Some(node))
+    rows(
+        session,
+        &info,
+        query,
+        table.revision,
+        Vec::new(),
+        Some(node),
+    )
 }
 
 /// Answers the command line about the headless `session` on the socket of this

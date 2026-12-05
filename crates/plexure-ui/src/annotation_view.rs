@@ -6,12 +6,12 @@
 //! Nothing is kept before the user saves: Save and Revert are in the bar.
 
 use crate::icons;
-use std::collections::BTreeMap;
 use egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 use plexure_core::annotations::{Item, ItemState};
 use plexure_core::graph::{LayerField, Metadata as Declared, ShapeKind};
 use plexure_core::value::{Kind, ValueType};
 use plexure_core::{Change, NodeAnnotations, Shape};
+use std::collections::BTreeMap;
 
 /// How near to an edge, in points, the pointer takes hold of it.
 const REACH: f32 = 6.0;
@@ -177,7 +177,9 @@ fn summary(shape: &Shape) -> String {
     let what = match shape {
         Shape::Rectangle { w, h, .. } => format!("rectangle {} · {w:.0}×{h:.0}", at(bounds)),
         Shape::Point { .. } => format!("point {}", at(bounds)),
-        Shape::Polygon { points, .. } => format!("polygon of {} corners at {}", points.len(), at(bounds)),
+        Shape::Polygon { points, .. } => {
+            format!("polygon of {} corners at {}", points.len(), at(bounds))
+        }
     };
     match shape.label() {
         Some(label) => format!("{label}: {what}"),
@@ -202,7 +204,10 @@ fn listed(item: &Item, layer: &Layer) -> String {
 
 /// What an overlay is listed as.
 fn listed_overlay(overlay: &OverlayItem) -> String {
-    overlay.text.clone().unwrap_or_else(|| summary(&overlay.shape))
+    overlay
+        .text
+        .clone()
+        .unwrap_or_else(|| summary(&overlay.shape))
 }
 
 /// A widget for the value of a field; returns whether it was changed and
@@ -215,7 +220,11 @@ fn field_widget(ui: &mut Ui, field: &LayerField, text: &mut String, label: &str)
         Some(Kind::Choice(choices)) => {
             let mut changed = false;
             let combo = egui::ComboBox::from_id_salt(label)
-                .selected_text(if text.is_empty() { "none".to_owned() } else { text.clone() })
+                .selected_text(if text.is_empty() {
+                    "none".to_owned()
+                } else {
+                    text.clone()
+                })
                 .close_behavior(match choices.multiple {
                     true => egui::PopupCloseBehavior::CloseOnClickOutside,
                     false => egui::PopupCloseBehavior::CloseOnClick,
@@ -460,9 +469,11 @@ fn same_records(a: &[Item], b: &[Item]) -> bool {
 /// The overlay at `at`, in image pixels: the smallest one which is there.
 fn overlay_at(layers: &Layers, at: Pos2, scale: f32) -> Option<usize> {
     let reach = REACH / scale;
-    let there = layers.overlays.iter().enumerate().filter(|(_, o)| {
-        hold(&o.shape, at, reach, false).is_some()
-    });
+    let there = layers
+        .overlays
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| hold(&o.shape, at, reach, false).is_some());
     there
         .min_by(|(_, a), (_, b)| bounds(&a.shape).area().total_cmp(&bounds(&b.shape).area()))
         .map(|(i, _)| i)
@@ -515,7 +526,10 @@ impl Annotator {
         {
             // A new one is selected, to be corrected or removed.
             if id.is_none() {
-                let new = layer.items.iter().find(|i| !before.iter().any(|b| b.id == i.id));
+                let new = layer
+                    .items
+                    .iter()
+                    .find(|i| !before.iter().any(|b| b.id == i.id));
                 if let Some(new) = new {
                     self.selected = Some(Selected::Record(layer.number, new.id));
                 }
@@ -671,14 +685,23 @@ impl Annotator {
 
     /// What taking hold at `pointer` (in image pixels, `scale` points each) would
     /// drag.
-    fn grab(&self, number: usize, items: &[Item], pointer: Pos2, scale: f32) -> Option<(i64, Handle)> {
+    fn grab(
+        &self,
+        number: usize,
+        items: &[Item],
+        pointer: Pos2,
+        scale: f32,
+    ) -> Option<(i64, Handle)> {
         let reach = REACH / scale;
-        let held = items.iter().filter(|i| i.state != ItemState::Deleted).filter_map(|item| {
-            let shape = item.shape.as_ref()?;
-            let selected = self.selected == Some(Selected::Record(number, item.id));
-            let handle = hold(shape, pointer, reach, selected)?;
-            Some((item, shape, handle, selected))
-        });
+        let held = items
+            .iter()
+            .filter(|i| i.state != ItemState::Deleted)
+            .filter_map(|item| {
+                let shape = item.shape.as_ref()?;
+                let selected = self.selected == Some(Selected::Record(number, item.id));
+                let handle = hold(shape, pointer, reach, selected)?;
+                Some((item, shape, handle, selected))
+            });
         // The selected one first, then the smallest, which the others would hide.
         let first = held.min_by(|(_, a, _, a_selected), (_, b, _, b_selected)| {
             b_selected
@@ -741,7 +764,11 @@ impl Annotator {
         let grabbed = pointer
             .filter(|_| !fresh)
             .and_then(|p| self.grab(layer.number, &shown, p, scale));
-        let handle = self.drag.as_ref().map(|d| d.handle).or(grabbed.map(|g| g.1));
+        let handle = self
+            .drag
+            .as_ref()
+            .map(|d| d.handle)
+            .or(grabbed.map(|g| g.1));
         if response.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(match handle {
                 Some(Handle::Move) => CursorIcon::Move,
@@ -957,7 +984,13 @@ impl Annotator {
     }
 
     /// The annotations as they are being dragged, the new one among them.
-    pub(crate) fn preview(&mut self, ui: &Ui, layer: &Layer, origin: Pos2, scale: f32) -> Vec<Item> {
+    pub(crate) fn preview(
+        &mut self,
+        ui: &Ui,
+        layer: &Layer,
+        origin: Pos2,
+        scale: f32,
+    ) -> Vec<Item> {
         let mut items = self.shown(layer);
         let to = ui.input(|i| i.pointer.interact_pos());
         let (Some(drag), Some(to)) = (&self.drag, to) else {
@@ -971,11 +1004,7 @@ impl Annotator {
                 id: 0,
                 index: None,
                 shape: Some(shape),
-                values: self
-                    .drafts
-                    .get(&layer.number)
-                    .cloned()
-                    .unwrap_or_default(),
+                values: self.drafts.get(&layer.number).cloned().unwrap_or_default(),
                 state: ItemState::New,
                 ..Item::default()
             }),
@@ -1020,13 +1049,15 @@ impl Annotator {
                 "" => layer.name.clone(),
                 icon => format!("{icon} {}", layer.name),
             };
-            let button = ui
-                .selectable_label(chosen, text)
-                .on_hover_text(format!(
-                    "{hint}. Delete removes the selected one, arrows move it, Ctrl makes \
+            let button = ui.selectable_label(chosen, text).on_hover_text(format!(
+                "{hint}. Delete removes the selected one, arrows move it, Ctrl makes \
                      a new one within another or on an overlay. Drag with another button to pan"
-                ));
-            named(&button, &format!("{} tool", layer.name.to_lowercase()), chosen);
+            ));
+            named(
+                &button,
+                &format!("{} tool", layer.name.to_lowercase()),
+                chosen,
+            );
             if button.clicked() {
                 self.tool = Tool::Draw;
                 self.layer = number;
@@ -1048,8 +1079,20 @@ impl Annotator {
             }
         }
         for (enabled, change, name, text, hint) in [
-            (view.undo, Change::Undo, "undo", icons::UNDO, "Undo (Ctrl+Z)"),
-            (view.redo, Change::Redo, "redo", icons::REDO, "Redo (Ctrl+Shift+Z)"),
+            (
+                view.undo,
+                Change::Undo,
+                "undo",
+                icons::UNDO,
+                "Undo (Ctrl+Z)",
+            ),
+            (
+                view.redo,
+                Change::Redo,
+                "redo",
+                icons::REDO,
+                "Redo (Ctrl+Shift+Z)",
+            ),
         ] {
             let button = ui
                 .add_enabled(enabled, egui::Button::new(text))
@@ -1061,21 +1104,28 @@ impl Annotator {
         }
         let unsaved: usize = view.unsaved.iter().sum();
         let save = ui
-            .add_enabled(unsaved > 0, egui::Button::new(format!("{} Save", icons::STORED)))
+            .add_enabled(
+                unsaved > 0,
+                egui::Button::new(format!("{} Save", icons::STORED)),
+            )
             .on_hover_text("Save the changes of all values of the parameters (Ctrl+S)");
         named(&save, "save", false);
         if save.clicked() {
             self.changes.push(Change::Save);
         }
         let revert = ui
-            .add_enabled(unsaved > 0, egui::Button::new(format!("{} Revert", icons::RESET_VIEW)))
+            .add_enabled(
+                unsaved > 0,
+                egui::Button::new(format!("{} Revert", icons::RESET_VIEW)),
+            )
             .on_hover_text("Drop all changes which are not saved");
         named(&revert, "revert", false);
         if revert.clicked() {
             self.changes.push(Change::Revert);
         }
         if unsaved > 0 {
-            let text = egui::RichText::new(format!("{unsaved} not saved")).color(ui.visuals().warn_fg_color);
+            let text = egui::RichText::new(format!("{unsaved} not saved"))
+                .color(ui.visuals().warn_fg_color);
             ui.label(text).widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Label, true, format!("unsaved of {node}"))
             });
@@ -1149,7 +1199,9 @@ impl Annotator {
                     ItemState::Saved => None,
                     ItemState::New => Some("New: is added when you save"),
                     ItemState::Changed => Some("Changed: is updated when you save"),
-                    ItemState::Deleted => Some("Removed: is deleted when you save; undo brings it back"),
+                    ItemState::Deleted => {
+                        Some("Removed: is deleted when you save; undo brings it back")
+                    }
                 };
                 text = match item.state {
                     ItemState::Saved => text,
@@ -1196,11 +1248,20 @@ impl Annotator {
         self.new_form(ui, node, layers);
     }
 
-    fn overlay_form(&mut self, ui: &mut Ui, node: &str, layers: &Layers, i: usize, overlay: &OverlayItem) {
+    fn overlay_form(
+        &mut self,
+        ui: &mut Ui,
+        node: &str,
+        layers: &Layers,
+        i: usize,
+        overlay: &OverlayItem,
+    ) {
         ui.strong(format!("Overlay {}", i + 1));
         ui.label(listed_overlay(overlay));
         let kind = format!("{:?}", overlay.shape.kind()).to_lowercase();
-        let target = layers.target(self.layer, overlay).map(|l| (l.number, l.name.clone()));
+        let target = layers
+            .target(self.layer, overlay)
+            .map(|l| (l.number, l.name.clone()));
         let name = target.as_ref().map_or("", |(_, name)| name.as_str());
         let button = ui
             .add_enabled(
@@ -1269,7 +1330,9 @@ impl Annotator {
             let button = ui
                 .add_enabled(addable && layers.editable, egui::Button::new("Add"))
                 .on_hover_text(format!("Add a {} for this image", layer.name))
-                .on_disabled_hover_text("There is one record for each image: select it in the list");
+                .on_disabled_hover_text(
+                    "There is one record for each image: select it in the list",
+                );
             button.widget_info(|| {
                 let label = format!("add {} of {node}", layer.name.to_lowercase());
                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
@@ -1416,8 +1479,7 @@ impl Annotator {
                     .iter()
                     .zip(&edited.values)
                     .all(|(f, text)| f.kind().is_some_and(|k| k.parse(text).is_ok()));
-            if before.is_some_and(|i| i.shape != edited.shape || i.values != edited.values)
-                && valid
+            if before.is_some_and(|i| i.shape != edited.shape || i.values != edited.values) && valid
             {
                 self.send_record(layer, Some(id), edited.shape, Some(edited.values));
             }
@@ -1503,9 +1565,15 @@ mod tests {
             ..Item::default()
         };
         assert_eq!(listed(&item, &layer()), "rectangle 3, 1 · 4×2 · kind=part");
-        let said = Item { text: Some("Box(part)".into()), ..item };
+        let said = Item {
+            text: Some("Box(part)".into()),
+            ..item
+        };
         assert_eq!(listed(&said, &layer()), "Box(part)");
-        let overlay = OverlayItem { shape: rectangle([0.0, 0.0, 1.0, 1.0]), text: None };
+        let overlay = OverlayItem {
+            shape: rectangle([0.0, 0.0, 1.0, 1.0]),
+            text: None,
+        };
         assert_eq!(listed_overlay(&overlay), "rectangle 0, 0 · 1×1");
         assert_eq!(mark(ItemState::Saved), "");
         assert_eq!(mark(ItemState::Deleted), "× ");
@@ -1516,10 +1584,23 @@ mod tests {
         let mut points = layer();
         points.number = 1;
         points.shape = Some(ShapeKind::Point);
-        let layers = Layers { layers: vec![layer(), points], overlays: Vec::new(), editable: true, hidden: false };
-        let rectangle = OverlayItem { shape: rectangle([0.0, 0.0, 1.0, 1.0]), text: None };
+        let layers = Layers {
+            layers: vec![layer(), points],
+            overlays: Vec::new(),
+            editable: true,
+            hidden: false,
+        };
+        let rectangle = OverlayItem {
+            shape: rectangle([0.0, 0.0, 1.0, 1.0]),
+            text: None,
+        };
         let point = OverlayItem {
-            shape: Shape::Point { x: 1.0, y: 1.0, label: None, color: None },
+            shape: Shape::Point {
+                x: 1.0,
+                y: 1.0,
+                label: None,
+                color: None,
+            },
             text: None,
         };
         // The one which is edited, if it fits, else the first which does.
@@ -1527,7 +1608,11 @@ mod tests {
         assert_eq!(layers.target(1, &rectangle).map(|l| l.number), Some(0));
         assert_eq!(layers.target(0, &point).map(|l| l.number), Some(1));
         let polygon = OverlayItem {
-            shape: Shape::Polygon { points: vec![[0.0, 0.0]; 3], label: None, color: None },
+            shape: Shape::Polygon {
+                points: vec![[0.0, 0.0]; 3],
+                label: None,
+                color: None,
+            },
             text: None,
         };
         assert!(layers.target(0, &polygon).is_none());
@@ -1584,13 +1669,16 @@ mod tests {
         assert_eq!(at(15.0, 15.0, true), None);
         let size = egui::vec2(30.0, 30.0);
         let from = egui::pos2(10.0, 10.0);
-        let more = dragged(&shape, Handle::NewCorner(1), from, egui::pos2(40.0, 25.0), size);
+        let more = dragged(
+            &shape,
+            Handle::NewCorner(1),
+            from,
+            egui::pos2(40.0, 25.0),
+            size,
+        );
         let Shape::Polygon { points, .. } = more else {
             panic!();
         };
-        assert_eq!(
-            points,
-            [[0.0, 0.0], [20.0, 0.0], [30.0, 25.0], [0.0, 20.0]]
-        );
+        assert_eq!(points, [[0.0, 0.0], [20.0, 0.0], [30.0, 25.0], [0.0, 20.0]]);
     }
 }

@@ -154,9 +154,7 @@ fn code(line: &str) -> &str {
 fn imported(item: &str) -> (&str, Option<&str>) {
     let mut words = item.split_whitespace();
     let name = words.next().unwrap_or_default();
-    let alias = (words.next() == Some("as"))
-        .then(|| words.next())
-        .flatten();
+    let alias = (words.next() == Some("as")).then(|| words.next()).flatten();
     (name, alias)
 }
 

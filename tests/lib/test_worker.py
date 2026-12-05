@@ -2387,3 +2387,186 @@ def test_without_opengl_immvision_raises_and_the_view_goes_on(tmp_path, monkeypa
     finally:
         worker.process.kill()
         worker.process.wait()
+
+
+DISPLAYS = """
+import numpy as np
+import plexure
+from plexure import image, node
+
+@node()
+def shown(n: int) -> int:
+    plexure.display(n * 2)
+    plexure.display({"a": [1, 2]}, "mapping")
+    for i in range(3):
+        plexure.display(i, "loop")
+    assert plexure.display("same", "text") == "same"
+    return n
+
+@node()
+@image(dims="HxW")
+def pictures() -> np.ndarray:
+    plexure.display(np.zeros((3, 4)), "picture")
+    plexure.display(np.zeros((3, 4, 5)), "volume")
+    plexure.display(np.zeros(3), "vector")
+    return np.zeros((2, 2))
+
+@node()
+def many() -> int:
+    for i in range(40):
+        plexure.display(i)
+    plexure.display(-1, "display 2")
+    return 0
+
+@node()
+def breaks() -> int:
+    plexure.display(1, "before")
+    raise RuntimeError("boom")
+
+@node()
+def never() -> int:
+    plexure.display(1)
+    return 1
+
+def outside() -> int:
+    return plexure.display(7)
+"""
+
+
+def events_until(worker, kind):
+    events = []
+    while True:
+        events.append(receive(worker))
+        if events[-1]["event"] == kind:
+            return events
+
+
+def displayed(worker, run, path=(), id=100):
+    send(worker, op="value", id=id, query={"run": run, "path": list(path), "offset": 0})
+    answer = receive(worker)
+    assert answer["event"] == "value", answer
+    return answer["page"]["Ok"]
+
+
+def test_displays_values_of_a_run_as_a_tree_of_their_labels(start):
+    worker, _ = start(DISPLAYS)
+    n = {"kind": "value", "name": "n", "ty": "int", "text": "4"}
+    send(worker, op="run", run=1, node=0, args=[n], debug=50)
+    events = events_until(worker, "done")
+    *debug, done = events
+    assert all(e["event"] == "debug" and e["run"] == 1 for e in debug)
+    assert done["output"]["text"] == "4"
+    last = debug[-1]["shown"]
+    assert last["count"] == 4
+    assert last["figures"] is False
+    assert last["text"] == "display 1=8, mapping={'a': [1, 2]}, loop=2, text='same'"
+
+    page = displayed(worker, 50)
+    assert page["item"]["len"] == 4
+    keys = [(c["key"], c["field"], c["text"]) for c in page["children"]]
+    assert keys == [
+        ("display 1", True, "8"),
+        ("mapping", True, "1 item"),
+        ("loop", True, "2"),
+        ("text", True, "'same'"),
+    ]
+    inner = displayed(worker, 50, [1])
+    assert [(c["key"], c["text"]) for c in inner["children"]] == [("'a'", "2 items")]
+
+    # The UI is told of what is displayed as of its time, by an alias.
+    send(worker, op="alias", run=60, of=50)
+    assert displayed(worker, 60, id=101)["item"]["len"] == 4
+    send(worker, op="forget", runs=[60])
+    send(worker, op="value", id=102, query={"run": 60, "path": [], "offset": 0})
+    assert "Err" in receive(worker)["page"]
+    assert displayed(worker, 50, id=103)["item"]["len"] == 4
+    send(worker, op="forget", runs=[50])
+    send(worker, op="value", id=104, query={"run": 50, "path": [], "offset": 0})
+    assert "Err" in receive(worker)["page"]
+
+
+def test_nothing_is_kept_without_debug_display(start):
+    worker, _ = start(DISPLAYS)
+    n = {"kind": "value", "name": "n", "ty": "int", "text": "4"}
+    send(worker, op="run", run=1, node=0, args=[n])
+    assert receive(worker)["event"] == "done"
+    send(worker, op="run", run=2, node=4, args=[])
+    assert receive(worker)["event"] == "done"
+
+
+def test_arrays_are_images_where_the_image_decoration_says(start):
+    require("numpy")
+    worker, _ = start(DISPLAYS)
+    send(worker, op="run", run=1, node=1, args=[], debug=9)
+    *_, done = events_until(worker, "done")
+    assert done["output"]["image"]["dims"] == "HxW"
+    page = displayed(worker, 9)
+    by_label = {c["key"]: c for c in page["children"]}
+    assert by_label["picture"]["image"]["dims"] == "HxW"
+    # A different number of axes is no image of the node's.
+    assert "image" not in by_label["volume"]
+    assert "image" not in by_label["vector"]
+    assert by_label["vector"]["table"]["rows"] == 3
+
+
+def test_displays_are_limited_and_labels_replace(start):
+    worker, _ = start(DISPLAYS)
+    send(worker, op="run", run=1, node=2, args=[], debug=9)
+    *debug, done = events_until(worker, "done")
+    assert done["event"] == "done"
+    shown = debug[-1]["shown"]
+    assert shown["count"] == 25
+    assert shown["text"].endswith(" (+15 not kept)")
+    page = displayed(worker, 9)
+    assert len(page["children"]) == 25
+    # "display 2" was displayed again, which replaced the second one.
+    assert page["children"][1]["text"] == "-1"
+
+
+def test_what_a_failing_run_displayed_is_there(start):
+    worker, _ = start(DISPLAYS)
+    send(worker, op="run", run=1, node=3, args=[], debug=9)
+    events = events_until(worker, "failed")
+    assert events[-2]["event"] == "debug"
+    assert events[-2]["shown"]["text"] == "before=1"
+    assert displayed(worker, 9)["children"][0]["text"] == "1"
+
+
+def test_display_only_returns_its_value_outside_runs_with_debug_display():
+    assert plexure.display(3, "outside") == 3
+    with pytest.raises(TypeError, match="label must be a string"):
+        plexure.display(3, 4)  # pyright: ignore[reportArgumentType]
+
+
+def test_the_display_example_shows_what_it_says(start):
+    require("numpy")
+    require("polars")
+    path = Path(__file__).parents[2] / "examples" / "display.py"
+    worker, loaded = start(path.read_text())
+    assert [n["name"] for n in loaded["graph"]["nodes"]] == [
+        "relax",
+        "picture",
+        "breaks",
+    ]
+    send(worker, op="run", run=1, node=0, args=[], debug=10)
+    *_, done = events_until(worker, "done")
+    assert float(done["output"]["text"]) == pytest.approx(0.6**12)
+    page = displayed(worker, 10)
+    keys = [c["key"] for c in page["children"]]
+    assert keys[:3] == ["error", "step 0", "step 1"]
+    assert len(keys) == 13
+    # Only the latest of "error".
+    assert float(page["children"][0]["text"]) == pytest.approx(0.6**12)
+
+    send(worker, op="run", run=2, node=1, args=[], debug=11)
+    events_until(worker, "done")
+    by_label = {c["key"]: c for c in displayed(worker, 11)["children"]}
+    assert "table" in by_label["red channel (two axes: a table)"]
+    assert by_label["pixels (three axes: an image)"]["image"]["dims"] == "HxWx3"
+    assert by_label["means"]["table"]["rows"] == 32
+    assert by_label["an Image"]["image"]["channels"] == 3
+
+    send(worker, op="run", run=3, node=2, args=[], debug=12)
+    *_, failed = events_until(worker, "failed")
+    assert failed["failure"]["message"] == "RuntimeError: stopped on purpose"
+    assert displayed(worker, 12)["children"][0]["text"] == "2"

@@ -2,8 +2,7 @@
 
 use crate::control;
 use crate::session::{RootAccess, Session};
-use plexure_core::command::SessionKind;
-use axum::extract::{Extension, Query, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::map_response;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -14,12 +13,16 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use futures_util::stream::{self, StreamExt};
-use serde::Serialize;
+use plexure_core::command::SessionKind;
 use plexure_core::{
-    AnnotateRequest, InteractQuery, PluginAllQuery, PluginQuery,
-    COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, DirQuery, DocQuery, ExportQuery, FolderQuery, SearchQuery,
-    Folders, ForgetRecent, PathQuery, ImageQuery, LOG_EVENT, LogCursor, Batch, RUNS_EVENT, Demand, RunAction, NodeAction, OpenFile, PageQuery, Restore, SetParameter, SetPyodide, SetTheme, Shutdown, ValueQuery, SelectRow, Unselect};
+    AnnotateRequest, Batch, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot, Demand, DirQuery,
+    DocQuery, ExportQuery, FolderQuery, Folders, ForgetRecent, ImageQuery, InteractQuery,
+    LOG_EVENT, LogCursor, NodeAction, OpenFile, PageQuery, PathQuery, PluginAllQuery, PluginQuery,
+    RUNS_EVENT, Restore, RunAction, SearchQuery, SelectRow, SetParameter, SetPyodide, SetTheme,
+    Shutdown, Unselect, ValueQuery,
+};
 use rust_embed::Embed;
+use serde::Serialize;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
@@ -164,10 +167,7 @@ async fn plugin(State(session): State<Session>, Json(query): Json<PluginQuery>) 
 }
 
 /// What a plugin answers about all files the session keeps.
-async fn plugin_all(
-    State(session): State<Session>,
-    Json(query): Json<PluginAllQuery>,
-) -> Response {
+async fn plugin_all(State(session): State<Session>, Json(query): Json<PluginAllQuery>) -> Response {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     session.plugin_all(query, move |data| {
         let _ = sender.send(data);

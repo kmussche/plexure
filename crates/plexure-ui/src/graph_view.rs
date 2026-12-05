@@ -51,10 +51,7 @@ fn row_rect(rect: Rect, has_doc: bool, i: usize) -> Rect {
 
 /// Text in a box. Not selectable, so that dragging it drags the box.
 fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
-    ui.put(
-        rect,
-        egui::Label::new(text).truncate().selectable(false),
-    );
+    ui.put(rect, egui::Label::new(text).truncate().selectable(false));
 }
 
 /// A box which can be clicked and dragged: whether it was clicked, and how far it
@@ -161,12 +158,12 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             }
         };
         match edge.kind {
-            EdgeKind::Data | EdgeKind::Overlay | EdgeKind::Decision => curve(ui, from, to, edge_stroke),
+            EdgeKind::Data | EdgeKind::Overlay | EdgeKind::Decision => {
+                curve(ui, from, to, edge_stroke)
+            }
             // Dashed: not the result of the node, but all that is stored.
             // A table of metadata is not a result of the node either.
-            EdgeKind::Query(_) | EdgeKind::Table => {
-                dashed_curve(ui, from, to, edge_stroke)
-            }
+            EdgeKind::Query(_) | EdgeKind::Table => dashed_curve(ui, from, to, edge_stroke),
             EdgeKind::Argument | EdgeKind::Definition | EdgeKind::Condition => {
                 curve(ui, from, to, param_stroke)
             }
@@ -192,7 +189,11 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             parameter: parameter.id,
         };
         // Nothing in use is affected by what is not in use.
-        ui.set_opacity(if graph.parameter_in_use(key) { 1.0 } else { UNUSED_OPACITY });
+        ui.set_opacity(if graph.parameter_in_use(key) {
+            1.0
+        } else {
+            UNUSED_OPACITY
+        });
         let (clicked, delta) = box_area(ui, rect, Id::unique(("parameter-box", i)));
         if clicked {
             done.clicked = Some(Selection::Parameter(key));
@@ -238,7 +239,11 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
     ui.set_opacity(1.0);
     for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
-        ui.set_opacity(if graph.inactive(node.id) { UNUSED_OPACITY } else { 1.0 });
+        ui.set_opacity(if graph.inactive(node.id) {
+            UNUSED_OPACITY
+        } else {
+            1.0
+        });
         let (clicked, delta) = box_area(ui, rect, Id::unique(("node-box", node.id.0)));
         if clicked {
             done.clicked = Some(Selection::Node(node.id));
@@ -372,19 +377,15 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                     };
                     (text, visuals.text_color())
                 }
-                Binding::Setter { .. } => (
-                    format!("{}  · setter", input.name),
-                    visuals.text_color(),
-                ),
-                Binding::Progress => (
-                    format!("{}  · progress", input.name),
-                    visuals.text_color(),
-                ),
-                Binding::Cancel => (
-                    format!("{}  · cancel", input.name),
-                    visuals.text_color(),
-                ),
-                Binding::Query { what: Query::History, .. } => (
+                Binding::Setter { .. } => {
+                    (format!("{}  · setter", input.name), visuals.text_color())
+                }
+                Binding::Progress => (format!("{}  · progress", input.name), visuals.text_color()),
+                Binding::Cancel => (format!("{}  · cancel", input.name), visuals.text_color()),
+                Binding::Query {
+                    what: Query::History,
+                    ..
+                } => (
                     format!("{}: {}  · history", input.name, input.ty),
                     visuals.text_color(),
                 ),

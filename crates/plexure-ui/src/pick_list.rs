@@ -87,7 +87,10 @@ mod tests {
     fn matches_are_told_by_their_positions() {
         let items = ["model.py".to_owned(), "mode".to_owned(), "other".to_owned()];
         let positions = |filter| -> Vec<usize> {
-            matching(filter, &items).into_iter().map(|(i, _)| i).collect()
+            matching(filter, &items)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect()
         };
         assert_eq!(positions(" "), [0, 1, 2]);
         assert_eq!(positions("mod"), [1, 0]);

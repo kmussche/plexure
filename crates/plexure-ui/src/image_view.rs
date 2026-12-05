@@ -10,20 +10,19 @@
 //! While a result is computed again, the one before stays, with a spinner on top.
 
 use crate::annotation_view::{self, Annotator};
-use plexure_core::ItemState;
-use crate::plot_view::{Live, ShownPlot};
 use crate::icons;
+use crate::plot_view::{Live, ShownPlot};
 use crate::spinner::spinner;
-use crate::value_view::{NotThere, Target, done, not_done, target_item};
+use crate::value_view::{self, NotThere, Target, done, not_done, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::{
-    Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui,
-    Vec2,
+    Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2,
 };
+use plexure_core::ItemState;
 use plexure_core::tree::Path;
 use plexure_core::{
-    Edit, NodeId, ImageContent, ImageData, ImageInfo, ImageQuery, PLOT_SIZES, Pixels, PlotBackend, PlotRender,
-    PlotResolution, PlotSettings, RenderSize, Shape,
+    Edit, ImageContent, ImageData, ImageInfo, ImageQuery, NodeId, PLOT_SIZES, Pixels, PlotBackend,
+    PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
 };
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
@@ -65,6 +64,13 @@ fn render(settings: PlotSettings, area: Vec2, ppp: f32) -> Option<PlotRender> {
 
 /// How the plots of node `name` are drawn unless chosen otherwise.
 fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
+    // What a node displayed is drawn once, not interactive.
+    if value_view::split_key(name).1 {
+        return PlotSettings {
+            interactive: false,
+            ..PlotSettings::default()
+        };
+    }
     let node = app.snapshot.graph.nodes().iter().find(|n| n.name == name);
     node.and_then(|n| n.plot).unwrap_or_default()
 }
@@ -266,7 +272,10 @@ impl ImageView {
     /// Whether `query` is what it waits for.
     pub(crate) fn awaits(&self, query: &ImageQuery) -> bool {
         self.pending.as_ref().is_some_and(|(q, _)| q == query)
-            || self.overlays.values().any(|o| o.pending.as_ref() == Some(query))
+            || self
+                .overlays
+                .values()
+                .any(|o| o.pending.as_ref() == Some(query))
     }
 
     /// Takes the answer, which can be large, if it is [awaited](Self::awaits).
@@ -486,7 +495,14 @@ fn contents(
     let node = target.label.as_str();
     // A Dear ImGui view stays, and takes input, while its node runs again.
     if current.is_none() && view.live.as_ref().is_some_and(|live| live.drawn) {
-        interactive(app, ui, target, view, None, view.live.as_ref().and_then(|l| l.source.clone()));
+        interactive(
+            app,
+            ui,
+            target,
+            view,
+            None,
+            view.live.as_ref().and_then(|l| l.source.clone()),
+        );
         return;
     }
     let info = current.as_ref().map(|(_, info)| info);
@@ -535,7 +551,10 @@ fn contents(
         .and_then(|n| {
             let tables = &n.annotate.as_ref()?.tables;
             let graph = &app.snapshot.graph;
-            let tables: Vec<_> = tables.iter().filter_map(|&t| graph.table(t).cloned()).collect();
+            let tables: Vec<_> = tables
+                .iter()
+                .filter_map(|&t| graph.table(t).cloned())
+                .collect();
             Some((n.id, tables))
         })
         .map(|(id, layers)| {
@@ -567,7 +586,11 @@ fn contents(
         }
         let fit = ui.add_enabled(view.zoom.is_some(), egui::Button::new("Fit"));
         let hint = "Show the whole image. Also: double click it. Scroll to zoom, drag to pan";
-        if fit.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
+        if fit
+            .on_hover_text(hint)
+            .on_disabled_hover_text(hint)
+            .clicked()
+        {
             view.zoom = None;
         }
         if has_shapes {
@@ -581,8 +604,16 @@ fn contents(
         }
         if annotated.is_some() {
             for (what, hidden, hint) in [
-                ("Annotations", &mut view.hide_annotations, "Draw the records on the image, and edit them there"),
-                ("Sidebar", &mut view.hide_sidebar, "The lists of overlays and records, and the form"),
+                (
+                    "Annotations",
+                    &mut view.hide_annotations,
+                    "Draw the records on the image, and edit them there",
+                ),
+                (
+                    "Sidebar",
+                    &mut view.hide_sidebar,
+                    "The lists of overlays and records, and the form",
+                ),
             ] {
                 let mut show = !*hidden;
                 let checkbox = ui.checkbox(&mut show, what).on_hover_text(hint);
@@ -642,7 +673,11 @@ fn contents(
                     shape: table.region.as_ref().map(|r| r.shape),
                     many: table.many,
                     usable,
-                    items: if usable { items.cloned().collect() } else { Vec::new() },
+                    items: if usable {
+                        items.cloned().collect()
+                    } else {
+                        Vec::new()
+                    },
                     index,
                     size: egui::vec2(width as f32, height as f32),
                     fields: table.fields.clone(),
@@ -667,7 +702,10 @@ fn contents(
         view.annotator.settle(&layers);
         Some(layers)
     });
-    if let Some(layers) = editing.as_ref().filter(|l| l.editable && !view.hide_sidebar) {
+    if let Some(layers) = editing
+        .as_ref()
+        .filter(|l| l.editable && !view.hide_sidebar)
+    {
         egui::Panel::right(egui::Id::unique(("annotations", node)))
             .default_size(290.0)
             .show(ui, |ui| view.annotator.list(ui, node, layers));
@@ -773,7 +811,11 @@ fn fetch_overlays(
         // One at a time while stepping through a batch.
         let busy = overlay.pending.as_ref().is_some_and(|p| p.run == run);
         let fetches = app.reaches(run);
-        if !there && !busy && fetches && let Some(backend) = &mut app.backend {
+        if !there
+            && !busy
+            && fetches
+            && let Some(backend) = &mut app.backend
+        {
             overlay.pending = Some(query.clone());
             backend.request_image(ctx, query);
         }
@@ -830,21 +872,26 @@ fn draw_shapes(
             let bounds = annotation_view::bounds(shape);
             let mut rect = Rect::from_min_max(on_screen(bounds.min), on_screen(bounds.max));
             // Closed, along the edge.
-            let outline = |painter: &egui::Painter, mut corners: Vec<Pos2>, stroke: egui::Stroke, dashes| {
-                match dashes {
-                    Some((dash, gap)) => {
-                        corners.push(corners[0]);
-                        painter.extend(egui::Shape::dashed_line(&corners, stroke, dash, gap));
+            let outline =
+                |painter: &egui::Painter, mut corners: Vec<Pos2>, stroke: egui::Stroke, dashes| {
+                    match dashes {
+                        Some((dash, gap)) => {
+                            corners.push(corners[0]);
+                            painter.extend(egui::Shape::dashed_line(&corners, stroke, dash, gap));
+                        }
+                        None => {
+                            painter.add(egui::Shape::closed_line(corners, stroke));
+                        }
                     }
-                    None => {
-                        painter.add(egui::Shape::closed_line(corners, stroke));
-                    }
-                }
-            };
+                };
             match shape {
                 Shape::Rectangle { .. } => {
-                    let corners =
-                        vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+                    let corners = vec![
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                    ];
                     if let Some(fill) = fill {
                         painter.rect_filled(rect, 0.0, fill);
                     }
@@ -858,7 +905,12 @@ fn draw_shapes(
                     let center = rect.center();
                     match style {
                         Style::Saved | Style::New | Style::Changed => {
-                            painter.circle(center, 4.5, color, egui::Stroke::new(1.0, Color32::BLACK));
+                            painter.circle(
+                                center,
+                                4.5,
+                                color,
+                                egui::Stroke::new(1.0, Color32::BLACK),
+                            );
                         }
                         _ => {
                             if selected {
@@ -914,7 +966,11 @@ fn shapes_of(
 ) -> Vec<(Shape, Option<String>)> {
     let with_texts = |shapes: &[Shape], texts: &[String]| -> Vec<(Shape, Option<String>)> {
         let text = |i: usize| texts.get(i).filter(|t| !t.is_empty()).cloned();
-        shapes.iter().enumerate().map(|(i, s)| (s.clone(), text(i))).collect()
+        shapes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), text(i)))
+            .collect()
     };
     let mut all = pixels.map_or_else(Vec::new, |p| with_texts(&p.shapes, &p.texts));
     let overlaid = view_overlays
@@ -962,7 +1018,12 @@ fn plot_controls(
     if !settings.interactive {
         ui.separator();
         for (backend, name, text, hint) in [
-            (PlotBackend::Agg, "agg", "Agg", "Pixels, drawn by matplotlib"),
+            (
+                PlotBackend::Agg,
+                "agg",
+                "Agg",
+                "Pixels, drawn by matplotlib",
+            ),
             (
                 PlotBackend::Svg,
                 "svg",
@@ -1115,12 +1176,15 @@ fn batch_controls(ui: &mut Ui, node: &str, view: &mut ImageView, count: u64) {
     ui.horizontal(|ui| {
         let button = |ui: &mut Ui, enabled: bool, text: &str, label: String| {
             let response = ui.add_enabled(enabled, egui::Button::new(text));
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label)
-            });
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
             response.clicked()
         };
-        if button(ui, view.index > 0, "< Prev", format!("previous image of {node}")) {
+        if button(
+            ui,
+            view.index > 0,
+            "< Prev",
+            format!("previous image of {node}"),
+        ) {
             view.index -= 1;
         }
         let index = ui.add(
@@ -1139,7 +1203,12 @@ fn batch_controls(ui: &mut Ui, node: &str, view: &mut ImageView, count: u64) {
                     format!("image index of {node}"),
                 )
             });
-        if button(ui, view.index < last, "Next >", format!("next image of {node}")) {
+        if button(
+            ui,
+            view.index < last,
+            "Next >",
+            format!("next image of {node}"),
+        ) {
             view.index += 1;
         }
         ui.label(format!("of 0 to {last}"));
@@ -1294,7 +1363,11 @@ fn canvas(
     };
     let painter = ui.painter_at(area);
     // Gray, so that black and white edges of images stand out.
-    painter.rect_filled(area, 0.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    painter.rect_filled(
+        area,
+        0.0,
+        ui.visuals().widgets.noninteractive.bg_stroke.color,
+    );
     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
     let image_rect = on_screen(Rect::from_min_size(Pos2::ZERO, full));
     let mut svg_pixels = None;
@@ -1315,7 +1388,11 @@ fn canvas(
     let point_on_screen = |p: Pos2| origin + p.to_vec2() * zoom.scale;
     // What other things draw: dashed, and under the records.
     let overlays: Vec<(Shape, Option<String>)> = match editing {
-        Some(layers) => layers.overlays.iter().map(|o| (o.shape.clone(), o.text.clone())).collect(),
+        Some(layers) => layers
+            .overlays
+            .iter()
+            .map(|o| (o.shape.clone(), o.text.clone()))
+            .collect(),
         None if view.hide_overlays || info.figure => Vec::new(),
         None => shapes_of(&view.overlays, loaded.content.pixels(), index),
     };
@@ -1323,7 +1400,14 @@ fn canvas(
     let styled: Vec<(Shape, Style)> = overlays
         .iter()
         .enumerate()
-        .map(|(i, (shape, _))| (shape.clone(), Style::Overlay { selected: chosen == Some(i) }))
+        .map(|(i, (shape, _))| {
+            (
+                shape.clone(),
+                Style::Overlay {
+                    selected: chosen == Some(i),
+                },
+            )
+        })
         .collect();
     let drawn = draw_shapes(&painter, &styled, point_on_screen);
     // The records: those of the layers which are not edited first, then those
@@ -1369,7 +1453,11 @@ fn canvas(
                 selected_shape = found
                     .filter(|&i| items[i].state != ItemState::Deleted)
                     .and_then(|i| shapes.get(i).map(|(shape, _)| shape.clone()));
-                annotations = items.iter().zip(&drawn_here).map(|(i, (rect, _))| (i.id, *rect)).collect();
+                annotations = items
+                    .iter()
+                    .zip(&drawn_here)
+                    .map(|(i, (rect, _))| (i.id, *rect))
+                    .collect();
                 rects = drawn_here;
             } else {
                 others.extend(drawn_here);
@@ -1383,7 +1471,12 @@ fn canvas(
     if !outline.is_empty() {
         outline = outline.into_iter().map(point_on_screen).collect();
         for &corner in &outline {
-            painter.circle(corner, 3.0, Color32::WHITE, egui::Stroke::new(1.0, Color32::BLACK));
+            painter.circle(
+                corner,
+                3.0,
+                Color32::WHITE,
+                egui::Stroke::new(1.0, Color32::BLACK),
+            );
         }
         outline.extend(response.hover_pos());
         let stroke = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
@@ -1400,7 +1493,11 @@ fn canvas(
         .zip(pixels)
         .and_then(|((x, y), pixels)| describe(info, pixels, index, x, y));
     if let (Some(text), Some(pointer)) = (&mut hover, response.hover_pos()) {
-        let under = drawn.iter().chain(&others).chain(&rects).filter(|(rect, _)| rect.contains(pointer));
+        let under = drawn
+            .iter()
+            .chain(&others)
+            .chain(&rects)
+            .filter(|(rect, _)| rect.contains(pointer));
         for label in under.filter_map(|(_, label)| label.as_deref()) {
             *text += &format!("\n{} {label}", icons::RECTANGLE);
         }
@@ -1475,14 +1572,8 @@ fn draw_svg(
     };
     if svg.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != view) {
         let mut pixmap = tiny_skia::Pixmap::new(view.size[0], view.size[1])?;
-        let transform = tiny_skia::Transform::from_row(
-            view.scale,
-            0.0,
-            0.0,
-            view.scale,
-            offset.x,
-            offset.y,
-        );
+        let transform =
+            tiny_skia::Transform::from_row(view.scale, 0.0, 0.0, view.scale, offset.x, offset.y);
         resvg::render(&svg.tree, transform, &mut pixmap.as_mut());
         let image = egui::ColorImage::from_rgba_premultiplied(
             [view.size[0] as usize, view.size[1] as usize],

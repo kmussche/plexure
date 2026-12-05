@@ -9,7 +9,8 @@ these are annotated :class:`SetValue`, :class:`SetProgress` and
 :class:`ShouldStop`), show arrays
 with :func:`image`, have the user enter :func:`metadata` about them (draw on them)
 and :func:`query` what was saved,
-and choose how plots are drawn with :func:`plot`, then run
+choose how plots are drawn with :func:`plot`, and :func:`display` values from
+inside a node while debugging, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
@@ -21,6 +22,7 @@ import os as _os
 import subprocess as _subprocess
 import sys as _sys
 
+from ._display import display
 from ._image import Image
 from ._plexure import (
     Node,
@@ -62,6 +64,7 @@ __all__ = [
     "cancel",
     "clear_graph",
     "conditional",
+    "display",
     "graph",
     "image",
     "metadata",

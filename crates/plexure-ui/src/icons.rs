@@ -30,6 +30,8 @@ pub(crate) const CANCEL: &str = "⏹";
 pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
+/// What a node displays while debugging.
+pub(crate) const DEBUG: &str = "🐞";
 
 /// Picks a file or folder.
 pub(crate) const BROWSE: &str = "📂";
@@ -51,7 +53,39 @@ pub(crate) const REDO: &str = "↪";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    FILES, GRAPH, LIVE, RUNS, LOGGING, HIGHLIGHT, SETTINGS, RESET_VIEW, TABLE, PLOT, IMAGE,
-    VALUE, OPEN, FULLSCREEN, EXIT_FULLSCREEN, RECOMPUTE, RUN, CONFIRM, CANCEL, CLEAR, MORE, STORED, HOME, BACK, FORWARD, PAN, ZOOM,
-    RECTANGLE, POINT, POLYGON, UNDO, REDO, BROWSE, RECENT,
+    FILES,
+    GRAPH,
+    LIVE,
+    RUNS,
+    LOGGING,
+    HIGHLIGHT,
+    SETTINGS,
+    RESET_VIEW,
+    TABLE,
+    PLOT,
+    IMAGE,
+    VALUE,
+    OPEN,
+    FULLSCREEN,
+    EXIT_FULLSCREEN,
+    RECOMPUTE,
+    RUN,
+    CONFIRM,
+    CANCEL,
+    CLEAR,
+    MORE,
+    STORED,
+    DEBUG,
+    HOME,
+    BACK,
+    FORWARD,
+    PAN,
+    ZOOM,
+    RECTANGLE,
+    POINT,
+    POLYGON,
+    UNDO,
+    REDO,
+    BROWSE,
+    RECENT,
 ];

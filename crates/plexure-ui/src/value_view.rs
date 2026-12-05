@@ -9,14 +9,14 @@
 //! While a result is computed again, the tree of the one before stays, until all
 //! that is open of the new one is there.
 
-use crate::spinner::spinner;
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
+use crate::spinner::spinner;
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
 use egui::{Id, Rect, RichText, Ui};
-use plexure_core::tree::{Path, VALUE_PAGE};
 use plexure_core::protocol::Output;
+use plexure_core::tree::{Path, VALUE_PAGE};
 use plexure_core::{Item, NodeState, ValueData, ValuePage, ValueQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -59,6 +59,24 @@ impl Target {
     }
 }
 
+/// What the key of a tab, and the node of a target, start with when they are about
+/// what a node displayed rather than its result. No node name has a colon.
+const DEBUG: &str = "debug:";
+
+/// The key of the tab of what `node` displayed.
+pub(crate) fn debug_key(node: &str) -> String {
+    format!("{DEBUG}{node}")
+}
+
+/// The name of the node a key, or the node of a target, is about, and whether it
+/// is about what the node displayed.
+pub(crate) fn split_key(key: &str) -> (&str, bool) {
+    match key.strip_prefix(DEBUG) {
+        Some(node) => (node, true),
+        None => (key, false),
+    }
+}
+
 type Answer = Rc<Result<ValuePage, String>>;
 
 /// The parts of structured results received so far.
@@ -69,7 +87,6 @@ pub(crate) struct Values {
     /// Asked for while drawing, to be requested.
     wanted: Vec<ValueQuery>,
 }
-
 
 impl Values {
     /// The answer to `query`, if it is there; else it will be asked for.
@@ -234,7 +251,13 @@ pub struct ShownValue {
 
 /// The state of the run `node` last finished.
 pub(crate) fn done<'a>(app: &'a PlexureApp, node: &str) -> Option<(u64, &'a Output)> {
-    let id = app.snapshot.graph.nodes().iter().find(|n| n.name == node)?.id;
+    let id = app
+        .snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.name == node)?
+        .id;
     match app.snapshot.nodes.get(id.0) {
         Some(NodeState::Done { run, output, .. }) => Some((*run, output)),
         _ => None,
@@ -264,19 +287,53 @@ pub(crate) fn not_done(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
     }
 }
 
+/// Why `node` has nothing displayed to show.
+pub(crate) fn not_displayed(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
+    let name = app.snapshot.graph.node(id).map_or("", |n| n.name.as_str());
+    if !app.debug.contains(name) {
+        return NotThere::Gone("Debug display is off for this node.".into());
+    }
+    match app.snapshot.nodes.get(id.0) {
+        Some(
+            NodeState::Pending
+            | NodeState::Running { .. }
+            | NodeState::Blocked { .. }
+            | NodeState::Idle
+            | NodeState::Waiting,
+        ) => NotThere::Computing("Waiting for the node to run…".into()),
+        _ => NotThere::Gone("The node has not displayed anything.".into()),
+    }
+}
+
+/// The title of the tab with `key`, with its icon.
+pub(crate) fn title(app: &PlexureApp, key: &str) -> String {
+    let (node, debug) = split_key(key);
+    if debug {
+        return format!("{} {node} displays", crate::icons::DEBUG);
+    }
+    let text = done(app, node).map_or_else(
+        || app.trees.get(key).is_some_and(|t| t.text.is_some()),
+        |(_, output)| !output.tree,
+    );
+    let icon = if text {
+        crate::icons::OPEN
+    } else {
+        crate::icons::VALUE
+    };
+    format!("{icon} {node}")
+}
+
 /// The value a tab is about, once it is there: the run it belongs to and, for a
 /// value inside the result, what the tree says about it.
-pub(crate) fn target_item(
-    app: &mut PlexureApp,
-    target: &Target,
-) -> Result<(u64, Item), NotThere> {
+pub(crate) fn target_item(app: &mut PlexureApp, target: &Target) -> Result<(u64, Item), NotThere> {
     let gone = |why: &str| NotThere::Gone(why.to_owned());
+    let (name, debug) = split_key(&target.node);
     let id = app
         .snapshot
         .graph
         .nodes()
         .iter()
-        .find(|n| n.name == target.node)
+        .find(|n| n.name == name)
         .map(|n| n.id)
         .ok_or_else(|| gone("no such node"))?;
     if target.stored {
@@ -295,20 +352,28 @@ pub(crate) fn target_item(
         };
         return Ok((stored.revision, item));
     }
-    let Some((run, output)) = done(app, &target.node) else {
-        return Err(not_done(app, id));
-    };
-    if target.path.is_empty() {
-        let item = Item {
-            table: output.table.clone(),
-            image: output.image.clone(),
-            ..Item::default()
+    let run = if debug {
+        let Some(display) = app.snapshot.displays.get(&id) else {
+            return Err(not_displayed(app, id));
         };
-        return Ok((run, item));
-    }
-    if !output.tree {
-        return Err(gone("there is no such value in the result"));
-    }
+        display.run
+    } else {
+        let Some((run, output)) = done(app, name) else {
+            return Err(not_done(app, id));
+        };
+        if target.path.is_empty() {
+            let item = Item {
+                table: output.table.clone(),
+                image: output.image.clone(),
+                ..Item::default()
+            };
+            return Ok((run, item));
+        }
+        if !output.tree {
+            return Err(gone("there is no such value in the result"));
+        }
+        run
+    };
     let query = ValueQuery {
         run,
         path: target.path.clone(),
@@ -364,21 +429,33 @@ impl Tree<'_> {
 }
 
 /// The tab of the tree of a node, or of all of its text.
-pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
-    let Some(mut view) = app.trees.remove(name) else {
+pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, key: &str) {
+    let Some(mut view) = app.trees.remove(key) else {
         return;
     };
+    let (node, debug) = split_key(key);
+    let name = key;
     let id = app
         .snapshot
         .graph
         .nodes()
         .iter()
-        .find(|n| n.name == name)
+        .find(|n| n.name == node)
         .map(|n| n.id);
+    // What the node displayed is there until the node displays something else.
+    let displayed = id
+        .and_then(|id| app.snapshot.displays.get(&id))
+        .map(|d| d.run)
+        .filter(|_| debug);
+    let not_there = |app: &PlexureApp, id| match debug {
+        true => not_displayed(app, id),
+        false => not_done(app, id),
+    };
     // A result which is not a tree is shown as text, also while it is computed
     // again.
-    let computing = id.is_some_and(|id| matches!(not_done(app, id), NotThere::Computing(_)));
-    let (text, stale) = match done(app, name) {
+    let computing = id.is_some_and(|id| matches!(not_there(app, id), NotThere::Computing(_)));
+    let (text, stale) = match done(app, node) {
+        _ if debug => (None, false),
         Some((_, output)) => ((!output.tree).then(|| output.text.clone()), false),
         None => (view.text.take().filter(|_| computing), true),
     };
@@ -390,19 +467,20 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
         if stale {
             updating_overlay(ui, area, name);
         }
-        app.trees.insert(name.to_owned(), view);
+        app.trees.insert(key.to_owned(), view);
         return;
     }
-    let result = done(app, name).map(|(run, output)| (run, output.tree));
+    let result = match debug {
+        true => displayed.map(|run| (run, true)),
+        false => done(app, node).map(|(run, output)| (run, output.tree)),
+    };
     // The run to draw, and whether it is an earlier one.
     let drawn = match (result, id) {
         (Some((run, true)), _) => match view.run {
-            Some(old) if old != run && !complete(&mut app.values, &view, run) => {
-                Some((old, true))
-            }
+            Some(old) if old != run && !complete(&mut app.values, &view, run) => Some((old, true)),
             _ => Some((run, false)),
         },
-        (None, Some(id)) if matches!(not_done(app, id), NotThere::Computing(_)) => {
+        (None, Some(id)) if matches!(not_there(app, id), NotThere::Computing(_)) => {
             view.run.map(|old| (old, true))
         }
         _ => None,
@@ -442,6 +520,10 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
                 updating_overlay(ui, area, name);
             }
         }
+        (_, Some(id)) if debug => {
+            let (NotThere::Computing(why) | NotThere::Gone(why)) = not_displayed(app, id);
+            ui.weak(why);
+        }
         (_, Some(id)) => {
             ui.weak(crate::live_view::output_text(app, id));
         }
@@ -449,7 +531,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
             ui.weak("no such node");
         }
     }
-    app.trees.insert(name.to_owned(), view);
+    app.trees.insert(key.to_owned(), view);
 }
 
 /// All of a result shown as text, wrapped.
@@ -492,14 +574,7 @@ fn contents(tree: &mut Tree<'_>, ui: &mut Ui) {
 }
 
 /// The `len` children of the value at `path`, which are `depth` below the result.
-fn children(
-    tree: &mut Tree<'_>,
-    ui: &mut Ui,
-    path: &Path,
-    label: &str,
-    len: u64,
-    depth: usize,
-) {
+fn children(tree: &mut Tree<'_>, ui: &mut Ui, path: &Path, label: &str, len: u64, depth: usize) {
     if len == 0 {
         ui.weak("empty");
         return;

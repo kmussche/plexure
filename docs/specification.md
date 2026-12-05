@@ -735,7 +735,16 @@ The menu of a node has:
 - for nodes with `cache` or `persist`, information about the results (see "Origin, recomputing
   and clearing");
 - the entries "Recompute", "Clear stored results" and "Show stored results", the latter two
-  only where they apply. Choosing one closes the menu, as does clicking outside it.
+  only where they apply, and "Debug display" (see "Debug display"). Choosing one closes the
+  menu, as does clicking outside it.
+
+### Debug table
+Below the output table, under the title "Debug", is a row for each node with debug display
+on (see "Debug display"); there is no such title without one. The columns are those of the
+output table, with one button: the name, what the node displayed as text (`label=value, ...`,
+cut off if it does not fit, with all of it on hover; else why there is none, such as "Waiting
+for the node to run…"), and a 🐞 button which shows it in a tab. The button is there once
+the node displayed something.
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
@@ -948,7 +957,8 @@ Kept per file (by its full path), also while another file is shown:
 - where boxes were moved to, the visible part of the graph and the selection;
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
-- which table, image, plot and value tabs are open;
+- which table, image, plot and value tabs are open, including those of what nodes displayed;
+- for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
@@ -1128,6 +1138,66 @@ A node returning a `Parameter` cannot be lazy: importing the file fails. A lazy 
 
 A node which only branches of conditional bindings take is on demand in the same way, see
 "Conditional bindings".
+
+## Debug display
+`plexure.display(value, label=None)` shows a value from inside the body of a node function.
+`value` can be anything which is shown as the result of a node: values of the types of
+"Supported data types", data frames, arrays, images, plots, and structures of those. It
+returns `value`. A `label` that is not a string is a `TypeError`. Whatever the function calls
+of it, `display` does nothing but return the value, unless debug display is on for the node
+and the call is made on the thread which runs the node (not on others the node starts, nor
+outside plexure). Nothing is kept for runs of nodes which are not shown by the session
+(`plexure.show()` imports and does not run them).
+
+### Turning it on
+"Debug display" in the menu of a node (a checkbox-like entry, pressed while it is on) turns
+it on or off for that node. It is kept per file like the open tabs, by the name of the node
+(for the schema version, see "Keeping state"). Turning it on computes the node again, with
+what depends on it, as its result lacks what it displays; turning it off drops what was
+displayed and computes nothing. While it is on:
+- the results of the node are not taken from the memory cache or the database, and not put
+  there: the function is called for every change of the inputs. The menu of the node warns
+  of this if it has `cache` or `persist`;
+- the node is called with a place for what it displays. A node which a browser computes is
+  called by that browser, and a browser which does not compute it has nothing to show.
+
+### What is kept
+Per run, at most 25 things: the values by their label. A value shown under a label which was
+used replaces the value of that label, keeping its place; calls without a label are named
+"display 1", "display 2" and so on in the order of the calls. A value with a new label after
+there are 25 is not kept; the row of the Debug table says how many were not ("(+3 not
+kept)"). A value is described when `display` is called, as a result is when the node is
+done: later changes to it do not show. A value which cannot be shown is shown as an error
+in its place, and does not fail the node. A figure is drawn then, in the colors of the run,
+and is no interactive plot; changing the theme computes such nodes again.
+
+An array is shown as an image if the node has `@image` and the array has as many axes as its
+`dims`; otherwise as a table if it has one or two axes and else as text. For another image
+pass a `plexure.Image` or a PIL image. A `plexure.Image` of an array needs the `@image` of
+the node as everywhere.
+
+What is displayed is neither stored nor cached. It is there until the node runs again, as
+the worker which keeps it is the one which ran the node: after a reload it is gone, and so
+is it for runs of nodes which were loaded from the database or cache (which is not the case
+while debug display is on).
+
+### Showing it
+The values of a run are the children of one structured value (see "Structured values"),
+named by their labels, which the 🐞 button of the Debug table shows in a tab titled
+"🐞 <node> displays". Data frames, images and plots in it have buttons which open tabs, as
+those in results do. The tab shows nothing else of the node.
+
+The tab is updated while the node runs: a report is sent when something is displayed, at
+most four times a second, and once more when the run ends, whether it succeeded, failed or
+was cancelled. Until the next run displays something the tab keeps what an earlier run
+did; if a run ends without displaying anything, that is gone. Open tabs fetch what they show
+again with each report, which is a new run id (the worker is told which of its trees that
+stands for, `Alias`) and keeps the old tree on screen until all that is open of the new one is
+there. Runs which are stale when they report are dropped.
+
+Tabs which are open stay open, and are kept per file, when debug display is turned off or the
+file is reloaded: they say that debug display is off or that the node has not displayed
+anything.
 
 ## Caching and persistence
 

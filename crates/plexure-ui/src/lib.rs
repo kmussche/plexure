@@ -12,60 +12,61 @@ mod annotation_view;
 mod clear_dialog;
 mod dock;
 mod docs_view;
-mod help;
 mod file_view;
 mod folder_dialog;
-mod path_dialog;
-mod pick_list;
-pub mod plugin;
 mod graph_view;
+mod help;
 mod highlight;
 mod highlight_bar;
 mod icons;
 mod image_view;
-mod plot_view;
 pub mod layout;
 mod live_view;
 mod log_view;
-mod records;
-mod runs_view;
+mod path_dialog;
 mod persist;
+mod pick_list;
+mod plot_view;
+pub mod plugin;
 mod pyodide_icon;
+mod records;
 mod reload_settings;
+mod runs_view;
 mod spinner;
 mod status;
 mod table_view;
 mod value_view;
 
 use dock::{Docking, PANELS, Tab};
-pub use image_view::{ImageView, pixel_tooltip_toggle};
-pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
-pub use spinner::spinner;
-pub use value_view::NotThere;
+pub use docs_view::GUIDE;
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui};
 use graph_view::Dragged;
 pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selection};
-pub use docs_view::GUIDE;
+pub use image_view::ShownImage;
+pub use image_view::{ImageView, pixel_tooltip_toggle};
 use layout::Layout;
+pub use log_view::LogUpdate;
+use persist::Persistence;
+pub use persist::{Store, Window};
+use plexure_core::PyodideMode;
+use plexure_core::{
+    DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData, Graph, ImageData,
+    ImageQuery, InteractQuery, Listing, NodeId, NodeState, Page, PageQuery, ParamKey, PathListing,
+    PathQuery, Restore, RowQuery, Search, SearchQuery, Snapshot, Stats, TableRef, ValueData,
+    ValueQuery, file_key, is_browser_run,
+};
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
 use plexure_core::{PluginAllData, PluginAllQuery, PluginData, PluginQuery};
-use plexure_core::{
-    Edit, is_browser_run,
-    DirQuery, DocQuery, FileDoc, FolderQuery, Folders, PathListing, PathQuery, Graph, FrameData, ImageData, ImageQuery, InteractQuery, Listing, Search, SearchQuery, NodeId, NodeState, Page,
-    PageQuery, ParamKey, Restore, RowQuery, Snapshot, TableRef, Stats, ValueData, ValueQuery, file_key,
-};
-use persist::Persistence;
-use plexure_core::PyodideMode;
-pub use persist::{Store, Window};
+pub use plot_view::ShownPlot;
+pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
+pub use runs_view::RunUpdate;
 use serde::{Deserialize, Serialize};
+pub use spinner::spinner;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-pub use image_view::ShownImage;
-pub use plot_view::ShownPlot;
-pub use log_view::LogUpdate;
-pub use runs_view::RunUpdate;
 pub use table_view::ShownTable;
+pub use value_view::NotThere;
 pub use value_view::ShownValue;
 use value_view::Target;
 
@@ -156,8 +157,16 @@ pub trait Backend {
     /// Asks a run to stop.
     fn cancel(&mut self, _ctx: &Context, _run: u64) {}
     /// Says which results of the graph shown are in view, by node name: lazy
-    /// nodes are only computed for those.
-    fn demand(&mut self, _ctx: &Context, _graph_version: u64, _nodes: &BTreeSet<String>) {}
+    /// nodes are only computed for those. And for which nodes debug display is
+    /// on, by name, which are computed again to keep what they display.
+    fn demand(
+        &mut self,
+        _ctx: &Context,
+        _graph_version: u64,
+        _nodes: &BTreeSet<String>,
+        _debug: &BTreeSet<String>,
+    ) {
+    }
     /// Confirms a call, see [`NodeState::Blocked`].
     fn confirm(&mut self, _ctx: &Context, _run: u64) {}
     /// Runs a node which was stopped after all.
@@ -303,7 +312,10 @@ pub struct PlexureApp {
     /// Egui time at which the snapshot arrived.
     received: f64,
     /// What [`Backend::demand`] was last told.
-    demanded: Option<(u64, BTreeSet<String>)>,
+    demanded: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
+    /// The nodes debug display is on for, by name: what they display with
+    /// `plexure.display` is kept and shown.
+    debug: BTreeSet<String>,
     layout: Layout,
     /// Where the user moved boxes to.
     moved: HashMap<BoxIdentity, egui::Pos2>,
@@ -401,6 +413,7 @@ impl Default for PlexureApp {
             snapshot: Snapshot::default(),
             received: 0.0,
             demanded: None,
+            debug: BTreeSet::new(),
             layout: Layout::default(),
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
@@ -518,6 +531,7 @@ impl PlexureApp {
             self.tables.clear();
             self.images.clear();
             self.trees.clear();
+            self.debug.clear();
             self.plugins.iter_mut().for_each(|p| p.clear());
             self.values.clear();
         }
@@ -555,6 +569,8 @@ impl PlexureApp {
                 NodeState::Done { run, .. } => Some(*run),
                 _ => None,
             })
+            // What nodes displayed.
+            .chain(self.snapshot.displays.values().map(|d| d.run))
             // Trees keep showing these until their new results are there.
             .chain(drawn)
             .collect();
@@ -909,12 +925,20 @@ impl PlexureApp {
             self.status.stats = Some(stats);
         }
         for data in backend.poll_plugin(ctx) {
-            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == data.query.plugin) {
+            if let Some(plugin) = self
+                .plugins
+                .iter_mut()
+                .find(|p| p.name() == data.query.plugin)
+            {
                 plugin.receive(&data);
             }
         }
         for data in backend.poll_plugin_all(ctx) {
-            if let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == data.query.plugin) {
+            if let Some(plugin) = self
+                .plugins
+                .iter_mut()
+                .find(|p| p.name() == data.query.plugin)
+            {
                 plugin.receive_all(&data);
             }
         }
@@ -1111,28 +1135,44 @@ impl PlexureApp {
     /// Tells the backend which results are in view, if that changed. Hidden
     /// tabs count; those of stored results do not.
     fn tell_demand(&mut self, ctx: &Context) {
-        if !self.snapshot.graph.has_lazy() {
+        let lazy = self.snapshot.graph.has_lazy();
+        // Nothing to say, unless debug display was on.
+        let told_debug = self.demanded.as_ref().is_some_and(|d| !d.2.is_empty());
+        if !lazy && self.debug.is_empty() && !told_debug {
             return;
         }
         let tables = self.tables.iter().filter(|(t, v)| v.open && !t.stored);
         let images = self.images.iter().filter(|(_, v)| v.open);
         let trees = self.trees.iter().filter(|(_, v)| v.open);
+        // What nodes displayed is no result in view.
+        let named = |node: &String| !value_view::split_key(node).1;
         let nodes: BTreeSet<String> = tables
             .map(|(target, _)| target.node.clone())
             .chain(images.map(|(target, _)| target.node.clone()))
             .chain(trees.map(|(node, _)| node.clone()))
+            .filter(named)
             .chain(
                 self.plugins
                     .iter()
                     .flat_map(|plugin| plugin.tabs().into_iter().filter_map(|tab| tab.node)),
             )
+            .filter(|_| lazy)
             .collect();
-        let demand = (self.snapshot.graph_version, nodes);
+        let demand = (self.snapshot.graph_version, nodes, self.debug.clone());
         if self.demanded.as_ref() != Some(&demand)
             && let Some(backend) = &mut self.backend
         {
-            backend.demand(ctx, demand.0, &demand.1);
+            backend.demand(ctx, demand.0, &demand.1, &demand.2);
             self.demanded = Some(demand);
+        }
+    }
+
+    /// Turns debug display on or off for a node, by name.
+    pub(crate) fn set_debug(&mut self, node: &str, on: bool) {
+        if on {
+            self.debug.insert(node.to_owned());
+        } else {
+            self.debug.remove(node);
         }
     }
 
@@ -1216,18 +1256,24 @@ impl PlexureApp {
         status::keep_up(ui.ctx());
         let mut status = std::mem::take(&mut self.status);
         // The status at the right is laid out first, so that it always has room.
-        egui::Sides::new().height(24.0).shrink_left().truncate().show(
-            ui,
-            |ui| self.show_toolbar_items(ui),
-            |ui| status::show(&mut status, ui),
-        );
+        egui::Sides::new()
+            .height(24.0)
+            .shrink_left()
+            .truncate()
+            .show(
+                ui,
+                |ui| self.show_toolbar_items(ui),
+                |ui| status::show(&mut status, ui),
+            );
         self.status = status;
     }
 
     fn show_toolbar_items(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             // Said by the name next to it.
-            ui.add(egui::Label::new(egui::RichText::new(LOGO).heading().strong()));
+            ui.add(egui::Label::new(
+                egui::RichText::new(LOGO).heading().strong(),
+            ));
             ui.heading(APP_TITLE).on_hover_text(DEFINITION);
             ui.weak(format!("v{}", plexure_core::version()))
                 .on_hover_text(format!("commit {}", plexure_core::COMMIT));
@@ -1252,8 +1298,9 @@ impl PlexureApp {
             toggle.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, dark, "Dark mode")
             });
-            let toggle = toggle
-                .on_hover_text("Dark mode: switch between the dark and light theme, also for plots");
+            let toggle = toggle.on_hover_text(
+                "Dark mode: switch between the dark and light theme, also for plots",
+            );
             let dark_rect = toggle.rect;
             if toggle.clicked() {
                 self.theme = Some(!dark);
@@ -1416,10 +1463,7 @@ impl PlexureApp {
             }
             Some(Dragged::Parameter(i, delta)) => {
                 layout.parameters[i] = layout.parameters[i].translate(delta);
-                (
-                    parameter_identity(&snapshot.graph, i),
-                    layout.parameters[i],
-                )
+                (parameter_identity(&snapshot.graph, i), layout.parameters[i])
             }
         };
         moved.insert(identity, rect.min);
@@ -1431,14 +1475,18 @@ impl PlexureApp {
         let graph = &self.snapshot.graph;
         let name = |id: plexure_core::NodeId| Some(graph.node(id)?.name.clone());
         let running = self.snapshot.running.iter().filter(|run| !run.stale);
-        let progress = running.filter_map(|run| {
-            Some((name(run.node)?, Awaited::Progress(run.progress?, since)))
-        });
-        let blocked = self.snapshot.nodes.iter().enumerate().filter_map(|(i, state)| {
-            let blocked = matches!(state, NodeState::Blocked { .. });
-            let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
-            Some((name, Awaited::Confirmation))
-        });
+        let progress = running
+            .filter_map(|run| Some((name(run.node)?, Awaited::Progress(run.progress?, since))));
+        let blocked = self
+            .snapshot
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, state)| {
+                let blocked = matches!(state, NodeState::Blocked { .. });
+                let name = name(plexure_core::NodeId(i)).filter(|_| blocked)?;
+                Some((name, Awaited::Confirmation))
+            });
         let overlays: BTreeMap<_, _> = progress.chain(blocked).collect();
         ui.data_mut(|data| {
             data.insert_temp(egui::Id::unique(OVERLAYS), NodeOverlays::new(overlays));
@@ -1507,7 +1555,8 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
         });
         return;
     }
-    ui.painter_at(area).circle_filled(center, SIZE * 0.8, backdrop);
+    ui.painter_at(area)
+        .circle_filled(center, SIZE * 0.8, backdrop);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(SIZE));
     spinner::paint_at(ui, rect);
     if let Some(Awaited::Progress(progress, since)) = awaited {
@@ -1526,7 +1575,11 @@ pub(crate) fn updating_overlay(ui: &mut Ui, area: Rect, label: &str) {
     let id = egui::Id::unique(("updating", label, ui.scope_id()));
     let response = ui.interact(rect, id, egui::Sense::hover());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("updating {label}"))
+        egui::WidgetInfo::labeled(
+            egui::Role::ProgressIndicator,
+            true,
+            format!("updating {label}"),
+        )
     });
 }
 

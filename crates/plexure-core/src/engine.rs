@@ -3,30 +3,30 @@
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
-use crate::graph::Query;
-use crate::history::{Outcome, RunParam};
+use crate::cache::DataSource;
 use crate::cache::{Cache, Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
+use crate::graph::Query;
 use crate::graph::{
     Binding, BranchSource, Conditional, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey,
     Vertex,
 };
+use crate::history::{Outcome, RunParam};
 use crate::progress::Tracker;
-use crate::cache::DataSource;
 use crate::protocol::{
-    AnnotationForm, Arg, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
+    AnnotationForm, Arg, Displayed, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
 };
 use crate::table::DATAFRAME;
 
 mod annotating;
 mod remembering;
+use crate::recent::RecentValues;
 use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
 use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
-use crate::recent::RecentValues;
 use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -129,6 +129,21 @@ pub struct Flushes {
     pub cleared: BTreeMap<NodeId, u64>,
 }
 
+/// What a node has displayed with `plexure.display`, while debug display is on for
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Display {
+    /// What it is asked for by, as a structured value (see [`crate::tree`]) whose
+    /// children are named by the labels. It changes with every report, so that
+    /// everything fetched is fetched again.
+    pub run: RunId,
+    /// What the worker keeps it as.
+    pub source: RunId,
+    /// The run which displayed it.
+    pub of: RunId,
+    pub shown: Displayed,
+}
+
 /// What keeps a node from being computed with what it is bound to.
 enum Wait {
     /// A value is missing, or a node which is to run is not yet.
@@ -181,6 +196,8 @@ pub struct Active {
     discard: bool,
     /// It only takes the result from the database.
     loading: bool,
+    /// What the worker keeps what it displays as, if that is kept.
+    debug: Option<RunId>,
     /// It was asked to stop.
     pub cancelling: bool,
     /// What it said about how far it is.
@@ -222,6 +239,11 @@ pub struct Engine {
     demanded: BTreeSet<String>,
     /// Lazy nodes asked to be computed once, until their inputs change.
     wanted: BTreeSet<NodeId>,
+    /// The names of the nodes whose displays are kept. Their results are neither
+    /// cached nor stored, as what a run displays is only there if it runs.
+    debug: BTreeSet<String>,
+    /// What those have displayed, by node.
+    displays: BTreeMap<NodeId, Display>,
     /// The node whose call was just confirmed.
     confirmed: Option<NodeId>,
     requests: Vec<Request>,
@@ -322,10 +344,11 @@ impl Engine {
         self.held = held;
         // What the server was told to drop or compute again.
         let old = std::mem::replace(&mut self.flushes, flushes.clone());
-        let raised = |new: &BTreeMap<NodeId, u64>, old: &BTreeMap<NodeId, u64>| -> BTreeSet<NodeId> {
-            let raised = new.iter().filter(|(n, count)| old.get(n) < Some(count));
-            raised.map(|(&node, _)| node).collect()
-        };
+        let raised =
+            |new: &BTreeMap<NodeId, u64>, old: &BTreeMap<NodeId, u64>| -> BTreeSet<NodeId> {
+                let raised = new.iter().filter(|(n, count)| old.get(n) < Some(count));
+                raised.map(|(&node, _)| node).collect()
+            };
         let mut dropped = self.drop_memory(raised(&flushes.cleared, &old.cleared));
         let again = raised(&flushes.recomputed, &old.recomputed);
         let again = again.into_iter().filter(|&n| self.owns(n)).collect();
@@ -427,6 +450,7 @@ impl Engine {
     /// Notes how a run ended. That of a stale one does not matter: its result
     /// is discarded.
     fn end(&mut self, active: Active, outcome: Outcome) {
+        self.end_display(&active);
         if !active.loading {
             self.ended.push(Ended {
                 run: active.run,
@@ -439,6 +463,26 @@ impl Engine {
                 },
             });
         }
+    }
+
+    /// Has the worker forget what a run displayed, unless it is what is shown. A
+    /// run which displayed nothing replaces what an earlier one did.
+    fn end_display(&mut self, active: &Active) {
+        let Some(source) = active.debug else {
+            return;
+        };
+        if self
+            .displays
+            .get(&active.node)
+            .is_some_and(|d| d.source == source)
+        {
+            return;
+        }
+        let mut runs = vec![source];
+        if !active.stale {
+            runs.extend(self.drop_display(active.node));
+        }
+        self.requests.push(Request::Forget { runs });
     }
 
     /// The user confirms the call asked about as `run`; nothing happens if the
@@ -484,6 +528,96 @@ impl Engine {
         }
     }
 
+    /// Says which nodes keep what they display, by name. Computes those which
+    /// are new to it again, and what depends on them, as their results lack it.
+    pub fn set_debug(&mut self, names: &BTreeSet<String>) {
+        if self.debug == *names {
+            return;
+        }
+        let old = std::mem::replace(&mut self.debug, names.clone());
+        let mut again = BTreeSet::new();
+        let mut dropped = Vec::new();
+        let nodes: Vec<(NodeId, bool, bool)> = self
+            .graph
+            .nodes()
+            .iter()
+            .map(|n| (n.id, old.contains(&n.name), names.contains(&n.name)))
+            .collect();
+        for (node, was, is) in nodes {
+            if !self.owns(node) || was == is {
+                continue;
+            }
+            if is {
+                again.extend(self.with_downstream(node));
+            } else {
+                dropped.extend(self.drop_display(node));
+            }
+        }
+        if !dropped.is_empty() {
+            self.requests.push(Request::Forget { runs: dropped });
+        }
+        self.invalidate(again);
+        self.schedule();
+    }
+
+    /// Whether what `node` displays is kept: debug display is on for it, and this
+    /// engine computes it.
+    fn is_debugged(&self, node: NodeId) -> bool {
+        self.owns(node)
+            && self
+                .graph
+                .node(node)
+                .is_some_and(|n| self.debug.contains(&n.name))
+    }
+
+    /// Forgets what `node` displayed; returns the runs to have the worker forget.
+    fn drop_display(&mut self, node: NodeId) -> Vec<RunId> {
+        match self.displays.remove(&node) {
+            Some(display) => vec![display.run, display.source],
+            None => Vec::new(),
+        }
+    }
+
+    /// What nodes have displayed.
+    pub fn displays(&self) -> &BTreeMap<NodeId, Display> {
+        &self.displays
+    }
+
+    /// A run, which was asked to keep what it displays, has displayed something
+    /// new.
+    pub fn displayed(&mut self, run: RunId, shown: Displayed) {
+        let Some(active) = self.active.get(&run) else {
+            return;
+        };
+        let (node, stale) = (active.node, active.stale);
+        let Some(source) = active.debug else {
+            return;
+        };
+        if stale || !self.is_debugged(node) {
+            return;
+        }
+        // Fetched anew by those who look at it, which asks for another run.
+        let tree = self.next_run;
+        self.next_run += 1;
+        self.requests.push(Request::Alias {
+            run: tree,
+            of: source,
+        });
+        let display = Display {
+            run: tree,
+            source,
+            of: run,
+            shown,
+        };
+        if let Some(old) = self.displays.insert(node, display) {
+            let mut runs = vec![old.run];
+            if old.source != source {
+                runs.push(old.source);
+            }
+            self.requests.push(Request::Forget { runs });
+        }
+    }
+
     /// Which nodes are to be computed: all but the lazy ones which nothing
     /// shows and no node to be computed needs. `order` is a topological one.
     fn needed(&self, order: &[NodeId]) -> Vec<bool> {
@@ -495,22 +629,20 @@ impl Engine {
                 || self.wanted.contains(&id)
                 || self.graph.outgoing(Vertex::Node(id)).any(|edge| {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
-                            EdgeKind::Data | EdgeKind::Decision => needed[to.0] && !self.settled(to),
-                            // Drawn on something in view.
-                            EdgeKind::Overlay => {
-                                self.demanded.contains(&self.graph.nodes()[to.0].name)
-                            }
-                            // Neither waits for it.
-                            EdgeKind::Query(_) | EdgeKind::Table => false,
-                            // Not between nodes.
-                            EdgeKind::Argument
-                            | EdgeKind::Definition
-                            | EdgeKind::Setter
-                            | EdgeKind::Feedback
-                            | EdgeKind::Select
-                            | EdgeKind::Condition => false,
-                            // Another one is in use.
-                            EdgeKind::Branch => false,
+                        EdgeKind::Data | EdgeKind::Decision => needed[to.0] && !self.settled(to),
+                        // Drawn on something in view.
+                        EdgeKind::Overlay => self.demanded.contains(&self.graph.nodes()[to.0].name),
+                        // Neither waits for it.
+                        EdgeKind::Query(_) | EdgeKind::Table => false,
+                        // Not between nodes.
+                        EdgeKind::Argument
+                        | EdgeKind::Definition
+                        | EdgeKind::Setter
+                        | EdgeKind::Feedback
+                        | EdgeKind::Select
+                        | EdgeKind::Condition => false,
+                        // Another one is in use.
+                        EdgeKind::Branch => false,
                     })
                 });
         }
@@ -589,9 +721,9 @@ impl Engine {
 
     /// Whether the node defining a parameter has no current result.
     fn pending(&self, key: ParamKey) -> bool {
-        self.graph.parameter_source(key).is_some_and(|source| {
-            !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. }))
-        })
+        self.graph
+            .parameter_source(key)
+            .is_some_and(|source| !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. })))
     }
 
     /// What functions get for a parameter, if it has a value. While what it is
@@ -860,7 +992,9 @@ impl Engine {
         rows.iter()
             .map(|row| {
                 let cells = table.fields.iter().zip(row);
-                cells.map(|(field, cell)| field.text(cell).map(Some)).collect()
+                cells
+                    .map(|(field, cell)| field.text(cell).map(Some))
+                    .collect()
             })
             .collect()
     }
@@ -965,6 +1099,7 @@ impl Engine {
         self.graph = graph;
         self.wanted.clear();
         self.interrupt();
+        self.displays.clear();
         self.requests.clear();
         self.broken = None;
         for key in self.graph.parameter_keys() {
@@ -1078,7 +1213,8 @@ impl Engine {
 
     /// Takes what callbacks of the plot of run `run` set.
     pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
-        let shown = |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
+        let shown =
+            |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
         // Else the plot is of a result which is gone.
         if set.is_empty() || !self.nodes.iter().any(shown) {
             return;
@@ -1100,7 +1236,10 @@ impl Engine {
     pub fn select_stored(&mut self, query: &RowQuery) {
         let node = query.table.node;
         // The rows may have changed meanwhile.
-        let current = self.tables.get(&node).is_some_and(|t| t.revision == query.run);
+        let current = self
+            .tables
+            .get(&node)
+            .is_some_and(|t| t.revision == query.run);
         if !current || !query.table.stored {
             return;
         }
@@ -1110,7 +1249,9 @@ impl Engine {
         };
         // What the choices made for the row left out is not restored: it had no say.
         let counts = |column: &str| {
-            values.iter().any(|(name, value)| name == column && !value.is_null())
+            values
+                .iter()
+                .any(|(name, value)| name == column && !value.is_null())
         };
         let targets: Vec<_> = self
             .targets_of(&query.table)
@@ -1326,8 +1467,12 @@ impl Engine {
         }
         let mut nodes = BTreeSet::new();
         for (i, state) in self.nodes.iter().enumerate() {
+            let displayed = self
+                .displays
+                .get(&NodeId(i))
+                .is_some_and(|d| d.shown.figures);
             if self.owns(NodeId(i))
-                && matches!(state, NodeState::Done { output, .. } if output.figures)
+                && (displayed || matches!(state, NodeState::Done { output, .. } if output.figures))
             {
                 nodes.insert(NodeId(i));
                 nodes.extend(self.graph.downstream_nodes(NodeId(i)));
@@ -1395,9 +1540,10 @@ impl Engine {
         runs.sort_unstable();
         runs.dedup();
         runs.retain(|&run| {
-            let shown = self.nodes.iter().any(
-                |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
-            );
+            let shown = self
+                .nodes
+                .iter()
+                .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
             !shown && !self.memory.values().any(|cache| cache.contains(run))
         });
         if !runs.is_empty() {
@@ -1434,7 +1580,8 @@ impl Engine {
     /// What the result of `node` is stored by for the current values; `None` if
     /// it keeps none, or a value is missing.
     fn key(&self, node: NodeId) -> Option<Key> {
-        if !self.graph.node(node)?.storage.any() {
+        // What a run displays is only there if the function is called.
+        if !self.graph.node(node)?.storage.any() || self.is_debugged(node) {
             return None;
         }
         let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
@@ -1541,7 +1688,12 @@ impl Engine {
         let (dropped, warning) = self.store(&active, &output, value);
         unused.extend(dropped);
         // Figures drawn before the colors changed are drawn again.
-        let outdated = output.figures && active.dark != self.dark;
+        let drawn = output.figures
+            || self
+                .displays
+                .get(&active.node)
+                .is_some_and(|d| d.of == run && d.shown.figures);
+        let outdated = drawn && active.dark != self.dark;
         if !active.stale {
             if let Some(warning) = warning {
                 self.warnings.insert(active.node, warning);
@@ -1896,6 +2048,10 @@ impl Engine {
     fn start(&mut self, node: NodeId, key: Option<Key>, loading: bool) -> RunId {
         let run = self.next_run;
         self.next_run += 1;
+        let debug = (!loading && self.is_debugged(node)).then(|| {
+            self.next_run += 1;
+            self.next_run - 1
+        });
         let (name, params) = if loading {
             Default::default()
         } else {
@@ -1912,6 +2068,7 @@ impl Engine {
                 key,
                 discard: false,
                 loading,
+                debug,
                 cancelling: false,
                 progress: None,
                 name,
@@ -2086,7 +2243,11 @@ impl Engine {
                 },
                 other => other,
             };
-            if let Binding::Query { node: from, what: Query::History } = *binding {
+            if let Binding::Query {
+                node: from,
+                what: Query::History,
+            } = *binding
+            {
                 match self.queries.get(&from) {
                     Some(Ok(data)) => args.push(Arg::History {
                         name: input.name.clone(),
@@ -2252,12 +2413,14 @@ impl Engine {
         } else {
             let store = self.store_to(id, key.as_ref());
             let run = self.start(id, key, false);
+            let debug = self.active.get(&run).and_then(|a| a.debug);
             self.requests.push(Request::Run {
                 run,
                 node: id.0,
                 args,
                 dark: self.dark,
                 store,
+                debug,
             });
             NodeState::Running { run }
         }
@@ -2387,7 +2550,10 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
     };
     // What chooses among branches starts with the first.
     if let ParamKey::Implicit { node, input } = key
-        && let Some(Binding::Conditional(c)) = graph.node(node).and_then(|n| n.inputs.get(input)).map(|i| &i.binding)
+        && let Some(Binding::Conditional(c)) = graph
+            .node(node)
+            .and_then(|n| n.inputs.get(input))
+            .map(|i| &i.binding)
         && c.selects_itself()
     {
         return state(c.branches.first().map(|b| b.label.clone()));
@@ -2417,12 +2583,12 @@ fn prefill(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> ParamState 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::GraphBuilder;
     use crate::database::{Cell, Results, Stored, Table};
+    use crate::graph::GraphBuilder;
     use crate::graph::ResultKind;
     use crate::graph::{DefaultValue, Input, Storage};
-    use std::sync::{Arc, Mutex};
     use crate::value::Choices;
+    use std::sync::{Arc, Mutex};
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
@@ -2445,7 +2611,12 @@ mod tests {
         let p = g.add_parameter("float", None);
         let bound = Binding::Parameter { parameter: p };
         let bar = g
-            .add_node("bar", None, vec![input("x", "float", bound.clone())], "float")
+            .add_node(
+                "bar",
+                None,
+                vec![input("x", "float", bound.clone())],
+                "float",
+            )
             .unwrap();
         let baz = g
             .add_node(
@@ -2532,6 +2703,7 @@ mod tests {
                 ],
                 dark: false,
                 store: None,
+                debug: None,
             }]
         );
         // Entering the same value again changes nothing.
@@ -2637,6 +2809,7 @@ mod tests {
                 args: vec![],
                 dark: false,
                 store: None,
+                debug: None,
             }]
         );
         let mut g = GraphBuilder::new();
@@ -2647,16 +2820,19 @@ mod tests {
             "int",
         )
         .unwrap();
-        assert_eq!(engine(g.build().unwrap()).node_states(), [NodeState::Waiting]);
+        assert_eq!(
+            engine(g.build().unwrap()).node_states(),
+            [NodeState::Waiting]
+        );
     }
 
     fn with_choices(options: &[&str], multiple: bool) -> Graph {
         let mut g = GraphBuilder::new();
         let p = g.add_parameter("Color", Some("p".into()));
         g.parameters[p.0].choices = Some(Choices {
-                options: options.iter().map(|&o| o.to_owned()).collect(),
-                multiple,
-            });
+            options: options.iter().map(|&o| o.to_owned()).collect(),
+            multiple,
+        });
         let x = input("x", "Color", Binding::Parameter { parameter: p });
         g.add_node("n", None, vec![x], "int").unwrap();
         g.build().unwrap()
@@ -2677,6 +2853,7 @@ mod tests {
             }],
             dark: false,
             store: None,
+            debug: None,
         };
         assert_eq!(e.take_requests(), [choice(&[1], false)]);
         e.set_parameter(P, Some("X".into()));
@@ -2840,7 +3017,12 @@ mod tests {
         let bound = Binding::Parameter { parameter: p };
         g.add_node("compute", None, vec![], "int").unwrap();
         let bar = g
-            .add_node("bar", None, vec![input("x", "float", bound.clone())], "float")
+            .add_node(
+                "bar",
+                None,
+                vec![input("x", "float", bound.clone())],
+                "float",
+            )
             .unwrap();
         let show = g
             .add_node(
@@ -2972,7 +3154,10 @@ mod tests {
         // Back to the browsers: the server forgets its result.
         engine.set_without_browsers(false);
         assert_eq!(engine.node_states()[1], NodeState::Browser);
-        assert_eq!(engine.take_requests(), [Request::Forget { runs: vec![run] }]);
+        assert_eq!(
+            engine.take_requests(),
+            [Request::Forget { runs: vec![run] }]
+        );
         assert!(matches!(engine.node_states()[0], NodeState::Done { .. }));
     }
 
@@ -3235,9 +3420,9 @@ mod tests {
     fn a_browser_follows_what_the_server_was_told_to_drop() {
         let mut graph = browser_sample().to_builder();
         graph.nodes[4].storage = Storage {
-                cache: true,
-                ..Storage::default()
-            };
+            cache: true,
+            ..Storage::default()
+        };
         let mut server = Engine::new(Place::Server);
         server.set_graph(graph.clone().build().unwrap());
         let mut e = Engine::follower(graph.build().unwrap(), 100);
@@ -3441,7 +3626,12 @@ mod tests {
     /// The value the database gave for the second node, with its run.
     fn loaded(e: &mut Engine) -> Option<(RunId, Written)> {
         e.take_requests().into_iter().find_map(|r| match r {
-            Request::Load { run, node: 1, value, .. } => Some((run, value)),
+            Request::Load {
+                run,
+                node: 1,
+                value,
+                ..
+            } => Some((run, value)),
             _ => None,
         })
     }
@@ -3460,7 +3650,14 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", "float", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "float").unwrap();
-        let all = input("all", "polars.DataFrame", Binding::Query { node: experiment, what: Query::History });
+        let all = input(
+            "all",
+            "polars.DataFrame",
+            Binding::Query {
+                node: experiment,
+                what: Query::History,
+            },
+        );
         let summary = g.add_node("summary", None, vec![all], "float").unwrap();
         let s = input("s", "float", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![s], "float").unwrap();
@@ -3473,8 +3670,12 @@ mod tests {
         g.nodes[experiment.0].storage = storage(false, true);
         g.nodes[summary.0].storage = storage(true, true);
         g.nodes[report.0].storage = storage(true, false);
-        let tables = [experiment, summary]
-            .map(|n| (n, Ok(crate::database::table(&g.clone().build().unwrap(), n, "a.py").unwrap())));
+        let tables = [experiment, summary].map(|n| {
+            (
+                n,
+                Ok(crate::database::table(&g.clone().build().unwrap(), n, "a.py").unwrap()),
+            )
+        });
         let mut e = Engine::default();
         e.set_database(Some(Database {
             annotations: Default::default(),
@@ -3493,7 +3694,9 @@ mod tests {
         let requests = e.take_requests().into_iter();
         requests
             .filter_map(|request| match request {
-                Request::Run { run, node, args, .. } => {
+                Request::Run {
+                    run, node, args, ..
+                } => {
                     let rows = args.iter().find_map(|arg| match arg {
                         Arg::History { data, .. } => Some(data.values[0].len()),
                         _ => None,
@@ -3595,7 +3798,10 @@ mod tests {
             panic!("{:?}", e.node_states());
         };
         assert_eq!(failure.message, "cannot query `experiment`: no");
-        assert!(matches!(e.node_states()[2], NodeState::UpstreamFailed { .. }));
+        assert!(matches!(
+            e.node_states()[2],
+            NodeState::UpstreamFailed { .. }
+        ));
     }
 
     #[test]
@@ -3630,11 +3836,14 @@ mod tests {
     #[test]
     fn what_the_database_had_is_cached_and_it_is_asked_once() {
         let fake = Fake::default();
-        both(&mut {
-            let mut e = persisted(&fake, false);
-            set(&mut e, "1");
-            e
-        }, "10.0");
+        both(
+            &mut {
+                let mut e = persisted(&fake, false);
+                set(&mut e, "1");
+                e
+            },
+            "10.0",
+        );
         let mut e = persisted(&fake, true);
         set(&mut e, "1");
         let (run, _) = loaded(&mut e).unwrap();
@@ -3765,7 +3974,10 @@ mod tests {
             .into_iter()
             .find_map(|r| match r {
                 Request::Run {
-                    run, node: 1, store, ..
+                    run,
+                    node: 1,
+                    store,
+                    ..
                 } => Some((run, store)),
                 _ => None,
             })
@@ -3790,7 +4002,10 @@ mod tests {
             Request::Load { value, data, .. } => Some((value, data)),
             _ => None,
         });
-        assert_eq!(load, Some((Written::File("x".into()), Some("/data".into()))));
+        assert_eq!(
+            load,
+            Some((Written::File("x".into()), Some("/data".into())))
+        );
     }
 
     #[test]
@@ -3835,7 +4050,10 @@ mod tests {
         // Computed again meanwhile: the run's result is not wanted.
         e.recompute(NodeId(1));
         e.done(run, written(Written::File("early".into())));
-        assert_eq!(fake.0.lock().unwrap().discarded, [Stored::File("early".into())]);
+        assert_eq!(
+            fake.0.lock().unwrap().discarded,
+            [Stored::File("early".into())]
+        );
         let (run, _) = runs(&mut e).pop().unwrap();
         e.done(run, written(Written::Error("too odd".into())));
         assert_eq!(e.warnings()[&NodeId(1)], "not stored: too odd");
@@ -3862,9 +4080,9 @@ mod tests {
         let t = input("t", "float", Binding::Parameter { parameter: p });
         let select = g.add_node("select", None, vec![t], "float").unwrap();
         g.nodes[select.0].storage = Storage {
-                cache,
-                ..Storage::default()
-            };
+            cache,
+            ..Storage::default()
+        };
         let v = input("v", "float", Binding::Node { node: select });
         g.add_node("show", None, vec![v], "float").unwrap();
         g.build().unwrap()
@@ -4060,7 +4278,12 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let p = graph.add_parameter("str", Some("p".into()));
         graph
-            .add_node("a", None, vec![input("x", "str", Binding::Parameter { parameter: p })], "int")
+            .add_node(
+                "a",
+                None,
+                vec![input("x", "str", Binding::Parameter { parameter: p })],
+                "int",
+            )
             .unwrap();
         graph.parameters[p.0].limits = Limits {
             keep_recent: Some(2),
@@ -4237,12 +4460,14 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let baseline = graph.add_parameter("float", Some("baseline".into()));
         let x = input("x", "float", Binding::Implicit);
-        let node = graph.add_node("experiment", None, vec![x], "float").unwrap();
+        let node = graph
+            .add_node("experiment", None, vec![x], "float")
+            .unwrap();
         graph.nodes[node.0].storage = Storage {
-                persist: true,
-                version: Some("1".into()),
-                ..Storage::default()
-            };
+            persist: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
         let selector = crate::graph::Selector {
             column: "result".into(),
             parameter: baseline,
@@ -4277,7 +4502,12 @@ mod tests {
             position: 0,
         };
         e.select_stored(&query);
-        let texts = |e: &Engine| e.params().into_iter().map(|p| p.state.text).collect::<Vec<_>>();
+        let texts = |e: &Engine| {
+            e.params()
+                .into_iter()
+                .map(|p| p.state.text)
+                .collect::<Vec<_>>()
+        };
         // `baseline` gets the result of the row, and `x` is restored.
         assert_eq!(texts(&e), [Some("10.0".into()), Some("1.0".into())]);
         let page = e.stored_page(PageQuery {
@@ -4334,7 +4564,9 @@ mod tests {
         let x = input("x", "int", Binding::Implicit);
         let report = input("report", "object", Binding::Progress);
         let stop = input("stop", "object", Binding::Cancel);
-        let slow = graph.add_node("slow", None, vec![x, report, stop], "int").unwrap();
+        let slow = graph
+            .add_node("slow", None, vec![x, report, stop], "int")
+            .unwrap();
         let from = input("slow", "int", Binding::Node { node: slow });
         graph.add_node("after", None, vec![from], "int").unwrap();
         engine(graph.build().unwrap())
@@ -4614,10 +4846,20 @@ mod tests {
             multiple: false,
         });
         let a = g
-            .add_node("a", None, vec![input("p", "int", Binding::Parameter { parameter: p })], "int")
+            .add_node(
+                "a",
+                None,
+                vec![input("p", "int", Binding::Parameter { parameter: p })],
+                "int",
+            )
             .unwrap();
         let b = g
-            .add_node("b", None, vec![input("q", "int", Binding::Parameter { parameter: q })], "int")
+            .add_node(
+                "b",
+                None,
+                vec![input("q", "int", Binding::Parameter { parameter: q })],
+                "int",
+            )
             .unwrap();
         let branch = |label: &str, node| Branch {
             label: label.into(),
@@ -4632,13 +4874,17 @@ mod tests {
             optional,
             chosen: None,
         });
-        let pick = g.add_node("pick", None, vec![input("v", "int", by)], "int").unwrap();
+        let pick = g
+            .add_node("pick", None, vec![input("v", "int", by)], "int")
+            .unwrap();
         g.nodes[pick.0].storage.cache = true;
         g
     }
 
     fn explicit(parameter: usize) -> ParamKey {
-        ParamKey::Explicit { parameter: ParamId(parameter) }
+        ParamKey::Explicit {
+            parameter: ParamId(parameter),
+        }
     }
 
     /// The arguments of the next run of `node`.
@@ -4659,7 +4905,10 @@ mod tests {
         assert_eq!(started.iter().map(|r| r.1).collect::<Vec<_>>(), [0]);
         e.done(started[0].0, output("1"));
         let args = args_of(&mut e, 2);
-        assert!(matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0), "{args:?}");
+        assert!(
+            matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -4730,7 +4979,12 @@ mod tests {
         let NodeState::Failed { failure } = &e.node_states()[2] else {
             panic!("{:?}", e.node_states());
         };
-        assert!(failure.message.contains("`pick.v` has no source when `which` is `b`"), "{failure:?}");
+        assert!(
+            failure
+                .message
+                .contains("`pick.v` has no source when `which` is `b`"),
+            "{failure:?}"
+        );
     }
 
     #[test]
@@ -4773,7 +5027,11 @@ mod tests {
         e.set_parameter(p, Some("1".into()));
         e.set_parameter(q, Some("2".into()));
         e.set_parameter(which, Some("a".into()));
-        let table = TableRef { node: pick, path: Vec::new(), stored: true };
+        let table = TableRef {
+            node: pick,
+            path: Vec::new(),
+            stored: true,
+        };
         let revision = e.stored_tables()[&pick].revision;
         let query = |position| RowQuery {
             table: table.clone(),
@@ -4781,12 +5039,23 @@ mod tests {
             sort: None,
             position,
         };
-        let texts = |e: &Engine| e.params().into_iter().map(|p| p.state.text).collect::<Vec<_>>();
+        let texts = |e: &Engine| {
+            e.params()
+                .into_iter()
+                .map(|p| p.state.text)
+                .collect::<Vec<_>>()
+        };
         // The row of `b`: `q` and the condition come back, `p` stays as it was.
         e.select_stored(&query(1));
-        assert_eq!(texts(&e)[..3], [Some("1".into()), Some("4".into()), Some("b".into())]);
+        assert_eq!(
+            texts(&e)[..3],
+            [Some("1".into()), Some("4".into()), Some("b".into())]
+        );
         e.select_stored(&query(0));
-        assert_eq!(texts(&e)[..3], [Some("4".into()), Some("4".into()), Some("a".into())]);
+        assert_eq!(
+            texts(&e)[..3],
+            [Some("4".into()), Some("4".into()), Some("a".into())]
+        );
     }
 
     /// `decide(r)`, `a(p)`, `b(q)` and `pick(v)` taking `a` or `b` by what
@@ -4798,7 +5067,9 @@ mod tests {
         let p = g.add_parameter("int", Some("p".into()));
         let q = g.add_parameter("int", Some("q".into()));
         let one = |name: &str, parameter| input(name, "int", Binding::Parameter { parameter });
-        let decide = g.add_node("decide", None, vec![one("r", r)], "str").unwrap();
+        let decide = g
+            .add_node("decide", None, vec![one("r", r)], "str")
+            .unwrap();
         let a = g.add_node("a", None, vec![one("p", p)], "int").unwrap();
         let b = g.add_node("b", None, vec![one("q", q)], "int").unwrap();
         let branch = |label: &str, node| Branch {
@@ -4812,7 +5083,9 @@ mod tests {
             optional,
             chosen: None,
         });
-        let pick = g.add_node("pick", None, vec![input("v", "int", by)], "int").unwrap();
+        let pick = g
+            .add_node("pick", None, vec![input("v", "int", by)], "int")
+            .unwrap();
         g.nodes[pick.0].storage.cache = true;
         let mut e = engine(g.build().unwrap());
         for (parameter, value) in [(r, "1"), (p, "10"), (q, "20")] {
@@ -4842,7 +5115,10 @@ mod tests {
         assert!(e.graph().inactive(NodeId(1)) && !e.graph().inactive(NodeId(2)));
         e.done(started[0].0, output("20"));
         let args = args_of(&mut e, 3);
-        assert!(matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0), "{args:?}");
+        assert!(
+            matches!(args[..], [Arg::Result { run, .. }] if run == started[0].0),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -4897,17 +5173,34 @@ mod tests {
     fn a_result_which_chooses_no_branch_leaves_the_input_without_or_fails() {
         let mut e = deciding(true);
         let decide = runs(&mut e)[0].0;
-        e.done(decide, Output { decision: None, ..output("c") });
+        e.done(
+            decide,
+            Output {
+                decision: None,
+                ..output("c")
+            },
+        );
         let args = args_of(&mut e, 3);
         assert!(matches!(args[..], [Arg::Absent { .. }]), "{args:?}");
 
         let mut e = deciding(false);
         let decide = runs(&mut e)[0].0;
-        e.done(decide, Output { decision: None, ..output("c") });
+        e.done(
+            decide,
+            Output {
+                decision: None,
+                ..output("c")
+            },
+        );
         let NodeState::Failed { failure } = &e.node_states()[3] else {
             panic!("{:?}", e.node_states());
         };
-        assert!(failure.message.contains("`pick.v` has no source when `decide` is `c`"), "{failure:?}");
+        assert!(
+            failure
+                .message
+                .contains("`pick.v` has no source when `decide` is `c`"),
+            "{failure:?}"
+        );
     }
 
     #[test]
@@ -4915,7 +5208,9 @@ mod tests {
         let mut e = deciding(false);
         let decide = runs(&mut e)[0].0;
         e.failed(decide, failure());
-        assert!(matches!(e.node_states()[3], NodeState::UpstreamFailed { node } if node == NodeId(0)));
+        assert!(
+            matches!(e.node_states()[3], NodeState::UpstreamFailed { node } if node == NodeId(0))
+        );
         // Nothing of the branches is computed.
         assert!(runs(&mut e).is_empty());
     }
@@ -4925,5 +5220,252 @@ mod tests {
         let mut e = picking(true, false);
         e.set_parameter(explicit(2), None);
         assert_eq!(e.node_states()[2], NodeState::Waiting);
+    }
+
+    fn names(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|&n| n.to_owned()).collect()
+    }
+
+    fn shown(count: u64) -> Displayed {
+        Displayed {
+            count,
+            text: format!("{count} things"),
+            figures: false,
+        }
+    }
+
+    /// The `debug` of the run requests, with the run.
+    fn debugs(requests: &[Request]) -> Vec<(RunId, Option<RunId>)> {
+        let found = requests.iter().filter_map(|r| match r {
+            Request::Run { run, debug, .. } => Some((*run, *debug)),
+            _ => None,
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn debug_display_computes_the_node_again_with_a_place_for_what_it_displays() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        assert!(e.take_requests().is_empty());
+
+        e.set_debug(&names(&["first"]));
+        let requests = e.take_requests();
+        // Without debug display, runs ask for none.
+        let (run, tree) = debugs(&requests)[0];
+        assert!(tree.is_some_and(|tree| tree > run));
+        // And what depends on it is computed with its new result.
+        assert_eq!(e.node_states()[1], NodeState::Pending);
+        assert!(e.displays().is_empty());
+
+        // Nothing changes for a node which is not debugged.
+        e.done(run, output("0@1"));
+        assert_eq!(runs(&mut e).len(), 1);
+        assert!(debugs(&e.take_requests()).is_empty());
+    }
+
+    #[test]
+    fn what_a_run_displays_is_asked_for_by_a_run_of_its_own_each_time() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.set_debug(&names(&["first"]));
+        let (run, tree) = debugs(&e.take_requests())[0];
+        let tree = tree.unwrap();
+
+        e.displayed(run, shown(1));
+        let first = e.displays()[&NodeId(0)].clone();
+        assert_eq!((first.source, first.of), (tree, run));
+        assert_eq!(
+            e.take_requests(),
+            [Request::Alias {
+                run: first.run,
+                of: tree
+            }]
+        );
+
+        // Another report is asked for by another run, and the former is forgotten.
+        e.displayed(run, shown(2));
+        let second = e.displays()[&NodeId(0)].clone();
+        assert_ne!(second.run, first.run);
+        assert_eq!(second.shown.count, 2);
+        assert_eq!(
+            e.take_requests(),
+            [
+                Request::Alias {
+                    run: second.run,
+                    of: tree
+                },
+                Request::Forget {
+                    runs: vec![first.run]
+                }
+            ]
+        );
+
+        // It is there when the run is over, and when it fails.
+        e.done(run, output("0@1"));
+        assert_eq!(e.displays()[&NodeId(0)], second);
+        assert!(forgotten(&e.take_requests()).is_empty());
+        e.recompute(NodeId(0));
+        let (again, new_tree) = debugs(&e.take_requests())[0];
+        e.displayed(again, shown(1));
+        e.failed(again, failure());
+        assert_eq!(e.displays()[&NodeId(0)].source, new_tree.unwrap());
+        assert_eq!(e.displays()[&NodeId(0)].of, again);
+        // What the former run displayed went with its replacement.
+        let gone = forgotten(&e.take_requests());
+        assert!(gone.contains(&second.run) && gone.contains(&tree));
+    }
+
+    #[test]
+    fn a_run_which_displays_nothing_replaces_what_the_one_before_did() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.set_debug(&names(&["first"]));
+        let (run, tree) = debugs(&e.take_requests())[0];
+        e.displayed(run, shown(1));
+        e.done(run, output("0@1"));
+        let shown_run = e.displays()[&NodeId(0)].run;
+        e.take_requests();
+
+        e.recompute(NodeId(0));
+        let (again, new_tree) = debugs(&e.take_requests())[0];
+        // Until it displays something, what there was stays.
+        assert_eq!(e.displays()[&NodeId(0)].run, shown_run);
+        e.done(again, output("0@1"));
+        assert!(e.displays().is_empty());
+        let gone = forgotten(&e.take_requests());
+        for run in [shown_run, tree.unwrap(), new_tree.unwrap()] {
+            assert!(gone.contains(&run), "{run} {gone:?}");
+        }
+    }
+
+    #[test]
+    fn displays_of_stale_runs_and_of_nodes_without_debug_display_are_dropped() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.set_debug(&names(&["first"]));
+        let (old, old_tree) = debugs(&e.take_requests())[0];
+        // The inputs change while it runs.
+        set(&mut e, "2");
+        e.displayed(old, shown(1));
+        assert!(e.displays().is_empty());
+        e.done(old, output("old"));
+        assert!(forgotten(&e.take_requests()).contains(&old_tree.unwrap()));
+
+        let (run, _) = debugs(&e.take_requests())
+            .first()
+            .copied()
+            .unwrap_or_else(|| (runs_of(&e), None));
+        e.displayed(run, shown(1));
+        assert_eq!(e.displays().len(), 1);
+        let shown_run = e.displays()[&NodeId(0)].run;
+        e.take_requests();
+
+        // Turning it off drops them, and does not compute anything again.
+        e.set_debug(&names(&[]));
+        assert!(e.displays().is_empty());
+        let gone = forgotten(&e.take_requests());
+        assert!(gone.contains(&shown_run));
+        // Reports of a run still going are not kept.
+        e.displayed(run, shown(2));
+        assert!(e.displays().is_empty());
+    }
+
+    /// The run of the first node, which is running.
+    fn runs_of(e: &Engine) -> RunId {
+        match e.node_states()[0] {
+            NodeState::Running { run } => run,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn nodes_with_debug_display_neither_use_nor_make_kept_results() {
+        let mut e = engine(chain(Some(0), false));
+        set(&mut e, "1");
+        work(&mut e);
+        set(&mut e, "2");
+        work(&mut e);
+        set(&mut e, "1");
+        // The first value is kept.
+        assert_eq!(results(&e)[0], cached("0@1"));
+        work(&mut e);
+
+        e.set_debug(&names(&["first"]));
+        assert_eq!(work(&mut e), [0, 1]);
+        assert_eq!(results(&e)[0], computed("0@1"));
+        set(&mut e, "2");
+        // Not from the cache, which had it.
+        assert_eq!(work(&mut e), [0, 1]);
+        assert_eq!(results(&e)[0], computed("0@2"));
+
+        // What was kept before is used again once it is off.
+        e.set_debug(&names(&[]));
+        set(&mut e, "1");
+        assert_eq!(results(&e)[0], cached("0@1"));
+    }
+
+    #[test]
+    fn figures_displayed_are_drawn_again_when_the_colors_change() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.set_debug(&names(&["first"]));
+        let (run, _) = debugs(&e.take_requests())[0];
+        e.displayed(
+            run,
+            Displayed {
+                figures: true,
+                ..shown(1)
+            },
+        );
+        e.done(run, output("0@1"));
+        runs(&mut e);
+        e.set_dark(true);
+        assert_eq!(debugs(&e.take_requests()).len(), 1);
+        assert_eq!(e.node_states()[0], NodeState::Running { run: runs_of(&e) });
+    }
+
+    #[test]
+    fn a_new_graph_has_no_displays() {
+        let mut e = engine(chain(None, false));
+        set(&mut e, "1");
+        work(&mut e);
+        e.set_debug(&names(&["first"]));
+        let (run, _) = debugs(&e.take_requests())[0];
+        e.displayed(run, shown(1));
+        e.set_graph(chain(None, false));
+        assert!(e.displays().is_empty());
+        // The names stay, as the user chose them.
+        set(&mut e, "1");
+        assert!(debugs(&e.take_requests())[0].1.is_some());
+    }
+
+    #[test]
+    fn nodes_with_debug_display_neither_load_nor_store_results() {
+        let fake = Fake::default();
+        let mut e = persisted(&fake, false);
+        set(&mut e, "1");
+        both(&mut e, "10.0");
+        assert_eq!(fake.0.lock().unwrap().rows.len(), 1);
+
+        let mut e = persisted(&fake, false);
+        e.set_debug(&names(&["second"]));
+        set(&mut e, "1.0");
+        let first = runs(&mut e);
+        e.done(first[0].0, output("first"));
+        // What the database has is not loaded: the function is called.
+        let requests = e.take_requests();
+        assert!(requests.iter().all(|r| !matches!(r, Request::Load { .. })));
+        let (run, tree) = debugs(&requests)[0];
+        assert!(tree.is_some());
+        e.done(run, stored("20.0"));
+        assert_eq!(results(&e)[1], computed("20.0"));
+        // Nor is the result stored.
+        assert_eq!(fake.0.lock().unwrap().rows.len(), 1);
     }
 }

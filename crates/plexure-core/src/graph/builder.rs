@@ -1,11 +1,11 @@
 //! Putting a [`Graph`] together, and what makes one valid.
 
-use crate::graph::Query;
 use super::traverse::reach;
 use super::{
-    Binding, Conditional, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata, MetadataId, Node, NodeId,
-    ParamId, ParamKey, Parameter, Vertex,
+    Binding, Conditional, Direction, EdgeKind, Graph, GraphError, Index, Input, Metadata,
+    MetadataId, Node, NodeId, ParamId, ParamKey, Parameter, Vertex,
 };
+use crate::graph::Query;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -195,8 +195,10 @@ impl Graph {
         }
         let mut nodes = self.nodes.to_vec();
         for &(node, input, branch) in chosen {
-            if let Some(Binding::Conditional(c)) =
-                nodes.get_mut(node.0).and_then(|n| n.inputs.get_mut(input)).map(|i| &mut i.binding)
+            if let Some(Binding::Conditional(c)) = nodes
+                .get_mut(node.0)
+                .and_then(|n| n.inputs.get_mut(input))
+                .map(|i| &mut i.binding)
             {
                 c.chosen = branch.filter(|&b| b < c.branches.len());
             }
@@ -208,7 +210,9 @@ impl Graph {
             index: Default::default(),
         };
         let mut index = Index::new(&graph.nodes, &graph.parameters, false);
-        index.sort(&graph).expect("the choice of a branch changes no order");
+        index
+            .sort(&graph)
+            .expect("the choice of a branch changes no order");
         graph.index = Arc::new(index);
         graph
     }
@@ -225,7 +229,10 @@ impl Graph {
     /// The same graph with no branch in use, so that what is left are the parameters
     /// and nodes which count whichever the choice is.
     pub fn no_branches(&self) -> Self {
-        let none: Vec<_> = self.conditionals().map(|(node, input, _)| (node, input, None)).collect();
+        let none: Vec<_> = self
+            .conditionals()
+            .map(|(node, input, _)| (node, input, None))
+            .collect();
         self.choose(&none)
     }
 
@@ -240,7 +247,9 @@ impl Graph {
             index: Default::default(),
         };
         let mut index = Index::new(&graph.nodes, &graph.parameters, wide);
-        index.sort(&graph).expect("the choice of a branch changes no order");
+        index
+            .sort(&graph)
+            .expect("the choice of a branch changes no order");
         graph.index = Arc::new(index);
         graph
     }
@@ -322,7 +331,9 @@ impl Graph {
     /// the parameters the tables are kept by upstream.
     fn check_editors(&self, index: &Index) -> Result<(), GraphError> {
         for node in self.nodes.iter() {
-            let Some(annotate) = &node.annotate else { continue };
+            let Some(annotate) = &node.annotate else {
+                continue;
+            };
             for (i, &table) in annotate.tables.iter().enumerate() {
                 let Some(found) = self.table(table) else {
                     return Err(GraphError::NoSuchTable(node.name.clone()));
@@ -334,9 +345,10 @@ impl Graph {
                     )));
                 }
                 let upstream = &index.parameter_sets[node.id.0];
-                let missing = found.keys.iter().find(|&&parameter| {
-                    !upstream.contains(&ParamKey::Explicit { parameter })
-                });
+                let missing = found
+                    .keys
+                    .iter()
+                    .find(|&&parameter| !upstream.contains(&ParamKey::Explicit { parameter }));
                 if let Some(&parameter) = missing {
                     return Err(GraphError::BadMetadata(format!(
                         "node `{}` is annotated with `{}`, which is kept by `{}`, not a \
@@ -348,7 +360,10 @@ impl Graph {
                 }
                 let batch = |n: &Node| n.image.as_ref().is_some_and(|i| i.batch.is_some());
                 let other = self.nodes.iter().find(|other| {
-                    other.annotate.as_ref().is_some_and(|a| a.tables.contains(&table))
+                    other
+                        .annotate
+                        .as_ref()
+                        .is_some_and(|a| a.tables.contains(&table))
                         && batch(other) != batch(node)
                 });
                 if let Some(other) = other {
@@ -395,7 +410,10 @@ impl Graph {
             _ => None,
         });
         let annotated = node.annotate.iter().flat_map(|a| a.tables.iter().copied());
-        if tables.chain(annotated).any(|table| self.table(table).is_none()) {
+        if tables
+            .chain(annotated)
+            .any(|table| self.table(table).is_none())
+        {
             return Err(GraphError::NoSuchTable(node.name.clone()));
         }
         Ok(())
@@ -410,16 +428,26 @@ impl Graph {
         conditional: &Conditional,
     ) -> Result<(), GraphError> {
         let bad = |why: String| {
-            Err(GraphError::BadConditional(format!("`{}.{}` {why}", node.name, input.name)))
+            Err(GraphError::BadConditional(format!(
+                "`{}.{}` {why}",
+                node.name, input.name
+            )))
         };
         if conditional.branches.is_empty() {
             return bad("has no branches".into());
         }
-        if conditional.chosen.is_some_and(|c| c >= conditional.branches.len()) {
+        if conditional
+            .chosen
+            .is_some_and(|c| c >= conditional.branches.len())
+        {
             return bad("has a branch in use which is not there".into());
         }
         let mut seen = HashSet::new();
-        if let Some(branch) = conditional.branches.iter().find(|b| !seen.insert(b.label.as_str())) {
+        if let Some(branch) = conditional
+            .branches
+            .iter()
+            .find(|b| !seen.insert(b.label.as_str()))
+        {
             return bad(format!("has more than one branch for `{}`", branch.label));
         }
         if conditional.condition.is_some() && conditional.by_node.is_some() {
@@ -435,7 +463,10 @@ impl Graph {
         let options = match conditional.condition {
             // Which the input has as choices, whatever it is typed as.
             None => input.choices.as_ref().map(|c| &c.options),
-            Some(parameter) => self.parameter(parameter).and_then(|p| p.choices.as_ref()).map(|c| &c.options),
+            Some(parameter) => self
+                .parameter(parameter)
+                .and_then(|p| p.choices.as_ref())
+                .map(|c| &c.options),
         };
         match (conditional.condition, options) {
             (None, None) => return bad("has no choices to choose a branch by".into()),
@@ -446,7 +477,11 @@ impl Graph {
                 }
             }
             (Some(_), Some(options)) => {
-                if let Some(b) = conditional.branches.iter().find(|b| !options.contains(&b.label)) {
+                if let Some(b) = conditional
+                    .branches
+                    .iter()
+                    .find(|b| !options.contains(&b.label))
+                {
                     return bad(format!(
                         "has a branch for `{}`, which its condition cannot be",
                         b.label
@@ -465,11 +500,10 @@ impl Graph {
         if !node.browser {
             let from = node.edges().find_map(|edge| {
                 let (from, _) = edge.nodes()?;
-                let needed =
-                    matches!(
-                        edge.kind,
-                        EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay | EdgeKind::Decision
-                    );
+                let needed = matches!(
+                    edge.kind,
+                    EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay | EdgeKind::Decision
+                );
                 self.node(from).filter(|from| needed && from.browser)
             });
             return match from {
@@ -484,7 +518,10 @@ impl Graph {
         if has(|kind| kind == EdgeKind::Query(Query::History)) {
             return Err(GraphError::BrowserHistory(name()));
         }
-        let queries_table = node.inputs.iter().any(|i| matches!(i.binding, Binding::Table { .. }));
+        let queries_table = node
+            .inputs
+            .iter()
+            .any(|i| matches!(i.binding, Binding::Table { .. }));
         if node.annotate.is_some() || queries_table {
             return Err(GraphError::BrowserAnnotations(name()));
         }
@@ -509,7 +546,10 @@ fn check_targets(index: &Index, node: &Node, parameters: &[Parameter]) -> Result
         |vertex| index.incoming(vertex),
         |kind| kind.orders(),
     );
-    match set.into_iter().find(|&p| upstream.contains(&Vertex::Parameter(p))) {
+    match set
+        .into_iter()
+        .find(|&p| upstream.contains(&Vertex::Parameter(p)))
+    {
         Some(parameter) => Err(GraphError::SelectUpstream {
             node: node.name.clone(),
             parameter: parameters[parameter.0].display_name(),

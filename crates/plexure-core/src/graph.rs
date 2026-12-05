@@ -23,8 +23,8 @@ pub use traverse::{Direction, ParamOrNode};
 use crate::image::{ImageSpec, PlotSettings};
 use crate::table::is_supported_output;
 use crate::value::{Choices, Kind, Limits, ValueType};
-use serde::{Deserialize, Serialize};
 use index::Index;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -368,7 +368,9 @@ impl Metadata {
 /// Whether any of `nodes` which edit `table` returns a batch of images.
 pub(crate) fn edits_batch(nodes: &[Node], table: MetadataId) -> bool {
     nodes.iter().any(|n| {
-        n.annotate.as_ref().is_some_and(|a| a.tables.contains(&table))
+        n.annotate
+            .as_ref()
+            .is_some_and(|a| a.tables.contains(&table))
             && n.image.as_ref().is_some_and(|image| image.batch.is_some())
     })
 }
@@ -585,7 +587,10 @@ impl fmt::Display for GraphError {
             ),
             Self::UnknownParameter(id) => write!(f, "reference to unknown parameter {}", id.0),
             Self::NoSuchTable(node) => {
-                write!(f, "node `{node}` uses a table of metadata which does not exist")
+                write!(
+                    f,
+                    "node `{node}` uses a table of metadata which does not exist"
+                )
             }
             Self::BadMetadata(why) | Self::BadConditional(why) => write!(f, "{why}"),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
@@ -594,7 +599,10 @@ impl fmt::Display for GraphError {
                 "node `{node}` cannot query a history: a browser node has no database"
             ),
             Self::BrowserSelect(node) => {
-                write!(f, "node `{node}` cannot set parameters: it is a browser node")
+                write!(
+                    f,
+                    "node `{node}` cannot set parameters: it is a browser node"
+                )
             }
             Self::SelectUpstream { node, parameter } => write!(
                 f,
@@ -669,7 +677,8 @@ impl Graph {
     /// The parameters the records of `table` are kept by.
     pub fn table_key(&self, table: MetadataId) -> BTreeSet<ParamKey> {
         let keys = self.table(table).into_iter().flat_map(|t| &t.keys);
-        keys.map(|&parameter| ParamKey::Explicit { parameter }).collect()
+        keys.map(|&parameter| ParamKey::Explicit { parameter })
+            .collect()
     }
 
     /// Whether the images of the nodes which edit `table` are a batch.
@@ -704,10 +713,13 @@ impl Graph {
     /// The conditional bindings: of which input of which node.
     pub fn conditionals(&self) -> impl Iterator<Item = (NodeId, usize, &Conditional)> + '_ {
         self.nodes.iter().flat_map(|n| {
-            n.inputs.iter().enumerate().filter_map(move |(i, input)| match &input.binding {
-                Binding::Conditional(c) => Some((n.id, i, c)),
-                _ => None,
-            })
+            n.inputs
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, input)| match &input.binding {
+                    Binding::Conditional(c) => Some((n.id, i, c)),
+                    _ => None,
+                })
         })
     }
 
@@ -753,7 +765,13 @@ impl Graph {
     /// and documentation may be written differently, as by another version of
     /// Python.
     pub fn same_shape(&self, other: &Graph) -> bool {
-        let sources = |graph: &Graph| graph.parameters.iter().map(|p| p.source).collect::<Vec<_>>();
+        let sources = |graph: &Graph| {
+            graph
+                .parameters
+                .iter()
+                .map(|p| p.source)
+                .collect::<Vec<_>>()
+        };
         sources(self) == sources(other)
             && self.metadata == other.metadata
             && self.nodes.len() == other.nodes.len()
@@ -878,7 +896,9 @@ impl Graph {
                 (None, own)
             }
         };
-        let used = explicit.into_iter().flat_map(|p| self.outgoing(Vertex::Parameter(p)));
+        let used = explicit
+            .into_iter()
+            .flat_map(|p| self.outgoing(Vertex::Parameter(p)));
         let used = used.filter(|e| e.kind == EdgeKind::Argument);
         let used = used.filter_map(|e| Some((e.to.node()?, e.input?)));
         used.chain(implicit)
@@ -893,12 +913,15 @@ impl Graph {
     /// The nodes affected by a parameter.
     pub fn downstream_set(&self, key: ParamKey) -> BTreeSet<NodeId> {
         let ids = self.nodes.iter().map(|n| n.id);
-        ids.filter(|&id| self.parameter_set(id).contains(&key)).collect()
+        ids.filter(|&id| self.parameter_set(id).contains(&key))
+            .collect()
     }
 
     /// All nodes whose history some node queries.
     pub fn queried(&self) -> BTreeSet<NodeId> {
-        let queries = self.edges().filter(|e| e.kind == EdgeKind::Query(Query::History));
+        let queries = self
+            .edges()
+            .filter(|e| e.kind == EdgeKind::Query(Query::History));
         queries.filter_map(|e| e.from.node()).collect()
     }
 
@@ -979,7 +1002,10 @@ mod tests {
         let a = uses(&mut graph, "a", Binding::Parameter { parameter: q });
         let b = uses(&mut graph, "b", Binding::Parameter { parameter: p });
         let refused = |graph: &GraphBuilder| {
-            matches!(graph.clone().build(), Err(GraphError::SelectUpstream { .. }))
+            matches!(
+                graph.clone().build(),
+                Err(GraphError::SelectUpstream { .. })
+            )
         };
         let mut own = graph.clone();
         own.nodes[a.0].select = vec![selector(q)];
@@ -1025,7 +1051,13 @@ mod tests {
         let mut g = GraphBuilder::new();
         let x = input("x", Binding::Implicit);
         let experiment = g.add_node("experiment", None, vec![x], "int").unwrap();
-        let query = input("all", Binding::Query { node: experiment, what: Query::History });
+        let query = input(
+            "all",
+            Binding::Query {
+                node: experiment,
+                what: Query::History,
+            },
+        );
         let summary = g.add_node("summary", None, vec![query], "int").unwrap();
         let from = input("s", Binding::Node { node: summary });
         let report = g.add_node("report", None, vec![from], "int").unwrap();
@@ -1038,7 +1070,10 @@ mod tests {
         assert_eq!(g.history_set(report), BTreeSet::from([experiment]));
         assert!(g.history_set(experiment).is_empty());
         assert_eq!(g.queried(), BTreeSet::from([experiment]));
-        assert_eq!(g.history_dependents(experiment), BTreeSet::from([summary, report]));
+        assert_eq!(
+            g.history_dependents(experiment),
+            BTreeSet::from([summary, report])
+        );
         assert_eq!(g.layers(), [0, 1, 2]);
         assert_eq!(g.input_parameter(summary, 0), None);
         assert_eq!(g.parameter_keys().len(), 1);
@@ -1055,7 +1090,9 @@ mod tests {
         let mut g = GraphBuilder::new();
         let node = |g: &mut GraphBuilder, name: &str, bindings: &[Binding]| {
             let inputs = bindings.iter().enumerate();
-            let inputs = inputs.map(|(i, b)| input(&format!("i{i}"), b.clone())).collect();
+            let inputs = inputs
+                .map(|(i, b)| input(&format!("i{i}"), b.clone()))
+                .collect();
             g.add_node(name, None, inputs, "int").unwrap()
         };
         let data = |node| Binding::Node { node };
@@ -1073,7 +1110,14 @@ mod tests {
         g.parameters[p.0].source = Some(bounds);
         let bound = Binding::Parameter { parameter: p };
         let last = node(&mut g, "last", &[bound]);
-        let all = node(&mut g, "all", &[Binding::Query { node: last, what: Query::History }]);
+        let all = node(
+            &mut g,
+            "all",
+            &[Binding::Query {
+                node: last,
+                what: Query::History,
+            }],
+        );
 
         let g = g.build().unwrap();
         let ids = [drawn, image, cropped, marked, bounds, last, all];
@@ -1089,7 +1133,10 @@ mod tests {
             }
         }
         let through = |from| related(from, Direction::Downstream, &every);
-        assert_eq!(through(image), BTreeSet::from([cropped, marked, bounds, last, all]));
+        assert_eq!(
+            through(image),
+            BTreeSet::from([cropped, marked, bounds, last, all])
+        );
         // What is only drawn on an image is not part of what is computed from it.
         assert_eq!(through(drawn), BTreeSet::from([image]));
         let up = related(cropped, Direction::Upstream, &every);
@@ -1097,10 +1144,16 @@ mod tests {
 
         // Only what is chosen is followed.
         let data = BTreeSet::from([EdgeGroup::Data]);
-        assert_eq!(related(image, Direction::Downstream, &data), BTreeSet::from([cropped]));
+        assert_eq!(
+            related(image, Direction::Downstream, &data),
+            BTreeSet::from([cropped])
+        );
         assert!(related(drawn, Direction::Downstream, &data).is_empty());
         let history = BTreeSet::from([EdgeGroup::History]);
-        assert_eq!(related(all, Direction::Upstream, &history), BTreeSet::from([last]));
+        assert_eq!(
+            related(all, Direction::Upstream, &history),
+            BTreeSet::from([last])
+        );
     }
 
     /// compute -> answer, plus bar(param), baz(param, bar), foo(implicit x).
@@ -1142,7 +1195,10 @@ mod tests {
     fn builds_and_validates() {
         let g = sample();
         let between_nodes: Vec<_> = g.edges().filter_map(|e| e.nodes()).collect();
-        assert_eq!(between_nodes, [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]);
+        assert_eq!(
+            between_nodes,
+            [(NodeId(0), NodeId(1)), (NodeId(2), NodeId(3))]
+        );
         // The other two: the parameter `p` as `bar` and `baz` get it.
         assert_eq!(g.edges().count(), 4);
         assert_eq!(
@@ -1166,7 +1222,13 @@ mod tests {
                 None,
                 vec![
                     input("data", Binding::Node { node: a }),
-                    input("query", Binding::Query { node: a, what: Query::History }),
+                    input(
+                        "query",
+                        Binding::Query {
+                            node: a,
+                            what: Query::History,
+                        },
+                    ),
                     input("drawn", Binding::Table { table, all: true }),
                     input("p", Binding::Parameter { parameter: p }),
                     input("set", Binding::Setter { parameter: q }),
@@ -1179,7 +1241,10 @@ mod tests {
             .unwrap();
         g.nodes[b.0].overlays = vec![a];
         let column = "x".into();
-        g.nodes[b.0].select = vec![Selector { column, parameter: q }];
+        g.nodes[b.0].select = vec![Selector {
+            column,
+            parameter: q,
+        }];
 
         let g = g.build().unwrap();
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));
@@ -1285,7 +1350,9 @@ mod tests {
         let set = input("set", Binding::Setter { parameter: p });
         let mut node = Node::new("b", vec![bound, set], "int");
         let before = g.clone();
-        let error = g.try_add(added.clone(), Vec::new(), node.clone()).unwrap_err();
+        let error = g
+            .try_add(added.clone(), Vec::new(), node.clone())
+            .unwrap_err();
         assert!(matches!(error, GraphError::SelectUpstream { .. }));
         assert_eq!(g, before);
 
@@ -1308,7 +1375,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, GraphError::NoSuchTable("bad".into()));
         let mut bad = g.clone();
-        bad.nodes[0].annotate = Some(Annotate { tables: vec![MetadataId(7)] });
+        bad.nodes[0].annotate = Some(Annotate {
+            tables: vec![MetadataId(7)],
+        });
         assert_eq!(bad.build(), Err(GraphError::NoSuchTable("ok".into())));
     }
 
@@ -1333,23 +1402,35 @@ mod tests {
     fn tables_survive_json_and_are_checked_when_it_comes_in() {
         let (mut g, table, _, image) = edited();
         let own = Binding::Table { table, all: false };
-        g.add_node("count", None, vec![input("a", own)], "int").unwrap();
+        g.add_node("count", None, vec![input("a", own)], "int")
+            .unwrap();
         let g = g.build().unwrap();
         let again = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(again, g);
         assert_eq!(again.metadata().len(), 1);
         assert_eq!(again.table(table).unwrap().name, "Boxes");
-        assert_eq!(again.node(image).unwrap().annotate, Some(Annotate { tables: vec![table] }));
+        assert_eq!(
+            again.node(image).unwrap().annotate,
+            Some(Annotate {
+                tables: vec![table]
+            })
+        );
         // A graph without them, as an older one has none.
         let mut value: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
         value.as_object_mut().unwrap().remove("metadata");
         let plain = serde_json::to_string(&value).unwrap();
-        assert_eq!(Graph::from_json(&plain), Err(GraphError::NoSuchTable("image".into())));
+        assert_eq!(
+            Graph::from_json(&plain),
+            Err(GraphError::NoSuchTable("image".into()))
+        );
         // One which refers to what is not there is refused.
         let mut value: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
         value["metadata"][0]["keys"] = serde_json::json!([5]);
         let wrong = serde_json::to_string(&value).unwrap();
-        assert_eq!(Graph::from_json(&wrong), Err(GraphError::UnknownParameter(ParamId(5))));
+        assert_eq!(
+            Graph::from_json(&wrong),
+            Err(GraphError::UnknownParameter(ParamId(5)))
+        );
     }
 
     #[test]
@@ -1360,27 +1441,54 @@ mod tests {
         let all = Binding::Table { table, all: true };
         // The editor takes from what queries the table, which is edited by it.
         let count = g
-            .add_node("count", None, vec![input("a", own.clone()), input("o", Binding::Parameter { parameter: other })], "int")
+            .add_node(
+                "count",
+                None,
+                vec![
+                    input("a", own.clone()),
+                    input("o", Binding::Parameter { parameter: other }),
+                ],
+                "int",
+            )
             .unwrap();
-        let every = g.add_node("every", None, vec![input("a", all)], "int").unwrap();
-        g.nodes[image.0].inputs.push(input("c", Binding::Node { node: count }));
+        let every = g
+            .add_node("every", None, vec![input("a", all)], "int")
+            .unwrap();
+        g.nodes[image.0]
+            .inputs
+            .push(input("c", Binding::Node { node: count }));
         // The editor of the table queries it too.
         g.nodes[image.0].inputs.push(input("self", own));
         let g = g.build().unwrap();
         let key = |parameter| ParamKey::Explicit { parameter };
-        assert_eq!(g.parameter_set(count), &BTreeSet::from([key(k), key(other)]));
+        assert_eq!(
+            g.parameter_set(count),
+            &BTreeSet::from([key(k), key(other)])
+        );
         assert!(g.parameter_set(every).is_empty());
-        assert_eq!(g.parameter_set(image), &BTreeSet::from([key(k), key(other)]));
-        assert_eq!(g.table_dependents(table), BTreeSet::from([count, every, image]));
+        assert_eq!(
+            g.parameter_set(image),
+            &BTreeSet::from([key(k), key(other)])
+        );
+        assert_eq!(
+            g.table_dependents(table),
+            BTreeSet::from([count, every, image])
+        );
         assert_eq!(g.table_set(image), BTreeSet::from([(table, false)]));
         assert_eq!(g.table_set(every), BTreeSet::from([(table, true)]));
         // `count` queries what `image` edits, not the other way: no edge from
         // the node to itself, and none which orders.
         let edges: Vec<_> = g.edges().filter(|e| e.kind == EdgeKind::Table).collect();
         assert_eq!(edges.len(), 2);
-        assert!(edges.iter().all(|e| e.from == Vertex::Node(image) && e.to != e.from));
-        assert!(g.topological_order().iter().position(|&n| n == count)
-            < g.topological_order().iter().position(|&n| n == image));
+        assert!(
+            edges
+                .iter()
+                .all(|e| e.from == Vertex::Node(image) && e.to != e.from)
+        );
+        assert!(
+            g.topological_order().iter().position(|&n| n == count)
+                < g.topological_order().iter().position(|&n| n == image)
+        );
     }
 
     #[test]
@@ -1394,7 +1502,9 @@ mod tests {
         };
         assert!(why.contains("`image`") && why.contains("`other`"), "{why}");
         // Once it is a parameter of the node.
-        g.nodes[0].inputs.push(input("o", Binding::Parameter { parameter: other }));
+        g.nodes[0]
+            .inputs
+            .push(input("o", Binding::Parameter { parameter: other }));
         g.build().unwrap();
     }
 
@@ -1402,7 +1512,10 @@ mod tests {
     fn tables_are_checked_by_themselves() {
         let (mut g, ..) = edited();
         let again = g.metadata[0].clone();
-        g.metadata.push(Metadata { id: MetadataId(1), ..again });
+        g.metadata.push(Metadata {
+            id: MetadataId(1),
+            ..again
+        });
         let GraphError::BadMetadata(why) = g.clone().build().unwrap_err() else {
             panic!();
         };
@@ -1414,7 +1527,10 @@ mod tests {
         };
         assert!(why.contains("more than once"), "{why}");
         g.metadata[1].keys = vec![ParamId(9)];
-        assert_eq!(g.clone().build(), Err(GraphError::UnknownParameter(ParamId(9))));
+        assert_eq!(
+            g.clone().build(),
+            Err(GraphError::UnknownParameter(ParamId(9)))
+        );
         g.metadata[1].keys = Vec::new();
         g.metadata[1].fields.push(LayerField {
             name: "area".into(),
@@ -1432,9 +1548,16 @@ mod tests {
     fn editors_of_one_table_agree_on_batches() {
         let (mut g, table, k, image) = edited();
         let second = g
-            .add_node("second", None, vec![input("k", Binding::Parameter { parameter: k })], "int")
+            .add_node(
+                "second",
+                None,
+                vec![input("k", Binding::Parameter { parameter: k })],
+                "int",
+            )
             .unwrap();
-        g.nodes[second.0].annotate = Some(Annotate { tables: vec![table] });
+        g.nodes[second.0].annotate = Some(Annotate {
+            tables: vec![table],
+        });
         let spec = |batch: bool| {
             let dims = if batch { "BxHxW" } else { "HxW" };
             crate::image::ImageSpec::new(dims, None, None).unwrap()
@@ -1454,10 +1577,18 @@ mod tests {
     fn a_browser_node_has_no_tables() {
         let (mut g, table, ..) = edited();
         let count = g
-            .add_node("count", None, vec![input("a", Binding::Table { table, all: true })], "int")
+            .add_node(
+                "count",
+                None,
+                vec![input("a", Binding::Table { table, all: true })],
+                "int",
+            )
             .unwrap();
         g.nodes[count.0].browser = true;
-        assert_eq!(g.build(), Err(GraphError::BrowserAnnotations("count".into())));
+        assert_eq!(
+            g.build(),
+            Err(GraphError::BrowserAnnotations("count".into()))
+        );
     }
 
     #[test]
@@ -1584,10 +1715,20 @@ mod tests {
             multiple: false,
         });
         let a = g
-            .add_node("a", None, vec![input("p", Binding::Parameter { parameter: p })], "int")
+            .add_node(
+                "a",
+                None,
+                vec![input("p", Binding::Parameter { parameter: p })],
+                "int",
+            )
             .unwrap();
         let b = g
-            .add_node("b", None, vec![input("q", Binding::Parameter { parameter: q })], "int")
+            .add_node(
+                "b",
+                None,
+                vec![input("q", Binding::Parameter { parameter: q })],
+                "int",
+            )
             .unwrap();
         let branch = |label: &str, node| Branch {
             label: label.into(),
@@ -1600,7 +1741,9 @@ mod tests {
             optional: false,
             chosen,
         });
-        let pick = g.add_node("pick", None, vec![input("v", by)], "int").unwrap();
+        let pick = g
+            .add_node("pick", None, vec![input("v", by)], "int")
+            .unwrap();
         (g.build().unwrap(), [a, b, pick], [p, q, which])
     }
 
@@ -1633,7 +1776,9 @@ mod tests {
         let p = g.add_parameter("int", Some("p".into()));
         let q = g.add_parameter("int", Some("q".into()));
         let one = |name: &str, parameter| input(name, Binding::Parameter { parameter });
-        let decide = g.add_node("decide", None, vec![one("r", r)], "str").unwrap();
+        let decide = g
+            .add_node("decide", None, vec![one("r", r)], "str")
+            .unwrap();
         let a = g.add_node("a", None, vec![one("p", p)], "int").unwrap();
         let b = g.add_node("b", None, vec![one("q", q)], "int").unwrap();
         let branch = |label: &str, node| Branch {
@@ -1647,7 +1792,9 @@ mod tests {
             optional: false,
             chosen,
         });
-        let pick = g.add_node("pick", None, vec![input("v", by)], "int").unwrap();
+        let pick = g
+            .add_node("pick", None, vec![input("v", by)], "int")
+            .unwrap();
         (g.build().unwrap(), [decide, a, b, pick], [r, p, q])
     }
 
@@ -1661,13 +1808,19 @@ mod tests {
         let (g, ..) = deciding(Some(0));
         // The node waits for it, and what it depends on counts, and no parameter
         // is the condition.
-        let edge = g.incoming(Vertex::Node(pick)).find(|e| e.from == Vertex::Node(decide));
+        let edge = g
+            .incoming(Vertex::Node(pick))
+            .find(|e| e.from == Vertex::Node(decide));
         assert_eq!(edge.map(|e| e.kind), Some(EdgeKind::Decision));
         assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(r), key(p)]));
         assert_eq!(g.upstream_nodes(pick), BTreeSet::from([decide, a]));
         assert_eq!(g.downstream_nodes(decide), BTreeSet::from([pick]));
         assert_eq!(g.input_parameter(pick, 0), None);
-        assert!(g.parameter_keys().iter().all(|k| !matches!(k, ParamKey::Implicit { node, .. } if *node == pick)));
+        assert!(
+            g.parameter_keys()
+                .iter()
+                .all(|k| !matches!(k, ParamKey::Implicit { node, .. } if *node == pick))
+        );
         // What decides is not taken as a branch only.
         assert!(!g.on_demand(decide) && !g.inactive(decide));
         assert!(g.on_demand(a) && g.on_demand(b) && g.inactive(b));
@@ -1680,9 +1833,15 @@ mod tests {
         assert_eq!(g.upstream_nodes(pick), BTreeSet::from([decide]));
         // Every choice may be made.
         let wide = g.all_branches();
-        assert_eq!(*wide.parameter_set(pick), BTreeSet::from([key(r), key(p), key(q)]));
+        assert_eq!(
+            *wide.parameter_set(pick),
+            BTreeSet::from([key(r), key(p), key(q)])
+        );
         assert_eq!(wide.upstream_nodes(pick), BTreeSet::from([decide, a, b]));
-        assert_eq!(*g.no_branches().parameter_set(pick), BTreeSet::from([key(r)]));
+        assert_eq!(
+            *g.no_branches().parameter_set(pick),
+            BTreeSet::from([key(r)])
+        );
     }
 
     #[test]
@@ -1700,14 +1859,26 @@ mod tests {
             }
         }
         // By a parameter and by a node.
-        assert!(matches!(change(&|b| conditional(b, pick).condition = Some(q)), Err(GraphError::BadConditional(_))));
+        assert!(matches!(
+            change(&|b| conditional(b, pick).condition = Some(q)),
+            Err(GraphError::BadConditional(_))
+        ));
         // A node taking itself, or one which is later.
-        assert!(matches!(change(&|b| conditional(b, pick).by_node = Some(pick)), Err(GraphError::BadConditional(_))));
-        assert!(matches!(change(&|b| conditional(b, pick).by_node = Some(NodeId(9))), Err(GraphError::UnknownNode(_))));
+        assert!(matches!(
+            change(&|b| conditional(b, pick).by_node = Some(pick)),
+            Err(GraphError::BadConditional(_))
+        ));
+        assert!(matches!(
+            change(&|b| conditional(b, pick).by_node = Some(NodeId(9))),
+            Err(GraphError::UnknownNode(_))
+        ));
         // A server node waits for what decides: not a browser node.
         let mut builder = g.to_builder();
         builder.nodes[decide.0].browser = true;
-        assert!(matches!(builder.build(), Err(GraphError::BrowserInput { .. })));
+        assert!(matches!(
+            builder.build(),
+            Err(GraphError::BrowserInput { .. })
+        ));
     }
 
     #[test]
@@ -1723,7 +1894,11 @@ mod tests {
         assert!(g.inactive(a) && !g.inactive(b));
         assert!(!g.parameter_in_use(key(p)) && g.parameter_in_use(key(q)));
         // Equal but for the branch in use.
-        assert!(g.nodes()[pick.0].inputs[0].binding.same_as(&picking(Some(0)).0.nodes()[pick.0].inputs[0].binding));
+        assert!(
+            g.nodes()[pick.0].inputs[0]
+                .binding
+                .same_as(&picking(Some(0)).0.nodes()[pick.0].inputs[0].binding)
+        );
         assert_ne!(g, picking(Some(0)).0);
         assert_eq!(g, picking(Some(1)).0);
         // Nothing to change: the same graph.
@@ -1733,11 +1908,21 @@ mod tests {
     #[test]
     fn what_a_branch_takes_from_is_on_demand_too() {
         let mut g = GraphBuilder::new();
-        let load = g.add_node("load", None, vec![input("x", Binding::Implicit)], "int").unwrap();
-        let a = g
-            .add_node("a", None, vec![input("l", Binding::Node { node: load })], "int")
+        let load = g
+            .add_node("load", None, vec![input("x", Binding::Implicit)], "int")
             .unwrap();
-        let branch = Branch { label: "a".into(), source: BranchSource::Node { node: a } };
+        let a = g
+            .add_node(
+                "a",
+                None,
+                vec![input("l", Binding::Node { node: load })],
+                "int",
+            )
+            .unwrap();
+        let branch = Branch {
+            label: "a".into(),
+            source: BranchSource::Node { node: a },
+        };
         let by = Binding::Conditional(Conditional {
             condition: None,
             by_node: None,
@@ -1746,13 +1931,19 @@ mod tests {
             chosen: None,
         });
         let mut pick = input("v", by);
-        pick.choices = Some(Choices { options: vec!["a".into()], multiple: false });
+        pick.choices = Some(Choices {
+            options: vec!["a".into()],
+            multiple: false,
+        });
         let pick = g.add_node("pick", None, vec![pick], "int").unwrap();
         let g = g.build().unwrap();
         assert!(g.on_demand(load) && g.on_demand(a) && !g.on_demand(pick));
         assert!(g.inactive(load) && g.inactive(a));
         // The input chooses by itself: its own parameter.
-        let own = ParamKey::Implicit { node: pick, input: 0 };
+        let own = ParamKey::Implicit {
+            node: pick,
+            input: 0,
+        };
         assert_eq!(g.parameter_keys().last(), Some(&own));
         assert_eq!(g.parameter_set(pick), &BTreeSet::from([own]));
         assert!(matches!(g.parameter_kind(own), Some(Kind::Choice(_))));
@@ -1769,11 +1960,26 @@ mod tests {
             edit(c);
             builder.build()
         };
-        assert!(matches!(change(&|c| c.branches[1].label = "a".into()), Err(GraphError::BadConditional(_))));
-        assert!(matches!(change(&|c| c.branches[1].label = "c".into()), Err(GraphError::BadConditional(_))));
-        assert!(matches!(change(&|c| c.branches.clear()), Err(GraphError::BadConditional(_))));
-        assert!(matches!(change(&|c| c.chosen = Some(5)), Err(GraphError::BadConditional(_))));
-        assert!(matches!(change(&|c| c.condition = None), Err(GraphError::BadConditional(_))));
+        assert!(matches!(
+            change(&|c| c.branches[1].label = "a".into()),
+            Err(GraphError::BadConditional(_))
+        ));
+        assert!(matches!(
+            change(&|c| c.branches[1].label = "c".into()),
+            Err(GraphError::BadConditional(_))
+        ));
+        assert!(matches!(
+            change(&|c| c.branches.clear()),
+            Err(GraphError::BadConditional(_))
+        ));
+        assert!(matches!(
+            change(&|c| c.chosen = Some(5)),
+            Err(GraphError::BadConditional(_))
+        ));
+        assert!(matches!(
+            change(&|c| c.condition = None),
+            Err(GraphError::BadConditional(_))
+        ));
         assert!(change(&|c| c.chosen = None).is_ok());
         let _ = which;
     }
@@ -1784,7 +1990,10 @@ mod tests {
         let mut builder = g.to_builder();
         builder.nodes[a.0].browser = true;
         // Even where it is not the one in use.
-        assert!(matches!(builder.clone().build(), Err(GraphError::BrowserInput { .. })));
+        assert!(matches!(
+            builder.clone().build(),
+            Err(GraphError::BrowserInput { .. })
+        ));
         builder.nodes[pick.0].browser = true;
         assert!(builder.build().is_ok());
     }

@@ -452,8 +452,7 @@ impl Pixels {
         match self.dtype {
             // So few values that they can all be looked up.
             Dtype::Bool | Dtype::Uint8 | Dtype::Int8 => {
-                let table: [u8; 256] =
-                    std::array::from_fn(|i| byte(self.dtype.number(&[i as u8])));
+                let table: [u8; 256] = std::array::from_fn(|i| byte(self.dtype.number(&[i as u8])));
                 self.mapped(rect, |[b]: [u8; 1]| table[usize::from(b)], pixel)
             }
             Dtype::Uint16 => self.mapped(rect, |b| byte(u16::from_le_bytes(b).into()), pixel),
@@ -484,8 +483,7 @@ impl Pixels {
             match channels {
                 1 => out.extend(values.iter().map(|&v| gray(value(v), 255))),
                 2 => out.extend(
-                    (values.as_chunks::<2>().0.iter())
-                        .map(|&[v, a]| gray(value(v), value(a))),
+                    (values.as_chunks::<2>().0.iter()).map(|&[v, a]| gray(value(v), value(a))),
                 ),
                 3 => out.extend(
                     (values.as_chunks::<3>().0.iter())
@@ -507,7 +505,9 @@ impl Pixels {
 pub enum ImageContent {
     Raster(Pixels),
     /// A plot drawn by the SVG backend.
-    Svg { svg: String },
+    Svg {
+        svg: String,
+    },
     /// The answer to an [`ImageQuery::overlay`].
     Shapes {
         overlay: Vec<Shape>,
@@ -603,7 +603,9 @@ mod tests {
         assert_eq!((s.batch, s.channel, s.channels), (None, None, 1));
         let s = ImageSpec::new("Bx4xHxW", None, None).unwrap();
         assert_eq!((s.channel, s.channels, s.height), (Some(1), 4, 2));
-        for bad in ["", "H", "BxHx3", "HxWx2", "HxWxC", "HxWxH", "HxWx3x1", "hxw"] {
+        for bad in [
+            "", "H", "BxHx3", "HxWx2", "HxWxC", "HxWxH", "HxWx3x1", "hxw",
+        ] {
             assert!(ImageSpec::new(bad, None, None).is_err(), "{bad}");
         }
         assert!(ImageSpec::new("HxW", Some(1.0), Some(1.0)).is_err());
@@ -622,7 +624,9 @@ mod tests {
         let data = vec![0, 1, 2, 250, 251, 255];
         for content in [
             Ok(ImageContent::Raster(pixels(Dtype::Uint8, 3, data.clone()))),
-            Ok(ImageContent::Svg { svg: "<svg/>".into() }),
+            Ok(ImageContent::Svg {
+                svg: "<svg/>".into(),
+            }),
             Err("no such image".into()),
         ] {
             let raster = matches!(content, Ok(ImageContent::Raster(_)));
@@ -723,7 +727,10 @@ mod tests {
         };
         for content in [raster, svg] {
             let json = serde_json::to_string(&content).unwrap();
-            assert_eq!(serde_json::from_str::<ImageContent>(&json).unwrap(), content);
+            assert_eq!(
+                serde_json::from_str::<ImageContent>(&json).unwrap(),
+                content
+            );
         }
     }
 
@@ -742,7 +749,10 @@ mod tests {
             vmax: None,
             figure: false,
         };
-        assert_eq!(info("BxHxWx3").array_index(2, 3, 5).unwrap(), "[2, 5, 3, :]");
+        assert_eq!(
+            info("BxHxWx3").array_index(2, 3, 5).unwrap(),
+            "[2, 5, 3, :]"
+        );
         assert_eq!(info("1xWxH").array_index(0, 3, 5).unwrap(), "[0, 3, 5]");
     }
 
@@ -759,8 +769,16 @@ mod tests {
         assert_eq!(svg.backend, PlotBackend::Svg);
         // What describes a picture makes one; else a plot is interactive.
         assert!(!fixed.interactive && !area.interactive && !svg.interactive);
-        assert!(PlotSettings::new(None, None, None, None).unwrap().interactive);
-        assert!(!PlotSettings::new(None, None, None, Some(false)).unwrap().interactive);
+        assert!(
+            PlotSettings::new(None, None, None, None)
+                .unwrap()
+                .interactive
+        );
+        assert!(
+            !PlotSettings::new(None, None, None, Some(false))
+                .unwrap()
+                .interactive
+        );
         for (backend, resolution, size) in [
             (Some("pdf"), None, None),
             (Some("svg"), Some("area"), None),

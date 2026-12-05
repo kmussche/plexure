@@ -8,14 +8,14 @@
 
 use crate::annotations;
 use crate::engine::{NodeState, Origin};
-use crate::protocol::Output;
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::history::{Outcome, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
+use crate::protocol::Output;
+use crate::state::Snapshot;
 use crate::table::{Column, Rows};
 use crate::tree::{Item, ValuePage};
-use crate::state::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -272,7 +272,9 @@ pub enum Answer {
     /// What was done, for what is not a question.
     Done(String),
     /// Where the web UI of the session is.
-    Serving { url: String },
+    Serving {
+        url: String,
+    },
     Logs(Vec<LogRecord>),
     Runs {
         running: Vec<RunningReport>,
@@ -438,10 +440,7 @@ pub fn resolve_parameter(graph: &Graph, name: &str) -> Result<ParamKey, String> 
     let known: Vec<String> = keys.iter().map(|&k| graph.parameter_label(k)).collect();
     Err(match known.is_empty() {
         true => format!("no parameter `{name}`: there are none"),
-        false => format!(
-            "no parameter `{name}`; there are: {}",
-            known.join(", ")
-        ),
+        false => format!("no parameter `{name}`; there are: {}", known.join(", ")),
     })
 }
 
@@ -507,13 +506,19 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     format!("{name}=records of {table}")
                 }
                 Binding::Conditional(ref conditional) => {
-                    let by = match (conditional.condition_key(node.id, index), conditional.by_node) {
+                    let by = match (
+                        conditional.condition_key(node.id, index),
+                        conditional.by_node,
+                    ) {
                         (Some(key), _) => graph.parameter_label(key),
                         (None, Some(decider)) => format!("the result of {}", name_of(decider)),
                         (None, None) => String::new(),
                     };
-                    let labels: Vec<&str> =
-                        conditional.branches.iter().map(|b| b.label.as_str()).collect();
+                    let labels: Vec<&str> = conditional
+                        .branches
+                        .iter()
+                        .map(|b| b.label.as_str())
+                        .collect();
                     let in_use = match conditional.branch() {
                         Some(branch) => format!(" (in use: {})", branch.label),
                         None => " (none in use)".to_owned(),
@@ -533,11 +538,7 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
 /// it is computed from.
 pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -> Report {
     let graph = &snapshot.graph;
-    let name_of = |id: NodeId| {
-        graph
-            .node(id)
-            .map_or_else(String::new, |n| n.name.clone())
-    };
+    let name_of = |id: NodeId| graph.node(id).map_or_else(String::new, |n| n.name.clone());
     let states = || snapshot.params.iter();
     let unusable = |key: ParamKey| {
         states().any(|p| p.key == key && (p.state.text.is_none() || p.state.error.is_some()))
@@ -681,17 +682,16 @@ const LONG: usize = 4000;
 /// is not all.
 fn shortened(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
-        Some((end, _)) => format!(
-            "{}… ({} characters)",
-            &text[..end],
-            text.chars().count()
-        ),
+        Some((end, _)) => format!("{}… ({} characters)", &text[..end], text.chars().count()),
         None => text.to_owned(),
     }
 }
 
 fn one_line(text: &str) -> String {
-    shortened(&text.split_whitespace().collect::<Vec<_>>().join(" "), SHORT)
+    shortened(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        SHORT,
+    )
 }
 
 const RESTORING: &str = "nodes with parameters wait for the UI to restore what it stored: open \
@@ -706,7 +706,11 @@ fn summary(status: &Status) -> String {
             origin,
             ..
         } => {
-            let warning = if *mismatch { " (not of the annotated type)" } else { "" };
+            let warning = if *mismatch {
+                " (not of the annotated type)"
+            } else {
+                ""
+            };
             let from = match origin {
                 Origin::Computed => "",
                 Origin::Cache => " (from memory)",
@@ -723,7 +727,9 @@ fn summary(status: &Status) -> String {
             elapsed_secs,
             progress,
         } => {
-            let progress = progress.as_ref().map_or_else(String::new, |p| format!(", {p}"));
+            let progress = progress
+                .as_ref()
+                .map_or_else(String::new, |p| format!(", {p}"));
             format!("running for {elapsed_secs:.0} s{progress}")
         }
         Status::Cancelled { node } => format!("cancelled: `{node}` was stopped"),
@@ -780,11 +786,7 @@ pub fn render(report: &Report) -> String {
     if !report.nodes.is_empty() {
         text += "nodes:\n";
         for node in &report.nodes {
-            let _ = writeln!(
-                text,
-                "  {}({}) -> {}",
-                node.name, node.inputs, node.returns
-            );
+            let _ = writeln!(text, "  {}({}) -> {}", node.name, node.inputs, node.returns);
             let _ = writeln!(text, "      {}", summary(&node.status));
             if let Some(warning) = &node.warning {
                 let _ = writeln!(text, "      warning: {warning}");
@@ -825,7 +827,11 @@ pub fn render_table(table: &TableRows, full: bool) -> String {
     let widths: Vec<usize> = (0..header.len())
         .map(|i| {
             let cells = rows.iter().filter_map(|r| r.get(i));
-            cells.chain([&header[i]]).map(|c| c.chars().count()).max().unwrap_or(0)
+            cells
+                .chain([&header[i]])
+                .map(|c| c.chars().count())
+                .max()
+                .unwrap_or(0)
         })
         .collect();
     let line = |cells: &[String]| {
@@ -960,8 +966,14 @@ pub fn annotations_report(snapshot: &Snapshot, node: &str) -> Result<Annotations
                 name: table.name.clone(),
                 fields: table.fields.iter().map(|f| f.name.clone()).collect(),
                 items: of.cloned().unwrap_or_default(),
-                unsaved: current.and_then(|c| c.unsaved.get(index)).copied().unwrap_or(0),
-                unusable: current.and_then(|c| c.unusable.get(index)).cloned().flatten(),
+                unsaved: current
+                    .and_then(|c| c.unsaved.get(index))
+                    .copied()
+                    .unwrap_or(0),
+                unusable: current
+                    .and_then(|c| c.unusable.get(index))
+                    .cloned()
+                    .flatten(),
             })
         })
         .collect();
@@ -1031,7 +1043,10 @@ pub fn render_metadata(status: &annotations::MetadataStatus) -> String {
             table.keys.join(", ")
         };
         let many = if table.many { "many" } else { "one" };
-        let shape = table.shape.as_deref().map_or_else(String::new, |s| format!(", {s}"));
+        let shape = table
+            .shape
+            .as_deref()
+            .map_or_else(String::new, |s| format!(", {s}"));
         let _ = write!(
             text,
             "{}: kept by {keys}; {many} per key{shape}; {} saved",
@@ -1075,7 +1090,10 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
         );
     }
     for run in running {
-        let progress = run.progress.as_ref().map_or_else(String::new, |p| format!(", {p}"));
+        let progress = run
+            .progress
+            .as_ref()
+            .map_or_else(String::new, |p| format!(", {p}"));
         let stale = if run.stale { ", stale" } else { "" };
         let _ = writeln!(
             text,
@@ -1090,7 +1108,10 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
 pub fn render_logs(records: &[LogRecord]) -> String {
     let mut text = String::new();
     for record in records {
-        let node = record.node.as_ref().map_or_else(String::new, |n| format!(" [{n}]"));
+        let node = record
+            .node
+            .as_ref()
+            .map_or_else(String::new, |n| format!(" [{n}]"));
         let _ = writeln!(
             text,
             "{} {} {}{node}: {}",
@@ -1112,10 +1133,7 @@ pub fn render_result(report: &Report, full: bool) -> String {
             shown.map_or_else(String::new, |s| render_shown(s, full))
         }
         Status::Done {
-            text,
-            ty,
-            mismatch,
-            ..
+            text, ty, mismatch, ..
         } => {
             let mut shown = shortened(text, limit);
             shown.push('\n');
@@ -1149,7 +1167,6 @@ pub fn render_result(report: &Report, full: bool) -> String {
     }
     text
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1190,8 +1207,14 @@ mod tests {
              \x20 cannot be used: made for another model\n\
              a.py@metadata@%4fld: in the database, but no table of the file\n"
         );
-        assert_eq!(render_metadata(&MetadataStatus::default()), "no tables of metadata\n");
-        let unreadable = MetadataStatus { problem: Some("locked".into()), ..MetadataStatus::default() };
+        assert_eq!(
+            render_metadata(&MetadataStatus::default()),
+            "no tables of metadata\n"
+        );
+        let unreadable = MetadataStatus {
+            problem: Some("locked".into()),
+            ..MetadataStatus::default()
+        };
         assert!(render_metadata(&unreadable).starts_with("cannot read the database: locked\n"));
     }
 
@@ -1202,10 +1225,15 @@ mod tests {
         use crate::shapes::Shape;
         let mut g = GraphBuilder::new();
         let mut table = Metadata::new("Box", Vec::new(), true);
-        table.region = Some(Region { field: "area".into(), shape: ShapeKind::Point });
+        table.region = Some(Region {
+            field: "area".into(),
+            shape: ShapeKind::Point,
+        });
         let table = g.push_table(table);
         let img = g.add_node("img", None, Vec::new(), "ndarray").unwrap();
-        g.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        g.nodes[img.0].annotate = Some(Annotate {
+            tables: vec![table],
+        });
         let snapshot = Snapshot {
             graph: g.build().unwrap(),
             annotations: [(
@@ -1216,7 +1244,12 @@ mod tests {
                         Item {
                             id: 3,
                             index: None,
-                            shape: Some(Shape::Point { x: 1.0, y: 2.0, label: None, color: None }),
+                            shape: Some(Shape::Point {
+                                x: 1.0,
+                                y: 2.0,
+                                label: None,
+                                color: None,
+                            }),
                             values: Vec::new(),
                             ..Default::default()
                         },
@@ -1262,7 +1295,12 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let scale = graph.add_parameter("float", Some("scale".into()));
         let double = graph
-            .add_node("double", None, vec![input("x", "float", Binding::Implicit)], "float")
+            .add_node(
+                "double",
+                None,
+                vec![input("x", "float", Binding::Implicit)],
+                "float",
+            )
             .unwrap();
         graph
             .add_node(
@@ -1392,7 +1430,6 @@ mod tests {
         assert!(text.contains("3 more, from `--offset 2`"), "{text}");
     }
 
-
     #[test]
     fn where_a_result_came_from_and_why_it_is_not_stored_are_told() {
         let node = |origin| NodeReport {
@@ -1410,15 +1447,29 @@ mod tests {
             persistence_off: Some("the table has other columns".into()),
             notes: Vec::new(),
         };
-        let text = |origin| render(&Report { nodes: vec![node(origin)], ..Report::default() });
+        let text = |origin| {
+            render(&Report {
+                nodes: vec![node(origin)],
+                ..Report::default()
+            })
+        };
         assert!(text(Origin::Computed).contains("      done: 1\n"));
         assert!(text(Origin::Cache).contains("done (from memory): 1"));
         let stored = text(Origin::Database);
         assert!(stored.contains("done (from the database): 1"), "{stored}");
-        assert!(stored.contains("persistence is off: the table has other columns"), "{stored}");
+        assert!(
+            stored.contains("persistence is off: the table has other columns"),
+            "{stored}"
+        );
         // Reports of older sessions have no origin.
         let json = r#"{"state":"done","text":"1","ty":"int","mismatch":false,"view":null}"#;
-        assert!(matches!(serde_json::from_str(json), Ok(Status::Done { origin: Origin::Computed, .. })));
+        assert!(matches!(
+            serde_json::from_str(json),
+            Ok(Status::Done {
+                origin: Origin::Computed,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1445,6 +1496,9 @@ mod tests {
         assert_eq!(render_result(&done, true).chars().count(), LONG + 2);
         assert!(render(&done).chars().count() < 200);
         let json = serde_json::to_string(&Answer::Report(done.clone())).unwrap();
-        assert_eq!(serde_json::from_str::<Answer>(&json).unwrap(), Answer::Report(done));
+        assert_eq!(
+            serde_json::from_str::<Answer>(&json).unwrap(),
+            Answer::Report(done)
+        );
     }
 }

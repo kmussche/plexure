@@ -14,8 +14,8 @@
 use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view,
-    table_view, value_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, table_view,
+    value_view,
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
@@ -34,7 +34,10 @@ pub(crate) enum Tab {
     Live,
     Runs,
     /// A panel of a plugin, such as the list of all pipelines.
-    Panel { plugin: String, id: String },
+    Panel {
+        plugin: String,
+        id: String,
+    },
     /// What Python logged.
     Logging,
     /// The user documentation.
@@ -46,7 +49,10 @@ pub(crate) enum Tab {
     Value(String),
     /// A document of a plugin, such as the pipeline a node returned, by a key
     /// of the plugin's.
-    Plugin { plugin: String, key: String },
+    Plugin {
+        plugin: String,
+        key: String,
+    },
 }
 
 impl Tab {
@@ -54,10 +60,7 @@ impl Tab {
     fn is_document(&self) -> bool {
         matches!(
             self,
-            Self::Table(_)
-                | Self::Image(_)
-                | Self::Value(_)
-                | Self::Plugin { .. }
+            Self::Table(_) | Self::Image(_) | Self::Value(_) | Self::Plugin { .. }
         )
     }
 
@@ -334,7 +337,12 @@ impl Docking {
                 leaf.append_tab(tab.clone());
             }
         } else if !(self.split_at(&Tab::Runs, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
-            || self.split_at(&Tab::Logging, Split::Above, 1.0 - BOTTOM_HEIGHT, tab.clone())
+            || self.split_at(
+                &Tab::Logging,
+                Split::Above,
+                1.0 - BOTTOM_HEIGHT,
+                tab.clone(),
+            )
             || self.split_at(&Tab::Live, Split::Left, 1.0 - RIGHT_WIDTH, tab.clone()))
         {
             let beside = if self.files_right {
@@ -559,7 +567,9 @@ impl TabViewer for Viewer<'_> {
 
     fn id(&mut self, tab: &mut Tab) -> Id {
         // Panels stay as they are (scrolled, opened) when another file is shown.
-        let file = tab.belongs_in_main().then_some(&self.app.snapshot.graph_file);
+        let file = tab
+            .belongs_in_main()
+            .then_some(&self.app.snapshot.graph_file);
         Id::unique(("tab", file, tab))
     }
 
@@ -576,7 +586,10 @@ impl TabViewer for Viewer<'_> {
                 .filter(|p| p.name() == plugin)
                 .flat_map(|p| p.panels())
                 .find(|panel| panel.id == id)
-                .map_or_else(|| id.clone(), |panel| format!("{} {}", panel.icon, panel.title))
+                .map_or_else(
+                    || id.clone(),
+                    |panel| format!("{} {}", panel.icon, panel.title),
+                )
                 .into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
@@ -594,14 +607,7 @@ impl TabViewer for Viewer<'_> {
                 .find(|p| p.name() == plugin)
                 .map_or_else(|| key.clone(), |p| p.title(key))
                 .into(),
-            Tab::Value(node) => {
-                let text = value_view::done(self.app, node).map_or_else(
-                    || self.app.trees.get(node).is_some_and(|t| t.text.is_some()),
-                    |(_, output)| !output.tree,
-                );
-                let icon = if text { icons::OPEN } else { icons::VALUE };
-                format!("{icon} {node}").into()
-            }
+            Tab::Value(key) => value_view::title(self.app, key).into(),
         }
     }
 
@@ -737,7 +743,13 @@ mod tests {
     fn all_tabs_but_the_sidebars_can_have_the_whole_window() {
         assert!(!Tab::Live.can_fullscreen());
         assert!(!Tab::Files.can_fullscreen());
-        for tab in [Tab::Graph, Tab::Runs, Tab::Logging, Tab::Docs, Tab::Value("v".into())] {
+        for tab in [
+            Tab::Graph,
+            Tab::Runs,
+            Tab::Logging,
+            Tab::Docs,
+            Tab::Value("v".into()),
+        ] {
             assert!(tab.can_fullscreen(), "{tab:?}");
         }
     }

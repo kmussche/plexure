@@ -100,7 +100,13 @@ impl Project {
     fn sockets(&self) -> usize {
         std::fs::read_dir(self.dir.join("run"))
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "sock"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "sock")
+            })
             .count()
     }
 }
@@ -132,7 +138,11 @@ fn a_session_stays_between_commands() {
     let (code, _, stderr) = project.run(&["set", "values.count=5", "scale=20"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("scale: `20` is not at most"), "{stderr}");
-    assert!(project.ok(&["status"]).contains("values.count: int = 3 (default)"));
+    assert!(
+        project
+            .ok(&["status"])
+            .contains("values.count: int = 3 (default)")
+    );
 
     project.ok(&["set", "values.count=5", "total.factor=2", "word="]);
     assert_eq!(project.ok(&["show", "total"]), "20.0\n");
@@ -142,7 +152,10 @@ fn a_session_stays_between_commands() {
     assert!(project.ok(&["status"]).contains("scale: float is unset"));
 
     let listed = project.ok(&["sessions"]);
-    assert!(listed.contains("headless") && listed.contains("model.py"), "{listed}");
+    assert!(
+        listed.contains("headless") && listed.contains("model.py"),
+        "{listed}"
+    );
     project.ok(&["stop"]);
     assert_eq!(project.sockets(), 0);
 }
@@ -223,7 +236,11 @@ fn commands_go_to_the_session_of_a_web_server() {
         std::thread::sleep(Duration::from_millis(100));
     }
     // No browser has said what to restore yet.
-    assert!(project.ok(&["status"]).contains("wait for the UI to restore"));
+    assert!(
+        project
+            .ok(&["status"])
+            .contains("wait for the UI to restore")
+    );
     // Nothing to wait for until then.
     assert!(project.ok(&["wait"]).contains("wait for the UI to restore"));
     let started = project.run(&["start", "model.py"]);
@@ -233,7 +250,10 @@ fn commands_go_to_the_session_of_a_web_server() {
     // Not ended from here.
     let (code, _, stderr) = project.run(&["stop"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("not stopped from the command line"), "{stderr}");
+    assert!(
+        stderr.contains("not stopped from the command line"),
+        "{stderr}"
+    );
     project.ok(&["stop", "--all"]);
     assert_eq!(project.sockets(), 1);
 }
@@ -268,19 +288,37 @@ fn data_frames_images_values_logs_and_runs_are_shown() {
     project.ok(&["start", "model.py"]);
 
     let shown = project.ok(&["show", "frame", "--rows", "2", "--sort", "n", "--desc"]);
-    assert_eq!(shown, "rows 0 to 1 of 30 (the first is 0)\nn (Int64)\n29\n28\n");
+    assert_eq!(
+        shown,
+        "rows 0 to 1 of 30 (the first is 0)\nn (Int64)\n29\n28\n"
+    );
     let (code, _, stderr) = project.run(&["show", "frame", "--sort", "m"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("no column `m`"), "{stderr}");
 
     let png = project.dir.join("one.png");
-    let shown = project.ok(&["show", "pictures", "--index", "1", "--png", png.to_str().unwrap()]);
-    assert!(shown.contains("image of 5x4") && shown.contains("1 of 2"), "{shown}");
+    let shown = project.ok(&[
+        "show",
+        "pictures",
+        "--index",
+        "1",
+        "--png",
+        png.to_str().unwrap(),
+    ]);
+    assert!(
+        shown.contains("image of 5x4") && shown.contains("1 of 2"),
+        "{shown}"
+    );
     assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
     // Without a name it is next to the socket, and goes with the session.
     let json = project.ok(&["show", "pictures", "--json"]);
     assert!(json.contains("-pictures-0.png"), "{json}");
-    assert!(project.run(&["show", "pictures", "--index", "2"]).2.contains("there are 2"));
+    assert!(
+        project
+            .run(&["show", "pictures", "--index", "2"])
+            .2
+            .contains("there are 2")
+    );
 
     assert!(project.ok(&["show", "nested"]).starts_with('{'));
     let tree = project.ok(&["show", "nested", "--tree"]);
@@ -292,10 +330,16 @@ fn data_frames_images_values_logs_and_runs_are_shown() {
     assert!(inner.contains("x (Int64)\n7\n"), "{inner}");
 
     let logs = project.ok(&["logs", "--node", "frame"]);
-    assert!(logs.contains("INFO") && logs.contains("making 30 rows"), "{logs}");
+    assert!(
+        logs.contains("INFO") && logs.contains("making 30 rows"),
+        "{logs}"
+    );
     assert_eq!(project.ok(&["logs", "--level", "error"]), "");
     let runs = project.ok(&["runs"]);
-    assert!(runs.contains("frame(frame.size=30)") && runs.contains("done"), "{runs}");
+    assert!(
+        runs.contains("frame(frame.size=30)") && runs.contains("done"),
+        "{runs}"
+    );
 
     project.ok(&["stop"]);
     let left = std::fs::read_dir(project.dir.join("run")).unwrap().count();
@@ -352,22 +396,46 @@ fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     let project = Project::new();
     project.write(ACTIONS);
     let database = project.dir.join("results.sqlite");
-    let started = project.ok(&["start", "model.py", "--database", database.to_str().unwrap()]);
+    let started = project.ok(&[
+        "start",
+        "model.py",
+        "--database",
+        database.to_str().unwrap(),
+    ]);
     assert!(started.contains("`plexure confirm costly`"), "{started}");
 
     assert_eq!(project.run(&["show", "after"]).0, 4);
     project.ok(&["confirm", "after"]);
     assert_eq!(project.ok(&["show", "after"]), "21\n");
-    assert!(project.run(&["confirm", "after"]).2.contains("does not wait"));
+    assert!(
+        project
+            .run(&["confirm", "after"])
+            .2
+            .contains("does not wait")
+    );
     // Computed again, so to be confirmed again.
-    assert!(project.ok(&["recompute", "costly"]).contains("has to be confirmed"));
+    assert!(
+        project
+            .ok(&["recompute", "costly"])
+            .contains("has to be confirmed")
+    );
 
-    assert!(project.run(&["cancel", "endless"]).2.contains("is not running"));
+    assert!(
+        project
+            .run(&["cancel", "endless"])
+            .2
+            .contains("is not running")
+    );
     project.run(&["set", "endless.seconds=30", "--timeout", "0.1"]);
     project.ok(&["cancel", "endless"]);
     assert_eq!(project.run(&["show", "endless"]).0, 3);
     project.run(&["set", "stubborn.pause=2", "--timeout", "0.1"]);
-    assert!(project.run(&["cancel", "stubborn"]).2.contains("cannot be told to stop"));
+    assert!(
+        project
+            .run(&["cancel", "stubborn"])
+            .2
+            .contains("cannot be told to stop")
+    );
     // It runs again, until the timeout.
     assert_eq!(project.run(&["resume", "endless", "--timeout", "0.1"]).0, 5);
     project.ok(&["cancel", "endless"]);
@@ -376,11 +444,24 @@ fn nodes_are_confirmed_cancelled_recomputed_and_their_history_read() {
     assert_eq!(project.run(&["set", "kept.n=3"]).0, 3);
     assert_eq!(project.run(&["set", "kept.n=4"]).0, 3);
     let history = project.ok(&["history", "kept", "--sort", "n", "--desc"]);
-    assert!(history.contains("of 2 (") && history.contains("16"), "{history}");
-    assert!(project.run(&["history", "after"]).2.contains("not a `persist` node"));
+    assert!(
+        history.contains("of 2 (") && history.contains("16"),
+        "{history}"
+    );
+    assert!(
+        project
+            .run(&["history", "after"])
+            .2
+            .contains("not a `persist` node")
+    );
 
     assert_eq!(project.ok(&["annotations", "drawn_on"]), "Box: 0\n");
-    assert!(project.run(&["annotations", "after"]).2.contains("cannot be annotated"));
+    assert!(
+        project
+            .run(&["annotations", "after"])
+            .2
+            .contains("cannot be annotated")
+    );
     assert_eq!(
         project.ok(&["metadata"]),
         "Box: kept by all values; many per key, rectangle; 0 saved; edited in drawn_on\n"
@@ -427,16 +508,35 @@ fn conditional_bindings_are_driven_and_inspected_from_the_command_line() {
     let project = Project::new();
     project.write(CHOOSING);
     let database = project.dir.join("results.sqlite");
-    let start = || project.ok(&["start", "model.py", "--database", database.to_str().unwrap()]);
+    let start = || {
+        project.ok(&[
+            "start",
+            "model.py",
+            "--database",
+            database.to_str().unwrap(),
+        ])
+    };
     let status = |project: &Project| project.ok(&["status"]);
 
     let started = start();
     // Which branch is in use, and where the results came from.
-    assert!(started.contains("est=one of quick|exact by mode (in use: quick)"), "{started}");
-    assert!(started.contains("by the result of method (in use: quick)"), "{started}");
-    assert!(started.contains("done: 6.0") && started.contains("done: 7.0"), "{started}");
+    assert!(
+        started.contains("est=one of quick|exact by mode (in use: quick)"),
+        "{started}"
+    );
+    assert!(
+        started.contains("by the result of method (in use: quick)"),
+        "{started}"
+    );
+    assert!(
+        started.contains("done: 6.0") && started.contains("done: 7.0"),
+        "{started}"
+    );
     // What is not in use is not computed.
-    assert!(started.contains("exact(n=exact_n) -> float\n      idle"), "{started}");
+    assert!(
+        started.contains("exact(n=exact_n) -> float\n      idle"),
+        "{started}"
+    );
 
     // Two results, each with the parameters of its branch alone.
     project.ok(&["set", "mode=exact"]);
@@ -444,9 +544,30 @@ fn conditional_bindings_are_driven_and_inspected_from_the_command_line() {
     let history = project.ok(&["history", "by_mode", "--sort", "mode"]);
     assert!(history.contains("of 2 ("), "{history}");
     let lines: Vec<&str> = history.lines().collect();
-    assert_eq!(lines[1].split_whitespace().collect::<Vec<_>>(), ["quick_n", "(Int64)", "exact_n", "(Int64)", "mode", "(String)", "result", "(Float64)"], "{history}");
-    assert_eq!(lines[2].split_whitespace().collect::<Vec<_>>(), ["1000", "exact", "251.0"], "{history}");
-    assert_eq!(lines[3].split_whitespace().collect::<Vec<_>>(), ["10", "quick", "6.0"], "{history}");
+    assert_eq!(
+        lines[1].split_whitespace().collect::<Vec<_>>(),
+        [
+            "quick_n",
+            "(Int64)",
+            "exact_n",
+            "(Int64)",
+            "mode",
+            "(String)",
+            "result",
+            "(Float64)"
+        ],
+        "{history}"
+    );
+    assert_eq!(
+        lines[2].split_whitespace().collect::<Vec<_>>(),
+        ["1000", "exact", "251.0"],
+        "{history}"
+    );
+    assert_eq!(
+        lines[3].split_whitespace().collect::<Vec<_>>(),
+        ["10", "quick", "6.0"],
+        "{history}"
+    );
 
     // What the result of a node decides takes the same ways.
     project.ok(&["set", "size=60"]);
@@ -529,30 +650,52 @@ fn a_model_which_changed_is_disabled_until_it_is_migrated_or_put_aside() {
     project.ok(&["start", "model.py", "--database", database]);
     assert_eq!(project.ok(&["show", "counted"]), "1\n");
     let listed = project.ok(&["annotations", "drawn_on"]);
-    assert!(listed.contains("Box: 1") && listed.contains("note=\"a note\""), "{listed}");
+    assert!(
+        listed.contains("Box: 1") && listed.contains("note=\"a note\""),
+        "{listed}"
+    );
     project.ok(&["stop"]);
 
     // Another model: nothing is lost, and nothing which needs it works.
     project.write(&boxes("note: str = 'none'\n    more: int = 7"));
     // Starts, with a node which failed.
-    assert_eq!(project.run(&["start", "model.py", "--database", database]).0, 3);
+    assert_eq!(
+        project
+            .run(&["start", "model.py", "--database", database])
+            .0,
+        3
+    );
     let (code, out, error) = project.run(&["show", "counted"]);
     assert_ne!(code, 0);
     let text = format!("{out}{error}");
-    assert!(text.contains("cannot read the records") && text.contains("another model"), "{text}");
+    assert!(
+        text.contains("cannot read the records") && text.contains("another model"),
+        "{text}"
+    );
     let status = project.ok(&["metadata"]);
-    assert!(status.contains("cannot be used") && status.contains("added: more"), "{status}");
+    assert!(
+        status.contains("cannot be used") && status.contains("added: more"),
+        "{status}"
+    );
     assert!(status.contains("plexure metadata migrate Box"), "{status}");
     let listed = project.ok(&["annotations", "drawn_on"]);
     assert!(listed.contains("cannot be used"), "{listed}");
-    assert!(project.run(&["metadata", "migrate", "Nothing"]).2.contains("no table of metadata"));
+    assert!(
+        project
+            .run(&["metadata", "migrate", "Nothing"])
+            .2
+            .contains("no table of metadata")
+    );
 
     // Migrated: the record is there, with the default.
     let said = project.ok(&["metadata", "migrate", "Box"]);
     assert!(said.contains("added the fields more"), "{said}");
     assert_eq!(project.ok(&["show", "counted"]), "1\n");
     let listed = project.ok(&["annotations", "drawn_on"]);
-    assert!(listed.contains("more=\"7\"") && listed.contains("note=\"a note\""), "{listed}");
+    assert!(
+        listed.contains("more=\"7\"") && listed.contains("note=\"a note\""),
+        "{listed}"
+    );
     assert!(!project.ok(&["metadata"]).contains("cannot be used"));
 
     // Put aside: it starts anew, and the old records are in the database.
@@ -562,7 +705,11 @@ fn a_model_which_changed_is_disabled_until_it_is_migrated_or_put_aside() {
     let said = project.ok(&["metadata", "archive", "Box"]);
     assert!(said.contains("@archived@"), "{said}");
     assert_eq!(project.ok(&["show", "counted"]), "0\n");
-    assert!(project.ok(&["metadata"]).contains("Box: kept by all values; many per key, rectangle; 0 saved"));
+    assert!(
+        project
+            .ok(&["metadata"])
+            .contains("Box: kept by all values; many per key, rectangle; 0 saved")
+    );
     let connection = rusqlite::Connection::open(database).unwrap();
     let old: i64 = connection
         .query_row(
@@ -656,21 +803,33 @@ fn pipelines_are_told_in_words() {
 
     // What is wrong with a description is told without a pipeline.
     let shown = project.ok(&["show", "mistyped"]);
-    assert!(shown.contains("error: there is no element 'vidoeconvert'"), "{shown}");
+    assert!(
+        shown.contains("error: there is no element 'vidoeconvert'"),
+        "{shown}"
+    );
     assert!(shown.contains("did you mean videoconvert"), "{shown}");
 
     // Where the caps of two pads are at odds, before and without playing.
     let shown = project.ok(&["show", "refused"]);
-    assert!(shown.contains("negotiation fails at first.src -> second.sink"), "{shown}");
+    assert!(
+        shown.contains("negotiation fails at first.src -> second.sink"),
+        "{shown}"
+    );
     assert!(shown.contains("differ in format"), "{shown}");
-    assert!(shown.contains("not started") || shown.contains("NO COMMON CAPS"), "{shown}");
+    assert!(
+        shown.contains("not started") || shown.contains("NO COMMON CAPS"),
+        "{shown}"
+    );
 
     // Played, it says what the elements say, and is stopped again.
     let shown = project.ok(&["show", "refused", "-o", "play=5"]);
     assert!(shown.contains("error from"), "{shown}");
     assert!(shown.contains("not-negotiated"), "{shown}");
     let shown = project.ok(&["show", "refused", "-o", "element=first"]);
-    assert!(shown.contains("pads:") && shown.contains("pad templates:"), "{shown}");
+    assert!(
+        shown.contains("pads:") && shown.contains("pad templates:"),
+        "{shown}"
+    );
     assert!(shown.contains("pipeline of 4 elements, null"), "{shown}");
 
     project.ok(&["stop"]);

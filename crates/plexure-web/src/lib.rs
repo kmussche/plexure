@@ -3,18 +3,18 @@
 #[cfg(target_arch = "wasm32")]
 mod web {
     use eframe::egui::Context;
-    use plexure_core::{
-        Action, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER, ChangeRoot,
-        Connection, FolderQuery, Folders, ForgetRecent, PathListing, PathQuery,
-        AnnotateRequest, Edit, DataReply, DirQuery, DocQuery, Event, FileDoc, ExportQuery, Follower, FrameData, ImageData, ImageQuery,
-        InteractQuery, LOG_EVENT, RUNS_EVENT, RunBatch,
-        Listing, LogBatch, Search, SearchQuery, OpenFile, Page, PageAction,
-        Demand, RunAction, NodeAction, NodeId, PageQuery, ParamKey, PyodideMode, Restore, SCHEMA_VERSION, SetParameter, SetPyodide,
-        SetTheme, Shutdown, Snapshot, Stats,
-        ValueData, ValueQuery, PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply, is_browser_run, page_action, wants_mirror, RowQuery, SelectRow, TableRef,
-        Unselect,
-    };
     use js_sys::{Array, Uint8Array};
+    use plexure_core::{
+        Action, AnnotateRequest, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER,
+        ChangeRoot, Connection, DataReply, Demand, DirQuery, DocQuery, Edit, Event, ExportQuery,
+        FileDoc, FolderQuery, Folders, Follower, ForgetRecent, FrameData, ImageData, ImageQuery,
+        InteractQuery, LOG_EVENT, Listing, LogBatch, NodeAction, NodeId, OpenFile, Page,
+        PageAction, PageQuery, ParamKey, PathListing, PathQuery, PluginAllData, PluginAllQuery,
+        PluginData, PluginQuery, PluginReply, PyodideMode, RUNS_EVENT, Restore, RowQuery,
+        RunAction, RunBatch, SCHEMA_VERSION, Search, SearchQuery, SelectRow, SetParameter,
+        SetPyodide, SetTheme, Shutdown, Snapshot, Stats, TableRef, Unselect, ValueData, ValueQuery,
+        is_browser_run, page_action, wants_mirror,
+    };
     use plexure_ui::{
         Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, Store, WATCH_INTERVAL, window_title,
     };
@@ -25,8 +25,7 @@ mod web {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
         ErrorEvent, EventSource, Headers, HtmlCanvasElement, MessageEvent, RequestInit, Response,
-        Worker,
-        WorkerOptions, WorkerType,
+        Worker, WorkerOptions, WorkerType,
     };
 
     /// The browser's database, see `db.js`.
@@ -498,8 +497,8 @@ mod web {
                         Arrival::Bundle(generation, bundle)
                     }
                     Wanted::Data(generation, run) => {
-                        let body = serde_json::to_string(&ExportQuery { run })
-                            .expect("serializable");
+                        let body =
+                            serde_json::to_string(&ExportQuery { run }).expect("serializable");
                         let reply = fetch_json("/data", Some(body), true).await;
                         Arrival::Data(generation, run, reply)
                     }
@@ -532,7 +531,10 @@ mod web {
             // The sources of another graph, which the server shows by now: the
             // follower drops this worker.
             let version = self.follower.graph_version(generation);
-            if bundle.as_ref().is_ok_and(|b| Some(b.graph_version) != version) {
+            if bundle
+                .as_ref()
+                .is_ok_and(|b| Some(b.graph_version) != version)
+            {
                 return;
             }
             let started = bundle.and_then(|bundle| {
@@ -607,7 +609,8 @@ mod web {
                 }
                 context.request_repaint();
             });
-            source.add_event_listener_with_callback(RUNS_EVENT, on_runs.as_ref().unchecked_ref())?;
+            source
+                .add_event_listener_with_callback(RUNS_EVENT, on_runs.as_ref().unchecked_ref())?;
 
             let (to, context) = (server.clone(), ctx.clone());
             let on_snapshot = Closure::new(move |event: MessageEvent| {
@@ -678,7 +681,7 @@ mod web {
         /// See [`Self::client`].
         client: Option<u64>,
         /// What is in view, and the graph that is of.
-        demand: Option<(u64, BTreeSet<String>)>,
+        demand: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
         /// When to open the events; `None` right away.
         reopen_at: Option<f64>,
         /// How often they were opened again without hearing from the server.
@@ -814,13 +817,14 @@ mod web {
 
         /// Tells the server what is in view.
         fn post_demand(&mut self, ctx: &Context) {
-            let Some((graph_version, nodes)) = self.demand.clone() else {
+            let Some((graph_version, nodes, debug)) = self.demand.clone() else {
                 return;
             };
             let demand = Demand {
                 client: self.client(),
                 graph_version,
                 nodes,
+                debug,
             };
             let body = serde_json::to_string(&demand).expect("serializable");
             self.request("/demand", Some(body), ctx);
@@ -841,9 +845,10 @@ mod web {
         /// stream is then all that is tried, less and less often.
         fn listen(&mut self, ctx: &Context) {
             let now = seconds();
-            let broken = self.events.as_ref().is_some_and(|e| {
-                e.failed.get() || e.source.ready_state() == EventSource::CLOSED
-            });
+            let broken = self
+                .events
+                .as_ref()
+                .is_some_and(|e| e.failed.get() || e.source.ready_state() == EventSource::CLOSED);
             if LOST.replace(false) || broken {
                 self.server.borrow_mut().disconnect();
                 // Closed, so that the browser does not retry on its own.
@@ -862,7 +867,14 @@ mod web {
             }
             self.reopen_at = None;
             let client = self.client();
-            match Events::open(&self.server, &self.logs, &self.runs, &self.opened, client, ctx) {
+            match Events::open(
+                &self.server,
+                &self.logs,
+                &self.runs,
+                &self.opened,
+                client,
+                ctx,
+            ) {
                 Ok(events) => self.events = Some(events),
                 Err(error) => {
                     web_sys::console::warn_2(&"cannot listen to the server:".into(), &error);
@@ -907,7 +919,10 @@ mod web {
             } else {
                 on_change
             };
-            let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
+            let watched = self
+                .watcher
+                .as_ref()
+                .map_or(OnChange::Ignore, |w| w.on_change);
             if watched == on_change {
                 return;
             }
@@ -965,9 +980,16 @@ mod web {
             self.node_action("/resume", node, ctx);
         }
 
-        fn demand(&mut self, ctx: &Context, graph_version: u64, nodes: &BTreeSet<String>) {
+        fn demand(
+            &mut self,
+            ctx: &Context,
+            graph_version: u64,
+            nodes: &BTreeSet<String>,
+            debug: &BTreeSet<String>,
+        ) {
             self.browser.follower.set_demand(nodes);
-            self.demand = Some((graph_version, nodes.clone()));
+            self.browser.follower.set_debug(debug);
+            self.demand = Some((graph_version, nodes.clone(), debug.clone()));
             self.post_demand(ctx);
         }
 
@@ -1029,12 +1051,19 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            query(&self.server, ctx, "/table", q, self.pages.clone(), |query, error| Page {
-                query,
-                rows: Err(error),
-                marked: None,
-                outdated: Vec::new(),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/table",
+                q,
+                self.pages.clone(),
+                |query, error| Page {
+                    query,
+                    rows: Err(error),
+                    marked: None,
+                    outdated: Vec::new(),
+                },
+            );
         }
 
         fn request_image(&mut self, ctx: &Context, q: ImageQuery) {
@@ -1101,10 +1130,17 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            query(&self.server, ctx, "/value", q, self.values.clone(), |query, error| ValueData {
-                query,
-                page: Err(error),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/value",
+                q,
+                self.values.clone(),
+                |query, error| ValueData {
+                    query,
+                    page: Err(error),
+                },
+            );
         }
 
         fn poll_values(&mut self, _: &Context) -> Vec<ValueData> {
@@ -1137,10 +1173,17 @@ mod web {
 
         fn request_plugin_all(&mut self, ctx: &Context, q: PluginAllQuery) {
             let answers = self.plugin_all.clone();
-            query(&self.server, ctx, "/plugin-all", q, answers, |query, error| PluginAllData {
-                query,
-                content: Err(error),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/plugin-all",
+                q,
+                answers,
+                |query, error| PluginAllData {
+                    query,
+                    content: Err(error),
+                },
+            );
         }
 
         fn poll_plugin_all(&mut self, _: &Context) -> Vec<PluginAllData> {
@@ -1219,10 +1262,17 @@ mod web {
         }
 
         fn list_dir(&mut self, ctx: &Context, q: DirQuery) {
-            query(&self.server, ctx, "/files", q, self.listings.clone(), |query, error| Listing {
-                query,
-                entries: Err(error),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/files",
+                q,
+                self.listings.clone(),
+                |query, error| Listing {
+                    query,
+                    entries: Err(error),
+                },
+            );
         }
 
         fn poll_listings(&mut self, _: &Context) -> Vec<Listing> {
@@ -1230,10 +1280,14 @@ mod web {
         }
 
         fn request_file_doc(&mut self, ctx: &Context, q: DocQuery) {
-            query(&self.server, ctx, "/doc", q, self.file_docs.clone(), |query, _| FileDoc {
-                query,
-                doc: None,
-            });
+            query(
+                &self.server,
+                ctx,
+                "/doc",
+                q,
+                self.file_docs.clone(),
+                |query, _| FileDoc { query, doc: None },
+            );
         }
 
         fn poll_file_docs(&mut self, _: &Context) -> Vec<FileDoc> {
@@ -1241,10 +1295,17 @@ mod web {
         }
 
         fn search_files(&mut self, ctx: &Context, q: SearchQuery) {
-            query(&self.server, ctx, "/search", q, self.searches.clone(), |query, error| Search {
-                query,
-                found: Err(error),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/search",
+                q,
+                self.searches.clone(),
+                |query, error| Search {
+                    query,
+                    found: Err(error),
+                },
+            );
         }
 
         fn poll_searches(&mut self, _: &Context) -> Vec<Search> {
@@ -1264,12 +1325,19 @@ mod web {
         }
 
         fn list_folders(&mut self, ctx: &Context, q: FolderQuery) {
-            query(&self.server, ctx, "/folders", q, self.folders.clone(), |query, error| Folders {
-                path: query.path.clone(),
-                query,
-                parent: None,
-                entries: Err(error),
-            });
+            query(
+                &self.server,
+                ctx,
+                "/folders",
+                q,
+                self.folders.clone(),
+                |query, error| Folders {
+                    path: query.path.clone(),
+                    query,
+                    parent: None,
+                    entries: Err(error),
+                },
+            );
         }
 
         fn poll_folders(&mut self, _: &Context) -> Vec<Folders> {
@@ -1277,14 +1345,21 @@ mod web {
         }
 
         fn browse_paths(&mut self, ctx: &Context, q: PathQuery) {
-            query(&self.server, ctx, "/browse", q, self.paths.clone(), |query, error| PathListing {
-                path: query.dir.clone(),
-                parent: None,
-                prefix: String::new(),
-                entries: Err(error),
-                incomplete: false,
-                query,
-            });
+            query(
+                &self.server,
+                ctx,
+                "/browse",
+                q,
+                self.paths.clone(),
+                |query, error| PathListing {
+                    path: query.dir.clone(),
+                    parent: None,
+                    prefix: String::new(),
+                    entries: Err(error),
+                    incomplete: false,
+                    query,
+                },
+            );
         }
 
         fn poll_paths(&mut self, _: &Context) -> Vec<PathListing> {
@@ -1456,7 +1531,10 @@ mod web {
                         .iter()
                         .map(|(name, r)| (name.clone(), [r.center().x, r.center().y]))
                         .collect();
-                    (t.node, serde_json::json!({"headers": headers, "rows": t.rows}))
+                    (
+                        t.node,
+                        serde_json::json!({"headers": headers, "rows": t.rows}),
+                    )
                 })
                 .collect();
             let image_buttons: BTreeMap<_, _> = app
@@ -1516,21 +1594,36 @@ mod web {
                         .iter()
                         .map(|(label, r)| (label.clone(), [r.center().x, r.center().y]))
                         .collect();
-                    (v.node, serde_json::json!({"rows": v.rows, "toggles": toggles}))
+                    (
+                        v.node,
+                        serde_json::json!({"rows": v.rows, "toggles": toggles}),
+                    )
                 })
                 .collect();
-            set("data-value-buttons", serde_json::to_string(&value_buttons).ok());
+            set(
+                "data-value-buttons",
+                serde_json::to_string(&value_buttons).ok(),
+            );
             set("data-values", serde_json::to_string(&values).ok());
-            set("data-image-buttons", serde_json::to_string(&image_buttons).ok());
+            set(
+                "data-image-buttons",
+                serde_json::to_string(&image_buttons).ok(),
+            );
             set("data-images", serde_json::to_string(&images).ok());
             set("data-table-buttons", serde_json::to_string(&buttons).ok());
             set("data-tables", serde_json::to_string(&tables).ok());
             set("data-memory", Some(app.memory_lines().join("\n")));
-            set("data-nodes", Some(app.snapshot().graph.nodes().len().to_string()));
+            set(
+                "data-nodes",
+                Some(app.snapshot().graph.nodes().len().to_string()),
+            );
             set("data-error", app.error().map(str::to_owned));
             set("data-offline", Some(app.offline().to_string()));
             let on_change = serde_json::to_value(app.on_change()).ok();
-            set("data-on-change", on_change.and_then(|c| c.as_str().map(str::to_owned)));
+            set(
+                "data-on-change",
+                on_change.and_then(|c| c.as_str().map(str::to_owned)),
+            );
             set("data-highlighting", Some(app.highlighting().to_string()));
             set("data-dark", app.dark().map(|d| d.to_string()));
             set("data-dark-pos", Some(pos(bar.dark)));
@@ -1546,13 +1639,22 @@ mod web {
             set("data-pyodide-one-pos", shown(bar.pyodide[1]));
             set("data-pyodide-two-pos", shown(bar.pyodide[2]));
             let mode = serde_json::to_value(app.pyodide_mode()).ok();
-            set("data-pyodide", mode.and_then(|m| m.as_str().map(str::to_owned)));
+            set(
+                "data-pyodide",
+                mode.and_then(|m| m.as_str().map(str::to_owned)),
+            );
             let toggles = app.highlight_button_rects();
             let highlight_pos = toggles.iter().find(|(name, _)| name == "graph highlight");
-            set("data-highlight-pos", highlight_pos.map(|&(_, rect)| pos(rect)));
+            set(
+                "data-highlight-pos",
+                highlight_pos.map(|&(_, rect)| pos(rect)),
+            );
             let enabled = app.on_change() != OnChange::Reload;
             set("data-reload-enabled", Some(enabled.to_string()));
-            set("data-reload-highlighted", Some(app.reload_needed().to_string()));
+            set(
+                "data-reload-highlighted",
+                Some(app.reload_needed().to_string()),
+            );
         }
     }
 

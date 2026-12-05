@@ -3,20 +3,19 @@
 use crate::control;
 use crate::session::Session;
 use crate::source::Source;
+use crate::state_db::{BackgroundStore, StateDb};
 use eframe::egui::Context;
 use plexure_core::command::SessionKind;
 use plexure_core::{
-    AnnotateRequest, Edit,
-    DirQuery, DocQuery, FileDoc, FolderQuery, PathListing, PathQuery, Folders, FrameData, ImageData, ImageQuery, InteractQuery, Listing, LogCursor, Search, SearchQuery, Demand, NodeAction, NodeId,
-    Page, PageQuery, ParamKey, Snapshot,
-    ValueData, PluginAllData, PluginAllQuery, PluginData, PluginQuery, Restore, RowQuery, SelectRow, Stats, TableRef, Unselect, ValueQuery,
+    AnnotateRequest, Demand, DirQuery, DocQuery, Edit, FileDoc, FolderQuery, Folders, FrameData,
+    ImageData, ImageQuery, InteractQuery, Listing, LogCursor, NodeAction, NodeId, Page, PageQuery,
+    ParamKey, PathListing, PathQuery, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
+    Restore, RowQuery, Search, SearchQuery, SelectRow, Snapshot, Stats, TableRef, Unselect,
+    ValueData, ValueQuery,
 };
-use crate::state_db::{BackgroundStore, StateDb};
-use plexure_ui::{
-    Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window,
-};
-use std::collections::BTreeSet;
+use plexure_ui::{Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, WATCH_INTERVAL, Window};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -89,7 +88,10 @@ impl Backend for LocalBackend {
     }
 
     fn watch(&mut self, _: &Context, on_change: OnChange) {
-        let watched = self.watcher.as_ref().map_or(OnChange::Ignore, |w| w.on_change);
+        let watched = self
+            .watcher
+            .as_ref()
+            .map_or(OnChange::Ignore, |w| w.on_change);
         if watched != on_change {
             self.watcher = (on_change != OnChange::Ignore)
                 .then(|| Watcher::start(self.session.clone(), on_change));
@@ -155,12 +157,19 @@ impl Backend for LocalBackend {
         self.session.cancel(run);
     }
 
-    fn demand(&mut self, _: &Context, graph_version: u64, nodes: &BTreeSet<String>) {
+    fn demand(
+        &mut self,
+        _: &Context,
+        graph_version: u64,
+        nodes: &BTreeSet<String>,
+        debug: &BTreeSet<String>,
+    ) {
         self.session.demand(Demand {
             // The only UI of the session.
             client: 0,
             graph_version,
             nodes: nodes.clone(),
+            debug: debug.clone(),
         });
     }
 
@@ -389,7 +398,10 @@ fn open_state() -> Option<(StateDb, BTreeMap<String, String>)> {
 pub fn run(source: Source) -> eframe::Result {
     let state = open_state();
     let mut options = eframe::NativeOptions::default();
-    if let Some(window) = state.as_ref().and_then(|(_, entries)| Window::load(entries)) {
+    if let Some(window) = state
+        .as_ref()
+        .and_then(|(_, entries)| Window::load(entries))
+    {
         let mut viewport = options.viewport.with_inner_size(window.size);
         // Not everything (Wayland) lets a program place its window.
         if let Some(position) = window.position {
@@ -417,25 +429,25 @@ pub fn run(source: Source) -> eframe::Result {
             let mut app = PlexureApp::from_snapshot(snapshot)
                 .with_plugins(plexure_ext::ui_plugins())
                 .with_backend(LocalBackend {
-                session,
-                watcher: None,
-                seen,
-                graph_version,
-                pages: channel(),
-                images: channel(),
-                frames: channel(),
-                listings: Vec::new(),
-                file_docs: Vec::new(),
-                folders: Vec::new(),
-                paths: Vec::new(),
-                stats: None,
-                values: channel(),
-                plugin: channel(),
-                plugin_all: channel(),
-                searches: channel(),
-                logged: LogCursor::default(),
-                ran: LogCursor::default(),
-            });
+                    session,
+                    watcher: None,
+                    seen,
+                    graph_version,
+                    pages: channel(),
+                    images: channel(),
+                    frames: channel(),
+                    listings: Vec::new(),
+                    file_docs: Vec::new(),
+                    folders: Vec::new(),
+                    paths: Vec::new(),
+                    stats: None,
+                    values: channel(),
+                    plugin: channel(),
+                    plugin_all: channel(),
+                    searches: channel(),
+                    logged: LogCursor::default(),
+                    ran: LogCursor::default(),
+                });
             if let Some((db, entries)) = state {
                 app = app.with_store(entries, BackgroundStore::new(db));
             }

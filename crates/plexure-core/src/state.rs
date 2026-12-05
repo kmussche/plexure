@@ -1,10 +1,10 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
+use crate::annotations::NodeAnnotations;
+use crate::engine::{Display, Flushes, NodeState, Param};
+use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use crate::history::RunParam;
 use crate::progress::Progress;
-use crate::annotations::NodeAnnotations;
-use crate::engine::{Flushes, NodeState, Param};
-use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use crate::select::Selected;
 use crate::table::TableInfo;
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,8 @@ pub struct RunAction {
     pub run: u64,
 }
 
-/// Which results a UI has in view, for lazy nodes: the body of `POST /demand`.
+/// Which results a UI has in view, for lazy nodes, and which nodes it wants the
+/// displays of: the body of `POST /demand`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Demand {
     /// Tells the UIs of a server apart.
@@ -81,6 +82,9 @@ pub struct Demand {
     pub graph_version: u64,
     /// By name.
     pub nodes: std::collections::BTreeSet<String>,
+    /// The nodes debug display is on for, by name.
+    #[serde(default)]
+    pub debug: std::collections::BTreeSet<String>,
 }
 
 /// Shows another file, given relative to the root: the body of `POST /open`.
@@ -236,6 +240,9 @@ pub struct Snapshot {
     /// Of the nodes which can be annotated.
     #[serde(default)]
     pub annotations: BTreeMap<NodeId, NodeAnnotations>,
+    /// What the nodes with debug display have displayed.
+    #[serde(default)]
+    pub displays: BTreeMap<NodeId, Display>,
 }
 
 impl Snapshot {
@@ -248,7 +255,9 @@ impl Snapshot {
         let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
         if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes().len() {
-            return Err(GraphError::Json("node states do not match the graph".into()));
+            return Err(GraphError::Json(
+                "node states do not match the graph".into(),
+            ));
         }
         Ok(snapshot)
     }

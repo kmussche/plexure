@@ -127,6 +127,10 @@ pub enum Request {
         /// Set to have the result written for the database.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         store: Option<StoreTo>,
+        /// Set to have what the function shows with `plexure.display` kept as the
+        /// value which this id names, and reported with [`Event::Debug`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        debug: Option<RunId>,
     },
     /// Take `value`, from the database, as the result of a run of `node`; answered
     /// with [`Event::Done`].
@@ -138,6 +142,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<String>,
     },
+    /// From now on, queries for `run` are about `of`: what a run displayed, as it
+    /// was when the UI was told of it. Forgetting `run` ends that.
+    Alias { run: RunId, of: RunId },
     /// Ask these runs to stop; each is still answered, with
     /// [`Event::Cancelled`] if it was told to.
     Cancel { runs: Vec<RunId> },
@@ -224,6 +231,20 @@ pub struct Output {
     pub value: Option<Written>,
 }
 
+/// What a run has displayed so far with `plexure.display`: the values themselves
+/// stay in the worker, as a structured value (see [`crate::tree`]) whose children
+/// are named by the labels.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Displayed {
+    /// How many values are kept.
+    pub count: u64,
+    /// A short rendering of them, `label=value, ...`.
+    pub text: String,
+    /// Figures were drawn for them, in the colors of the run.
+    #[serde(default)]
+    pub figures: bool,
+}
+
 /// Why a run failed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
@@ -263,14 +284,32 @@ pub enum Event {
         browser: Option<Box<BrowserSources>>,
     },
     /// Importing failed; sent first, after which the worker exits.
-    LoadError { error: String },
+    LoadError {
+        error: String,
+    },
     /// Something was logged, at any time, also while importing.
-    Log { record: LogRecord },
-    Done { run: RunId, output: Output },
-    Failed { run: RunId, failure: Failure },
+    Log {
+        record: LogRecord,
+    },
+    Done {
+        run: RunId,
+        output: Output,
+    },
+    Failed {
+        run: RunId,
+        failure: Failure,
+    },
     /// A run which was told to stop is over; what it returned or raised is
     /// discarded.
-    Cancelled { run: RunId },
+    Cancelled {
+        run: RunId,
+    },
+    /// A run, which was asked to keep what it displays, has displayed something
+    /// new; sent before it ends, also if that fails.
+    Debug {
+        run: RunId,
+        shown: Displayed,
+    },
     /// A run says how far it is: `n` of `total`, if that is known.
     Progress {
         run: RunId,

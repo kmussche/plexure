@@ -171,7 +171,11 @@ impl Table {
             .map(|p| (p.column.name.clone(), p.column.ty.sql()))
             .collect();
         columns.push((INDEX.to_owned(), ColumnType::Integer.sql()));
-        columns.extend(self.region_columns().iter().map(|&(name, sql, _)| (name.to_owned(), sql)));
+        columns.extend(
+            self.region_columns()
+                .iter()
+                .map(|&(name, sql, _)| (name.to_owned(), sql)),
+        );
         let fields = self.fields.iter();
         columns.extend(fields.map(|f| (field_column(f), ColumnType::of(field_types(f).0).sql())));
         columns
@@ -187,7 +191,10 @@ impl Table {
     pub fn definition(&self) -> String {
         let columns: Vec<Json> = self.columns().iter().map(|(n, t)| json!([n, t])).collect();
         let keys: Vec<&str> = self.params.iter().map(|p| p.label.as_str()).collect();
-        let region = self.region.as_ref().map(|(field, shape)| json!([field, shape]));
+        let region = self
+            .region
+            .as_ref()
+            .map(|(field, shape)| json!([field, shape]));
         json!({
             "columns": columns,
             "keys": keys,
@@ -201,7 +208,11 @@ impl Table {
     /// What the geometry, label, color and field columns hold for a record, in
     /// the order of [`Self::columns`] after the parameters and the index; `Err`
     /// if `shape` or `values` are not those of the model.
-    pub fn cells(&self, shape: Option<&Shape>, values: &[String]) -> Result<Vec<Option<Cell>>, String> {
+    pub fn cells(
+        &self,
+        shape: Option<&Shape>,
+        values: &[String],
+    ) -> Result<Vec<Option<Cell>>, String> {
         if values.len() != self.fields.len() {
             return Err("not the fields of the model".into());
         }
@@ -347,7 +358,9 @@ impl Table {
             }
             let geometries: Vec<Vec<Json>> = shapes.iter().map(|s| geometry(s)).collect();
             for (i, &(name, _, dtype)) in geometry_columns(kind).iter().enumerate() {
-                let cells = geometries.iter().map(|g| g.get(i).cloned().unwrap_or_default());
+                let cells = geometries
+                    .iter()
+                    .map(|g| g.get(i).cloned().unwrap_or_default());
                 column(name, dtype, cells.collect());
             }
             let texts: Vec<[Option<&str>; 2]> =
@@ -415,7 +428,9 @@ pub fn table(graph: &Graph, id: MetadataId, script: &str) -> Result<Table, Strin
             Some(Kind::Value(ty)) => (ty, None),
             Some(Kind::Choice(choices)) => (ValueType::Str, Some(choices.clone())),
             None => {
-                return Err(format!("`{label}` is a parameter which cannot be given a value"));
+                return Err(format!(
+                    "`{label}` is a parameter which cannot be given a value"
+                ));
             }
         };
         if graph.parameter(parameter).is_some_and(|p| p.name.is_none()) {
@@ -564,7 +579,11 @@ impl Item {
     /// What the worker is asked about it, and by which key the text is kept.
     pub fn describe(&self) -> Describe {
         let key = serde_json::to_string(&(&self.shape, &self.values)).unwrap_or_default();
-        Describe { key, shape: self.shape.clone(), values: self.values.clone() }
+        Describe {
+            key,
+            shape: self.shape.clone(),
+            values: self.values.clone(),
+        }
     }
 
     /// It is changed, new or removed, and not saved.
@@ -658,7 +677,11 @@ impl Memory {
             id: Draft::seen_as(draft.replaces, id),
             ..draft.row.clone()
         };
-        self.drafts.push(Draft { id, row, ..draft.clone() });
+        self.drafts.push(Draft {
+            id,
+            row,
+            ..draft.clone()
+        });
         id
     }
 
@@ -695,7 +718,10 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let x = graph.add_parameter("int", Some("x".into()));
         let mut metadata = Metadata::new("Box", vec![x], many);
-        metadata.region = region.map(|shape| Region { field: "area".into(), shape });
+        metadata.region = region.map(|shape| Region {
+            field: "area".into(),
+            shape,
+        });
         let id = graph.push_table(metadata);
         let input = Input {
             name: "x".into(),
@@ -757,9 +783,16 @@ mod tests {
         assert_eq!(columns, ["p:x", "index", "f:quality"]);
         let cells = table.cells(None, &["bad".to_owned()]).unwrap();
         assert_eq!(cells, [Some(Cell::Text("bad".into()))]);
-        assert_eq!(table.annotation_of(&cells), Some((None, vec!["bad".to_owned()])));
+        assert_eq!(
+            table.annotation_of(&cells),
+            Some((None, vec!["bad".to_owned()]))
+        );
         // A shape is not what the model has.
-        assert!(table.cells(Some(&rectangle(1.0, None)), &["bad".to_owned()]).is_err());
+        assert!(
+            table
+                .cells(Some(&rectangle(1.0, None)), &["bad".to_owned()])
+                .is_err()
+        );
         let row = Row {
             id: 1,
             key: vec![Cell::Int(1)],

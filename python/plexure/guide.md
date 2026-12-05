@@ -1242,6 +1242,47 @@ Closing a tab does not stop a run underway. Results found in the cache or databa
 shown without any of this. `query()` does not need a node, and a node returning a
 `Parameter` cannot be lazy.
 
+## Showing values while debugging
+
+```python
+import plexure
+from plexure import node
+
+@node()
+def fit(rate: float = 0.5, steps: int = 20) -> float:
+    value = 1.0
+    for step in range(steps):
+        value -= rate * value
+        plexure.display(value, "value")
+        plexure.display({"step": step, "value": value}, f"step {step}")
+    return value
+```
+
+`plexure.display(value, label=None)` shows `value` from anywhere in a node function, and
+returns it, so `y = plexure.display(f(x), "f of x")` works. It is for looking inside what
+a node does: show anything which can be a result (data frames, arrays, images, plots, dicts
+and lists of those, plain values), as it is when `display` is called.
+
+- Turn it on per node with "Debug display" in the node's "…" menu (kept per file, like open
+  tabs). Until then `display` does nothing. Turning it on runs the node again, and what
+  depends on it.
+- Inputs & Outputs then has a "Debug" section with a row per such node, saying what it
+  displayed. Its 🐞 button opens a tab with the values, named by their labels; data frames
+  and images in it open in tabs of their own.
+- The tab is updated as the node runs, also if it fails or is cancelled, and again when it
+  runs next. Nothing is stored: after a reload it is empty until the node has run.
+- A value displayed again with the same label replaces the first, so a loop shows how
+  something develops. Calls without a label are named `display 1`, `display 2`... At most 25
+  things are kept per run, the first ones.
+- While it is on, the results of the node are not taken from the cache or the database and
+  not stored there, so that the function is called.
+- An array is an image if the node has `@image` with as many axes as it has; else a table (one
+  or two axes) or text. Show other arrays and PIL images with `plexure.Image`. Plots are
+  drawn once, not interactive.
+- It only works on the thread of the node, not in threads the function starts.
+
+See `examples/display.py`.
+
 ## Computation
 
 - A node runs when all its inputs have values; without parameters, right after loading.

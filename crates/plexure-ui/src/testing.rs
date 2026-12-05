@@ -3,21 +3,23 @@
 //! (feature `testing`).
 
 use crate::*;
-use plexure_core::GraphBuilder;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use plexure_core::GraphBuilder;
 use plexure_core::RunRecord;
 use plexure_core::protocol::Request;
-use plexure_core::{
-    PickedRow, RowQuery, TableRef,Binding, Column, Engine, Input, NodeId, ParamId, Restore, TableInfo};
-use plexure_core::{PathListing, PathQuery};
-use plexure_core::{DirQuery, DocQuery, FileDoc, Entry, Found, Listing, Search, SearchQuery};
-use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
-use plexure_core::{Dtype, Shape, ImageContent, ImageData, ImageInfo, ImageQuery, Pixels};
-use plexure_core::{PlotBackend, PlotRender, PyodideMode};
 use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
+use plexure_core::{
+    Binding, Column, Engine, Input, NodeId, ParamId, PickedRow, Restore, RowQuery, TableInfo,
+    TableRef,
+};
+use plexure_core::{DirQuery, DocQuery, Entry, FileDoc, Found, Listing, Search, SearchQuery};
+use plexure_core::{Dtype, ImageContent, ImageData, ImageInfo, ImageQuery, Pixels, Shape};
+use plexure_core::{Item, ValueData, ValuePage, ValueQuery};
 use plexure_core::{Page, PageQuery};
+use plexure_core::{PathListing, PathQuery};
+use plexure_core::{PlotBackend, PlotRender, PyodideMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -118,7 +120,8 @@ pub struct MockState {
     pub drawn_frame: Option<(serde_json::Value, Vec<u8>)>,
     pub history: (bool, bool),
     pub image_queries: Vec<ImageQuery>,
-    pub annotations: std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
+    pub annotations:
+        std::collections::BTreeMap<plexure_core::NodeId, plexure_core::NodeAnnotations>,
     pub edits: Vec<plexure_core::Edit>,
     pub images: Vec<ImageData>,
     /// The size of the images, if not 4 × 2.
@@ -164,9 +167,14 @@ pub struct MockState {
 }
 
 /// Answers what a plugin is asked, with what the state is.
-pub type PluginHandler = Rc<dyn Fn(&plexure_core::PluginQuery, &MockState) -> plexure_core::PluginReply>;
-pub type PluginAllHandler =
-    Rc<dyn Fn(&plexure_core::PluginAllQuery, &MockState) -> Result<Vec<plexure_core::FileReply>, String>>;
+pub type PluginHandler =
+    Rc<dyn Fn(&plexure_core::PluginQuery, &MockState) -> plexure_core::PluginReply>;
+pub type PluginAllHandler = Rc<
+    dyn Fn(
+        &plexure_core::PluginAllQuery,
+        &MockState,
+    ) -> Result<Vec<plexure_core::FileReply>, String>,
+>;
 
 impl Mock {
     pub fn new(graph: Graph) -> Self {
@@ -182,6 +190,7 @@ impl Mock {
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
             flushes: state.engine.flushes().clone(),
+            displays: state.engine.displays().clone(),
             selected: state.engine.selected().to_vec(),
             annotations: state.annotations.clone(),
             storing: plexure_core::Storing {
@@ -388,7 +397,13 @@ impl Backend for Mock {
     fn request_frame(&mut self, _: &Context, query: InteractQuery) {
         let mut state = self.0.borrow_mut();
         for event in &query.events {
-            let toggled = |mode, wanted| if mode == wanted { ToolMode::None } else { wanted };
+            let toggled = |mode, wanted| {
+                if mode == wanted {
+                    ToolMode::None
+                } else {
+                    wanted
+                }
+            };
             match event {
                 PlotEvent::Pan => state.tool = toggled(state.tool, ToolMode::Pan),
                 PlotEvent::Zoom => state.tool = toggled(state.tool, ToolMode::Zoom),
@@ -465,7 +480,10 @@ impl Backend for Mock {
             }];
             state.images.push(ImageData {
                 query,
-                content: Ok(ImageContent::Shapes { overlay, texts: Vec::new() }),
+                content: Ok(ImageContent::Shapes {
+                    overlay,
+                    texts: Vec::new(),
+                }),
             });
             return;
         }
@@ -593,7 +611,9 @@ impl Backend for Mock {
             Some(handler) => handler(&query, &state),
             None => plexure_core::PluginReply::failed("no handler"),
         };
-        state.plugin_answers.push(plexure_core::PluginData { query, reply });
+        state
+            .plugin_answers
+            .push(plexure_core::PluginData { query, reply });
     }
     fn poll_plugin(&mut self, _: &Context) -> Vec<plexure_core::PluginData> {
         std::mem::take(&mut self.0.borrow_mut().plugin_answers)
@@ -605,7 +625,9 @@ impl Backend for Mock {
             Some(handler) => handler(&query, &state),
             None => Err("no handler".into()),
         };
-        state.plugin_all_answers.push(plexure_core::PluginAllData { query, content });
+        state
+            .plugin_all_answers
+            .push(plexure_core::PluginAllData { query, content });
     }
     fn poll_plugin_all(&mut self, _: &Context) -> Vec<plexure_core::PluginAllData> {
         std::mem::take(&mut self.0.borrow_mut().plugin_all_answers)
@@ -622,8 +644,17 @@ impl Backend for Mock {
     fn cancel(&mut self, _: &Context, run: u64) {
         self.update(|s| s.engine.cancel(run));
     }
-    fn demand(&mut self, _: &Context, _: u64, nodes: &std::collections::BTreeSet<String>) {
-        self.update(|s| s.engine.set_demand(nodes));
+    fn demand(
+        &mut self,
+        _: &Context,
+        _: u64,
+        nodes: &std::collections::BTreeSet<String>,
+        debug: &std::collections::BTreeSet<String>,
+    ) {
+        self.update(|s| {
+            s.engine.set_demand(nodes);
+            s.engine.set_debug(debug);
+        });
     }
     fn confirm(&mut self, _: &Context, run: u64) {
         self.update(|s| s.engine.confirm(run));

@@ -1,9 +1,10 @@
 //! Walking the graph: the one traversal, and what it is asked.
 
-use crate::graph::Query;
 use super::{
-    Binding, Edge, EdgeGroup, EdgeKind, Followed, Graph, Input, MetadataId, Node, NodeId, ParamKey, Vertex,
+    Binding, Edge, EdgeGroup, EdgeKind, Followed, Graph, Input, MetadataId, Node, NodeId, ParamKey,
+    Vertex,
 };
+use crate::graph::Query;
 use std::collections::BTreeSet;
 
 /// Which way edges are walked.
@@ -64,7 +65,10 @@ impl Graph {
                 Direction::Upstream => (Some(self.incoming(vertex)), None),
                 Direction::Downstream => (None, Some(self.outgoing(vertex))),
             };
-            incoming.into_iter().flatten().chain(outgoing.into_iter().flatten())
+            incoming
+                .into_iter()
+                .flatten()
+                .chain(outgoing.into_iter().flatten())
         };
         reach(starts, direction, edges, follow)
     }
@@ -102,7 +106,8 @@ impl Graph {
     /// everything depending on them.
     pub fn table_dependents(&self, table: MetadataId) -> BTreeSet<NodeId> {
         let queries = |n: &&Node| {
-            let bound = |i: &Input| matches!(i.binding, Binding::Table { table: t, .. } if t == table);
+            let bound =
+                |i: &Input| matches!(i.binding, Binding::Table { table: t, .. } if t == table);
             n.inputs.iter().any(bound)
         };
         let first: BTreeSet<Vertex> = self
@@ -121,13 +126,17 @@ impl Graph {
     fn taken(&self, node: NodeId) -> impl Iterator<Item = Edge> + '_ {
         let mut found = self.upstream_nodes(node);
         found.insert(node);
-        found.into_iter().flat_map(|n| self.incoming(Vertex::Node(n)))
+        found
+            .into_iter()
+            .flat_map(|n| self.incoming(Vertex::Node(n)))
     }
 
     /// The nodes whose history `node` is computed from: those it queries, or a
     /// node upstream of it does.
     pub fn history_set(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let queries = self.taken(node).filter(|e| e.kind == EdgeKind::Query(Query::History));
+        let queries = self
+            .taken(node)
+            .filter(|e| e.kind == EdgeKind::Query(Query::History));
         queries.filter_map(|e| e.from.node()).collect()
     }
 
@@ -136,7 +145,10 @@ impl Graph {
     pub fn table_set(&self, node: NodeId) -> BTreeSet<(MetadataId, bool)> {
         let mut upstream = self.upstream_nodes(node);
         upstream.insert(node);
-        let inputs = upstream.into_iter().filter_map(|n| self.node(n)).flat_map(|n| &n.inputs);
+        let inputs = upstream
+            .into_iter()
+            .filter_map(|n| self.node(n))
+            .flat_map(|n| &n.inputs);
         inputs
             .filter_map(|input| match input.binding {
                 Binding::Table { table, all } => Some((table, all)),
@@ -158,7 +170,8 @@ impl Graph {
         chosen: &BTreeSet<EdgeGroup>,
     ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
         let arguments = chosen.contains(&EdgeGroup::Parameter);
-        let follows = |kind: EdgeKind, how| chosen.contains(&kind.group()) && kind.highlighted() == how;
+        let follows =
+            |kind: EdgeKind, how| chosen.contains(&kind.group()) && kind.highlighted() == how;
         // Where to walk from, and what is found before doing so.
         let (start_vertex, mut found) = match start {
             ParamOrNode::Node(node) => (Some(Vertex::Node(node)), BTreeSet::new()),

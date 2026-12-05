@@ -5,8 +5,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use plexure_core::database::{self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table};
 use plexure_core::annotations;
+use plexure_core::database::{
+    self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table,
+};
 use plexure_core::{Database, Graph, MetadataId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
@@ -72,8 +74,7 @@ fn repository(script: &Path) -> Option<Repository> {
 /// `~/.local/share`. Like the XDG specification says, relative paths are ignored.
 fn directory(data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
-    let base =
-        absolute(data_home).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
+    let base = absolute(data_home).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
     Some(base.join("plexure"))
 }
 
@@ -87,9 +88,7 @@ fn locate_in(
     data: Option<&Path>,
     directory: Option<PathBuf>,
 ) -> Result<Location, String> {
-    let full = script
-        .canonicalize()
-        .unwrap_or_else(|_| script.to_owned());
+    let full = script.canonicalize().unwrap_or_else(|_| script.to_owned());
     let repository = repository(&full);
     let name = repository
         .as_ref()
@@ -175,7 +174,13 @@ fn matching(table: &Table) -> String {
         .columns
         .iter()
         // Where the value is none (see [`Column::optional`]), `=` finds nothing.
-        .map(|c| format!("{} {} ?", quote(&c.name), if c.optional { "IS" } else { "=" }))
+        .map(|c| {
+            format!(
+                "{} {} ?",
+                quote(&c.name),
+                if c.optional { "IS" } else { "=" }
+            )
+        })
         .collect();
     format!(" WHERE {}", columns.join(" AND "))
 }
@@ -272,7 +277,8 @@ impl SqliteResults {
             .collect::<rusqlite::Result<_>>()
             .map_err(sql)?;
         if found.is_empty() {
-            let optional = |name: &String| table.columns.iter().any(|c| c.optional && c.name == *name);
+            let optional =
+                |name: &String| table.columns.iter().any(|c| c.optional && c.name == *name);
             let mut definitions: Vec<String> = expected
                 .iter()
                 .map(|(name, ty)| {
@@ -281,8 +287,7 @@ impl SqliteResults {
                 })
                 .collect();
             if !table.columns.is_empty() {
-                let keys: Vec<String> =
-                    table.columns.iter().map(|c| quote(&c.name)).collect();
+                let keys: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
                 definitions.push(format!("PRIMARY KEY ({})", keys.join(", ")));
             }
             let create = format!(
@@ -293,9 +298,7 @@ impl SqliteResults {
             transaction.execute(&create, []).map_err(sql)?;
             transaction
                 .execute(
-                    &format!(
-                        "INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"
-                    ),
+                    &format!("INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"),
                     [&table.name, &table.fingerprint],
                 )
                 .map_err(sql)?;
@@ -384,7 +387,12 @@ impl SqliteResults {
             .columns
             .iter()
             .map(|c| quote(&c.name))
-            .chain(table.result_columns().into_iter().map(|(name, _)| quote(name)))
+            .chain(
+                table
+                    .result_columns()
+                    .into_iter()
+                    .map(|(name, _)| quote(name)),
+            )
             .collect();
         if columns.len() != values.len() {
             return Err("the result is not of the type of the table".into());
@@ -441,7 +449,10 @@ impl SqliteResults {
         let selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
         let chosen = sort.and_then(|(column, descending)| {
             let direction = if descending { " DESC" } else { "" };
-            Some(format!("{}{direction}", quote(&table.fields.get(column)?.column)))
+            Some(format!(
+                "{}{direction}",
+                quote(&table.fields.get(column)?.column)
+            ))
         });
         let order: Vec<String> = chosen
             .into_iter()
@@ -478,9 +489,7 @@ impl SqliteResults {
 }
 
 /// Rows without values which cannot be read.
-fn complete(
-    rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>,
-) -> Result<Vec<Vec<Cell>>, String> {
+fn complete(rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>) -> Result<Vec<Vec<Cell>>, String> {
     rows.map_err(|e| e.to_string())?
         .into_iter()
         .map(|row| {
@@ -507,7 +516,12 @@ fn difference(stored: &str, expected: &str) -> String {
     let columns = |value: &serde_json::Value| -> Vec<(String, String)> {
         let list = value["columns"].as_array().cloned().unwrap_or_default();
         list.iter()
-            .map(|c| (c[0].as_str().unwrap_or("").to_owned(), c[1].as_str().unwrap_or("").to_owned()))
+            .map(|c| {
+                (
+                    c[0].as_str().unwrap_or("").to_owned(),
+                    c[1].as_str().unwrap_or("").to_owned(),
+                )
+            })
             .collect()
     };
     let (before, after) = (columns(&old), columns(&new));
@@ -537,7 +551,12 @@ fn difference(stored: &str, expected: &str) -> String {
     if !retyped.is_empty() {
         found.push(format!("another type: {}", retyped.join(", ")));
     }
-    for (name, what) in [("keys", "kept by"), ("many", "`many`"), ("batch", "batch of images"), ("region", "shape")] {
+    for (name, what) in [
+        ("keys", "kept by"),
+        ("many", "`many`"),
+        ("batch", "batch of images"),
+        ("region", "shape"),
+    ] {
         if old[name] != new[name] {
             found.push(format!("{what}: {} became {}", old[name], new[name]));
         }
@@ -559,7 +578,10 @@ type ReadRecord = (annotations::Row, Vec<Option<i64>>);
 /// Column definitions, with `id` first, for a table of records and for one of
 /// drafts.
 fn record_columns(table: &annotations::Table, draft: bool) -> String {
-    let id = format!("{} INTEGER PRIMARY KEY AUTOINCREMENT", quote(annotations::ID));
+    let id = format!(
+        "{} INTEGER PRIMARY KEY AUTOINCREMENT",
+        quote(annotations::ID)
+    );
     let own = table.columns();
     let own = own.iter().map(|(name, ty)| format!("{} {ty}", quote(name)));
     let extra = [
@@ -567,14 +589,20 @@ fn record_columns(table: &annotations::Table, draft: bool) -> String {
         format!("{} INTEGER NOT NULL DEFAULT 0", quote(annotations::DELETED)),
     ];
     let extra = extra.into_iter().filter(|_| draft);
-    [id].into_iter().chain(extra).chain(own).collect::<Vec<_>>().join(", ")
+    [id].into_iter()
+        .chain(extra)
+        .chain(own)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl SqliteResults {
     /// Whether the database has a table by this name.
     fn has_table(connection: &Connection, name: &str) -> rusqlite::Result<bool> {
         let query = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
-        connection.query_row(query, [name], |row| row.get::<_, i64>(0)).map(|n| n > 0)
+        connection
+            .query_row(query, [name], |row| row.get::<_, i64>(0))
+            .map(|n| n > 0)
     }
 
     /// Creates the tables of records and drafts of `table`, or checks that those
@@ -596,13 +624,19 @@ impl SqliteResults {
             ))
             .map_err(sql)?;
         let format: Option<i64> = transaction
-            .query_row(&format!("SELECT format FROM {METADATA_FORMATS}"), [], |row| row.get(0))
+            .query_row(
+                &format!("SELECT format FROM {METADATA_FORMATS}"),
+                [],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(sql)?;
         match format {
             None => {
                 let insert = format!("INSERT INTO {METADATA_FORMATS} (format) VALUES (?1)");
-                transaction.execute(&insert, [METADATA_FORMAT]).map_err(sql)?;
+                transaction
+                    .execute(&insert, [METADATA_FORMAT])
+                    .map_err(sql)?;
             }
             Some(format) if format != METADATA_FORMAT => {
                 return Err(format!(
@@ -633,10 +667,18 @@ impl SqliteResults {
                     }
                 }
                 let create = |name: &str, draft: bool| {
-                    format!("CREATE TABLE {} ({})", quote(name), record_columns(table, draft))
+                    format!(
+                        "CREATE TABLE {} ({})",
+                        quote(name),
+                        record_columns(table, draft)
+                    )
                 };
-                transaction.execute(&create(&table.name, false), []).map_err(sql)?;
-                transaction.execute(&create(&drafts, true), []).map_err(sql)?;
+                transaction
+                    .execute(&create(&table.name, false), [])
+                    .map_err(sql)?;
+                transaction
+                    .execute(&create(&drafts, true), [])
+                    .map_err(sql)?;
                 if !table.many {
                     // At most one per key, and per image of a batch.
                     let mut keys: Vec<String> =
@@ -650,8 +692,11 @@ impl SqliteResults {
                     );
                     transaction.execute(&index, []).map_err(sql)?;
                 }
-                let record = format!("INSERT INTO {METADATA_TABLES} (name, definition) VALUES (?1, ?2)");
-                transaction.execute(&record, [&table.name, &expected]).map_err(sql)?;
+                let record =
+                    format!("INSERT INTO {METADATA_TABLES} (name, definition) VALUES (?1, ?2)");
+                transaction
+                    .execute(&record, [&table.name, &expected])
+                    .map_err(sql)?;
             }
             Some(stored) if stored == expected => {
                 for name in [&table.name, &drafts] {
@@ -698,7 +743,8 @@ impl SqliteResults {
         if stored == expected {
             return Ok("nothing to do: the records are made for this model".into());
         }
-        let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+        let parse =
+            |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
         let (old, new) = (parse(&stored), parse(&expected));
         let same = |name: &str| old[name] == new[name];
         if !(same("keys") && same("many") && same("batch") && same("region")) {
@@ -713,19 +759,29 @@ impl SqliteResults {
             let list = value["columns"].as_array().cloned().unwrap_or_default();
             list.iter()
                 .map(|c| {
-                    (c[0].as_str().unwrap_or("").to_owned(), c[1].as_str().unwrap_or("").to_owned())
+                    (
+                        c[0].as_str().unwrap_or("").to_owned(),
+                        c[1].as_str().unwrap_or("").to_owned(),
+                    )
                 })
                 .collect()
         };
         let (before, after) = (columns(&old), columns(&new));
         let field = |name: &str| name.starts_with("f:");
-        let changed = after.iter().any(|(n, t)| before.iter().any(|(m, u)| m == n && u != t));
-        let added: Vec<&(String, String)> =
-            after.iter().filter(|(n, _)| !before.iter().any(|(m, _)| m == n)).collect();
-        let removed: Vec<&(String, String)> =
-            before.iter().filter(|(n, _)| !after.iter().any(|(m, _)| m == n)).collect();
+        let changed = after
+            .iter()
+            .any(|(n, t)| before.iter().any(|(m, u)| m == n && u != t));
+        let added: Vec<&(String, String)> = after
+            .iter()
+            .filter(|(n, _)| !before.iter().any(|(m, _)| m == n))
+            .collect();
+        let removed: Vec<&(String, String)> = before
+            .iter()
+            .filter(|(n, _)| !after.iter().any(|(m, _)| m == n))
+            .collect();
         // A field which is gone is left in the tables, with its values.
-        if changed || removed.iter().any(|(n, _)| !field(n)) || added.iter().any(|(n, _)| !field(n)) {
+        if changed || removed.iter().any(|(n, _)| !field(n)) || added.iter().any(|(n, _)| !field(n))
+        {
             return Err(format!(
                 "it cannot be migrated ({}); `plexure metadata archive {}` puts the old records \
                  aside",
@@ -746,7 +802,11 @@ impl SqliteResults {
                 if present.contains(name) {
                     continue;
                 }
-                let add = format!("ALTER TABLE {} ADD COLUMN {} {ty}", quote(target), quote(name));
+                let add = format!(
+                    "ALTER TABLE {} ADD COLUMN {} {ty}",
+                    quote(target),
+                    quote(name)
+                );
                 transaction.execute(&add, []).map_err(sql)?;
             }
         }
@@ -758,7 +818,10 @@ impl SqliteResults {
             .map_err(sql)?;
         transaction.commit().map_err(sql)?;
         let names = |list: &[&(String, String)]| -> String {
-            let names: Vec<&str> = list.iter().map(|(n, _)| n.trim_start_matches("f:")).collect();
+            let names: Vec<&str> = list
+                .iter()
+                .map(|(n, _)| n.trim_start_matches("f:"))
+                .collect();
             names.join(", ")
         };
         let mut said = Vec::new();
@@ -766,7 +829,10 @@ impl SqliteResults {
             said.push(format!("added the fields {}", names(&added)));
         }
         if !removed.is_empty() {
-            said.push(format!("left out the fields {} (their values stay in the database)", names(&removed)));
+            said.push(format!(
+                "left out the fields {} (their values stay in the database)",
+                names(&removed)
+            ));
         }
         Ok(said.join("; "))
     }
@@ -795,7 +861,9 @@ impl SqliteResults {
             return Err("there are no records of it in the database".into());
         }
         let stamp: String = transaction
-            .query_row("SELECT strftime('%Y%m%dT%H%M%S', 'now')", [], |row| row.get(0))
+            .query_row("SELECT strftime('%Y%m%dT%H%M%S', 'now')", [], |row| {
+                row.get(0)
+            })
             .map_err(sql)?;
         let mut renamed = Vec::new();
         for (old, kind) in [(name, ""), (drafts, "draft@")] {
@@ -813,10 +881,16 @@ impl SqliteResults {
             renamed.push(new);
         }
         transaction
-            .execute(&format!("DELETE FROM {METADATA_TABLES} WHERE name = ?1"), [name])
+            .execute(
+                &format!("DELETE FROM {METADATA_TABLES} WHERE name = ?1"),
+                [name],
+            )
             .map_err(sql)?;
         transaction.commit().map_err(sql)?;
-        Ok(format!("the records are now in `{}`, the drafts in `{}`", renamed[0], renamed[1]))
+        Ok(format!(
+            "the records are now in `{}`, the drafts in `{}`",
+            renamed[0], renamed[1]
+        ))
     }
 
     /// The names of the tables of metadata the database has records for.
@@ -827,8 +901,12 @@ impl SqliteResults {
             Err(error) if is_missing_table(&error) => return Ok(Vec::new()),
             Err(error) => return Err(error.to_string()),
         };
-        let names = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        names.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        names
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())
     }
 
     /// The columns to select of a table of records or drafts; `lead` are those
@@ -867,9 +945,9 @@ impl SqliteResults {
                 Ok(match row.get_ref(i)? {
                     ValueRef::Integer(number) => Some(Cell::Int(number)),
                     ValueRef::Real(number) => Some(Cell::Real(number)),
-                    ValueRef::Text(text) => {
-                        std::str::from_utf8(text).ok().map(|t| Cell::Text(t.to_owned()))
-                    }
+                    ValueRef::Text(text) => std::str::from_utf8(text)
+                        .ok()
+                        .map(|t| Cell::Text(t.to_owned())),
                     ValueRef::Null | ValueRef::Blob(_) => None,
                 })
             };
@@ -880,7 +958,9 @@ impl SqliteResults {
             let after = first + params;
             let index: Option<i64> = row.get(after)?;
             // Geometry, label, color and fields.
-            let rest = (after + 1..width).map(cell).collect::<rusqlite::Result<Vec<_>>>()?;
+            let rest = (after + 1..width)
+                .map(cell)
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let annotation = table.annotation_of(&rest);
             let extra = (1..first)
                 .map(|i| row.get::<_, Option<i64>>(i))
@@ -920,18 +1000,21 @@ impl SqliteResults {
         let mut values: Vec<ToSqlOutput<'static>> = row.key.iter().map(owned).collect();
         values.push(integer(index));
         let null = ToSqlOutput::Owned(Value::Null);
-        values.extend(shape.iter().map(|c| c.as_ref().map_or_else(|| null.clone(), owned)));
+        values.extend(
+            shape
+                .iter()
+                .map(|c| c.as_ref().map_or_else(|| null.clone(), owned)),
+        );
         Ok(values)
     }
 }
 
 impl Results for SqliteResults {
-    fn annotations(
-        &mut self,
-        table: &annotations::Table,
-    ) -> Result<Vec<annotations::Row>, String> {
+    fn annotations(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Row>, String> {
         let query = Self::record_query(table, &table.name, &[]);
-        let rows = self.read_records(table, &query, 0).map_err(|e| e.to_string())?;
+        let rows = self
+            .read_records(table, &query, 0)
+            .map_err(|e| e.to_string())?;
         // Others than plexure may have written what is no record.
         Ok(rows.into_iter().flatten().map(|(row, _)| row).collect())
     }
@@ -939,7 +1022,9 @@ impl Results for SqliteResults {
     fn drafts(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Draft>, String> {
         let lead = [annotations::REPLACES, annotations::DELETED];
         let query = Self::record_query(table, &table.drafts(), &lead);
-        let rows = self.read_records(table, &query, 2).map_err(|e| e.to_string())?;
+        let rows = self
+            .read_records(table, &query, 2)
+            .map_err(|e| e.to_string())?;
         rows.into_iter()
             .map(|found| {
                 let (mut row, extra) = found.ok_or("a draft cannot be read")?;
@@ -947,7 +1032,12 @@ impl Results for SqliteResults {
                 let deleted = extra.get(1).copied().flatten().unwrap_or(0) != 0;
                 let id = row.id;
                 row.id = annotations::Draft::seen_as(replaces, id);
-                Ok(annotations::Draft { id, replaces, deleted, row })
+                Ok(annotations::Draft {
+                    id,
+                    replaces,
+                    deleted,
+                    row,
+                })
             })
             .collect()
     }
@@ -968,7 +1058,10 @@ impl Results for SqliteResults {
             .map(|c| quote(c))
             .chain(table.columns().iter().map(|(name, _)| quote(name)))
             .collect();
-        let updates: Vec<String> = columns.iter().map(|c| format!("{c} = excluded.{c}")).collect();
+        let updates: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{c} = excluded.{c}"))
+            .collect();
         let given = (draft.id != 0).then_some(draft.id);
         columns.push(quote(annotations::ID));
         values.push(integer(given));
@@ -993,13 +1086,13 @@ impl Results for SqliteResults {
             quote(&table.drafts()),
             quote(annotations::ID)
         );
-        self.connection.execute(&delete, [id]).map(drop).map_err(|e| e.to_string())
+        self.connection
+            .execute(&delete, [id])
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
-    fn save_drafts(
-        &mut self,
-        table: &annotations::Table,
-    ) -> Result<Vec<annotations::Row>, String> {
+    fn save_drafts(&mut self, table: &annotations::Table) -> Result<Vec<annotations::Row>, String> {
         let drafts = self.drafts(table)?;
         {
             let sql = |e: rusqlite::Error| e.to_string();
@@ -1007,8 +1100,11 @@ impl Results for SqliteResults {
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
-            let columns: Vec<String> =
-                table.columns().iter().map(|(name, _)| quote(name)).collect();
+            let columns: Vec<String> = table
+                .columns()
+                .iter()
+                .map(|(name, _)| quote(name))
+                .collect();
             let places = vec!["?"; columns.len()].join(", ");
             let insert = format!(
                 "INSERT INTO {} ({}) VALUES ({places})",
@@ -1022,8 +1118,11 @@ impl Results for SqliteResults {
                 assignments.join(", "),
                 quote(annotations::ID)
             );
-            let delete =
-                format!("DELETE FROM {} WHERE {} = ?1", quote(&table.name), quote(annotations::ID));
+            let delete = format!(
+                "DELETE FROM {} WHERE {} = ?1",
+                quote(&table.name),
+                quote(annotations::ID)
+            );
             for draft in &drafts {
                 match (draft.replaces, draft.deleted) {
                     (Some(id), true) => {
@@ -1035,14 +1134,18 @@ impl Results for SqliteResults {
                     (Some(id), false) => {
                         let mut values = Self::record_values(table, &draft.row)?;
                         values.push(ToSqlOutput::Owned(Value::Integer(id)));
-                        let done = transaction.execute(&update, params_from_iter(values)).map_err(sql)?;
+                        let done = transaction
+                            .execute(&update, params_from_iter(values))
+                            .map_err(sql)?;
                         if done != 1 {
                             return Err("a record which was changed is gone".into());
                         }
                     }
                     (None, _) => {
                         let values = Self::record_values(table, &draft.row)?;
-                        transaction.execute(&insert, params_from_iter(values)).map_err(sql)?;
+                        transaction
+                            .execute(&insert, params_from_iter(values))
+                            .map_err(sql)?;
                     }
                 }
             }
@@ -1056,7 +1159,10 @@ impl Results for SqliteResults {
 
     fn revert_drafts(&mut self, table: &annotations::Table) -> Result<(), String> {
         let delete = format!("DELETE FROM {}", quote(&table.drafts()));
-        self.connection.execute(&delete, []).map(drop).map_err(|e| e.to_string())
+        self.connection
+            .execute(&delete, [])
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     fn prepare_table(&mut self, table: &annotations::Table) -> Result<(), String> {
@@ -1255,12 +1361,8 @@ pub fn open(
     let path = location.as_ref().ok().map(|l| l.path.clone());
     let data = location.as_ref().ok().map(|l| l.data.clone());
     let opened = location.and_then(|location| {
-        let results = SqliteResults::open(&location.path).map_err(|e| {
-            format!(
-                "cannot open the database {}: {e}",
-                location.path.display()
-            )
-        })?;
+        let results = SqliteResults::open(&location.path)
+            .map_err(|e| format!("cannot open the database {}: {e}", location.path.display()))?;
         let results = results.with_data(location.data.ok());
         Ok((results, location.script))
     });
@@ -1505,10 +1607,10 @@ mod tests {
         };
         let f = g.add_node("F", None, vec![x], returns).unwrap();
         g.nodes[f.0].storage = Storage {
-                persist: true,
-                version: Some("1".into()),
-                ..Storage::default()
-            };
+            persist: true,
+            version: Some("1".into()),
+            ..Storage::default()
+        };
         g.build().unwrap()
     }
 
@@ -1570,7 +1672,9 @@ mod tests {
             optional: false,
             chosen: None,
         });
-        let total = g.add_node("total", None, vec![input("v", by)], "int").unwrap();
+        let total = g
+            .add_node("total", None, vec![input("v", by)], "int")
+            .unwrap();
         g.nodes[total.0].storage = Storage {
             persist: true,
             version: Some("1".into()),
@@ -1714,12 +1818,16 @@ mod tests {
         let two = row(&table, &graph, "2");
 
         let first = write(1, false);
-        results.save(&table, &one, &Stored::File(first.clone())).unwrap();
+        results
+            .save(&table, &one, &Stored::File(first.clone()))
+            .unwrap();
         let loaded = results.load(&table, &one);
         assert_eq!(loaded, Ok(Some(Stored::File(first.clone()))));
         // Replaced by a directory, which is replaced by what is in the row.
         let second = write(2, true);
-        results.save(&table, &one, &Stored::File(second.clone())).unwrap();
+        results
+            .save(&table, &one, &Stored::File(second.clone()))
+            .unwrap();
         assert!(!exists(&first) && exists(&second));
         let npy = Stored::Npy("AAEC/w==".into());
         results.save(&table, &one, &npy).unwrap();
@@ -1734,7 +1842,9 @@ mod tests {
         results.save(&table, &one, &json).unwrap();
         assert_eq!(results.load(&table, &one), Ok(Some(json)));
         let fourth = write(4, false);
-        results.save(&table, &two, &Stored::File(fourth.clone())).unwrap();
+        results
+            .save(&table, &two, &Stored::File(fourth.clone()))
+            .unwrap();
         let dropped = write(5, false);
         results.discard(&table, &Stored::File(dropped.clone()));
         assert!(!exists(&dropped) && exists(&embedded) && exists(&fourth));
@@ -1746,7 +1856,12 @@ mod tests {
         std::fs::write(dir.join("mine"), "").unwrap();
         let outside = Stored::File("../mine".into());
         results.save(&table, &one, &outside).unwrap();
-        assert!(results.load(&table, &one).unwrap_err().contains("not its own"));
+        assert!(
+            results
+                .load(&table, &one)
+                .unwrap_err()
+                .contains("not its own")
+        );
         results.clear(&table).unwrap();
         results.discard(&table, &outside);
         assert!(dir.join("mine").exists());
@@ -1768,9 +1883,11 @@ mod tests {
         assert_eq!(results.load(&table, &[]), Ok(Some(text("b"))));
         let count: i64 = results
             .connection
-            .query_row(&format!("SELECT count(*) FROM {}", quote(&table.name)), [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                &format!("SELECT count(*) FROM {}", quote(&table.name)),
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(count, 1);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1811,11 +1928,18 @@ mod tests {
 
     /// The table of a model named `Box` kept by the parameter `frame`, with
     /// the fields `fields`.
-    fn model(many: bool, shape: Option<ShapeKind>, fields: &[(&str, &str, &str)]) -> annotations::Table {
+    fn model(
+        many: bool,
+        shape: Option<ShapeKind>,
+        fields: &[(&str, &str, &str)],
+    ) -> annotations::Table {
         let mut g = GraphBuilder::new();
         let frame = g.add_parameter("int", Some("frame".into()));
         let mut metadata = Metadata::new("Box", vec![frame], many);
-        metadata.region = shape.map(|shape| Region { field: "area".into(), shape });
+        metadata.region = shape.map(|shape| Region {
+            field: "area".into(),
+            shape,
+        });
         metadata.fields = fields
             .iter()
             .map(|&(name, ty, default)| LayerField {
@@ -1831,7 +1955,14 @@ mod tests {
     }
 
     fn rectangle(x: f64) -> Shape {
-        Shape::Rectangle { x, y: 2.0, w: 3.5, h: 4.0, label: Some("cat".into()), color: None }
+        Shape::Rectangle {
+            x,
+            y: 2.0,
+            w: 3.5,
+            h: 4.0,
+            label: Some("cat".into()),
+            color: None,
+        }
     }
 
     fn record(frame: i64, x: f64, values: &[&str]) -> Row {
@@ -1853,7 +1984,12 @@ mod tests {
     }
 
     fn new_draft(row: Row) -> Draft {
-        Draft { id: 0, replaces: None, deleted: false, row }
+        Draft {
+            id: 0,
+            replaces: None,
+            deleted: false,
+            row,
+        }
     }
 
     #[test]
@@ -1862,12 +1998,18 @@ mod tests {
         let table = model(true, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        let first = results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
-        let second = results.put_draft(&table, &new_draft(record(1, 2.0, &[]))).unwrap();
+        let first = results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
+        let second = results
+            .put_draft(&table, &new_draft(record(1, 2.0, &[])))
+            .unwrap();
         assert_ne!(first, second);
         results.remove_draft(&table, second).unwrap();
         // A removed id is not used for another one, so that taking back finds it free.
-        let third = results.put_draft(&table, &new_draft(record(2, 3.0, &[]))).unwrap();
+        let third = results
+            .put_draft(&table, &new_draft(record(2, 3.0, &[])))
+            .unwrap();
         assert!(third > second);
         assert!(results.annotations(&table).unwrap().is_empty());
         // They are there for the next one to open the database.
@@ -1875,11 +2017,20 @@ mod tests {
         results.prepare_annotations(&table).unwrap();
         let drafts = results.drafts(&table).unwrap();
         assert_eq!(drafts.len(), 2);
-        assert_eq!((drafts[0].id, drafts[0].row.id, drafts[0].replaces), (first, -first, None));
+        assert_eq!(
+            (drafts[0].id, drafts[0].row.id, drafts[0].replaces),
+            (first, -first, None)
+        );
         assert_eq!(drafts[0].row.index, Some(2));
-        assert_eq!(xs(&[drafts[0].row.clone(), drafts[1].row.clone()]), [1.0, 3.0]);
+        assert_eq!(
+            xs(&[drafts[0].row.clone(), drafts[1].row.clone()]),
+            [1.0, 3.0]
+        );
         // A draft with an id of its own is put back where it was.
-        let again = Draft { id: second, ..new_draft(record(1, 2.0, &[])) };
+        let again = Draft {
+            id: second,
+            ..new_draft(record(1, 2.0, &[]))
+        };
         assert_eq!(results.put_draft(&table, &again).unwrap(), second);
 
         let saved = results.save_drafts(&table).unwrap();
@@ -1893,7 +2044,10 @@ mod tests {
             id: 0,
             replaces: Some(saved[0].id),
             deleted: false,
-            row: Row { shape: Some(rectangle(9.0)), ..saved[0].clone() },
+            row: Row {
+                shape: Some(rectangle(9.0)),
+                ..saved[0].clone()
+            },
         };
         let remove = Draft {
             id: 0,
@@ -1922,15 +2076,22 @@ mod tests {
         let table = model(true, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
         let saved = results.save_drafts(&table).unwrap();
         // The second is for a record which is not there any more.
-        results.put_draft(&table, &new_draft(record(1, 5.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 5.0, &[])))
+            .unwrap();
         let gone = Draft {
             id: 0,
             replaces: Some(saved[0].id + 100),
             deleted: false,
-            row: Row { id: saved[0].id + 100, ..record(1, 6.0, &[]) },
+            row: Row {
+                id: saved[0].id + 100,
+                ..record(1, 6.0, &[])
+            },
         };
         results.put_draft(&table, &gone).unwrap();
         let error = results.save_drafts(&table).unwrap_err();
@@ -1946,15 +2107,32 @@ mod tests {
         let table = model(false, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        let other_image = Row { index: Some(3), ..record(1, 2.0, &[]) };
-        let without_batch = Row { index: None, ..record(1, 4.0, &[]) };
-        for row in [record(1, 1.0, &[]), other_image, record(2, 3.0, &[]), without_batch] {
+        let other_image = Row {
+            index: Some(3),
+            ..record(1, 2.0, &[])
+        };
+        let without_batch = Row {
+            index: None,
+            ..record(1, 4.0, &[])
+        };
+        for row in [
+            record(1, 1.0, &[]),
+            other_image,
+            record(2, 3.0, &[]),
+            without_batch,
+        ] {
             results.put_draft(&table, &new_draft(row)).unwrap();
         }
         assert_eq!(results.save_drafts(&table).unwrap().len(), 4);
         // The same key and image again: refused, also if the image is not one
         // of a batch, and nothing of the save is kept.
-        for row in [record(1, 5.0, &[]), Row { index: None, ..record(1, 6.0, &[]) }] {
+        for row in [
+            record(1, 5.0, &[]),
+            Row {
+                index: None,
+                ..record(1, 6.0, &[])
+            },
+        ] {
             results.put_draft(&table, &new_draft(row)).unwrap();
             assert!(results.save_drafts(&table).is_err());
             assert_eq!(results.annotations(&table).unwrap().len(), 4);
@@ -1965,16 +2143,26 @@ mod tests {
     #[test]
     fn a_model_without_a_shape_is_kept_too() {
         let path = scratch("plain").join("a.sqlite3");
-        let table = model(false, None, &[("quality", "str", "good"), ("sure", "bool", "false")]);
+        let table = model(
+            false,
+            None,
+            &[("quality", "str", "good"), ("sure", "bool", "false")],
+        );
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        let row = Row { shape: None, ..record(1, 0.0, &["bad", "true"]) };
+        let row = Row {
+            shape: None,
+            ..record(1, 0.0, &["bad", "true"])
+        };
         results.put_draft(&table, &new_draft(row)).unwrap();
         let saved = results.save_drafts(&table).unwrap();
         assert_eq!(saved[0].shape, None);
         assert_eq!(saved[0].values, ["bad", "true"]);
         // A shape is not what it has.
-        let wrong = Row { shape: Some(rectangle(1.0)), ..record(2, 0.0, &["bad", "true"]) };
+        let wrong = Row {
+            shape: Some(rectangle(1.0)),
+            ..record(2, 0.0, &["bad", "true"])
+        };
         assert!(results.put_draft(&table, &new_draft(wrong)).is_err());
     }
 
@@ -1984,21 +2172,36 @@ mod tests {
         let table = model(true, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
         results.save_drafts(&table).unwrap();
-        results.put_draft(&table, &new_draft(record(1, 2.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 2.0, &[])))
+            .unwrap();
 
         let note = ("note", "str", "none yet");
         let with_field = model(true, Some(ShapeKind::Rectangle), &[note]);
         let error = results.prepare_annotations(&with_field).unwrap_err();
-        assert!(error.contains("another model") && error.contains("added: note"), "{error}");
-        assert!(error.contains("migrate Box") && error.contains("archive Box"), "{error}");
+        assert!(
+            error.contains("another model") && error.contains("added: note"),
+            "{error}"
+        );
+        assert!(
+            error.contains("migrate Box") && error.contains("archive Box"),
+            "{error}"
+        );
         for other in [
             model(false, Some(ShapeKind::Rectangle), &[]),
             model(true, Some(ShapeKind::Point), &[]),
             model(true, None, &[]),
         ] {
-            assert!(results.prepare_annotations(&other).unwrap_err().contains("another model"));
+            assert!(
+                results
+                    .prepare_annotations(&other)
+                    .unwrap_err()
+                    .contains("another model")
+            );
         }
         // Everything is as it was, and is there for the model it was made for.
         results.prepare_annotations(&table).unwrap();
@@ -2009,14 +2212,31 @@ mod tests {
         let done = results.migrate_annotations(&with_field).unwrap();
         assert!(done.contains("note"), "{done}");
         results.prepare_annotations(&with_field).unwrap();
-        assert_eq!(results.annotations(&with_field).unwrap()[0].values, ["none yet"]);
-        assert_eq!(results.drafts(&with_field).unwrap()[0].row.values, ["none yet"]);
-        assert!(results.migrate_annotations(&with_field).unwrap().contains("nothing"));
+        assert_eq!(
+            results.annotations(&with_field).unwrap()[0].values,
+            ["none yet"]
+        );
+        assert_eq!(
+            results.drafts(&with_field).unwrap()[0].row.values,
+            ["none yet"]
+        );
+        assert!(
+            results
+                .migrate_annotations(&with_field)
+                .unwrap()
+                .contains("nothing")
+        );
         // A field which is gone is left in the table, with its values, and is
         // there again if the field is.
         let note_of = |results: &mut SqliteResults, table: &annotations::Table| {
             let rows = results.annotations(table).unwrap();
-            results.connection.execute(&format!("UPDATE {} SET \"f:note\" = 'kept'", quote(&table.name)), []).unwrap();
+            results
+                .connection
+                .execute(
+                    &format!("UPDATE {} SET \"f:note\" = 'kept'", quote(&table.name)),
+                    [],
+                )
+                .unwrap();
             rows
         };
         assert!(results.prepare_annotations(&table).is_err());
@@ -2027,15 +2247,28 @@ mod tests {
         assert!(results.prepare_annotations(&with_field).is_err());
         results.migrate_annotations(&with_field).unwrap();
         results.prepare_annotations(&with_field).unwrap();
-        assert_eq!(results.annotations(&with_field).unwrap()[0].values, ["kept"]);
+        assert_eq!(
+            results.annotations(&with_field).unwrap()[0].values,
+            ["kept"]
+        );
         // The records survive all of it.
         assert_eq!(xs(&results.annotations(&with_field).unwrap()), [1.0]);
 
         // What is not a new field is not migrated.
         let retyped = model(true, Some(ShapeKind::Rectangle), &[("note", "int", "0")]);
-        assert!(results.migrate_annotations(&retyped).unwrap_err().contains("another type: note"));
+        assert!(
+            results
+                .migrate_annotations(&retyped)
+                .unwrap_err()
+                .contains("another type: note")
+        );
         let once = model(false, Some(ShapeKind::Rectangle), &[note]);
-        assert!(results.migrate_annotations(&once).unwrap_err().contains("cannot be migrated"));
+        assert!(
+            results
+                .migrate_annotations(&once)
+                .unwrap_err()
+                .contains("cannot be migrated")
+        );
         assert_eq!(xs(&results.annotations(&with_field).unwrap()), [1.0]);
     }
 
@@ -2045,9 +2278,14 @@ mod tests {
         let table = model(false, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
         results.save_drafts(&table).unwrap();
-        assert_eq!(results.stored_annotations().unwrap(), std::slice::from_ref(&table.name));
+        assert_eq!(
+            results.stored_annotations().unwrap(),
+            std::slice::from_ref(&table.name)
+        );
         let many = model(true, Some(ShapeKind::Rectangle), &[]);
         assert!(results.prepare_annotations(&many).is_err());
         let said = results.archive_annotations(&many).unwrap();
@@ -2055,7 +2293,9 @@ mod tests {
         results.prepare_annotations(&many).unwrap();
         assert!(results.annotations(&many).unwrap().is_empty());
         // Another with the same name does not get in the way of the first.
-        results.put_draft(&many, &new_draft(record(1, 2.0, &[]))).unwrap();
+        results
+            .put_draft(&many, &new_draft(record(1, 2.0, &[])))
+            .unwrap();
         results.save_drafts(&many).unwrap();
         results.archive_annotations(&many).unwrap();
         assert!(results.stored_annotations().unwrap().is_empty());
@@ -2071,7 +2311,10 @@ mod tests {
         assert_eq!(kept.len(), 2);
         let count = |name: &str| -> i64 {
             let query = format!("SELECT count(*) FROM {}", quote(name));
-            results.connection.query_row(&query, [], |r| r.get(0)).unwrap()
+            results
+                .connection
+                .query_row(&query, [], |r| r.get(0))
+                .unwrap()
         };
         assert_eq!((count(&kept[0]), count(&kept[1])), (1, 1));
         // Nothing to put aside for what has no records.
@@ -2084,16 +2327,26 @@ mod tests {
         let table = model(true, Some(ShapeKind::Rectangle), &[]);
         let mut results = SqliteResults::open(&path).unwrap();
         results.prepare_annotations(&table).unwrap();
-        results.put_draft(&table, &new_draft(record(1, 1.0, &[]))).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
         results.save_drafts(&table).unwrap();
-        let newer = format!("UPDATE {METADATA_FORMATS} SET format = {}", METADATA_FORMAT + 1);
+        let newer = format!(
+            "UPDATE {METADATA_FORMATS} SET format = {}",
+            METADATA_FORMAT + 1
+        );
         results.connection.execute(&newer, []).unwrap();
         let error = results.prepare_annotations(&table).unwrap_err();
-        assert!(error.contains("format") && error.contains("left as it is"), "{error}");
+        assert!(
+            error.contains("format") && error.contains("left as it is"),
+            "{error}"
+        );
         // The results of nodes do not care, and the metadata is as it was.
         assert_eq!(results.annotations(&table).unwrap().len(), 1);
         let graph = graph("int", "x");
-        results.prepare(&database::table(&graph, NodeId(0), "a.py").unwrap()).unwrap();
+        results
+            .prepare(&database::table(&graph, NodeId(0), "a.py").unwrap())
+            .unwrap();
         let back = format!("UPDATE {METADATA_FORMATS} SET format = {METADATA_FORMAT}");
         results.connection.execute(&back, []).unwrap();
         results.prepare_annotations(&table).unwrap();
@@ -2117,7 +2370,12 @@ mod tests {
             .connection
             .execute(&format!("DROP TABLE {}", quote(&table.drafts())), [])
             .unwrap();
-        assert!(results.prepare_annotations(&table).unwrap_err().contains("gone"));
+        assert!(
+            results
+                .prepare_annotations(&table)
+                .unwrap_err()
+                .contains("gone")
+        );
     }
 
     #[test]
@@ -2143,7 +2401,11 @@ mod tests {
         assert!(error.contains("another format"), "{error}");
 
         let path = dir.join("text.sqlite3");
-        std::fs::write(&path, "this is not a database, but long enough to be noticed").unwrap();
+        std::fs::write(
+            &path,
+            "this is not a database, but long enough to be noticed",
+        )
+        .unwrap();
         assert!(SqliteResults::open(&path).is_err());
         // Said of the nodes.
         let opened = open(&graph("int", "x"), &dir.join("a.py"), Some(&path), None).unwrap();

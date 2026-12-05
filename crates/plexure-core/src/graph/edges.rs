@@ -15,9 +15,9 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
+use super::{Binding, BranchSource, Graph, Node, NodeId, ParamId, Parameter};
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
-use super::{Binding, BranchSource, Graph, Node, NodeId, ParamId, Parameter};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
 /// part of their node, so no edge leads to or from one.
@@ -267,20 +267,32 @@ impl Binding {
                     (None, Some(node)) => Some(edge(Vertex::Node(node), EdgeKind::Decision)),
                     (None, None) => None,
                 };
-                let branches = conditional.branches.iter().enumerate().filter_map(|(i, branch)| {
-                    let chosen = wide || conditional.chosen == Some(i);
-                    match branch.source {
-                        BranchSource::Node { node } => {
-                            let kind = if chosen { EdgeKind::Data } else { EdgeKind::Branch };
-                            Some(edge(Vertex::Node(node), kind))
+                let branches = conditional
+                    .branches
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, branch)| {
+                        let chosen = wide || conditional.chosen == Some(i);
+                        match branch.source {
+                            BranchSource::Node { node } => {
+                                let kind = if chosen {
+                                    EdgeKind::Data
+                                } else {
+                                    EdgeKind::Branch
+                                };
+                                Some(edge(Vertex::Node(node), kind))
+                            }
+                            BranchSource::Parameter { parameter } => {
+                                let kind = if chosen {
+                                    EdgeKind::Argument
+                                } else {
+                                    EdgeKind::Branch
+                                };
+                                Some(edge(Vertex::Parameter(parameter), kind))
+                            }
+                            BranchSource::Constant => None,
                         }
-                        BranchSource::Parameter { parameter } => {
-                            let kind = if chosen { EdgeKind::Argument } else { EdgeKind::Branch };
-                            Some(edge(Vertex::Parameter(parameter), kind))
-                        }
-                        BranchSource::Constant => None,
-                    }
-                });
+                    });
                 return condition.into_iter().chain(branches).collect();
             }
             // Between the nodes which edit the table and this one, see [`declared`].
@@ -351,7 +363,12 @@ pub(super) fn declared<'a>(
             };
             let editors = nodes.iter().filter(move |editor| {
                 editor.id != node.id
-                    && table.is_some_and(|t| editor.annotate.as_ref().is_some_and(|a| a.tables.contains(&t)))
+                    && table.is_some_and(|t| {
+                        editor
+                            .annotate
+                            .as_ref()
+                            .is_some_and(|a| a.tables.contains(&t))
+                    })
             });
             editors.map(move |editor| Edge {
                 from: Vertex::Node(editor.id),

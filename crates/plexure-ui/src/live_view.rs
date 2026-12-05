@@ -1,11 +1,11 @@
 //! The live view: the parameter and output tables.
 
-use crate::help;
-use crate::spinner::spinner;
 use crate::dock::Tab;
+use crate::help;
 use crate::highlight::tint;
 use crate::icons;
-use crate::value_view::Target;
+use crate::spinner::spinner;
+use crate::value_view::{NotThere, Target};
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
@@ -14,7 +14,8 @@ use egui::{
 };
 use plexure_core::database::unversioned;
 use plexure_core::{
-    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run, ValueType, ViewKind,
+    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run,
+    ValueType, ViewKind,
 };
 
 /// Text typed into a parameter field that has focus.
@@ -77,6 +78,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         ui.separator();
         heading(ui, width, "Outputs", |ui| parameter_nodes_toggle(app, ui));
         outputs(app, ui, &highlight, width);
+        if !app.debug.is_empty() {
+            ui.separator();
+            heading(ui, width, "Debug", |_| {});
+            debug_outputs(app, ui, &highlight, width);
+        }
     });
 }
 
@@ -94,14 +100,13 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
     if app.snapshot.params.is_empty() {
         return;
     }
-    let changed = app.snapshot.params.iter().any(|p| p.state.entered)
-        || !app.snapshot.selected.is_empty();
+    let changed =
+        app.snapshot.params.iter().any(|p| p.state.entered) || !app.snapshot.selected.is_empty();
     let enabled = changed && app.connected();
     let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
     let button = ui.add_enabled(enabled, button);
-    button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters")
-    });
+    button
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters"));
     let button = button.on_disabled_hover_text("Nothing to reset");
     if button
         .on_hover_text("Reset: give all parameters their defaults, or unset them")
@@ -116,7 +121,13 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
 
 /// Where nodes define parameters, whether they have rows.
 fn parameter_nodes_toggle(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.snapshot.graph.parameters().iter().all(|p| p.source.is_none()) {
+    if app
+        .snapshot
+        .graph
+        .parameters()
+        .iter()
+        .all(|p| p.source.is_none())
+    {
         return;
     }
     let shown = !app.hide_parameter_nodes;
@@ -428,7 +439,11 @@ fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamSta
     let current = state.text.as_deref();
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
-        for (value, text) in [(None, "unset"), (Some("true"), "true"), (Some("false"), "false")] {
+        for (value, text) in [
+            (None, "unset"),
+            (Some("true"), "true"),
+            (Some("false"), "false"),
+        ] {
             let response = ui.selectable_label(current == value, text);
             if value == Some("true") {
                 rect = response.rect;
@@ -534,7 +549,9 @@ fn text_input(
         rect = response.rect;
         edited |= response.changed();
         // A path is often longer than the field: all of it, first.
-        let whole = (ty == ValueType::Path).then(|| state.text.clone()).flatten();
+        let whole = (ty == ValueType::Path)
+            .then(|| state.text.clone())
+            .flatten();
         let hint = [whole, limits.describe()];
         let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
         if !hint.is_empty() {
@@ -653,31 +670,34 @@ fn recent_button(
                 if submitted && !filter.trim().is_empty() {
                     picked = matches.first().map(|&(i, _)| recent[i].clone());
                 }
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for (i, matched) in &matches {
-                        let value = &recent[*i];
-                        ui.horizontal(|ui| {
-                            let remove = ui.small_button("✖").on_hover_text("Forget this value");
-                            remove.widget_info(|| {
-                                let what = format!("forget {value} of {label}");
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, what)
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for (i, matched) in &matches {
+                            let value = &recent[*i];
+                            ui.horizontal(|ui| {
+                                let remove =
+                                    ui.small_button("✖").on_hover_text("Forget this value");
+                                remove.widget_info(|| {
+                                    let what = format!("forget {value} of {label}");
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, what)
+                                });
+                                if remove.clicked() {
+                                    forgotten = Some(value.clone());
+                                }
+                                let on = state.text.as_deref() == Some(value);
+                                let text = pick_list::marked(ui, value, matched);
+                                let row = ui.add(egui::Button::selectable(on, text).truncate());
+                                row.widget_info(|| {
+                                    let what = format!("{label}: {value}");
+                                    egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
+                                });
+                                if row.on_hover_text(value).clicked() {
+                                    picked = Some(value.clone());
+                                }
                             });
-                            if remove.clicked() {
-                                forgotten = Some(value.clone());
-                            }
-                            let on = state.text.as_deref() == Some(value);
-                            let text = pick_list::marked(ui, value, matched);
-                            let row = ui.add(egui::Button::selectable(on, text).truncate());
-                            row.widget_info(|| {
-                                let what = format!("{label}: {value}");
-                                egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
-                            });
-                            if row.on_hover_text(value).clicked() {
-                                picked = Some(value.clone());
-                            }
-                        });
-                    }
-                });
+                        }
+                    });
                 if picked.is_some() {
                     ui.close();
                 }
@@ -712,22 +732,43 @@ const MIN_VALUE_WIDTH: f32 = 60.0;
 /// A row per node, `width` wide: its name, its value as text, the button which
 /// shows its result in a tab and the button of the menu with everything else.
 /// The buttons are at the right, so that the value has all the room in between.
-fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32) {
+/// How wide the column of names of the rows of `nodes` is, and the rows, in a
+/// space `width` wide with `buttons` buttons to the right.
+fn column_widths(
+    app: &PlexureApp,
+    ui: &Ui,
+    nodes: &[NodeId],
+    width: f32,
+    buttons: usize,
+) -> (f32, f32) {
     let font = TextStyle::Button.resolve(ui.style());
     let padding = 2.0 * ui.spacing().button_padding.x;
     let gap = ui.spacing().item_spacing.x;
-    let nodes = app.snapshot.graph.nodes().iter();
-    let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
-    let listed = app.snapshot.graph.nodes().iter().filter(|n| rows.contains(&n.id));
+    let listed = app
+        .snapshot
+        .graph
+        .nodes()
+        .iter()
+        .filter(|n| nodes.contains(&n.id));
     let longest = listed.fold(0.0_f32, |longest, node| {
-        let name = ui
-            .painter()
-            .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
+        let name =
+            ui.painter()
+                .layout_no_wrap(node.name.clone(), font.clone(), Color32::PLACEHOLDER);
         longest.max(name.size().x.ceil() + padding)
     });
-    let buttons = 2.0 * (BUTTON_WIDTH + gap);
+    let buttons = buttons as f32 * (BUTTON_WIDTH + gap);
     let name_width = longest.min((width - buttons - gap - MIN_VALUE_WIDTH).max(MIN_VALUE_WIDTH));
-    let width = width.max(name_width + gap + MIN_VALUE_WIDTH + buttons);
+    (
+        name_width,
+        width.max(name_width + gap + MIN_VALUE_WIDTH + buttons),
+    )
+}
+
+fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32) {
+    let gap = ui.spacing().item_spacing.x;
+    let nodes = app.snapshot.graph.nodes().iter();
+    let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
+    let (name_width, width) = column_widths(app, ui, &rows, width, 2);
     for (i, id) in rows.into_iter().enumerate() {
         let node = &app.snapshot.graph.nodes()[id.0];
         let (id, label) = (node.id, node.name.clone());
@@ -738,9 +779,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             let stripe = ui.visuals().faint_bg_color;
             ui.painter().rect_filled(row, 0.0, stripe);
         }
-        let columns = |left: f32, right: f32| {
-            Rect::from_x_y_ranges(left..=right, row.y_range())
-        };
+        let columns = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
         let more = columns(row.right() - BUTTON_WIDTH, row.right());
         let show = columns(more.left() - gap - BUTTON_WIDTH, more.left() - gap);
         let named = columns(row.left(), row.left() + name_width);
@@ -843,6 +882,8 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     recompute_button(app, ui, id);
     clear_button(app, ui, id);
     stored_button(app, ui, id);
+    ui.separator();
+    debug_button(app, ui, id);
 }
 
 /// Whether the result of a node is shown by a button rather than as text.
@@ -983,7 +1024,10 @@ pub(crate) fn database_info(app: &PlexureApp, id: NodeId) -> Option<String> {
 /// shown one came from, and how they are kept.
 pub(crate) fn results_info(app: &PlexureApp, id: NodeId) -> Option<String> {
     let node = app.snapshot.graph.node(id).filter(|n| n.storage.any())?;
-    let mut lines: Vec<String> = origin_text(app, id).map(str::to_owned).into_iter().collect();
+    let mut lines: Vec<String> = origin_text(app, id)
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
     if let Some(info) = database_info(app, id) {
         lines.push(info);
         if let Some(database) = &app.snapshot.storing.database {
@@ -1011,6 +1055,13 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
         warnings.push(format!("Results are not kept in the database: {why}"));
     }
     warnings.extend(app.snapshot.storing.warnings.get(&id).cloned());
+    if app.debug.contains(&node.name) && node.storage.any() {
+        warnings.push(
+            "Debug display is on: the results of this node are neither taken from \
+             the cache or the database, nor kept there."
+                .to_owned(),
+        );
+    }
     if let Some(NodeState::Done { output, .. }) = app.snapshot.nodes.get(id.0)
         && node.has_supported_output()
     {
@@ -1093,7 +1144,9 @@ fn cancel_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let button = ui.add_enabled(enabled, egui::Button::new(icons::CANCEL));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     let button = button.on_disabled_hover_text("Cancelling…");
-    if button.on_hover_text("Cancel: ask the node to stop").clicked()
+    if button
+        .on_hover_text("Cancel: ask the node to stop")
+        .clicked()
         && let Some(backend) = &mut app.backend
     {
         backend.cancel(ui.ctx(), run);
@@ -1165,7 +1218,9 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         let short = first_line(&text);
         let cut = short != text || {
             let font = TextStyle::Body.resolve(ui.style());
-            let galley = ui.painter().layout_no_wrap(short, font, Color32::PLACEHOLDER);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(short, font, Color32::PLACEHOLDER);
             galley.size().x > width
         };
         if cut {
@@ -1245,9 +1300,7 @@ pub(crate) fn progress_bar(ui: &mut Ui, progress: &Progress, since: f64, width: 
         }
         None => ui.add(egui::Label::new(&text).truncate()),
     };
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text));
 }
 
 /// The value of a node, or why there is none.
@@ -1361,6 +1414,82 @@ fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
         app.requests.push(Request {
             tab: Tab::Value(node),
             figure: false,
+        });
+    }
+}
+
+/// Turns debug display on or off for a node.
+fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let (name, on) = (node.name.clone(), app.debug.contains(&node.name));
+    let label = format!("debug display of {name}");
+    let button = egui::Button::new(format!("{} Debug display", icons::DEBUG)).selected(on);
+    let hint = "Keep what this node shows with plexure.display() and list it under \
+                Debug. The node runs again, and while this is on its results are \
+                neither cached nor stored";
+    // Turning it off needs no session.
+    if menu_entry(ui, on || app.can_compute(id), button, &label, hint) {
+        app.set_debug(&name, !on);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The rows of the nodes debug display is on for: what they displayed, with the
+/// button which shows it.
+fn debug_outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32) {
+    let gap = ui.spacing().item_spacing.x;
+    let nodes = app.snapshot.graph.nodes().iter();
+    let rows: Vec<NodeId> = nodes
+        .filter(|n| app.debug.contains(&n.name))
+        .map(|n| n.id)
+        .collect();
+    let (name_width, width) = column_widths(app, ui, &rows, width, 1);
+    for (i, id) in rows.into_iter().enumerate() {
+        let Some(node) = app.snapshot.graph.node(id) else {
+            continue;
+        };
+        let label = node.name.clone();
+        let relation = highlight.nodes.get(&id).copied();
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::hover());
+        if i % 2 == 1 {
+            let stripe = ui.visuals().faint_bg_color;
+            ui.painter().rect_filled(row, 0.0, stripe);
+        }
+        let columns = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
+        let show = columns(row.right() - BUTTON_WIDTH, row.right());
+        let named = columns(row.left(), row.left() + name_width);
+        let text = columns(named.right() + gap, show.left() - gap);
+        cell(ui, (id.0, "debug name"), named, |ui| {
+            name(app, ui, &label, relation, false, Selection::Node(id));
+        });
+        let display = app.snapshot.displays.get(&id).cloned();
+        cell(ui, (id.0, "debug value"), text, |ui| match &display {
+            Some(display) if display.shown.count > 0 => {
+                let shown = first_line(&display.shown.text);
+                let response = ui.add(egui::Label::new(&shown).truncate());
+                response.on_hover_text(&display.shown.text);
+            }
+            _ => {
+                let why = match crate::value_view::not_displayed(app, id) {
+                    NotThere::Computing(why) | NotThere::Gone(why) => why,
+                };
+                ui.weak(why);
+            }
+        });
+        cell(ui, (id.0, "debug show"), show, |ui| {
+            if display.is_some() {
+                let key = crate::value_view::debug_key(&label);
+                let open = app.trees.get(&key).is_some_and(|t| t.open);
+                let buttons = &mut app.value_buttons;
+                if show_icon_button(ui, buttons, open, icons::DEBUG, "displays", &label) {
+                    app.requests.push(Request {
+                        tab: Tab::Value(key),
+                        figure: false,
+                    });
+                }
+            }
         });
     }
 }

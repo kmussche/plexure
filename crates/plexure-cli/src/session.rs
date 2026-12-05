@@ -7,17 +7,17 @@ use crate::stats::{self, Gpu};
 use plexure_core::command::{self, Answer, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    AnnotateRequest,
-    Bundle, DataReply, DirQuery, DocQuery, Engine, FileDoc, doc, FolderQuery, Folders, Graph, ImageData, ImageQuery, FrameData, InteractQuery, FileReply, PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply, Listing, LogBatch, Search, SearchQuery, search,
-    PathListing, PathQuery, RecentValues,
-    RunBatch, RunBuffer, RunRecord,
-    Demand, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey, Place, PyodideMode, Restore, Run,
-    RowQuery, SavedSelection, SelectRow, Unselect,
-    SavedValue, SessionMemory, Snapshot, Stats, Storing, ValueData, ValueQuery, file_key, files,
+    AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply,
+    FolderQuery, Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery, Listing,
+    LogBatch, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey,
+    PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
+    PluginReply, PyodideMode, RecentValues, Restore, RowQuery, Run, RunBatch, RunBuffer, RunRecord,
+    SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats,
+    Storing, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -30,6 +30,14 @@ const RELOAD_GRACE: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// The client the command line is, among those with demands.
 const COMMAND_LINE: u64 = u64::MAX;
+
+/// What a UI has in view and wants the displays of, for the graph of a version.
+#[derive(Default)]
+struct Wanted {
+    version: u64,
+    nodes: BTreeSet<String>,
+    debug: BTreeSet<String>,
+}
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -75,10 +83,16 @@ struct Computed {
 
 impl Computed {
     /// The records of the nodes, with what the worker said of them so far.
-    fn annotation_views(&self) -> BTreeMap<plexure_core::graph::NodeId, plexure_core::NodeAnnotations> {
+    fn annotation_views(
+        &self,
+    ) -> BTreeMap<plexure_core::graph::NodeId, plexure_core::NodeAnnotations> {
         let mut views = self.engine.annotation_views();
         for (&node, view) in &mut views {
-            let tables = self.engine.graph().node(node).and_then(|n| n.annotate.as_ref());
+            let tables = self
+                .engine
+                .graph()
+                .node(node)
+                .and_then(|n| n.annotate.as_ref());
             let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
             for (table, items) in tables.iter().zip(&mut view.layers) {
                 for item in items {
@@ -95,7 +109,11 @@ impl Computed {
     fn undescribed(&mut self) -> Vec<(usize, Vec<plexure_core::annotations::Describe>)> {
         let mut wanted: BTreeMap<usize, Vec<_>> = BTreeMap::new();
         for (node, view) in self.engine.annotation_views() {
-            let tables = self.engine.graph().node(node).and_then(|n| n.annotate.as_ref());
+            let tables = self
+                .engine
+                .graph()
+                .node(node)
+                .and_then(|n| n.annotate.as_ref());
             let tables = tables.map(|a| a.tables.as_slice()).unwrap_or_default();
             for (table, items) in tables.iter().zip(&view.layers) {
                 for item in items {
@@ -164,7 +182,7 @@ struct State {
     /// A worker that is still importing the chosen file.
     loading: Option<Worker>,
     /// What each UI has in view, and the graph that is of.
-    demands: BTreeMap<u64, (u64, BTreeSet<String>)>,
+    demands: BTreeMap<u64, Wanted>,
     /// How many streams of events each UI of a server has.
     connected: BTreeMap<u64, usize>,
     /// Sessions which were ended, while their runs are stopping.
@@ -227,7 +245,10 @@ enum Query {
     Plugin(PluginQuery, Box<dyn FnOnce(PluginData) + Send>),
     /// What a plugin says of one file, one of those it keeps: its payload (the
     /// query says which plugin and what).
-    PluginFile(PluginQuery, Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>),
+    PluginFile(
+        PluginQuery,
+        Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>,
+    ),
     Export(RunId, Box<dyn FnOnce(DataReply) + Send>),
     /// A row which was selected, with the columns wanted.
     Row(RowQuery, Vec<String>),
@@ -441,9 +462,11 @@ impl State {
     /// Tells the engine of the graph shown what the UIs have in view.
     fn apply_demand(&mut self) {
         let version = self.shown.graph_version;
-        let of_it = self.demands.values().filter(|(v, _)| *v == version);
-        let demanded = of_it.flat_map(|(_, nodes)| nodes.iter().cloned()).collect();
+        let of_it = || self.demands.values().filter(|w| w.version == version);
+        let demanded = of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
+        let debug = of_it().flat_map(|w| w.debug.iter().cloned()).collect();
         self.shown.engine.set_demand(&demanded);
+        self.shown.engine.set_debug(&debug);
     }
 
     /// Whether any run which was asked to stop has not yet.
@@ -795,7 +818,12 @@ impl Session {
     pub fn demand(&self, demand: Demand) {
         let mut state = self.lock();
         let version = demand.graph_version;
-        state.demands.insert(demand.client, (version, demand.nodes));
+        let wanted = Wanted {
+            version,
+            nodes: demand.nodes,
+            debug: demand.debug,
+        };
+        state.demands.insert(demand.client, wanted);
         if version == state.shown.graph_version {
             state.apply_demand();
             self.inner.publish(&mut state);
@@ -818,8 +846,8 @@ impl Session {
             return;
         }
         state.connected.remove(&client);
-        if let Some((version, _)) = state.demands.remove(&client)
-            && version == state.shown.graph_version
+        if let Some(wanted) = state.demands.remove(&client)
+            && wanted.version == state.shown.graph_version
         {
             state.apply_demand();
             self.inner.publish(&mut state);
@@ -994,12 +1022,12 @@ impl Session {
     pub fn want(&self, name: &str) {
         let mut state = self.lock();
         let version = state.shown.graph_version;
-        let (of, nodes) = state.demands.entry(COMMAND_LINE).or_default();
-        if *of != version {
-            *of = version;
-            nodes.clear();
+        let wanted = state.demands.entry(COMMAND_LINE).or_default();
+        if wanted.version != version {
+            wanted.version = version;
+            wanted.nodes.clear();
         }
-        nodes.insert(name.to_owned());
+        wanted.nodes.insert(name.to_owned());
         state.apply_demand();
         self.inner.publish(&mut state);
     }
@@ -1082,7 +1110,10 @@ impl Session {
             let node = action.row.table.node;
             let targets = plexure_core::select::targets(state.shown.engine.graph(), node);
             self.inner.publish(&mut state);
-            targets.into_iter().map(|(column, _)| column).collect::<Vec<_>>()
+            targets
+                .into_iter()
+                .map(|(column, _)| column)
+                .collect::<Vec<_>>()
         };
         if !columns.is_empty() {
             self.ask(Query::Row(action.row, columns));
@@ -1237,7 +1268,10 @@ impl Session {
                 self.files.sort_by(|a, b| a.file.cmp(&b.file));
                 let failed = self.files.iter().all(|f| f.content.is_err());
                 let content = match self.files.first() {
-                    Some(FileReply { content: Err(error), .. }) if failed => Err(error.clone()),
+                    Some(FileReply {
+                        content: Err(error),
+                        ..
+                    }) if failed => Err(error.clone()),
                     _ => Ok(std::mem::take(&mut self.files)),
                 };
                 reply(PluginAllData {
@@ -1251,8 +1285,13 @@ impl Session {
             .sessions()
             .into_iter()
             .filter_map(|(name, computed)| {
-                let nodes: Vec<String> =
-                    computed.engine.graph().nodes().iter().map(|n| n.name.clone()).collect();
+                let nodes: Vec<String> = computed
+                    .engine
+                    .graph()
+                    .nodes()
+                    .iter()
+                    .map(|n| n.name.clone())
+                    .collect();
                 let shown = std::ptr::eq(computed, &state.shown);
                 let worker = computed.worker.as_ref()?;
                 Some((name, shown, nodes, worker.id, worker.requests.clone()))
@@ -1307,9 +1346,13 @@ impl Session {
     /// The encoded result of a run, for a browser to compute with.
     pub fn export(&self, run: RunId, reply: impl FnOnce(DataReply) + Send + 'static) {
         // Only what is current: anything else is about to be replaced.
-        let current = self.lock().shown.engine.node_states().iter().any(
-            |state| matches!(state, NodeState::Done { run: done, .. } if *done == run),
-        );
+        let current = self
+            .lock()
+            .shown
+            .engine
+            .node_states()
+            .iter()
+            .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
         if current {
             self.ask(Query::Export(run, Box::new(reply)));
         } else {
@@ -1466,14 +1509,12 @@ impl Session {
             params: shown.engine.params(),
             selected: shown.engine.selected().to_vec(),
             annotations: shown.annotation_views(),
+            displays: shown.engine.displays().clone(),
             nodes: shown.engine.node_states().to_vec(),
             flushes: shown.engine.flushes().clone(),
             storing: Storing {
                 database: shown.database.as_ref().map(|p| p.display().to_string()),
-                data_storage: shown
-                    .data_storage
-                    .as_ref()
-                    .map(|p| p.display().to_string()),
+                data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
                 disabled: shown.engine.disabled(),
                 warnings: {
                     let mut warnings = shown.engine.warnings().clone();
@@ -1613,9 +1654,9 @@ impl Inner {
             Some(opened) => (Some(opened.database), opened.path, opened.data),
             None => (None, None, None),
         };
-        let recent = path.as_deref().and_then(|path| {
-            results_db::recent(path, state.source.database())
-        });
+        let recent = path
+            .as_deref()
+            .and_then(|path| results_db::recent(path, state.source.database()));
         let recent = recent.map(|r| Box::new(r) as Box<dyn RecentValues>);
         if state.shown.path() == path {
             // A reload: values are kept by the engine.
@@ -1700,7 +1741,11 @@ impl Inner {
         {
             state = self.wind_down(state, id);
         }
-        if state.retiring.iter().any(|c| c.worker.as_ref().is_some_and(|w| w.id == id)) {
+        if state
+            .retiring
+            .iter()
+            .any(|c| c.worker.as_ref().is_some_and(|w| w.id == id))
+        {
             return self.retired(&mut state, id, event);
         }
         let is = |worker: &Option<Worker>| worker.as_ref().is_some_and(|w| w.id == id);
@@ -1757,6 +1802,10 @@ impl Inner {
             Some(Ok(Event::Cancelled { run })) if running => {
                 let computed = computed(&mut state, &parked);
                 computed.engine.cancelled(run);
+            }
+            Some(Ok(Event::Debug { run, shown })) if running => {
+                let computed = computed(&mut state, &parked);
+                computed.engine.displayed(run, shown);
             }
             Some(Ok(Event::Progress { run, n, total })) if running => {
                 let computed = computed(&mut state, &parked);
@@ -1823,7 +1872,9 @@ impl Inner {
                 if set.is_empty() {
                     return;
                 }
-                computed(&mut state, &parked).engine.set_by_plot(query.run, set);
+                computed(&mut state, &parked)
+                    .engine
+                    .set_by_plot(query.run, set);
             }
             Some(Ok(Event::Value { id: value, page })) if running => {
                 if let Some(Query::Value(query, reply)) = state.answered(value) {

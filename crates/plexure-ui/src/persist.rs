@@ -15,7 +15,7 @@ use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
-use plexure_core::{Graph, PyodideMode, Restore, SavedValue, file_key, SavedSelection, Selected};
+use plexure_core::{Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -88,8 +88,10 @@ struct Root {
 /// Generic so that it is written from references to the views.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-#[serde(bound(deserialize = "T: Deserialize<'de> + Default, I: Deserialize<'de> + Default, \
-                             V: Deserialize<'de> + Default"))]
+#[serde(bound(
+    deserialize = "T: Deserialize<'de> + Default, I: Deserialize<'de> + Default, \
+                             V: Deserialize<'de> + Default"
+))]
 #[serde(bound(serialize = "T: Serialize, I: Serialize, V: Serialize"))]
 struct File<T, I, V> {
     values: Vec<SavedValue>,
@@ -104,6 +106,8 @@ struct File<T, I, V> {
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(String, V)>,
+    /// The nodes debug display is on for.
+    debug: Vec<String>,
     /// What plugins keep of their open tabs: entries by key, by plugin.
     plugins: BTreeMap<String, Vec<(String, serde_json::Value)>>,
     /// The docking layout.
@@ -121,6 +125,7 @@ impl<T, I, V> Default for File<T, I, V> {
             tables: Vec::new(),
             images: Vec::new(),
             trees: Vec::new(),
+            debug: Vec::new(),
             plugins: BTreeMap::new(),
             layout: None,
         }
@@ -285,6 +290,7 @@ impl PlexureApp {
         self.tables = stored.tables.into_iter().collect();
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
+        self.debug = stored.debug.into_iter().collect();
         let mut kept = stored.plugins;
         for plugin in &mut self.plugins {
             plugin.restore(kept.remove(plugin.name()).unwrap_or_default());
@@ -382,6 +388,7 @@ impl PlexureApp {
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),
+                debug: self.debug.iter().cloned().collect(),
                 plugins: self
                     .plugins
                     .iter()
@@ -484,6 +491,8 @@ pub(crate) mod pairs {
         V: Deserialize<'de>,
         D: Deserializer<'de>,
     {
-        Ok(Vec::<(K, V)>::deserialize(deserializer)?.into_iter().collect())
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
     }
 }

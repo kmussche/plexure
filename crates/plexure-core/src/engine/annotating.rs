@@ -8,7 +8,9 @@
 //! the records of it. What nodes get from a table are the saved records.
 
 use super::Engine;
-use crate::annotations::{Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus};
+use crate::annotations::{
+    Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus,
+};
 use crate::database::{self, Cell};
 use crate::graph::{Binding, MetadataId, NodeId};
 use crate::protocol::QueryData;
@@ -61,7 +63,10 @@ impl Records {
                 Some(id) if draft.deleted => working.retain(|r| r.id != id),
                 Some(id) => {
                     if let Some(row) = working.iter_mut().find(|r| r.id == id) {
-                        *row = Row { id, ..draft.row.clone() };
+                        *row = Row {
+                            id,
+                            ..draft.row.clone()
+                        };
                     }
                 }
                 None => working.push(draft.row.clone()),
@@ -148,10 +153,7 @@ impl Engine {
 
     /// The current parameter values of the records of the tables of `node`, a
     /// name for them all, and why a table cannot be edited.
-    fn annotation_at(
-        &self,
-        node: NodeId,
-    ) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
+    fn annotation_at(&self, node: NodeId) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
         let tables = self.graph.node(node).and_then(|n| n.annotate.as_ref());
         let keys: Vec<Result<Vec<Cell>, String>> = tables
             .into_iter()
@@ -165,7 +167,10 @@ impl Engine {
                 key.ok_or_else(|| "editing needs values for the parameters".to_owned())
             })
             .collect();
-        let usable: Vec<String> = keys.iter().filter_map(|k| Some(format!("{:?}", k.as_ref().ok()?))).collect();
+        let usable: Vec<String> = keys
+            .iter()
+            .filter_map(|k| Some(format!("{:?}", k.as_ref().ok()?)))
+            .collect();
         let at = (!usable.is_empty()).then(|| usable.join(";"));
         (keys, at)
     }
@@ -181,7 +186,10 @@ impl Engine {
     fn annotation_view(&self, node: NodeId) -> NodeAnnotations {
         let mut view = NodeAnnotations::default();
         let (keys, at) = self.annotation_at(node);
-        let tables = self.graph.nodes()[node.0].annotate.iter().flat_map(|a| &a.tables);
+        let tables = self.graph.nodes()[node.0]
+            .annotate
+            .iter()
+            .flat_map(|a| &a.tables);
         let mut problems = Vec::new();
         for (&id, key) in tables.zip(&keys) {
             let (items, unsaved, unusable) = match (self.records(id), key) {
@@ -196,9 +204,13 @@ impl Engine {
                                 None => (ItemState::Saved, None),
                                 Some(d) if d.replaces.is_none() => (ItemState::New, None),
                                 Some(d) => {
-                                    let before = records.saved.iter().find(|r| Some(r.id) == d.replaces);
+                                    let before =
+                                        records.saved.iter().find(|r| Some(r.id) == d.replaces);
                                     let was = before.and_then(|r| r.shape.clone());
-                                    (ItemState::Changed, was.filter(|w| Some(w) != row.shape.as_ref()))
+                                    (
+                                        ItemState::Changed,
+                                        was.filter(|w| Some(w) != row.shape.as_ref()),
+                                    )
                                 }
                             };
                             Item {
@@ -213,7 +225,10 @@ impl Engine {
                         })
                         .collect();
                     // What is removed is still there, as it was, until it is saved.
-                    let removed = records.drafts.iter().filter(|d| d.deleted && d.row.key == *key);
+                    let removed = records
+                        .drafts
+                        .iter()
+                        .filter(|d| d.deleted && d.row.key == *key);
                     items.extend(removed.filter_map(|d| {
                         let row = records.saved.iter().find(|r| Some(r.id) == d.replaces)?;
                         Some(Item {
@@ -345,7 +360,8 @@ impl Engine {
             };
             match saved {
                 Ok(rows) => {
-                    self.annotations.insert(table, Ok(Records::new(rows, Vec::new())));
+                    self.annotations
+                        .insert(table, Ok(Records::new(rows, Vec::new())));
                     self.forget_steps(table);
                 }
                 Err(error) => {
@@ -395,7 +411,11 @@ impl Engine {
             .graph
             .nodes()
             .iter()
-            .filter(|n| n.annotate.as_ref().is_some_and(|a| a.tables.contains(&table)))
+            .filter(|n| {
+                n.annotate
+                    .as_ref()
+                    .is_some_and(|a| a.tables.contains(&table))
+            })
             .map(|n| n.id)
             .collect();
         self.history.retain(|(node, _), _| !editing.contains(node));
@@ -416,11 +436,20 @@ impl Engine {
         };
         let row = |layer: usize, id: i64| {
             let (_, records, key) = usable(layer)?;
-            records.working.iter().find(|r| r.id == id && r.key == *key).cloned()
+            records
+                .working
+                .iter()
+                .find(|r| r.id == id && r.key == *key)
+                .cloned()
         };
         let history = || self.history.get(&(node, at.to_owned()));
         Some(match change {
-            Change::Add { layer, index, shape, values } => {
+            Change::Add {
+                layer,
+                index,
+                shape,
+                values,
+            } => {
                 let (table, records, key) = usable(*layer)?;
                 valid(table, shape.as_ref(), values)?;
                 let index = table.batch.then(|| index.unwrap_or(0));
@@ -445,7 +474,12 @@ impl Engine {
                     }),
                 }
             }
-            Change::Update { layer, id, shape, values } => {
+            Change::Update {
+                layer,
+                id,
+                shape,
+                values,
+            } => {
                 let (table, ..) = usable(*layer)?;
                 valid(table, shape.as_ref(), values)?;
                 let before = row(*layer, *id)?;
@@ -583,16 +617,24 @@ impl Engine {
                 _ => None,
             };
             let label = |&parameter: &crate::graph::ParamId| {
-                self.graph.parameter(parameter).map(|p| p.display_name()).unwrap_or_default()
+                self.graph
+                    .parameter(parameter)
+                    .map(|p| p.display_name())
+                    .unwrap_or_default()
             };
             let editors = self.graph.nodes().iter().filter(|n| {
-                n.annotate.as_ref().is_some_and(|a| a.tables.contains(&metadata.id))
+                n.annotate
+                    .as_ref()
+                    .is_some_and(|a| a.tables.contains(&metadata.id))
             });
             status.tables.push(TableStatus {
                 model: metadata.name.clone(),
                 keys: metadata.keys.iter().map(label).collect(),
                 many: metadata.many,
-                shape: metadata.region.as_ref().map(|r| format!("{:?}", r.shape).to_lowercase()),
+                shape: metadata
+                    .region
+                    .as_ref()
+                    .map(|r| format!("{:?}", r.shape).to_lowercase()),
                 editors: editors.map(|n| n.name.clone()).collect(),
                 saved,
                 unsaved,
@@ -611,15 +653,14 @@ impl Engine {
     /// The table of the model called `model`, whether it can be used or not.
     fn model_table(&self, model: &str) -> Result<Table, String> {
         let metadata = self.graph.metadata().iter().find(|t| t.name == model);
-        let metadata = metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
+        let metadata =
+            metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
         let database = self.database.as_ref().ok_or("there is no database")?;
         match database.annotations.get(&metadata.id) {
             Some(Ok(table)) => Ok(table.clone()),
-            _ => database
-                .disabled
-                .get(&metadata.id)
-                .cloned()
-                .ok_or_else(|| format!("`{model}` has no table in the database: it cannot be named")),
+            _ => database.disabled.get(&metadata.id).cloned().ok_or_else(|| {
+                format!("`{model}` has no table in the database: it cannot be named")
+            }),
         }
     }
 
@@ -648,7 +689,10 @@ impl Engine {
         let Some(database) = &mut self.database else {
             return;
         };
-        let usable = database.results.prepare_table(table).map(|()| table.clone());
+        let usable = database
+            .results
+            .prepare_table(table)
+            .map(|()| table.clone());
         match usable {
             Ok(table) => {
                 database.disabled.remove(&table.id);
@@ -753,7 +797,9 @@ mod tests {
     }
 
     const IMG: NodeId = NodeId(0);
-    const FRAME: ParamKey = ParamKey::Explicit { parameter: ParamId(0) };
+    const FRAME: ParamKey = ParamKey::Explicit {
+        parameter: ParamId(0),
+    };
     const TABLE: MetadataId = MetadataId(0);
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
@@ -793,7 +839,9 @@ mod tests {
             input("brightness", "int", Binding::Implicit),
         ];
         let img = graph.add_node("img", None, inputs, "ndarray").unwrap();
-        graph.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        graph.nodes[img.0].annotate = Some(Annotate {
+            tables: vec![table],
+        });
         let boxes = input("boxes", "list[Box]", Binding::Table { table, all: false });
         graph.add_node("count", None, vec![boxes], "int").unwrap();
         let built = graph.build().unwrap();
@@ -820,14 +868,19 @@ mod tests {
         let mut graph = GraphBuilder::new();
         let frame = graph.add_parameter("int", Some("frame".into()));
         let mut metadata = Metadata::new("Box", vec![frame], true);
-        metadata.region = Some(Region { field: "area".into(), shape: ShapeKind::Rectangle });
+        metadata.region = Some(Region {
+            field: "area".into(),
+            shape: ShapeKind::Rectangle,
+        });
         let table = graph.push_table(metadata);
         let inputs = vec![
             input("frame", "int", Binding::Parameter { parameter: frame }),
             input("boxes", "list[Box]", Binding::Table { table, all: false }),
         ];
         let img = graph.add_node("img", None, inputs, "ndarray").unwrap();
-        graph.nodes[img.0].annotate = Some(Annotate { tables: vec![table] });
+        graph.nodes[img.0].annotate = Some(Annotate {
+            tables: vec![table],
+        });
         let built = graph.build().unwrap();
         let found = annotations::table(&built, table, "a.py").unwrap();
         let mut engine = Engine::new(Place::Server);
@@ -846,7 +899,10 @@ mod tests {
     fn seen_by_the_editor(engine: &mut Engine) -> Vec<usize> {
         let mut counts = Vec::new();
         for request in engine.take_requests() {
-            if let Request::Run { run, node: 0, args, .. } = request {
+            if let Request::Run {
+                run, node: 0, args, ..
+            } = request
+            {
                 let found = args.iter().find_map(|a| match a {
                     Arg::Annotations { data, .. } => Some(data.values[0].len()),
                     _ => None,
@@ -862,7 +918,10 @@ mod tests {
     fn counted(engine: &mut Engine) -> Vec<usize> {
         let mut counts = Vec::new();
         for request in engine.take_requests() {
-            if let Request::Run { run, node: 1, args, .. } = request {
+            if let Request::Run {
+                run, node: 1, args, ..
+            } = request
+            {
                 let Some(Arg::Annotations { data, .. }) = args.first() else {
                     panic!("{args:?}");
                 };
@@ -879,7 +938,11 @@ mod tests {
 
     fn edit(engine: &mut Engine, change: Change) {
         let at = view(engine).at.unwrap_or_default();
-        engine.annotate(&Edit { node: IMG, at, change });
+        engine.annotate(&Edit {
+            node: IMG,
+            at,
+            change,
+        });
     }
 
     fn add(engine: &mut Engine, x: f64) {
@@ -967,8 +1030,22 @@ mod tests {
         edit(&mut e, Change::Save);
         let [first, second] = [0, 1].map(|i| view(&e).layers[0][i].id);
         let shape = Some(rectangle(9.0));
-        edit(&mut e, Change::Update { layer: 0, id: first, shape, values: Vec::new() });
-        edit(&mut e, Change::Remove { layer: 0, id: second });
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id: first,
+                shape,
+                values: Vec::new(),
+            },
+        );
+        edit(
+            &mut e,
+            Change::Remove {
+                layer: 0,
+                id: second,
+            },
+        );
         assert_eq!(xs(&e), [9.0]);
         assert_eq!(saved(&results), [1.0, 2.0]);
         assert_eq!(view(&e).unsaved, [2]);
@@ -1029,17 +1106,34 @@ mod tests {
         assert_eq!((status.tables[0].saved, status.tables[0].unsaved), (1, 2));
         assert!(status.unused.is_empty() && status.problem.is_none());
         // Without a database there is nothing to migrate or put aside.
-        assert!(e.migrate_metadata("Box").unwrap_err().contains("there is no database"));
-        assert!(e.archive_metadata("Box").unwrap_err().contains("there is no database"));
-        assert!(e.migrate_metadata("Nothing").unwrap_err().contains("no table of metadata"));
+        assert!(
+            e.migrate_metadata("Box")
+                .unwrap_err()
+                .contains("there is no database")
+        );
+        assert!(
+            e.archive_metadata("Box")
+                .unwrap_err()
+                .contains("there is no database")
+        );
+        assert!(
+            e.migrate_metadata("Nothing")
+                .unwrap_err()
+                .contains("no table of metadata")
+        );
         // What cannot be used is told, and named for those who deal with it.
         let mut database = e.database.take().unwrap();
         let table = database.annotations.remove(&TABLE).unwrap().unwrap();
-        database.annotations.insert(TABLE, Err("made for another model".into()));
+        database
+            .annotations
+            .insert(TABLE, Err("made for another model".into()));
         database.disabled.insert(TABLE, table);
         e.set_database(Some(database));
         let status = e.metadata_status();
-        assert_eq!(status.tables[0].problem.as_deref(), Some("made for another model"));
+        assert_eq!(
+            status.tables[0].problem.as_deref(),
+            Some("made for another model")
+        );
         assert_eq!(e.model_table("Box").unwrap().model, "Box");
     }
 
@@ -1051,7 +1145,15 @@ mod tests {
         let id = view(&e).layers[0][0].id;
         let shape = Some(rectangle(2.0));
         let values = Vec::new();
-        edit(&mut e, Change::Update { layer: 0, id, shape, values });
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id,
+                shape,
+                values,
+            },
+        );
         edit(&mut e, Change::Remove { layer: 0, id });
         assert!(xs(&e).is_empty());
         assert_eq!(view(&e).unsaved, [0]);
@@ -1078,7 +1180,15 @@ mod tests {
         edit(&mut e, Change::Save);
         let id = view(&e).layers[0][0].id;
         let shape = Some(rectangle(2.0));
-        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id,
+                shape,
+                values: Vec::new(),
+            },
+        );
         edit(&mut e, Change::Remove { layer: 0, id });
         assert_eq!(view(&e).unsaved, [1]);
         // Saving ends what could be taken back.
@@ -1090,9 +1200,25 @@ mod tests {
         assert!(results.0.lock().unwrap().drafts.is_empty());
         // Putting back what it was is no change either.
         let shape = Some(rectangle(5.0));
-        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id,
+                shape,
+                values: Vec::new(),
+            },
+        );
         let shape = Some(rectangle(1.0));
-        edit(&mut e, Change::Update { layer: 0, id, shape, values: Vec::new() });
+        edit(
+            &mut e,
+            Change::Update {
+                layer: 0,
+                id,
+                shape,
+                values: Vec::new(),
+            },
+        );
         assert_eq!(view(&e).unsaved, [0]);
         add(&mut e, 7.0);
         edit(&mut e, Change::Save);
@@ -1151,7 +1277,11 @@ mod tests {
         assert!(view(&e).at.is_none());
         // Without a value editing is not possible, saving is.
         add(&mut e, 2.0);
-        e.annotate(&Edit { node: IMG, at: String::new(), change: Change::Save });
+        e.annotate(&Edit {
+            node: IMG,
+            at: String::new(),
+            change: Change::Save,
+        });
         assert_eq!(saved(&results), [1.0]);
     }
 
@@ -1184,7 +1314,11 @@ mod tests {
             shape: Some(rectangle(1.0)),
             values: Vec::new(),
         };
-        e.annotate(&Edit { node: IMG, at, change });
+        e.annotate(&Edit {
+            node: IMG,
+            at,
+            change,
+        });
         assert!(xs(&e).is_empty());
         e.set_parameter(FRAME, Some("1".into()));
         assert!(xs(&e).is_empty());
@@ -1194,13 +1328,40 @@ mod tests {
     fn a_shape_has_to_be_what_the_model_has() {
         let (mut e, _) = engine();
         e.set_parameter(FRAME, Some("1".into()));
-        let nothing = Change::Add { layer: 0, index: None, shape: None, values: Vec::new() };
+        let nothing = Change::Add {
+            layer: 0,
+            index: None,
+            shape: None,
+            values: Vec::new(),
+        };
         edit(&mut e, nothing);
-        let point = Shape::Point { x: 1.0, y: 1.0, label: None, color: None };
-        let wrong = Change::Add { layer: 0, index: None, shape: Some(point), values: Vec::new() };
+        let point = Shape::Point {
+            x: 1.0,
+            y: 1.0,
+            label: None,
+            color: None,
+        };
+        let wrong = Change::Add {
+            layer: 0,
+            index: None,
+            shape: Some(point),
+            values: Vec::new(),
+        };
         edit(&mut e, wrong);
-        let not_a_rectangle = Shape::Rectangle { x: 0.0, y: 0.0, w: -1.0, h: 1.0, label: None, color: None };
-        let invalid = Change::Add { layer: 0, index: None, shape: Some(not_a_rectangle), values: Vec::new() };
+        let not_a_rectangle = Shape::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            w: -1.0,
+            h: 1.0,
+            label: None,
+            color: None,
+        };
+        let invalid = Change::Add {
+            layer: 0,
+            index: None,
+            shape: Some(not_a_rectangle),
+            values: Vec::new(),
+        };
         edit(&mut e, invalid);
         assert!(view(&e).layers[0].is_empty());
         assert_eq!(view(&e).unsaved, [0]);
@@ -1211,7 +1372,9 @@ mod tests {
         let (mut e, results) = engine();
         let table = e.database.as_ref().unwrap().annotations[&TABLE].clone();
         let mut database = e.database.take().unwrap();
-        database.annotations.insert(TABLE, Err("its model changed".into()));
+        database
+            .annotations
+            .insert(TABLE, Err("its model changed".into()));
         e.set_database(Some(database));
         e.set_parameter(FRAME, Some("1".into()));
         let seen = view(&e);

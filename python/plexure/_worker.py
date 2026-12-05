@@ -28,7 +28,16 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import plexure
-from plexure import _codec, _logging, _plugin, _pyodide, _setter, _shapes, _store
+from plexure import (
+    _codec,
+    _display,
+    _logging,
+    _plugin,
+    _pyodide,
+    _setter,
+    _shapes,
+    _store,
+)
 from plexure._plexure import (
     claimed_plugin,
     node_annotations,
@@ -50,6 +59,10 @@ MAX_PAGE = 1000
 MAX_ORDERS = 4
 # The least seconds between two reports of progress of a run.
 PROGRESS_INTERVAL = 0.1
+# How many things a run keeps of what it displays; the rest is not kept.
+MAX_DISPLAYS = 25
+# The least seconds between two reports of what a run displays.
+DISPLAY_INTERVAL = 0.25
 # How long runs which can be told to stop get to do so when plexure is gone.
 EXIT_GRACE = 10.0
 # The largest single image, in bytes of its values.
@@ -1452,6 +1465,138 @@ class Reporter:
                 self.timer.cancel()
 
 
+def _display_spec(value: Any, spec: dict | None) -> dict | None:
+    """The ``@image`` of a node, if it is for what the node displays: an array of
+    as many axes as it says."""
+    if spec is None or not _is_array(value):
+        return spec
+    shape = getattr(value, "shape", ())
+    return spec if len(shape) == len(spec["dims"].split("x")) else None
+
+
+class Displays:
+    """What a run shows with :func:`plexure.display`, as one tree: the values are
+    its children, named by their labels. The worker keeps it as ``trees[tree]``,
+    where the UI fetches from it like from a result, while it changes. Only so many
+    changes are reported (like progress): the latest follows."""
+
+    def __init__(self, send, run: int, spec: dict | None, threads: bool) -> None:
+        self.send = send
+        self.run = run
+        self.spec = spec
+        self.threads = threads
+        self.lock = threading.Lock()
+        self.tree = Struct({})
+        self.tree.ty = "displays"
+        # The keys are names, which are shown as they are.
+        self.tree.field = True
+        self.tree.keys = []
+        self.labels: list[str] = []
+        self.figures: list[bool] = []
+        # How many calls had no label, and how many things were not kept.
+        self.unnamed = 0
+        self.dropped = 0
+        self.dirty = False
+        self.last = -math.inf
+        self.timer: threading.Timer | None = None
+        self.closed = False
+
+    def add(self, value: Any, label: str | None) -> None:
+        """Describes ``value`` as it is now, so that changes the node makes to it
+        later do not show up."""
+        if label is None:
+            self.unnamed += 1
+            label = f"display {self.unnamed}"
+        with self.lock:
+            if self.closed:
+                return
+            known = label in self.labels
+            if not known and len(self.labels) >= MAX_DISPLAYS:
+                self.dropped += 1
+                return
+        # Not with the lock held: describing takes a while.
+        shown, figures = self.describe(value)
+        with self.lock:
+            if self.closed:
+                return
+            if label in self.labels:
+                at = self.labels.index(label)
+                self.tree.values = [
+                    shown if i == at else old for i, old in enumerate(self.tree.values)
+                ]
+                self.figures[at] = figures
+            elif len(self.labels) < MAX_DISPLAYS:
+                self.labels.append(label)
+                self.figures.append(figures)
+                # Keys before values, which are read without the lock.
+                self.tree.keys = list(self.labels)
+                self.tree.values = [*self.tree.values, shown]
+            else:
+                self.dropped += 1
+                return
+            self.dirty = True
+            wait = self.last + DISPLAY_INTERVAL - time.monotonic()
+            if wait <= 0:
+                self.flush()
+            elif self.threads and self.timer is None:
+                self.timer = threading.Timer(wait, self.later)
+                self.timer.daemon = True
+                self.timer.start()
+
+    def describe(self, value: Any) -> tuple[Any, bool]:
+        """What the tree has of ``value``, and whether it has drawn figures."""
+        spec = _display_spec(value, self.spec)
+        # One at a time for plots, so that they can safely use pyplot.
+        lock = PLOT_LOCK if _is_plot(value) or _is_structured(value) else None
+        try:
+            with lock or contextlib.nullcontext():
+                shown = _snapshot([value], spec).values[0]
+        except Exception as error:
+            return Unreadable(error), False
+        if isinstance(shown, Picture):
+            figures = shown.images is not None and bool(shown.images.info.get("figure"))
+        elif isinstance(shown, Struct):
+            figures = _has_pictures(shown, figures=True)
+        else:
+            figures = False
+        return shown, figures
+
+    def later(self) -> None:
+        with self.lock:
+            self.timer = None
+            if not self.closed:
+                self.flush()
+
+    def preview(self) -> str:
+        parts = [
+            f"{label}={_preview(child)}"
+            for label, child in zip(self.labels, self.tree.values, strict=True)
+        ]
+        text = _short(", ".join(parts), 200)
+        return f"{text} (+{self.dropped} not kept)" if self.dropped else text
+
+    def flush(self) -> None:
+        """With the lock held."""
+        if not self.dirty:
+            return
+        self.dirty = False
+        self.last = time.monotonic()
+        shown = {
+            "count": len(self.labels),
+            "text": self.preview(),
+            "figures": any(self.figures),
+        }
+        self.send({"event": "debug", "run": self.run, "shown": shown})
+
+    def close(self) -> None:
+        with self.lock:
+            if not self.closed:
+                self.flush()
+            self.closed = True
+            if self.timer is not None:
+                self.timer.cancel()
+
+
 class Worker:
     # Whether there are threads to run nodes on.
     threads = True
@@ -1463,6 +1608,9 @@ class Worker:
         self.tables: dict[int, Table] = {}
         self.images: dict[int, ArrayImages | PilImage] = {}
         self.trees: dict[int, Struct] = {}
+        # The runs which stand for what another one has, such as the displays of a
+        # run as they were when the UI was told of them.
+        self.aliases: dict[int, int] = {}
         self.functions: list = []
         self.returns: list[str] = []
         # Which nodes say what a parameter is like.
@@ -1532,6 +1680,8 @@ class Worker:
             self.import_result(request["run"], request["data"])
         elif op == "cancel":
             self.cancel(request["runs"])
+        elif op == "alias":
+            self.aliases[request["run"]] = request["of"]
         else:
             for run in request["runs"]:
                 self.forget(run)
@@ -1679,7 +1829,7 @@ class Worker:
     def start(self, request: dict) -> None:
         """Gathers the arguments right away, then calls the function on a thread."""
         run, node = request["run"], request["node"]
-        reporter = canceller = None
+        reporter = canceller = displays = None
         try:
             self.theme.apply(request.get("dark", False))
             function = self.functions[node]
@@ -1733,18 +1883,41 @@ class Worker:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
         store = request.get("store")
+        if (tree := request.get("debug")) is not None:
+            displays = Displays(self.send, run, self.specs[node], self.threads)
+            # Before the next request is read, which may be to look into it.
+            self.trees[tree] = displays.tree
         # Before the next request is read, which may be to cancel it.
         if canceller is not None:
             self.cancellers[run] = canceller
-        self.spawn(self.call, run, node, function, positional, values, store, reporter)
+        self.spawn(
+            self.call,
+            run,
+            node,
+            function,
+            positional,
+            values,
+            store,
+            reporter,
+            displays,
+        )
 
     def call(
-        self, run, node, function, positional, keywords, store=None, reporter=None
+        self,
+        run,
+        node,
+        function,
+        positional,
+        keywords,
+        store=None,
+        reporter=None,
+        displays=None,
     ) -> None:
         # One at a time for plots, so that nodes can safely use pyplot.
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
         # What is logged meanwhile is of this node.
         _logging.node.name = self.names[node]
+        _display.current.displays = displays
         canceller = self.cancellers.get(run)
         try:
             with lock:
@@ -1753,16 +1926,26 @@ class Worker:
                     self.send({"event": "cancelled", "run": run})
                 else:
                     self.compute(
-                        run, node, function, positional, keywords, store, reporter
+                        run,
+                        node,
+                        function,
+                        positional,
+                        keywords,
+                        store,
+                        reporter,
+                        displays,
                     )
         finally:
             _logging.node.name = None
+            _display.current.displays = None
+            if displays is not None:
+                displays.close()
             with self.finished:
                 self.cancellers.pop(run, None)
                 self.finished.notify_all()
 
     def compute(
-        self, run, node, function, positional, keywords, store, reporter
+        self, run, node, function, positional, keywords, store, reporter, displays
     ) -> None:
         canceller = self.cancellers.get(run)
 
@@ -1778,6 +1961,9 @@ class Worker:
             finally:
                 if reporter is not None:
                     reporter.close()
+                # Before the run is reported, also if it failed.
+                if displays is not None:
+                    displays.close()
             # Before anything is written.
             if cancelled():
                 return
@@ -1969,6 +2155,7 @@ class Worker:
         return _mismatch(result, self.returns[node])
 
     def forget(self, run: int) -> None:
+        self.aliases.pop(run, None)
         self.results.pop(run, None)
         self.tables.pop(run, None)
         self.images.pop(run, None)
@@ -1977,10 +2164,14 @@ class Worker:
         for plugin in list(self.plugins.values()):
             plugin.forget(run)
 
+    def resolve(self, run: int) -> int:
+        """The run which keeps what ``run`` stands for."""
+        return self.aliases.get(run, run)
+
     def find(self, query: dict, direct: dict, kind: type) -> Any:
         """What a query for a table or image is about: the result of its run, or
         with a path, something inside it."""
-        run, path = query["run"], query.get("path")
+        run, path = self.resolve(query["run"]), query.get("path")
         if not path:
             found = direct.get(run)
         else:
@@ -1999,7 +2190,7 @@ class Worker:
     def send_value(self, request: dict) -> None:
         query = request["query"]
         try:
-            tree = self.trees.get(query["run"])
+            tree = self.trees.get(self.resolve(query["run"]))
             if tree is None:
                 raise LookupError("this result is no longer available")
             value = _follow(tree, query["path"])

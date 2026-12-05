@@ -3,18 +3,18 @@
 //! `node`, `bind`, `image`, `plot` and `Parameter` build up the *global* compute graph, which lives
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
-use plexure_core::table::DATAFRAME;
-use plexure_core::{
-    Binding, Choices, PersistMode, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
-    Input, Kind, Node as GraphNode, Parameter as GraphParameter,
-    DEFAULT_RECENT, Limits, PluginName, NodeId, PATH, PathType, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, ParamId, PlotSettings, ResultKind, ViewKind, Selector, Storage,
-    ValueChoice, ValueType,
-};
-use plexure_core::database::check_mode;
 use plexure_core::Query as Queried;
+use plexure_core::database::check_mode;
 use plexure_core::graph::{
     Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
     LayerField, Metadata, MetadataId, Region, ShapeKind,
+};
+use plexure_core::table::DATAFRAME;
+use plexure_core::{
+    Binding, Choices, DEFAULT_RECENT, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
+    Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE,
+    ParamId, Parameter as GraphParameter, PathType, PersistMode, PlotSettings, PluginName,
+    ResultKind, Selector, Storage, ValueChoice, ValueType, ViewKind,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -242,7 +242,12 @@ fn path_text(value: &Bound<'_, PyAny>) -> Option<String> {
     if value.is_instance_of::<PyString>() {
         return value.extract().ok();
     }
-    let pure = value.py().import("pathlib").ok()?.getattr("PurePath").ok()?;
+    let pure = value
+        .py()
+        .import("pathlib")
+        .ok()?
+        .getattr("PurePath")
+        .ok()?;
     if !value.is_instance(&pure).ok()? {
         return None;
     }
@@ -622,11 +627,7 @@ fn limits_of(
     given: &Given<'_, '_>,
 ) -> PyResult<Limits> {
     let value_type = ValueType::from_annotation(ty).filter(|_| choice.is_none());
-    let ranged = [
-        ("min", given.min),
-        ("max", given.max),
-        ("step", given.step),
-    ];
+    let ranged = [("min", given.min), ("max", given.max), ("step", given.step)];
     let lengths = [
         ("min_length", given.min_length),
         ("max_length", given.max_length),
@@ -682,7 +683,8 @@ fn limits_of(
             "min" => limits.min = Some(text),
             "max" => limits.max = Some(text),
             _ => {
-                let positive = plexure_core::value::compare(t, &text, "0") == Some(Ordering::Greater);
+                let positive =
+                    plexure_core::value::compare(t, &text, "0") == Some(Ordering::Greater);
                 if !positive || text == "inf" {
                     return Err(PyValueError::new_err("step must be positive"));
                 }
@@ -707,7 +709,11 @@ fn limits_of(
             _ => limits.max_length = Some(length),
         }
     }
-    if limits.min_length.zip(limits.max_length).is_some_and(|(a, b)| a > b) {
+    if limits
+        .min_length
+        .zip(limits.max_length)
+        .is_some_and(|(a, b)| a > b)
+    {
         return Err(PyValueError::new_err(
             "min_length must not be more than max_length",
         ));
@@ -809,7 +815,10 @@ impl Parameter {
         cls: &Bound<'py, PyType>,
         item: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let alias = cls.py().import("plexure._alias")?.getattr("ParameterAlias")?;
+        let alias = cls
+            .py()
+            .import("plexure._alias")?
+            .getattr("ParameterAlias")?;
         alias.call1((cls, item))
     }
 
@@ -841,9 +850,8 @@ impl Parameter {
         let mut parts: Vec<String> = Vec::new();
         parts.extend(self.name.as_ref().map(|name| format!("{name:?}")));
         let limits = &self.limits;
-        let said = |name: &str, value: &Option<String>| {
-            value.as_ref().map(|v| format!("{name}={v}"))
-        };
+        let said =
+            |name: &str, value: &Option<String>| value.as_ref().map(|v| format!("{name}={v}"));
         parts.extend(said("min", &limits.min));
         parts.extend(said("max", &limits.max));
         parts.extend(said("step", &limits.step));
@@ -1080,7 +1088,11 @@ impl ConditionalSource {
     fn selector(&self, py: Python<'_>) -> Option<Choice> {
         self.condition.is_none().then(|| Choice {
             choices: Choices {
-                options: self.branches.iter().map(|(label, _)| label.clone()).collect(),
+                options: self
+                    .branches
+                    .iter()
+                    .map(|(label, _)| label.clone())
+                    .collect(),
                 multiple: false,
             },
             values: self.values.iter().map(|v| v.clone_ref(py)).collect(),
@@ -1160,7 +1172,9 @@ impl Target {
 /// a value of Python's.
 fn branch_of(value: &Bound<'_, PyAny>, constant: bool) -> PyResult<BranchOf> {
     if let Ok(parameter) = value.cast::<Parameter>() {
-        return Ok(BranchOf::Parameter(Target::Parameter(parameter.clone().unbind())));
+        return Ok(BranchOf::Parameter(Target::Parameter(
+            parameter.clone().unbind(),
+        )));
     }
     if let Ok(node) = value.cast::<Node>() {
         return Ok(if node.get().parameter.is_some() {
@@ -1181,11 +1195,7 @@ fn branch_of(value: &Bound<'_, PyAny>, constant: bool) -> PyResult<BranchOf> {
 
 /// The text of the value of the condition which `key` stands for: a name of
 /// an enum or `Literal` value, the text of an int or str, `true` or `false`.
-fn key_label(
-    key: &Bound<'_, PyAny>,
-    ty: &str,
-    choice: Option<&Choice>,
-) -> PyResult<String> {
+fn key_label(key: &Bound<'_, PyAny>, ty: &str, choice: Option<&Choice>) -> PyResult<String> {
     let py = key.py();
     if let Some(choice) = choice {
         for (value, option) in choice.values.iter().zip(&choice.choices.options) {
@@ -1206,9 +1216,12 @@ fn key_label(
         ))
     };
     match ty {
-        "bool" if key.is_instance_of::<PyBool>() => {
-            Ok(if key.extract::<bool>()? { "true" } else { "false" }.into())
+        "bool" if key.is_instance_of::<PyBool>() => Ok(if key.extract::<bool>()? {
+            "true"
+        } else {
+            "false"
         }
+        .into()),
         "int" if key.is_instance_of::<PyInt>() && !key.is_instance_of::<PyBool>() => {
             Ok(key.str()?.to_string())
         }
@@ -1227,7 +1240,9 @@ fn option_label(value: &Bound<'_, PyAny>, branch: &BranchOf) -> PyResult<String>
         BranchOf::Node(n) => Ok(n.get().name.clone()),
         BranchOf::Parameter(Target::Node(n)) => Ok(n.get().name.clone()),
         BranchOf::Parameter(Target::Parameter(p)) => p.get().name.clone().ok_or_else(|| {
-            PyValueError::new_err("a Parameter which is an option needs a name: Parameter[type](name)")
+            PyValueError::new_err(
+                "a Parameter which is an option needs a name: Parameter[type](name)",
+            )
         }),
         BranchOf::Constant => match value.cast::<PyString>() {
             Ok(text) => Ok(text.to_string()),
@@ -1271,7 +1286,9 @@ fn conditional(
                 Err(_) => key.str()?.to_string(),
             };
             if branches.iter().any(|(l, _)| *l == label) {
-                return Err(PyValueError::new_err(format!("two of the keys are called `{label}`")));
+                return Err(PyValueError::new_err(format!(
+                    "two of the keys are called `{label}`"
+                )));
             }
             let branch = branch_of(&value, true)?;
             values.push(match branch {
@@ -1281,7 +1298,9 @@ fn conditional(
             branches.push((label, branch));
         }
         if branches.is_empty() {
-            return Err(PyValueError::new_err("`conditional` needs at least one source"));
+            return Err(PyValueError::new_err(
+                "`conditional` needs at least one source",
+            ));
         }
         return Ok(ConditionalSource {
             condition: None,
@@ -1295,7 +1314,9 @@ fn conditional(
         let ty = condition.ty(py).unwrap_or_default();
         let choice = condition.choice(py);
         if choice.as_ref().is_some_and(|c| c.choices.multiple) {
-            return Err(PyTypeError::new_err("flags cannot be the condition of `conditional`"));
+            return Err(PyTypeError::new_err(
+                "flags cannot be the condition of `conditional`",
+            ));
         }
         for item in source.call_method0("items")?.try_iter()? {
             let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
@@ -1314,7 +1335,9 @@ fn conditional(
             _ => false,
         };
         if branches.is_empty() {
-            return Err(PyValueError::new_err("`conditional` needs at least one source"));
+            return Err(PyValueError::new_err(
+                "`conditional` needs at least one source",
+            ));
         }
         return Ok(ConditionalSource {
             condition: Some(condition),
@@ -1346,7 +1369,9 @@ fn conditional(
             branches.push((label, branch));
         }
         if branches.is_empty() {
-            return Err(PyValueError::new_err("`conditional` needs at least one option"));
+            return Err(PyValueError::new_err(
+                "`conditional` needs at least one option",
+            ));
         }
         return Ok(ConditionalSource {
             condition: None,
@@ -1378,9 +1403,15 @@ enum Source {
     Cancel,
     Setter(Target),
     Node(Py<Node>),
-    Query { node: Py<Node>, what: Queried },
+    Query {
+        node: Py<Node>,
+        what: Queried,
+    },
     /// What the user entered in a table of metadata.
-    Table { class: Py<PyAny>, all: bool },
+    Table {
+        class: Py<PyAny>,
+        all: bool,
+    },
     Parameter(Py<Parameter>),
     /// One of several sources, by the value of a parameter.
     Conditional(Py<ConditionalSource>),
@@ -1696,7 +1727,10 @@ fn image(
     overlay: Option<&Bound<'_, PyAny>>,
     annotate: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ImageDecorator> {
-    let tables = annotate.map(annotation_tables).transpose()?.unwrap_or_default();
+    let tables = annotate
+        .map(annotation_tables)
+        .transpose()?
+        .unwrap_or_default();
     let overlays = overlay.map(overlay_nodes).transpose()?.unwrap_or_default();
     let spec = match dims {
         Some(dims) => Some(ImageSpec::new(dims, vmin, vmax).map_err(PyValueError::new_err)?),
@@ -1704,7 +1738,9 @@ fn image(
             return Err(PyTypeError::new_err("vmin and vmax need dims"));
         }
         None if overlays.is_empty() && tables.is_empty() => {
-            return Err(PyTypeError::new_err("`image` needs dims, overlay or annotate"));
+            return Err(PyTypeError::new_err(
+                "`image` needs dims, overlay or annotate",
+            ));
         }
         None => None,
     };
@@ -1787,9 +1823,8 @@ fn table_of(
     let (shape, others): (Shape<'_>, Bound<'_, PyList>) = described.extract()?;
     let region = match &shape {
         Some((field, _, shape)) => {
-            let kind = kind_of(shape)?.ok_or_else(|| {
-                PyTypeError::new_err(format!("{name}.{field} is not a shape"))
-            })?;
+            let kind = kind_of(shape)?
+                .ok_or_else(|| PyTypeError::new_err(format!("{name}.{field} is not a shape")))?;
             Some(Region {
                 field: field.clone(),
                 shape: kind,
@@ -1898,7 +1933,9 @@ fn metadata(keys: &Bound<'_, PyAny>, many: bool) -> PyResult<MetadataDecorator> 
             ));
         }
         if found.iter().any(|p| p.is(parameter)) {
-            return Err(PyValueError::new_err("`keys` has a parameter more than once"));
+            return Err(PyValueError::new_err(
+                "`keys` has a parameter more than once",
+            ));
         }
         found.push(parameter.clone().unbind());
     }
@@ -1952,7 +1989,9 @@ struct TableInfo {
 
 impl TableInfo {
     fn of(class: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let keys = decorated(class)?.then(|| class.getattr("__plexure_keys__")).transpose()?;
+        let keys = decorated(class)?
+            .then(|| class.getattr("__plexure_keys__"))
+            .transpose()?;
         let Some(keys) = keys else {
             return Err(PyTypeError::new_err(format!(
                 "{} is not a table of metadata: decorate it with plexure.metadata",
@@ -2026,7 +2065,9 @@ fn query(target: &Bound<'_, PyAny>, what: Option<&Bound<'_, PyAny>>, all: bool) 
         }
     }
     if all {
-        return Err(refused("`all` is only for tables of metadata: a history has all results"));
+        return Err(refused(
+            "`all` is only for tables of metadata: a history has all results",
+        ));
     }
     if !found.storage.persist {
         return Err(refused("only nodes with `persist` have a history"));
@@ -2061,7 +2102,11 @@ fn query_table(
             "`query({name})` has nothing else to say: the table is the class"
         )));
     }
-    let said = if all { format!("{name}, all=True") } else { name };
+    let said = if all {
+        format!("{name}, all=True")
+    } else {
+        name
+    };
     Ok(Query {
         node: None,
         table: Some((class.clone().unbind(), all)),
@@ -2190,9 +2235,8 @@ fn plot(
             })?);
         }
     }
-    let settings =
-        PlotSettings::new(backend, name.as_deref(), size, interactive)
-            .map_err(PyValueError::new_err)?;
+    let settings = PlotSettings::new(backend, name.as_deref(), size, interactive)
+        .map_err(PyValueError::new_err)?;
     Ok(PlotDecorator { settings })
 }
 
@@ -2295,28 +2339,29 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, select, image, plot, plugin_view) = match target.cast::<BoundFunction>() {
-            Ok(bound) => {
-                let bound = bound.get();
-                (
-                    bound.func.bind(py).clone(),
-                    bound
-                        .bindings
-                        .iter()
-                        .map(|(n, s)| (n.as_str(), s))
-                        .collect::<Vec<_>>(),
-                    bound
-                        .select
-                        .iter()
-                        .map(|(n, t)| (n.as_str(), t))
-                        .collect::<Vec<_>>(),
-                    bound.image.as_ref(),
-                    bound.plot,
-                    bound.plugin_view,
-                )
-            }
-            Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None, None),
-        };
+        let (func, bindings, select, image, plot, plugin_view) =
+            match target.cast::<BoundFunction>() {
+                Ok(bound) => {
+                    let bound = bound.get();
+                    (
+                        bound.func.bind(py).clone(),
+                        bound
+                            .bindings
+                            .iter()
+                            .map(|(n, s)| (n.as_str(), s))
+                            .collect::<Vec<_>>(),
+                        bound
+                            .select
+                            .iter()
+                            .map(|(n, t)| (n.as_str(), t))
+                            .collect::<Vec<_>>(),
+                        bound.image.as_ref(),
+                        bound.plot,
+                        bound.plugin_view,
+                    )
+                }
+                Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None, None),
+            };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
@@ -2430,9 +2475,15 @@ fn register(
         Source::Table { class, .. } => Some(class),
         _ => None,
     });
-    let edited = decorations.image.into_iter().flat_map(|image| &image.tables);
+    let edited = decorations
+        .image
+        .into_iter()
+        .flat_map(|image| &image.tables);
     for class in used.chain(edited) {
-        if !infos.iter().any(|info| info.class.bind(py).is(class.bind(py))) {
+        if !infos
+            .iter()
+            .any(|info| info.class.bind(py).is(class.bind(py)))
+        {
             infos.push(TableInfo::of(class.bind(py))?);
         }
     }
@@ -2469,19 +2520,30 @@ fn register(
         {
             // Whether the images are a batch, if that is known: of the nodes
             // which edit the table, this one among them.
-            let editing = decorations.image.is_some_and(|image| {
-                image.tables.iter().any(|t| t.bind(py).is(class.bind(py)))
-            });
+            let editing = decorations
+                .image
+                .is_some_and(|image| image.tables.iter().any(|t| t.bind(py).is(class.bind(py))));
             let here = decorations
                 .image
                 .and_then(|image| image.spec.as_ref())
                 .map(|spec| spec.batch.is_some());
             let g = global();
-            let position = g.tables.iter().position(|t| t.class.bind(py).is(class.bind(py)));
+            let position = g
+                .tables
+                .iter()
+                .position(|t| t.class.bind(py).is(class.bind(py)));
             let elsewhere = position.map(|i| g.graph.table_is_batch(MetadataId(i)));
             drop(g);
             let batch = if editing { here } else { elsewhere };
-            check_table_input(&name, &pname, &annotation, class.bind(py), info.many, batch, *all)?;
+            check_table_input(
+                &name,
+                &pname,
+                &annotation,
+                class.bind(py),
+                info.many,
+                batch,
+                *all,
+            )?;
         }
         let bound = bindings.iter().find(|(n, _)| *n == pname).map(|(_, s)| *s);
         // What the type of the parameter it is bound to is, if it is bound to
@@ -2537,8 +2599,8 @@ fn register(
                 },
             },
         };
-        let fillable = choice.is_some()
-            || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
+        let fillable =
+            choice.is_some() || ValueType::from_annotation(fed.as_deref().unwrap_or(&ty)).is_some();
         let default = param.getattr("default")?;
         let default = if default.is(&empty) {
             None
@@ -2621,10 +2683,7 @@ fn register(
         None => annotation_text(&returns)?,
     };
     if !decorations.select.is_empty() {
-        let frames = matches!(
-            stored_as,
-            Some(ResultKind::Frame | ResultKind::Structured)
-        );
+        let frames = matches!(stored_as, Some(ResultKind::Frame | ResultKind::Structured));
         // Else it applies to the table of stored results.
         let stored = storage.persist && ValueType::from_annotation(&returns).is_some();
         if !frames && !stored {
@@ -2676,7 +2735,10 @@ fn register(
     let mut new_classes: Vec<LayerClass> = Vec::new();
     let mut table_ids: Vec<MetadataId> = Vec::new();
     for info in &infos {
-        let existing = g.tables.iter().position(|t| t.class.bind(py).is(info.class.bind(py)));
+        let existing = g
+            .tables
+            .iter()
+            .position(|t| t.class.bind(py).is(info.class.bind(py)));
         if let Some(position) = existing {
             table_ids.push(MetadataId(position));
             continue;
@@ -2700,7 +2762,9 @@ fn register(
         new_classes.push(info.python.clone_ref(py));
     }
     let table_id = |class: &Py<PyAny>| {
-        let at = infos.iter().position(|i| i.class.bind(py).is(class.bind(py)));
+        let at = infos
+            .iter()
+            .position(|i| i.class.bind(py).is(class.bind(py)));
         at.and_then(|at| table_ids.get(at).copied())
     };
     let mut graph_inputs = Vec::new();
@@ -2711,7 +2775,10 @@ fn register(
         let values = match bindings.iter().find(|(n, _)| *n == iname) {
             Some((_, Source::Conditional(c))) if values.is_none() => {
                 let c = c.get();
-                let constant = c.branches.iter().any(|(_, b)| matches!(b, BranchOf::Constant));
+                let constant = c
+                    .branches
+                    .iter()
+                    .any(|(_, b)| matches!(b, BranchOf::Constant));
                 constant.then(|| c.values.iter().map(|v| v.clone_ref(py)).collect())
             }
             _ => values,
@@ -2944,10 +3011,14 @@ fn defined(py: Python<'_>, node: &Node, parameter: ParamId) -> Option<(String, O
     }
     let found = g.graph.parameter(parameter)?;
     let values = g.parameter_values.get(parameter.0)?.as_ref();
-    let choice = found.choices.clone().zip(values).map(|(choices, values)| Choice {
-        choices,
-        values: values.iter().map(|v| v.clone_ref(py)).collect(),
-    });
+    let choice = found
+        .choices
+        .clone()
+        .zip(values)
+        .map(|(choices, values)| Choice {
+            choices,
+            values: values.iter().map(|v| v.clone_ref(py)).collect(),
+        });
     Some((found.ty.clone(), choice))
 }
 
@@ -3133,7 +3204,11 @@ fn node_decisions(py: Python<'_>) -> PyResult<Vec<Option<Bound<'_, PyTuple>>>> {
     let node_count = g.graph.nodes.len();
     (0..node_count)
         .map(|i| {
-            let Some(decider) = g.deciders.get(i).and_then(Option::as_ref).filter(|d| d.used)
+            let Some(decider) = g
+                .deciders
+                .get(i)
+                .and_then(Option::as_ref)
+                .filter(|d| d.used)
             else {
                 return Ok(None);
             };
@@ -3147,7 +3222,13 @@ fn node_decisions(py: Python<'_>) -> PyResult<Vec<Option<Bound<'_, PyTuple>>>> {
                     Some(PyList::new(py, pairs)?)
                 }
             };
-            Ok(Some(PyTuple::new(py, [decider.ty.clone().into_pyobject(py)?.into_any(), options.map_or_else(|| py.None().into_bound(py), Bound::into_any)])?))
+            Ok(Some(PyTuple::new(
+                py,
+                [
+                    decider.ty.clone().into_pyobject(py)?.into_any(),
+                    options.map_or_else(|| py.None().into_bound(py), Bound::into_any),
+                ],
+            )?))
         })
         .collect()
 }
