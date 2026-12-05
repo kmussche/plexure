@@ -28,43 +28,12 @@ at build time; see **Help → About plexure** in the UI, or
 `plexure/THIRD_PARTY_LICENSES.txt` in the installed wheel.
 
 ## Python packages
-plexure is published to the PyPI registry of Forgejo Packages (a private registry), not to PyPI:
-
-- **Dev snapshots** `X.Y.Z.devN`: every state of `main` which passes the checks, N being the
-  number of commits. Only the last 5 are kept.
-- **Releases** `X.Y.Z`: all are kept. There is none yet.
-
-Only x86_64 Linux wheels are built for now (for every Python >= 3.11).
-
-### Using it with uv
-Downloading needs no token. In the `pyproject.toml` of your project:
-
-```toml
-[project]
-dependencies = [
-  "plexure>=0.1.0.dev0",
-]
-
-[[tool.uv.index]]
-name = "forgejo"
-url = "https://forgejo.example.org/api/packages/OWNER/pypi/simple/"
-explicit = true # only for the packages sent here below
-
-[tool.uv.sources]
-plexure = { index = "forgejo" }
-```
-
-- `>=0.1.0.dev0` allows dev snapshots; to use releases only, leave it out. Avoid
-  `--prerelease allow`, which allows pre-releases of every dependency.
-- `uv lock --upgrade-package plexure` takes the newest. `uv.lock` names an exact version,
-  and a dev snapshot is gone after 5 newer ones, so upgrade then, or use a release if it has
-  to stay installable.
-
-Without a project, for instance to try the newest snapshot:
+plexure is published to [PyPI](https://pypi.org/project/plexure/) (releases `X.Y.Z`). Only
+x86_64 Linux wheels are built for now (for every Python >= 3.11).
 
 ```sh
-uvx --index https://forgejo.example.org/api/packages/OWNER/pypi/simple/ \
-  --from 'plexure>=0.1.0.dev0' plexure web
+uv add plexure           # in a project
+uvx plexure web          # to try it
 ```
 
 ### Building and publishing
@@ -77,10 +46,19 @@ The wheel also has what nodes run in the browser need apart from Pyodide: plexur
 it and the pinned hashes of Pyodide's files. Pyodide itself is not distributed; users get it
 with `plexure pyodide fetch` (see `plexure docs`).
 
-CI publishes with `scripts/publish.py`, using the Actions secret `PACKAGES_TOKEN` (an access
-token with the `write:package` scope). To release, push a tag `vX.Y.Z` matching the version
-in `Cargo.toml`. Then raise that version (also in `Cargo.lock`): dev snapshots of a released
-version count as older than the release.
+To release, push a tag `vX.Y.Z` matching the version in `Cargo.toml`. The workflow
+`.github/workflows/release.yml` checks the tag, runs the checks, builds the wheel and
+publishes it to PyPI by trusted publishing (no token: the publisher is registered on PyPI
+for this repository, the workflow and the environment `pypi`). Then raise the version in
+`Cargo.toml` (also in `Cargo.lock`): dev snapshots of a released version count as older than
+the release.
+
+### Dev snapshots
+Where the repository variable `REGISTRY_URL` is set (with `REGISTRY_USER` and the secret
+`REGISTRY_TOKEN`), every state of `main` which passes the checks is uploaded as
+`X.Y.Z.devN` (N being the number of commits) to that PyPI-compatible package registry, by
+`scripts/publish.py`; so are releases. Keeping only the newest is up to the registry. Nothing
+is sent to PyPI but releases. `RUNNER` chooses the runner label (else `ubuntu-latest`).
 
 ## Compute graphs
 The user documentation comes with plexure: `plexure docs`, or **Help → Documentation** in

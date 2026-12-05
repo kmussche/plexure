@@ -1,4 +1,4 @@
-# Distributable Python artifacts (published to Forgejo Packages): a manylinux abi3 wheel (bundling the
+# Distributable Python artifacts (published to PyPI): a manylinux abi3 wheel (bundling the
 # `plexure` CLI/UI executable; no compiler
 # needed on install) and an sdist. zig is used as the linker so the wheel only
 # requires an old glibc, instead of the very recent one in nixpkgs.

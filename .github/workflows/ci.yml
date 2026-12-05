@@ -1,0 +1,39 @@
+name: nix flake check
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+jobs:
+  check:
+    # Where it runs is the choice of the repository variable RUNNER; GitHub's runners else.
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      # Show the logs of what fails, and every failure rather than the first.
+      - run: nix flake check -L --keep-going
+
+  # A snapshot of every state of main which passes the checks, in the package registry
+  # named by the repository variable REGISTRY_URL (none: no snapshots).
+  snapshot:
+    needs: check
+    if: vars.REGISTRY_URL != '' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version counts the commits
+      - uses: ./.github/actions/setup-nix
+      - name: set the dev version
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#git -c python3 scripts/publish.py version dev
+      # Setting the version makes the tree dirty, so tell the build its commit.
+      - name: build
+        env:
+          PLEXURE_COMMIT: ${{ github.sha }}
+        run: nix build -L --impure .#plexure-wheel -o dist
+      - name: upload
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+          REGISTRY_USER: ${{ vars.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist

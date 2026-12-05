@@ -82,7 +82,7 @@ Cargo workspace in `crates/`; put logic in `plexure-core` and keep frontends thi
 - `nix/packages/`: `plexure` (default), `plexure-web` (wasm bundle), `plexure-pyodide` (the whole distribution, for the nix package), `plexure-py` (module for nix users), `plexure-licenses` (third-party license notices), `plexure-wheel` (manylinux wheel + sdist, built with maturin + zig; the wheel bundles the zig-built `plexure` executable in `python/plexure/bin/`, launched by `plexure._cli`). `nix/checks/`: clippy, clippy-no-features (without default features), clippy-web, cargo-test, pytest, ruff (lints and format of the Python code), basedpyright (types of the Python code and of that in the guide), examples (runs `examples/*.py` through `plexure web`), wheel (installs the built wheel offline and tests it), e2e, vm. `nix/common.nix`: shared crane args.
 
 ## Publishing
-Packages go to the PyPI registry of Forgejo Packages, not to PyPI. CI publishes a dev snapshot `X.Y.Z.devN` of every state of `main` which passes the checks and keeps the last 5; a `vX.Y.Z` tag publishes a release (`.forgejo/workflows/`, `scripts/publish.py`). `Cargo.toml` has the version of the next release, so bump it after releasing.
+Releases go to PyPI by trusted publishing from GitHub Actions (`.github/workflows/release.yml`, `scripts/publish.py`); a `vX.Y.Z` tag releases. Where the repository variable `REGISTRY_URL` is set (a private registry), CI also uploads a dev snapshot `X.Y.Z.devN` of every state of `main` which passes the checks, and releases. The workflows name no host or runner: those are repository variables (`RUNNER`, `REGISTRY_*`). `Cargo.toml` has the version of the next release, so bump it after releasing.
 
 ## Development Workflow
 Use `nix develop` (or direnv). Agents are encouraged to use the following commands for verification:
@@ -94,7 +94,7 @@ Use `nix develop` (or direnv). Agents are encouraged to use the following comman
 - `build-web`: build the wasm bundle into `target/web-dist` (then rebuild `plexure-cli` to embed it). Unlike the nix package it does not run `wasm-opt`, which takes a while.
 - What is shipped (the nix packages `plexure`, `plexure-web`, `plexure-wheel`) is built with fat LTO (`shipEnv` in `nix/common.nix`). Cargo's release profile is left alone, so that local rebuilds stay quick.
 - `e2e`: build everything and run the Playwright tests locally.
-- `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what Forgejo CI runs (`.forgejo/workflows`), so everything must be a nix check to run in CI.
+- `nix flake check -L`: the full suite (clippy incl. wasm, Rust tests, pytest, Playwright e2e, VM tests). This is what CI runs (`.github/workflows`), so everything must be a nix check to run in CI.
 - `nix fmt`: To ensure code style consistency.
 - `ruff check && ruff format`: Python code has to pass ruff with its default rules (the `ruff` check), as editors run it on it. Annotate figures with `matplotlib.figure.Figure`: type checkers reject `plt.Figure`. `pyproject.toml` configures ruff and basedpyright to find `plexure` in `python/`.
 - `basedpyright`: the Python code, also that in the guide (`scripts/guide-code.py`), has to be free of type errors and warnings (the `basedpyright` check). `pyproject.toml` turns off some rules for `tests/`. Annotate what nodes are given with `SetProgress`, `ShouldStop` and `SetValue[T]`.

@@ -1,30 +1,24 @@
 #!/usr/bin/env python3
-"""Publishes plexure to the PyPI registry of Forgejo Packages (used by CI).
+"""Versions and uploads for the CI (the workflows in `.github/workflows`).
 
     publish.py version dev     give the sources the version of a dev snapshot
     publish.py version TAG     check that the sources have the version of a release tag
-    publish.py upload DIR...   upload what is in the directories, then remove old
-                               dev snapshots (releases are always kept)
+    publish.py upload DIR...   upload what is in the directories to a package registry
+                               which speaks the PyPI upload protocol
 
-`upload` needs $FORGEJO_URL, $FORGEJO_OWNER, $FORGEJO_TOKEN (with the
-`write:package` scope) and twine.
+`upload` needs $REGISTRY_URL (of the upload endpoint), $REGISTRY_USER,
+$REGISTRY_TOKEN and twine. Releases on PyPI do not use it. Keeping only the newest
+snapshots is for the registry to do.
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
 import tomllib
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGES = ("plexure",)
-KEEP_DEV = 5
-DEV = re.compile(r"(\d+)\.(\d+)\.(\d+)\.dev(\d+)")
 
 
 def cargo_version():
@@ -72,84 +66,20 @@ def check_release_version(tag):
     print(version)
 
 
-def api(method, path):
-    request = urllib.request.Request(
-        f"{os.environ['FORGEJO_URL']}/api/v1/packages/{os.environ['FORGEJO_OWNER']}{path}",
-        method=method,
-        headers={"Authorization": f"token {os.environ['FORGEJO_TOKEN']}"},
-    )
-    with urllib.request.urlopen(request) as response:
-        body = response.read()
-    return json.loads(body) if body else None
-
-
-def project(filename):
-    """The name and version of a wheel or sdist."""
-    name, version = filename.removesuffix(".tar.gz").split("-")[:2]
-    return name.replace("_", "-"), version
-
-
-def uploaded(name, version):
-    try:
-        files = api("GET", f"/pypi/{name}/{version}/files")
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return set()
-        raise
-    return {file["name"] for file in files}  # pyright: ignore[reportOptionalIterable]
-
-
-def versions(name):
-    found, page = [], 1
-    while True:
-        query = urllib.parse.urlencode(
-            {"type": "pypi", "q": name, "page": page, "limit": 50}
-        )
-        batch = api("GET", f"?{query}")
-        if not batch:
-            return found
-        # `q` matches parts of names.
-        found += [package["version"] for package in batch if package["name"] == name]
-        page += 1
-
-
-def outdated(all_versions):
-    """The dev snapshots beyond the newest `KEEP_DEV`."""
-    dev = [version for version in all_versions if DEV.fullmatch(version)]
-    dev.sort(key=lambda v: tuple(map(int, DEV.fullmatch(v).groups())), reverse=True)  # pyright: ignore[reportOptionalMemberAccess]
-    return dev[KEEP_DEV:]
-
-
 def upload(directories):
-    files = [file for d in directories for file in sorted(Path(d).iterdir())]
-    repository = (
-        f"{os.environ['FORGEJO_URL']}/api/packages/{os.environ['FORGEJO_OWNER']}/pypi"
-    )
-    twine_env = os.environ | {
-        "TWINE_USERNAME": os.environ["FORGEJO_OWNER"],
-        "TWINE_PASSWORD": os.environ["FORGEJO_TOKEN"],
+    files = [str(file) for d in directories for file in sorted(Path(d).iterdir())]
+    # Not pypi.org: that takes the releases, through trusted publishing (see release.yml).
+    env = os.environ | {
+        "TWINE_REPOSITORY_URL": os.environ["REGISTRY_URL"],
+        "TWINE_USERNAME": os.environ["REGISTRY_USER"],
+        "TWINE_PASSWORD": os.environ["REGISTRY_TOKEN"],
     }
-    for file in files:
-        # Forgejo refuses a file twice, as when a job is run again.
-        if file.name in uploaded(*project(file.name)):
-            print(f"{file.name} is there already", flush=True)
-            continue
-        subprocess.run(
-            [
-                "twine",
-                "upload",
-                "--non-interactive",
-                "--repository-url",
-                repository,
-                file,
-            ],
-            env=twine_env,
-            check=True,
-        )
-    for name in PACKAGES:
-        for version in outdated(versions(name)):
-            print(f"removing {name} {version}", flush=True)
-            api("DELETE", f"/pypi/{name}/{version}")
+    # A job run again uploads files which are there already.
+    subprocess.run(
+        ["twine", "upload", "--non-interactive", "--skip-existing", *files],
+        env=env,
+        check=True,
+    )
 
 
 def main():

@@ -1,0 +1,22 @@
+name: set up nix
+description: >
+  Installs nix on the runners of GitHub, which have none. Self-hosted runners are
+  expected to have it.
+runs:
+  using: composite
+  steps:
+    - name: free disk space
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+    - name: install nix
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSfL https://install.determinate.systems/nix \
+          | sh -s -- install linux --no-confirm --extra-conf "sandbox = true"
+        echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+    - name: show nix
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: nix --version && nix config show | grep -E 'experimental|sandbox'

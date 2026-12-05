@@ -1,0 +1,65 @@
+name: release
+# A tag vX.Y.Z publishes to PyPI (trusted publishing, no token) from GitHub, and to the
+# registry named by REGISTRY_URL, if there is one, from anywhere else.
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  check:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - name: check that the tag is the version
+        # Not interpolated into the command: a tag name may contain shell syntax.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#python3 -c python3 scripts/publish.py version "$TAG"
+      - run: nix flake check -L --keep-going
+
+  registry:
+    needs: check
+    if: vars.REGISTRY_URL != ''
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - run: nix build -L .#plexure-wheel -o dist
+      - name: upload
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+          REGISTRY_USER: ${{ vars.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist
+
+  # Building and publishing are apart, so that only the job which publishes can ask
+  # for the identity token, and runs nothing but the upload.
+  build-pypi:
+    needs: check
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - run: nix build -L .#plexure-wheel -o result
+      # `result` is a link into the nix store.
+      - run: mkdir dist && cp -L result/* dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build-pypi
+    runs-on: ubuntu-latest
+    # Named in the trusted publisher on PyPI; may be given required reviewers.
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
