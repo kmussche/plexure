@@ -93,7 +93,7 @@ impl Engine {
     pub(super) fn read_annotations(&mut self) {
         self.annotations.clear();
         self.history.clear();
-        let Some(database) = &mut self.database else {
+        let Some(database) = self.stored.database_mut() else {
             return;
         };
         for (&of, table) in &database.annotations {
@@ -112,7 +112,7 @@ impl Engine {
 
     /// The table and records of a table of metadata, or why there are none.
     fn records(&self, id: MetadataId) -> Result<(&Table, &Records), String> {
-        let database = self.database.as_ref().ok_or("there is no database")?;
+        let database = self.stored.database().ok_or("there is no database")?;
         let table = database
             .annotations
             .get(&id)
@@ -353,7 +353,7 @@ impl Engine {
             let saved = match self.records(table) {
                 Ok((found, records)) if !records.drafts.is_empty() => {
                     let found = found.clone();
-                    let database = self.database.as_mut().expect("there are records");
+                    let database = self.stored.database_mut().expect("there are records");
                     database.results.save_drafts(&found)
                 }
                 _ => continue,
@@ -383,7 +383,7 @@ impl Engine {
             let reverted = match self.records(table) {
                 Ok((found, records)) if !records.drafts.is_empty() => {
                     let found = found.clone();
-                    let database = self.database.as_mut().expect("there are records");
+                    let database = self.stored.database_mut().expect("there are records");
                     database.results.revert_drafts(&found)
                 }
                 _ => continue,
@@ -510,7 +510,7 @@ impl Engine {
 
     /// Writes a step to the drafts; returns it with the id a new record got.
     fn apply_step(&mut self, table: MetadataId, mut step: Step) -> Result<Step, String> {
-        let database = self.database.as_mut().ok_or("there is no database")?;
+        let database = self.stored.database_mut().ok_or("there is no database")?;
         let found = database
             .annotations
             .get(&table)
@@ -594,7 +594,7 @@ impl Engine {
     /// The tables of metadata and what the database has of them.
     pub fn metadata_status(&mut self) -> MetadataStatus {
         let mut status = MetadataStatus::default();
-        let Some(database) = &mut self.database else {
+        let Some(database) = self.stored.database_mut() else {
             status.problem = Some("there is no database".into());
             return status;
         };
@@ -655,7 +655,7 @@ impl Engine {
         let metadata = self.graph.metadata().iter().find(|t| t.name == model);
         let metadata =
             metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
-        let database = self.database.as_ref().ok_or("there is no database")?;
+        let database = self.stored.database().ok_or("there is no database")?;
         match database.annotations.get(&metadata.id) {
             Some(Ok(table)) => Ok(table.clone()),
             _ => database.disabled.get(&metadata.id).cloned().ok_or_else(|| {
@@ -668,7 +668,7 @@ impl Engine {
     /// [`crate::Results::migrate_table`].
     pub fn migrate_metadata(&mut self, model: &str) -> Result<String, String> {
         let table = self.model_table(model)?;
-        let database = self.database.as_mut().ok_or("there is no database")?;
+        let database = self.stored.database_mut().ok_or("there is no database")?;
         let said = database.results.migrate_table(&table)?;
         self.metadata_changed(&table);
         Ok(said)
@@ -678,7 +678,7 @@ impl Engine {
     /// [`crate::Results::archive_table`].
     pub fn archive_metadata(&mut self, model: &str) -> Result<String, String> {
         let table = self.model_table(model)?;
-        let database = self.database.as_mut().ok_or("there is no database")?;
+        let database = self.stored.database_mut().ok_or("there is no database")?;
         let said = database.results.archive_table(&table)?;
         self.metadata_changed(&table);
         Ok(said)
@@ -686,7 +686,7 @@ impl Engine {
 
     /// Looks at the table again, and at what is computed from it.
     fn metadata_changed(&mut self, table: &Table) {
-        let Some(database) = &mut self.database else {
+        let Some(database) = self.stored.database_mut() else {
             return;
         };
         let usable = database
@@ -1122,7 +1122,7 @@ mod tests {
                 .contains("no table of metadata")
         );
         // What cannot be used is told, and named for those who deal with it.
-        let mut database = e.database.take().unwrap();
+        let mut database = e.stored.take_database().unwrap();
         let table = database.annotations.remove(&TABLE).unwrap().unwrap();
         database
             .annotations
@@ -1370,8 +1370,8 @@ mod tests {
     #[test]
     fn a_table_which_cannot_be_used_says_why_and_nothing_else_is_affected() {
         let (mut e, results) = engine();
-        let table = e.database.as_ref().unwrap().annotations[&TABLE].clone();
-        let mut database = e.database.take().unwrap();
+        let table = e.stored.database().unwrap().annotations[&TABLE].clone();
+        let mut database = e.stored.take_database().unwrap();
         database
             .annotations
             .insert(TABLE, Err("its model changed".into()));

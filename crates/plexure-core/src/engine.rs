@@ -5,7 +5,7 @@
 
 use crate::cache::DataSource;
 use crate::cache::{Entry, Key};
-use crate::database::{self, Database, ResultType, Stored};
+use crate::database::{self, Database};
 use crate::graph::Query;
 use crate::graph::{
     Binding, BranchSource, Conditional, EdgeKind, Graph, MetadataId, NodeId, ParamId, ParamKey,
@@ -13,7 +13,7 @@ use crate::graph::{
 };
 use crate::history::{Outcome, RunParam};
 use crate::protocol::{
-    AnnotationForm, Arg, Displayed, Failure, Output, QueryData, Request, RunId, StoreTo, Written,
+    AnnotationForm, Arg, Displayed, Failure, Output, Request, RunId, StoreTo, Written,
 };
 use crate::table::DATAFRAME;
 
@@ -22,21 +22,23 @@ mod demand;
 mod memory;
 mod params;
 mod runs;
+mod stored;
 use crate::recent::RecentValues;
 use crate::saved::SavedValue;
 use crate::select::{
     self, CellValue, Mark, PickedRow, RowQuery, SavedSelection, Selected, TableRef,
 };
 use crate::state::StoredTable;
-use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
-use crate::value::{Kind, Limits, ValueType};
+use crate::table::{Page, PageQuery};
+use crate::value::{Kind, Limits};
 use demand::Demand;
 use memory::Memory;
 use params::Params;
 use runs::Runs;
 pub use runs::{Active, Ended};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use stored::{Stored, columns_of};
 
 /// The value of a parameter as the user sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,26 +214,14 @@ pub struct Engine {
     without_browsers: bool,
     memory: Memory,
     flushes: Flushes,
-    database: Option<Database>,
-    /// Keys the database had nothing for.
-    missed: BTreeMap<NodeId, Key>,
-    /// The runs whose results the database has, of those stored by this engine.
-    saved: HashMap<(NodeId, Key), RunId>,
+    stored: Stored,
     /// About the results of nodes and the database.
     warnings: BTreeMap<NodeId, String>,
-    /// What the database has of the nodes whose results can be seen as a table.
-    tables: BTreeMap<NodeId, StoredTable>,
-    /// What queries of a node get, or why nothing.
-    queries: BTreeMap<NodeId, Result<QueryData, String>>,
-    /// Digests of those, see [`Key::data`].
-    digests: BTreeMap<NodeId, String>,
     /// All records and drafts of the tables of metadata of the database, or why
     /// there are none.
     annotations: BTreeMap<MetadataId, Result<annotating::Records, String>>,
     /// What can be taken back, by node and parameter values.
     history: BTreeMap<(NodeId, String), annotating::History>,
-    /// The revision given to those last; apart between engines, like run ids.
-    revision: u64,
 }
 
 impl Engine {
@@ -309,7 +299,7 @@ impl Engine {
     /// engines.
     pub fn number_from(&mut self, first_run: RunId) {
         self.runs.number_from(first_run);
-        self.revision = self.revision.max(first_run);
+        self.stored.number_from(first_run);
     }
 
     /// The next run id that has not been used.
@@ -670,15 +660,12 @@ impl Engine {
 
     /// Gives the database of the graph which is about to be set.
     pub fn set_database(&mut self, database: Option<Database>) {
-        self.database = database;
+        self.stored.set_database(database);
     }
 
     /// Why `persist` nodes keep nothing in the database.
     pub fn disabled(&self) -> BTreeMap<NodeId, String> {
-        let tables = self.database.iter().flat_map(|d| &d.tables);
-        tables
-            .filter_map(|(&node, table)| Some((node, table.as_ref().err()?.clone())))
-            .collect()
+        self.stored.disabled()
     }
 
     /// What is to be said about results and the database, by node.
@@ -701,7 +688,7 @@ impl Engine {
         self.demand.forget();
         self.runs.clear();
         self.requests.clear();
-        self.database = None;
+        self.stored.set_database(None);
         self.forget_stored();
     }
 
@@ -709,59 +696,34 @@ impl Engine {
     fn forget_stored(&mut self) {
         self.memory.clear();
         self.flushes = Flushes::default();
-        self.missed.clear();
-        self.saved.clear();
+        self.stored.clear();
         self.warnings.clear();
-        self.tables.clear();
-        self.queries.clear();
-        self.digests.clear();
         self.annotations.clear();
         self.history.clear();
     }
 
     /// The stored results which can be seen as tables.
     pub fn stored_tables(&self) -> &BTreeMap<NodeId, StoredTable> {
-        &self.tables
+        self.stored.tables()
     }
 
     /// See [`Key::data`].
     pub fn digests(&self) -> &BTreeMap<NodeId, String> {
-        &self.digests
+        self.stored.digests()
     }
 
     /// Takes the digests of a server, for a [`Place::Browser`] engine, which has
     /// no database.
     pub fn follow_digests(&mut self, digests: &BTreeMap<NodeId, String>) {
-        self.digests.clone_from(digests);
+        self.stored.follow_digests(digests);
     }
 
     /// Reads what queries of `node` get. What is computed from other data than
     /// that is computed again.
     fn read_queried(&mut self, node: NodeId) {
-        let data = match &mut self.database {
-            None => Err("there is no database".to_owned()),
-            Some(database) => match database.tables.get(&node) {
-                None => Err("it keeps nothing in the database".to_owned()),
-                Some(Err(why)) => Err(why.clone()),
-                Some(Ok(table)) if table.fields.is_empty() => {
-                    Err("its results cannot be queried".to_owned())
-                }
-                Some(Ok(table)) => database
-                    .results
-                    .read(table, None, 0, None)
-                    .and_then(|rows| table.data(&rows))
-                    .map_err(|error| format!("cannot read the database: {error}")),
-            },
-        };
-        if self.queries.get(&node) == Some(&data) {
-            return;
+        if self.stored.read_queried(node) {
+            self.invalidate(self.graph.history_dependents(node));
         }
-        match &data {
-            Ok(data) => self.digests.insert(node, database::digest(data)),
-            Err(_) => self.digests.remove(&node),
-        };
-        self.queries.insert(node, data);
-        self.invalidate(self.graph.history_dependents(node));
     }
 
     /// Looks at what the database has of `node` again.
@@ -769,34 +731,13 @@ impl Engine {
         if self.place != Place::Browser && self.graph.queried().contains(&node) {
             self.read_queried(node);
         }
-        let Some(database) = &mut self.database else {
-            return;
-        };
-        let Some(Ok(table)) = database.tables.get(&node) else {
-            return;
-        };
-        if table.fields.is_empty() {
-            return;
-        }
-        let columns = columns_of(table);
-        let info = database
-            .results
-            .count(table)
-            .map(|rows| TableInfo {
-                rows,
-                array: false,
-                columns: columns.into(),
-            })
-            .map_err(|error| format!("cannot read the database: {error}"));
-        self.revision += 1;
-        let revision = self.revision;
-        self.tables.insert(node, StoredTable { revision, info });
+        self.stored.refresh_table(node);
     }
 
     fn refresh_all(&mut self) {
         self.read_annotations();
         let mut nodes = self.graph.queried();
-        nodes.extend(self.database.iter().flat_map(|d| d.tables.keys()));
+        nodes.extend(self.stored.table_nodes());
         for node in nodes {
             self.refresh(node);
         }
@@ -804,70 +745,7 @@ impl Engine {
 
     /// Rows of the stored results of a node, see [`PageQuery::stored`].
     pub fn stored_page(&mut self, query: PageQuery) -> Page {
-        let rows = self.stored_rows(&query);
-        let (marked, outdated) = self.stored_marks(&query);
-        Page {
-            query,
-            rows,
-            marked,
-            outdated,
-        }
-    }
-
-    /// Where the row of the mark is, and which rows of the page are outdated.
-    fn stored_marks(&mut self, query: &PageQuery) -> (Option<u64>, Vec<u64>) {
-        let none = (None, Vec::new());
-        let Some(database) = &mut self.database else {
-            return none;
-        };
-        let table = query.stored.and_then(|node| database.tables.get(&node));
-        let Some(Ok(table)) = table else {
-            return none;
-        };
-        let sort = query.sort.map(|s| (s.column, s.descending));
-        let results = &mut database.results;
-        let limit = u64::from(query.limit.min(MAX_PAGE));
-        let keys = results.read_keys(table, sort, query.offset, Some(limit));
-        let outdated = (query.offset..)
-            .zip(keys.unwrap_or_default())
-            .filter(|(_, key)| table.outdated(key, &self.digests))
-            .map(|(position, _)| position)
-            .collect();
-        // All rows are looked through: there are not so many.
-        let marked = query.mark.as_ref().and_then(|mark| {
-            let keys = results.read_keys(table, sort, 0, None).ok()?;
-            let found = keys.iter().position(|key| {
-                key_values(table, key).iter().all(|(column, value)| {
-                    let wanted = mark.values.iter().find(|(c, _)| c == column);
-                    wanted.is_some_and(|(_, wanted)| select::same(wanted, value))
-                })
-            })?;
-            Some(found as u64)
-        });
-        (marked, outdated)
-    }
-
-    fn stored_rows(&mut self, query: &PageQuery) -> Result<Rows, String> {
-        let none = || "there are no stored results to show".to_owned();
-        let database = self.database.as_mut().ok_or_else(none)?;
-        let table = query.stored.and_then(|node| database.tables.get(&node));
-        let Some(Ok(table)) = table else {
-            return Err(none());
-        };
-        let sort = query.sort.map(|s| (s.column, s.descending));
-        let limit = u64::from(query.limit.min(MAX_PAGE));
-        let rows = database
-            .results
-            .read(table, sort, query.offset, Some(limit))
-            .map_err(|error| format!("cannot read the database: {error}"))?;
-        rows.iter()
-            .map(|row| {
-                let cells = table.fields.iter().zip(row);
-                cells
-                    .map(|(field, cell)| field.text(cell).map(Some))
-                    .collect()
-            })
-            .collect()
+        self.stored.page(query)
     }
 
     /// The values of all parameters, to be kept across restarts.
@@ -1031,7 +909,8 @@ impl Engine {
         let node = query.table.node;
         // The rows may have changed meanwhile.
         let current = self
-            .tables
+            .stored
+            .tables()
             .get(&node)
             .is_some_and(|t| t.revision == query.run);
         if !current || !query.table.stored {
@@ -1073,18 +952,7 @@ impl Engine {
         sort: Option<(usize, bool)>,
         position: u64,
     ) -> Option<Vec<(String, CellValue)>> {
-        let database = self.database.as_mut()?;
-        let Some(Ok(table)) = database.tables.get(&node) else {
-            return None;
-        };
-        let results = &mut database.results;
-        let key = results.read_keys(table, sort, position, Some(1)).ok()?;
-        let row = results.read(table, sort, position, Some(1)).ok()?;
-        let mut values = key_values(table, key.first()?);
-        // The result is the last field.
-        let (field, cell) = table.fields.iter().zip(row.first()?).next_back()?;
-        values.push((field.column.clone(), typed_value(field.ty, cell)));
-        Some(values)
+        self.stored.stored_row(node, sort, position)
     }
 
     /// What selecting in `table` sets: by column, which for stored results is
@@ -1093,9 +961,7 @@ impl Engine {
         if !table.stored {
             return select::targets(&self.graph, table.node);
         }
-        let database = self.database.as_ref();
-        let found = database.and_then(|d| d.tables.get(&table.node));
-        let Some(Ok(found)) = found else {
+        let Some(found) = self.stored.table(table.node) else {
             return Vec::new();
         };
         let restored = found
@@ -1230,7 +1096,7 @@ impl Engine {
 
     /// What to say about results nothing can be selected in, by node.
     pub fn selection_warnings(&self) -> BTreeMap<NodeId, String> {
-        let stored = self.tables.iter().filter_map(|(&node, table)| {
+        let stored = self.stored.tables().iter().filter_map(|(&node, table)| {
             let columns = &table.info.as_ref().ok()?.columns;
             Some((node, select::stored_problem(&self.graph, node, columns)?))
         });
@@ -1307,7 +1173,7 @@ impl Engine {
                 continue;
             }
             self.warnings.remove(&node);
-            self.missed.remove(&node);
+            self.stored.forget_miss(node);
             match std::mem::take(&mut self.nodes[node.0]) {
                 NodeState::Running { run } => {
                     self.runs.make_stale(run);
@@ -1364,7 +1230,7 @@ impl Engine {
         }
         let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
         for queried in self.graph.history_set(node) {
-            let digest = self.digests.get(&queried)?.clone();
+            let digest = self.stored.digest(queried)?.clone();
             key.data.push((DataSource::Query(queried), digest));
         }
         for (of, all) in self.graph.table_set(node) {
@@ -1429,16 +1295,10 @@ impl Engine {
         let nodes = self.with_downstream(node);
         for &node in &nodes {
             *self.flushes.cleared.entry(node).or_default() += 1;
-            let Some(database) = &mut self.database else {
-                continue;
-            };
-            // A table of a node which keeps nothing there is left alone.
-            if let Some(Ok(table)) = database.tables.get(&node) {
-                if let Err(error) = database.results.clear(table) {
-                    let warning = format!("cannot clear the database: {error}");
+            if let Some(warning) = self.stored.clear_node(node) {
+                if let Some(warning) = warning {
                     self.warnings.insert(node, warning);
                 }
-                self.saved.retain(|(saved, _), _| *saved != node);
                 self.refresh(node);
             }
         }
@@ -1508,7 +1368,7 @@ impl Engine {
         let Some(key) = active.key.clone().filter(|_| !active.discard) else {
             // What was loaded stays where it is.
             if !active.loading {
-                self.discard(active.node, value);
+                self.stored.discard(active.node, value);
             }
             return (Vec::new(), None);
         };
@@ -1535,22 +1395,6 @@ impl Engine {
         (dropped, warning)
     }
 
-    /// Removes what the worker wrote for a result which is not stored.
-    fn discard(&mut self, node: NodeId, value: Option<Written>) {
-        let Some(database) = &mut self.database else {
-            return;
-        };
-        let Some(Ok(table)) = database.tables.get(&node) else {
-            return;
-        };
-        let result = match value {
-            Some(Written::File(path)) => Stored::File(path),
-            Some(Written::Json(text)) => Stored::Json(text),
-            _ => return,
-        };
-        database.results.discard(table, &result);
-    }
-
     /// Stores the result of a run in the database; why not, if it should have.
     fn save(
         &mut self,
@@ -1560,84 +1404,21 @@ impl Engine {
         mismatch: bool,
         value: Option<Written>,
     ) -> Option<String> {
-        let database = self.database.as_mut()?;
-        let Some(Ok(table)) = database.tables.get(&node) else {
-            return None;
-        };
-        // A newer result, as when a stale run finishes late.
-        let at = (node, key.clone());
-        if self.saved.get(&at).is_some_and(|&newer| newer > run) {
-            self.discard(node, value);
-            return None;
+        let (warning, saved) = self.stored.save(run, node, key, mismatch, value);
+        if saved {
+            self.refresh(node);
         }
-        let row = if mismatch {
-            Err("the result does not match the annotation".to_owned())
-        } else {
-            table.row(key)
-        };
-        let result = match &value {
-            None => Err("the result cannot be written".to_owned()),
-            Some(Written::Error(why)) => Err(why.clone()),
-            Some(Written::Value(text)) => table.cell(text).map(Stored::Value),
-            Some(Written::File(path)) => Ok(Stored::File(path.clone())),
-            Some(Written::Npy(data)) => Ok(Stored::Npy(data.clone())),
-            Some(Written::Json(text)) => Ok(Stored::Json(text.clone())),
-        };
-        let (row, result) = match row.and_then(|row| Ok((row, result?))) {
-            Ok(found) => found,
-            Err(why) => {
-                self.discard(node, value);
-                return Some(format!("not stored: {why}"));
-            }
-        };
-        if let Err(error) = database.results.save(table, &row, &result) {
-            database.results.discard(table, &result);
-            return Some(format!("cannot write the database: {error}"));
-        }
-        self.saved.insert(at, run);
-        // It may be what the node is waiting for.
-        self.missed.remove(&node);
-        self.refresh(node);
-        None
+        warning
     }
 
     /// What the database has for the current values of `node`, as the worker takes
     /// it; each key is only asked for once.
     fn load(&mut self, node: NodeId, key: &Key) -> Option<Written> {
-        let database = self.database.as_mut()?;
-        let Some(Ok(table)) = database.tables.get(&node) else {
-            return None;
-        };
-        if self.missed.get(&node) == Some(key) {
-            return None;
+        let (value, warning) = self.stored.load(node, key);
+        if let Some(warning) = warning {
+            self.warnings.insert(node, warning);
         }
-        let found = match table.row(key) {
-            Err(why) => Err(format!("not stored: {why}")),
-            Ok(row) => database
-                .results
-                .load(table, &row)
-                .and_then(|found| {
-                    let written = |result| {
-                        Ok(match result {
-                            Stored::Value(cell) => Written::Value(table.text(&cell)?),
-                            Stored::File(path) => Written::File(path),
-                            Stored::Npy(data) => Written::Npy(data),
-                            Stored::Json(text) => Written::Json(text),
-                        })
-                    };
-                    found.map(written).transpose()
-                })
-                .map_err(|error| format!("cannot read the database: {error}")),
-        };
-        match found {
-            Ok(Some(value)) => return Some(value),
-            Ok(None) => {}
-            Err(warning) => {
-                self.warnings.insert(node, warning);
-            }
-        }
-        self.missed.insert(node, key.clone());
-        None
+        value
     }
 
     /// A run raised an exception.
@@ -1660,7 +1441,7 @@ impl Engine {
                 Some(key) => {
                     let warning = format!("cannot load the stored result: {}", failure.message);
                     self.warnings.insert(active.node, warning);
-                    self.missed.insert(active.node, key);
+                    self.stored.miss(active.node, key);
                     self.nodes[active.node.0] = NodeState::Waiting;
                 }
                 None => self.nodes[active.node.0] = NodeState::Failed { failure },
@@ -1681,7 +1462,7 @@ impl Engine {
         self.requests.clear();
         // And with it what it kept.
         self.memory.drop_all();
-        self.missed.clear();
+        self.stored.forget_misses();
         for i in 0..self.nodes.len() {
             let owned = self.owns(NodeId(i));
             let state = &mut self.nodes[i];
@@ -1801,23 +1582,12 @@ impl Engine {
 
     /// The data storage, as the worker is told.
     fn data(&self) -> Option<String> {
-        let data = self.database.as_ref()?.data.as_ref()?;
-        Some(data.to_str()?.to_owned())
+        self.stored.data()
     }
 
     /// Where the worker is to write the result of `node` for `key`, if it is to.
     fn store_to(&self, node: NodeId, key: Option<&Key>) -> Option<StoreTo> {
-        let Some(Ok(table)) = self.database.as_ref()?.tables.get(&node) else {
-            return None;
-        };
-        // Else it cannot be stored, which is said when it is done.
-        if table.result != ResultType::Object || table.row(key?).is_err() {
-            return None;
-        }
-        Some(StoreTo {
-            data: self.data()?,
-            folder: table.folder.clone(),
-        })
+        self.stored.store_to(node, key)
     }
 
     /// Notes a run which is about to be requested.
@@ -1996,7 +1766,7 @@ impl Engine {
                 what: Query::History,
             } = *binding
             {
-                match self.queries.get(&from) {
+                match self.stored.query_data(from) {
                     Some(Ok(data)) => args.push(Arg::History {
                         name: input.name.clone(),
                         data: data.clone(),
@@ -2175,50 +1945,6 @@ impl Engine {
             });
             NodeState::Running { run }
         }
-    }
-}
-
-/// The columns of stored results as a data frame has them.
-fn columns_of(table: &database::Table) -> Vec<Column> {
-    let column = |f: &database::Field| Column {
-        name: f.name.clone(),
-        dtype: f.dtype().to_owned(),
-    };
-    table.fields.iter().map(column).collect()
-}
-
-/// What a row of stored results is found by, as a selection has it: by the names
-/// of the columns of the database.
-fn key_values(table: &database::Table, key: &[database::Cell]) -> Vec<(String, CellValue)> {
-    let value = |(column, cell): (&database::Column, &database::Cell)| {
-        // Bools are integers in the database.
-        let field = table.fields.iter().find(|f| f.column == column.name);
-        let value = match field {
-            Some(field) => typed_value(field.ty, cell),
-            None => value_of(cell),
-        };
-        (column.name.clone(), value)
-    };
-    table.columns.iter().zip(key).map(value).collect()
-}
-
-/// A cell of the database as a selection has it.
-fn value_of(cell: &database::Cell) -> CellValue {
-    match cell {
-        database::Cell::Int(number) => (*number).into(),
-        // JSON has no infinity.
-        database::Cell::Real(number) if !number.is_finite() => format!("{number:?}").into(),
-        database::Cell::Real(number) => (*number).into(),
-        database::Cell::Text(text) => text.clone().into(),
-        database::Cell::Null => CellValue::Null,
-    }
-}
-
-/// The same of a column of type `ty`.
-fn typed_value(ty: ValueType, cell: &database::Cell) -> CellValue {
-    match (ty, cell) {
-        (ValueType::Bool, database::Cell::Int(number)) => (*number == 1).into(),
-        _ => value_of(cell),
     }
 }
 

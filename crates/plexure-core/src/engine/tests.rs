@@ -3,6 +3,7 @@ use crate::database::{Cell, Results, Stored, Table};
 use crate::graph::GraphBuilder;
 use crate::graph::ResultKind;
 use crate::graph::{DefaultValue, Input, Storage};
+use crate::table::{Column, TableInfo};
 use crate::value::Choices;
 use std::sync::{Arc, Mutex};
 
