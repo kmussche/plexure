@@ -56,8 +56,11 @@ pub enum EdgeKind {
     /// node it comes from edits ([`Binding::Table`]). It orders nothing: what
     /// edits a table may take from what queries it.
     Table,
-    /// A node is drawn on the images of another one.
-    Overlay,
+    /// What a node computes is shown together with the result of another one,
+    /// for its view only (shapes drawn on images today). The payload depends on
+    /// the view of the node it goes to. It is no data dependency and not in any
+    /// key.
+    DisplayData,
     /// A node says what a parameter is like.
     Definition,
     /// An input gets a function setting a parameter ([`Binding::Setter`]).
@@ -101,7 +104,7 @@ impl EdgeKind {
             Self::Query(_)
             | Self::Table
             | Self::Argument
-            | Self::Overlay
+            | Self::DisplayData
             | Self::Definition
             | Self::Setter
             | Self::Feedback
@@ -118,7 +121,7 @@ impl EdgeKind {
             Self::Data
             | Self::Query(_)
             | Self::Argument
-            | Self::Overlay
+            | Self::DisplayData
             | Self::Definition
             | Self::Setter
             | Self::Select
@@ -137,7 +140,7 @@ impl EdgeKind {
             Self::Definition => EdgeGroup::Definition,
             Self::Query(Query::History) => EdgeGroup::History,
             Self::Table => EdgeGroup::Annotations,
-            Self::Overlay => EdgeGroup::Overlay,
+            Self::DisplayData => EdgeGroup::Overlay,
             Self::Setter | Self::Feedback => EdgeGroup::Setter,
             Self::Select => EdgeGroup::Select,
             Self::Branch => EdgeGroup::Data,
@@ -158,7 +161,7 @@ impl EdgeKind {
             | Self::Branch
             | Self::Condition
             | Self::Decision => Followed::Always,
-            Self::Overlay => Followed::AtTheEnd,
+            Self::DisplayData => Followed::AtTheEnd,
         }
     }
 
@@ -169,7 +172,7 @@ impl EdgeKind {
             // The keys of a table are found from the binding, not the edge.
             Self::Query(Query::History)
             | Self::Table
-            | Self::Overlay
+            | Self::DisplayData
             | Self::Definition
             | Self::Setter
             | Self::Feedback
@@ -336,7 +339,7 @@ impl Node {
         let overlays = self
             .overlays
             .iter()
-            .map(move |&from| edge(Vertex::Node(from), this, EdgeKind::Overlay));
+            .map(move |&from| edge(Vertex::Node(from), this, EdgeKind::DisplayData));
         let select = self
             .select
             .iter()

@@ -142,10 +142,12 @@ Plexure answers all three from one structure. The answer to the first two is a _
     [Setter], [`setter(param)`], [node → param], yes, no, [none], [The node may set the parameter while handling a user event.],
     [Feedback], [setter of a view], [node → param], no, no, [none], [The same, for an interactive view, where it may be upstream (§6).],
     [Select], [`@select(col=param)`], [node → param], yes, no, [none], [Clicking a row of the result sets the parameter.],
-    [Overlay], [`@image(overlay=node)`], [node → node], yes, no, [none], [The source's shapes are drawn on the target's images.],
+    [DisplayData], [`@image(overlay=node)`], [node → node], yes, no, [none], [The source's result is shown with the target's, for its view only (shapes on images). The target's view type decides the payload (§3).],
   ),
   caption: [Edge kinds. #super[†]What these read is data in the database rather than parameter values; it enters the key as a digest (§4).],
 ) <kinds>
+
+*Computational and presentational kinds.* The kinds fall in two classes. The _computational_ kinds (Data, Decision, Argument, Condition, Query, Table, Definition) decide what a result is: they are the ones with $"pass" ≠ "none"$, together with the stored data that enters the key as a digest. The _presentational_ kinds (DisplayData, Select, Setter, Feedback, and Branch while a source is not chosen) decide how a result is shown or what the user can do with it, and never change a key: DisplayData adds a second result to the target's view, and Select, Setter and Feedback let the view write back to parameters. They exist for ordering, layout and the UI, which is why they pass nothing. Keeping them apart means a new way of showing results needs a new payload for DisplayData, not a new rule for keys.
 
 *Acyclicity.* Let $G_"ord"$ be $G$ restricted to the edges whose kind orders. The central invariant is that _$G_"ord"$ is a DAG_. For most edges this holds by construction: a node can only be bound to nodes and parameters that already exist, so the edge points from an older vertex to a newer one. The exceptions are the edges from a node to a parameter (Definition, Setter, Select): the parameter may be older than the node, even upstream of it, and a node that sets a parameter it depends on is a cycle. So every addition is checked in full. A node is added with its new parameters all or nothing, and only if the graph still builds: the builder refuses a node that sets a parameter upstream of itself, and it sorts $G_"ord"$ topologically. The built graph is immutable and carries an index: the edges by either end, the topological order, and the parameter sets $Θ$ of §4. A graph received from a worker process is checked in the same way.
 

@@ -1753,7 +1753,11 @@ They come from two places:
 - **Other nodes:** `@image(..., overlay=node)`, or a list of nodes, draws what they return
   on every image the node returns. `dims` is only needed for arrays; `vmin` and `vmax`
   need it. A node returning a `Parameter` cannot be an overlay, and a browser node only
-  of browser nodes.
+  of browser nodes. The edge from an overlay node to the node it is drawn on is a
+  `DisplayData` edge (`EdgeKind::DisplayData`): the result of one node is shown with that of
+  another, for its view only. It orders and lays out the graph, passes no parameters and is
+  not part of any key. Overlays are the first payload of it; the view type of the target
+  decides what other nodes may show with it.
 
 An overlay node's result is `None`, a shape or a list of shapes, drawn on every image of a
 batch; or a list per image (each a list of shapes, or `None`), images beyond it having

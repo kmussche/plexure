@@ -158,7 +158,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
             }
         };
         match edge.kind {
-            EdgeKind::Data | EdgeKind::Overlay | EdgeKind::Decision => {
+            EdgeKind::Data | EdgeKind::DisplayData | EdgeKind::Decision => {
                 curve(ui, from, to, edge_stroke)
             }
             // Dashed: not the result of the node, but all that is stored.

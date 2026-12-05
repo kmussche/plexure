@@ -1257,7 +1257,7 @@ mod tests {
                 (a, b, EdgeKind::Query(Query::History), Some(1)),
                 (p, b, EdgeKind::Argument, Some(3)),
                 (b, q, EdgeKind::Setter, Some(4)),
-                (a, b, EdgeKind::Overlay, None),
+                (a, b, EdgeKind::DisplayData, None),
                 (b, q, EdgeKind::Select, None),
                 // The editor of a table, to what queries it.
                 (a, b, EdgeKind::Table, Some(2)),

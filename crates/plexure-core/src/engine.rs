@@ -631,7 +631,7 @@ impl Engine {
                     edge.nodes().is_some_and(|(_, to)| match edge.kind {
                         EdgeKind::Data | EdgeKind::Decision => needed[to.0] && !self.settled(to),
                         // Drawn on something in view.
-                        EdgeKind::Overlay => self.demanded.contains(&self.graph.nodes()[to.0].name),
+                        EdgeKind::DisplayData => self.demanded.contains(&self.graph.nodes()[to.0].name),
                         // Neither waits for it.
                         EdgeKind::Query(_) | EdgeKind::Table => false,
                         // Not between nodes.

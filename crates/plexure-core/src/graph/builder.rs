@@ -502,7 +502,7 @@ impl Graph {
                 let (from, _) = edge.nodes()?;
                 let needed = matches!(
                     edge.kind,
-                    EdgeKind::Data | EdgeKind::Branch | EdgeKind::Overlay | EdgeKind::Decision
+                    EdgeKind::Data | EdgeKind::Branch | EdgeKind::DisplayData | EdgeKind::Decision
                 );
                 self.node(from).filter(|from| needed && from.browser)
             });
