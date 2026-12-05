@@ -4,7 +4,7 @@
 //! or clock.
 
 use crate::cache::DataSource;
-use crate::cache::{Cache, Entry, Key};
+use crate::cache::{Entry, Key};
 use crate::database::{self, Database, ResultType, Stored};
 use crate::graph::Query;
 use crate::graph::{
@@ -19,6 +19,7 @@ use crate::table::DATAFRAME;
 
 mod annotating;
 mod demand;
+mod memory;
 mod params;
 mod runs;
 use crate::recent::RecentValues;
@@ -30,6 +31,7 @@ use crate::state::StoredTable;
 use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::{Kind, Limits, ValueType};
 use demand::Demand;
+use memory::Memory;
 use params::Params;
 use runs::Runs;
 pub use runs::{Active, Ended};
@@ -208,11 +210,7 @@ pub struct Engine {
     /// A [`Place::Server`] engine computes the browser nodes too, as browsers are
     /// not to.
     without_browsers: bool,
-    /// The results kept of nodes with `cache`.
-    memory: BTreeMap<NodeId, Cache>,
-    /// Keys of nodes whose stored results are not to be used, as they are being
-    /// computed again.
-    fresh: BTreeMap<NodeId, Key>,
+    memory: Memory,
     flushes: Flushes,
     database: Option<Database>,
     /// Keys the database had nothing for.
@@ -710,7 +708,6 @@ impl Engine {
     /// Everything about stored results, which another graph or worker has none of.
     fn forget_stored(&mut self) {
         self.memory.clear();
-        self.fresh.clear();
         self.flushes = Flushes::default();
         self.missed.clear();
         self.saved.clear();
@@ -1332,7 +1329,7 @@ impl Engine {
                 .nodes
                 .iter()
                 .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
-            !shown && !self.memory.values().any(|cache| cache.contains(run))
+            !shown && !self.memory.holds(run)
         });
         if !runs.is_empty() {
             self.requests.push(Request::Forget { runs });
@@ -1341,9 +1338,7 @@ impl Engine {
 
     /// Drops all that is kept in memory of `nodes`; returns the runs of it.
     fn drop_memory(&mut self, nodes: BTreeSet<NodeId>) -> Vec<RunId> {
-        let caches = nodes.iter().filter_map(|node| self.memory.remove(node));
-        let caches: Vec<Cache> = caches.collect();
-        caches.iter().flat_map(Cache::runs).collect()
+        self.memory.drop_nodes(&nodes)
     }
 
     /// Has `nodes` compute their current values without looking at what is
@@ -1355,10 +1350,7 @@ impl Engine {
             let Some(key) = self.key(node) else {
                 continue;
             };
-            if let Some(cache) = self.memory.get_mut(&node) {
-                dropped.extend(cache.remove(&key));
-            }
-            self.fresh.insert(node, key);
+            dropped.extend(self.memory.redo(node, key));
         }
         dropped
     }
@@ -1521,9 +1513,7 @@ impl Engine {
             return (Vec::new(), None);
         };
         let node = active.node;
-        if self.fresh.get(&node) == Some(&key) {
-            self.fresh.remove(&node);
-        }
+        self.memory.is_done(node, &key);
         // What was loaded is there already.
         let warning = if active.loading {
             None
@@ -1539,8 +1529,9 @@ impl Engine {
             output: output.clone(),
             warning: warning.clone(),
         };
-        let cache = self.memory.entry(node).or_default();
-        let dropped = cache.insert(key, active.dark, entry, storage.cache_size);
+        let dropped = self
+            .memory
+            .insert(node, key, active.dark, entry, storage.cache_size);
         (dropped, warning)
     }
 
@@ -1689,7 +1680,7 @@ impl Engine {
         }
         self.requests.clear();
         // And with it what it kept.
-        self.memory.clear();
+        self.memory.drop_all();
         self.missed.clear();
         for i in 0..self.nodes.len() {
             let owned = self.owns(NodeId(i));
@@ -1782,11 +1773,10 @@ impl Engine {
     /// waiting for the nodes upstream.
     fn stored(&mut self, id: NodeId, key: &Key) -> Option<NodeState> {
         let held = self.held && !self.graph.parameter_set(id).is_empty();
-        if held || self.broken.is_some() || self.fresh.get(&id) == Some(key) {
+        if held || self.broken.is_some() || self.memory.is_fresh(id, key) {
             return None;
         }
-        let cache = self.memory.get_mut(&id);
-        if let Some(entry) = cache.and_then(|cache| cache.get(key, self.dark)) {
+        if let Some(entry) = self.memory.get(id, key, self.dark) {
             if let Some(warning) = entry.warning {
                 self.warnings.insert(id, warning);
             }
