@@ -4,14 +4,59 @@ on:
     branches: ["**"]
   pull_request:
 jobs:
+  # The whole suite, as nix checks, on the runner named by the repository variable
+  # RUNNER. Not on GitHub: it has the lighter job below.
   check:
-    # Where it runs is the choice of the repository variable RUNNER; GitHub's runners else.
+    if: github.server_url != 'https://github.com'
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-nix
       # Show the logs of what fails, and every failure rather than the first.
       - run: nix flake check -L --keep-going
+
+  # GitHub's runners: cargo and pytest as they are, without nix. What needs nix (the
+  # wheel, Pyodide, the web bundle, e2e and VM tests) is only checked by the job above.
+  cargo:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust, as pinned for nix
+        run: |
+          version=$(grep -oP 'stable\."\K[0-9.]+' nix/cranelib.nix)
+          rustup toolchain install "$version" --profile minimal --component clippy
+          rustup default "$version"
+      - uses: Swatinem/rust-cache@v2
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Python libraries
+        run: pip install pytest numpy pillow polars tifffile pydantic matplotlib plotnine imgui-bundle
+      - run: python3 scripts/check-boundaries.py
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      # The Python module, where the tests of the library and of the sessions find it.
+      - name: build the Python module
+        env:
+          PYO3_PYTHON: python3
+        run: |
+          cargo build --package plexure-py --features extension-module
+          cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
+      - name: cargo test
+        env:
+          PLEXURE_PYTHON: python3
+          PYTHONPATH: python
+        run: cargo test --workspace
+      - name: pytest
+        run: pytest tests/lib -p no:cacheprovider
 
   # A snapshot of every state of main which passes the checks, in the package registry
   # named by the repository variable REGISTRY_URL (none: no snapshots).

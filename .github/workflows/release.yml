@@ -15,7 +15,10 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: nix shell --inputs-from . nixpkgs#python3 -c python3 scripts/publish.py version "$TAG"
-      - run: nix flake check -L --keep-going
+      # Where it is built for the registry, not on GitHub, where ci.yml has run on the
+      # commit already and the wheel is built below.
+      - if: github.server_url != 'https://github.com'
+        run: nix flake check -L --keep-going
 
   registry:
     needs: check
