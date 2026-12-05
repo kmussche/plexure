@@ -10,6 +10,7 @@ pub mod commit;
 pub mod connection;
 pub mod database;
 pub mod doc;
+pub mod driver;
 pub mod engine;
 pub mod files;
 pub mod frontend;
