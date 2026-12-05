@@ -10,6 +10,7 @@
 use crate::dock::Tab;
 use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
+use crate::row_items::RowItem;
 use crate::table_view::TableView;
 use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
@@ -18,7 +19,7 @@ use egui_dock::DockState;
 use plexure_core::{Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a frontend keeps the state of the app.
 pub trait Store {
@@ -58,6 +59,8 @@ struct Global {
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
+    /// What the rows of the output table have; `None` is the default.
+    row_items: Option<BTreeSet<RowItem>>,
     hide_pixel_tooltip: bool,
     /// What the log panel shows.
     log: LogFilter,
@@ -194,6 +197,9 @@ impl PlexureApp {
             self.highlighting = global.highlighting;
             self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
+            if let Some(items) = global.row_items {
+                self.row_items = items;
+            }
             self.hide_pixel_tooltip = global.hide_pixel_tooltip;
             self.log.filter = global.log;
             self.recent_roots = global.recent_roots;
@@ -309,6 +315,7 @@ impl PlexureApp {
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
+            row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
             log: self.log.filter.clone(),
             recent_roots: self.recent_roots.clone(),

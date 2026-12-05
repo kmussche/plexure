@@ -1320,6 +1320,11 @@ def answer(question: float) -> float:
 - Inputs & Outputs has the parameters (hover a name for its type, limits and documentation) and a row
   per node. "↺ Reset" gives all parameters their defaults again, or unsets them. "Parameter
   nodes" hides the rows of nodes returning a `Parameter`.
+  The ⚙ at the right of "Outputs" chooses what each row has besides the value: the button
+  showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as
+  buttons (those not chosen are in the row's "…" menu), and icons for whether the node is
+  cached (⚡) or kept in the database (🗄), as it is in effect: not while debug display is on.
+  The choice is kept.
 - Runs lists what waits for confirmation, what is running and what has run, each with the
   parameter values, the time it started and how long it took. Results found in the cache
   or database are no runs. It is not kept across restarts.

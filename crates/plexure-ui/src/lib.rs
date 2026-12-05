@@ -31,6 +31,7 @@ pub mod plugin;
 mod pyodide_icon;
 mod records;
 mod reload_settings;
+mod row_items;
 mod runs_view;
 mod spinner;
 mod status;
@@ -324,6 +325,8 @@ pub struct PlexureApp {
     drafts: HashMap<ParamKey, live_view::Draft>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
+    /// The buttons and icons which rows of the output table have.
+    row_items: BTreeSet<row_items::RowItem>,
     /// Whether images leave out the tooltip of the pixel under the pointer.
     hide_pixel_tooltip: bool,
     selection: Option<Selection>,
@@ -418,6 +421,7 @@ impl Default for PlexureApp {
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
             hide_parameter_nodes: false,
+            row_items: row_items::RowItem::defaults(),
             hide_pixel_tooltip: false,
             drafts: HashMap::new(),
             selection: None,

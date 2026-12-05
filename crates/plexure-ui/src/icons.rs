@@ -30,6 +30,10 @@ pub(crate) const CANCEL: &str = "⏹";
 pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
+/// Results are cached in memory.
+pub(crate) const CACHE: &str = "⚡";
+/// Results are kept in the database.
+pub(crate) const DATABASE: &str = "🗄";
 /// What a node displays while debugging.
 pub(crate) const DEBUG: &str = "🐞";
 
@@ -75,6 +79,8 @@ pub(crate) const ALL: &[&str] = &[
     CLEAR,
     MORE,
     STORED,
+    CACHE,
+    DATABASE,
     DEBUG,
     HOME,
     BACK,

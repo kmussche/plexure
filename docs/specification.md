@@ -727,6 +727,22 @@ toggle at the right of the title shows their rows. It is on by default and kept 
 restarts. While it is off, such a node still has a row if it failed, was cancelled or
 needs confirmation. The graph view always shows them.
 
+A ⚙ button at the right of the title "Outputs" opens a menu with a checkbox for each of the
+items a row can have to the right of the value, in this order: the icon of the cache state
+(⚡), the icon of the database state (🗄), the button which shows the result (or stops,
+confirms or runs the node), and the buttons "Recompute", "Show stored results", "Clear
+stored results" and "Debug display". By default only the button showing the result is
+there. The menu stays open while choosing and closes by clicking outside it. The choice is
+kept across restarts, in the global state (not per file). A button which is not chosen is an
+entry of the menu of the node (and one which is chosen is not), so everything stays
+reachable.
+
+The two icons show the effective state of the node: ⚡ where it has `cache`, 🗄 where it has
+`persist` and persistence is not off (see "Caching and persistence"); neither while debug display
+is on for the node, as then nothing is cached or stored. Their tooltip says so, and where
+the shown result came from. Nodes to which they do not apply have no icon, and the other
+items keep their columns.
+
 The menu of a node has:
 - its warnings, each with a warning symbol. The "…" of a node with warnings is outlined and
   drawn in the warning color;
@@ -735,8 +751,9 @@ The menu of a node has:
 - for nodes with `cache` or `persist`, information about the results (see "Origin, recomputing
   and clearing");
 - the entries "Recompute", "Clear stored results" and "Show stored results", the latter two
-  only where they apply, and "Debug display" (see "Debug display"). Choosing one closes the
-  menu, as does clicking outside it.
+  only where they apply, and "Debug display" (see "Debug display"), and the button which
+  shows the result, unless the row has them (see above). Choosing one closes the menu, as
+  does clicking outside it.
 
 ### Debug displays in the output table
 Under the row of each node with debug display on (see "Debug display") in the output table

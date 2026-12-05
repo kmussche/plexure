@@ -4,6 +4,7 @@ use crate::dock::Tab;
 use crate::help;
 use crate::highlight::tint;
 use crate::icons;
+use crate::row_items::RowItem;
 use crate::spinner::spinner;
 use crate::value_view::{NotThere, Target};
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
@@ -76,7 +77,10 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         heading(ui, width, "Inputs", |ui| reset_button(app, ui));
         inputs(app, ui, &highlight);
         ui.separator();
-        heading(ui, width, "Outputs", |ui| parameter_nodes_toggle(app, ui));
+        heading(ui, width, "Outputs", |ui| {
+            configure_button(app, ui);
+            parameter_nodes_toggle(app, ui);
+        });
         outputs(app, ui, &highlight, width);
     });
 }
@@ -112,6 +116,37 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
         backend.reset_parameters(ui.ctx());
         ui.ctx().request_repaint();
     }
+}
+
+/// The menu choosing what rows of the output table have; what is not chosen is in
+/// the menu of the node.
+fn configure_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    let button = egui::Button::new(icons::SETTINGS).small();
+    let (button, _) = MenuButton::from_button(button).config(config).ui(ui, |ui| {
+        ui.label("Shown in each row:");
+        for item in RowItem::ALL {
+            let mut on = app.row_items.contains(&item);
+            let label = item.label();
+            let response = ui.checkbox(&mut on, &label);
+            response
+                .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+            if response.changed() {
+                if on {
+                    app.row_items.insert(item);
+                } else {
+                    app.row_items.remove(&item);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.separator();
+        ui.weak("The others are in the … menu of the node.");
+    });
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "configure the rows of outputs")
+    });
+    button.on_hover_text("Choose the buttons and icons of each row");
 }
 
 /// Where nodes define parameters, whether they have rows.
@@ -763,7 +798,11 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     let gap = ui.spacing().item_spacing.x;
     let nodes = app.snapshot.graph.nodes().iter();
     let rows: Vec<NodeId> = nodes.map(|n| n.id).filter(|&id| listed(app, id)).collect();
-    let (name_width, width) = column_widths(app, ui, &rows, width, 2);
+    let items: Vec<RowItem> = RowItem::ALL
+        .into_iter()
+        .filter(|i| app.row_items.contains(i))
+        .collect();
+    let (name_width, width) = column_widths(app, ui, &rows, width, items.len() + 1);
     for (i, id) in rows.into_iter().enumerate() {
         let node = &app.snapshot.graph.nodes()[id.0];
         let (id, label) = (node.id, node.name.clone());
@@ -776,9 +815,15 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
         }
         let columns = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
         let more = columns(row.right() - BUTTON_WIDTH, row.right());
-        let show = columns(more.left() - gap - BUTTON_WIDTH, more.left() - gap);
+        // Right to left, after the one for the menu.
+        let mut left = more.left();
+        let mut slots = Vec::new();
+        for &item in items.iter().rev() {
+            slots.push((item, columns(left - gap - BUTTON_WIDTH, left - gap)));
+            left -= gap + BUTTON_WIDTH;
+        }
         let named = columns(row.left(), row.left() + name_width);
-        let text = columns(named.right() + gap, show.left() - gap);
+        let text = columns(named.right() + gap, left - gap);
         let doc = node.doc.clone();
         cell(ui, (id.0, "name"), named, |ui| {
             let named = name(app, ui, &label, relation, !supported, Selection::Node(id));
@@ -787,9 +832,11 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             }
         });
         cell(ui, (id.0, "value"), text, |ui| literal(app, ui, id));
-        cell(ui, (id.0, "show"), show, |ui| {
-            show_result_button(app, ui, id, text.width());
-        });
+        for (item, rect) in slots {
+            cell(ui, (id.0, "item", item), rect, |ui| {
+                row_item(app, ui, id, item, text.width());
+            });
+        }
         cell(ui, (id.0, "more"), more, |ui| details_button(app, ui, id));
         if let Some(NodeState::Done { run, output, .. }) = app.snapshot.nodes.get(id.0) {
             let run = *run;
@@ -807,8 +854,69 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
     }
 }
 
+/// What a node keeps its results in, as it is in effect: nothing while debug
+/// display is on, and no database where persistence is off.
+fn keeping(app: &PlexureApp, id: NodeId) -> (bool, bool) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return (false, false);
+    };
+    if app.debug.contains(&node.name) {
+        return (false, false);
+    }
+    let database = node.storage.persist && !app.snapshot.storing.disabled.contains_key(&id);
+    (node.storage.cache, database)
+}
+
+/// A button or icon of a row.
+fn row_item(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, item: RowItem, width: f32) {
+    match item {
+        RowItem::Show => show_result_button(app, ui, id, width),
+        RowItem::Recompute => recompute_button(app, ui, id, true),
+        RowItem::Stored => stored_button(app, ui, id, true),
+        RowItem::Clear => clear_button(app, ui, id, true),
+        RowItem::Debug => debug_button(app, ui, id, true),
+        RowItem::Cache | RowItem::Database => {
+            let (cache, database) = keeping(app, id);
+            let (on, icon, label, hint) = if item == RowItem::Cache {
+                (
+                    cache,
+                    icons::CACHE,
+                    "cached",
+                    "Results are cached in memory",
+                )
+            } else {
+                (
+                    database,
+                    icons::DATABASE,
+                    "in the database",
+                    "Results are kept in the database",
+                )
+            };
+            if on {
+                let name = app
+                    .snapshot
+                    .graph
+                    .node(id)
+                    .map_or("?", |n| &n.name)
+                    .to_owned();
+                let response = ui.label(icon);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {label}"))
+                });
+                let origin = origin_text(app, id).map(|o| format!(" (shown: {o})"));
+                response.on_hover_text(format!("{hint}{}", origin.unwrap_or_default()));
+            }
+        }
+    }
+}
+
 /// A part of a row of the output table, cutting off what does not fit.
-fn cell(ui: &mut Ui, salt: (usize, &str), rect: Rect, add: impl FnOnce(&mut Ui)) {
+fn cell(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: Rect,
+    add: impl FnOnce(&mut Ui),
+) {
     let builder = UiBuilder::new()
         .id_salt(salt)
         .max_rect(rect)
@@ -876,12 +984,26 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
             ui.add(egui::Label::new(info).wrap());
         }
     });
+    // What the row does not have.
+    let items = app.row_items.clone();
+    let has = |item| items.contains(&item);
     ui.separator();
-    recompute_button(app, ui, id);
-    clear_button(app, ui, id);
-    stored_button(app, ui, id);
-    ui.separator();
-    debug_button(app, ui, id);
+    if !has(RowItem::Show) {
+        ui.horizontal(|ui| show_result_button(app, ui, id, 320.0));
+    }
+    if !has(RowItem::Recompute) {
+        recompute_button(app, ui, id, false);
+    }
+    if !has(RowItem::Clear) {
+        clear_button(app, ui, id, false);
+    }
+    if !has(RowItem::Stored) {
+        stored_button(app, ui, id, false);
+    }
+    if !has(RowItem::Debug) {
+        ui.separator();
+        debug_button(app, ui, id, false);
+    }
 }
 
 /// Whether the result of a node is shown by a button rather than as text.
@@ -929,12 +1051,22 @@ fn menu_entry(ui: &mut Ui, enabled: bool, button: egui::Button, name: &str, hint
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let clicked = response.on_hover_text(hint).clicked();
     if clicked {
+        // A no-op in a row, which has no menu to close.
         ui.close();
     }
     clicked
 }
 
-fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+/// The button of an entry of the menu of a node, which in a row is only the icon.
+fn entry_button(compact: bool, icon: &str, text: &str) -> egui::Button<'static> {
+    if compact {
+        egui::Button::new(icon.to_owned())
+    } else {
+        egui::Button::new(format!("{icon} {text}"))
+    }
+}
+
+fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
@@ -947,7 +1079,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let clicked = menu_entry(
         ui,
         computable && app.can_compute(id),
-        egui::Button::new(format!("{} Recompute", icons::RECOMPUTE)),
+        entry_button(compact, icons::RECOMPUTE, "Recompute"),
         &label,
         "Recompute: this node and what depends on it, without using stored results",
     );
@@ -959,7 +1091,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
 
 /// Where the database has results which can be seen as a table, the entry
 /// showing them.
-fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let stored = app.snapshot.storing.tables.contains_key(&id);
     let Some(node) = app.snapshot.graph.node(id).filter(|_| stored) else {
         return;
@@ -967,8 +1099,7 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let target = Target::stored(&node.name);
     let open = app.tables.get(&target).is_some_and(|t| t.open);
     let label = format!("show stored results of {}", node.name);
-    let text = format!("{} Show stored results", icons::STORED);
-    let button = egui::Button::new(text).selected(open);
+    let button = entry_button(compact, icons::STORED, "Show stored results").selected(open);
     let hint = "Show the results in the database as a table";
     // Closing it needs no session.
     if menu_entry(ui, open || app.connected(), button, &label, hint) {
@@ -980,7 +1111,7 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
 }
 
 /// "Clear", where results are stored.
-fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let graph = &app.snapshot.graph;
     let node = graph.node(id).filter(|_| graph.keeps_results(id));
     let Some(label) = node.map(|n| format!("clear {}", n.name)) else {
@@ -989,7 +1120,7 @@ fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let clicked = menu_entry(
         ui,
         app.connected(),
-        egui::Button::new(format!("{} Clear stored results", icons::CLEAR)),
+        entry_button(compact, icons::CLEAR, "Clear stored results"),
         &label,
         "Clear: remove the stored results of this node and what depends on it",
     );
@@ -1417,13 +1548,13 @@ fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
 }
 
 /// Turns debug display on or off for a node.
-fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
     let (name, on) = (node.name.clone(), app.debug.contains(&node.name));
     let label = format!("debug display of {name}");
-    let button = egui::Button::new(format!("{} Debug display", icons::DEBUG)).selected(on);
+    let button = entry_button(compact, icons::DEBUG, "Debug display").selected(on);
     let hint = "Keep what this node shows with plexure.display() and show it under \
                 the node in Outputs. The node runs again, and while this is on its results are \
                 neither cached nor stored";

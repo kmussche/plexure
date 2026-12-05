@@ -3281,6 +3281,86 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     drop(harness);
 }
 
+/// Ticks or unticks an entry of the menu of the title "Outputs".
+fn toggle_row_item(harness: &mut Harness<'static, PlexureApp>, entry: &str) {
+    // The menu stays open while choosing.
+    if harness
+        .query_by_role_and_label(Role::CheckBox, entry)
+        .is_none()
+    {
+        harness
+            .get_by_label("configure the rows of outputs")
+            .click();
+        steps(harness);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, entry).click();
+    steps(harness);
+}
+
+/// `sample` with a cache on `answer` (node 1) and a database on `compute`.
+fn keeping_sample() -> Graph {
+    let mut graph = sample().to_builder();
+    graph.nodes[1].storage = plexure_core::Storage {
+        cache: true,
+        ..plexure_core::Storage::default()
+    };
+    graph.nodes[0].storage = plexure_core::Storage {
+        persist: true,
+        ..plexure_core::Storage::default()
+    };
+    graph.build().unwrap()
+}
+
+#[test]
+fn the_rows_of_outputs_have_the_buttons_and_icons_which_were_chosen() {
+    let memory = Memory::default();
+    let mock = of_file(keeping_sample());
+    let mut harness = started(&mock, &memory);
+    // Only the button showing results, so the others are in the menu.
+    assert!(harness.query_by_label("recompute answer").is_none());
+    assert!(harness.query_by_label("answer: cached").is_none());
+    open_details(&mut harness, "answer");
+    harness.get_by_label("recompute answer");
+    drop(harness);
+
+    let mut harness = started(&mock, &memory);
+    toggle_row_item(&mut harness, "🔄 Recompute");
+    toggle_row_item(&mut harness, "⚡ Cache state");
+    toggle_row_item(&mut harness, "🗄 Database state");
+    // In the rows now, with the state icons only where it applies.
+    harness.get_by_label("recompute answer");
+    harness.get_by_label("recompute compute");
+    harness.get_by_label("answer: cached");
+    harness.get_by_label("compute: in the database");
+    assert_eq!(harness.query_all_by_label_contains(": cached").count(), 1);
+    // The menu of the node no longer has what the row has.
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness);
+    harness.get_by_label("details of answer").click();
+    steps(&mut harness);
+    assert_eq!(harness.query_all_by_label("recompute answer").count(), 1);
+    harness.state_mut().save();
+    drop(harness);
+
+    // Debug display ends both, as results are neither cached nor stored.
+    let mut harness = started(&mock, &memory);
+    harness.state_mut().set_debug("answer", true);
+    steps(&mut harness);
+    assert!(harness.query_by_label("answer: cached").is_none());
+    harness.state_mut().set_debug("answer", false);
+    steps(&mut harness);
+    harness.get_by_label("answer: cached");
+
+    // What was chosen is as it was after a restart.
+    drop(harness);
+    let mock = of_file(keeping_sample());
+    let mut harness = started(&mock, &memory);
+    harness.get_by_label("recompute answer");
+    harness.get_by_label("answer: cached");
+    toggle_row_item(&mut harness, "🔄 Recompute");
+    assert!(harness.query_by_label("recompute answer").is_none());
+}
+
 #[test]
 fn each_file_keeps_its_own_layout() {
     let memory = Memory::default();
