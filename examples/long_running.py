@@ -25,26 +25,18 @@ import sys
 import time
 
 import plexure
-from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
+from plexure import Run, SetProgress, ShouldStop, bind, node
 
 
 @node()
-@bind(set_progress=progress(), stop=cancel())
-def train(
-    set_progress: SetProgress,
-    stop: ShouldStop,
-    epochs: int = 100,
-    seconds_per_epoch: float = 0.1,
-) -> float:
+def train(run: Run, epochs: int = 100, seconds_per_epoch: float = 0.1) -> float:
     """Pretends to train a model."""
     loss = 1.0
-    for epoch in range(epochs):
-        if stop():
-            # Whatever happens from here on is discarded.
-            raise RuntimeError("cancelled")
+    # Reports progress, and stops here once cancelled: whatever happens after
+    # that is discarded.
+    for _ in run.track(range(epochs)):
         time.sleep(seconds_per_epoch)
         loss *= 0.97
-        set_progress(epoch + 1, epochs)
     return loss
 
 
@@ -79,7 +71,6 @@ def score(loss: float) -> float:
 
 
 @node()
-@bind(set_progress=progress(), stop=cancel())
 def search(
     set_progress: SetProgress,
     stop: ShouldStop,

@@ -1037,30 +1037,47 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Long-running computations
-A node opts in to what follows by binding inputs to functions plexure makes for each run:
+A node opts in to what follows by annotating an input with a type of plexure's, which is
+given an object or function made for each run. No `bind` is needed: nothing else could fill
+such an input.
 ```python
-from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
+from plexure import Run, node
 
 @node()
-@bind(set_progress=progress(), stop=cancel())
-def train(set_progress: SetProgress, stop: ShouldStop, epochs: int) -> float:
-    for epoch in range(epochs):
-        if stop():
-            raise RuntimeError("cancelled")
+def train(run: Run, epochs: int) -> float:
+    for epoch in run.track(range(epochs)):
         ...
-        set_progress(epoch + 1, epochs)
     return loss
 ```
-Such inputs are no parameters and no data dependencies, whatever their names and
-annotations. Adding them does not change which stored results a `persist` node finds. The graph
-view labels them "progress" and "cancel".
+The types are
+- `Run`: both in one object, see "Run" below;
+- `SetProgress`: a function `(n, total=None)` reporting progress;
+- `ShouldStop`: a function returning whether the run is to stop.
 
-For type checkers, `plexure` has types for the functions nodes are given: `SetProgress`
-for `progress()` (a protocol, so that `total` may be left out), `ShouldStop` for
-`cancel()` and `SetValue[T]` for `setter()`. Annotating with them is optional.
+Such inputs are no parameters and no data dependencies, whatever their names. Adding them does
+not change which stored results a `persist` node finds. The graph view labels them
+"progress", "cancel" and "run". A node is cancellable if it has an input annotated `Run` or
+`ShouldStop`. (`SetValue[T]` of `setter()` is bound explicitly, as it needs its parameter.)
+A binding with `bind` of an input with these annotations takes precedence.
+
+### Run
+`Run` has `progress(n, total=None)` (as `SetProgress`), `advance(k=1)` (adds to the amount
+done, as `update` of `tqdm`), `total` (readable and settable, for when it becomes known),
+`cancelled` (as `ShouldStop`), `check_cancel()` (raises `plexure.Cancelled` if the run is to
+stop; the node ends, the run counts as cancelled and is not shown as failed) and
+`track(iterable, total=None)`, which gives the items, as `tqdm` does:
+```python
+for item in run.track(items):  # progress per item, and a stop point before each
+    ...
+```
+The total is `total` or else `len(iterable)`, if there is one. Before each item `track`
+checks for cancel as `check_cancel()` does. A nested `track` simply reports in turn: the
+latest report is shown. There is no function which finds the run by itself: a node can
+only be cancelled if the graph says so, and that is by its inputs. `Run.null()` is a run
+which reports nowhere and is never cancelled, to call a node yourself.
 
 ### Progress
-`progress()` gives the input a function `(n, total=None)`: `n` is the amount done so far
+`SetProgress` is a function `(n, total=None)`: `n` is the amount done so far
 (not an increment) and `total` the amount there is to do, if known. Both are finite
 numbers (`int`, `float`, or what converts to them); anything else raises in the node.
 
@@ -1076,8 +1093,8 @@ numbers (`int`, `float`, or what converts to them); anything else raises in the 
   spinner of open tabs of the node.
 
 ### Cancellation
-`cancel()` gives the input a function without arguments which returns whether the run is
-to stop. Cancellation is cooperative: nothing interrupts a node which does not ask.
+A `ShouldStop` input is a function without arguments which returns whether the run is
+to stop; `Run.cancelled` and `Run.check_cancel()` are the same. Cancellation is cooperative: nothing interrupts a node which does not ask.
 
 A run is told to stop
 - when the user presses "Cancel" in the Runs view, or "⏹" in the node's row of the
@@ -1085,7 +1102,7 @@ A run is told to stop
   the end of the room for its value), and
 - when it becomes stale: an input changed, or it is computed again.
 
-**Whatever a node returns or raises after the function has returned `True` is
+**Whatever a node returns or raises after the function has returned `True` (or `check_cancel` raised) is
 discarded**: it is not shown, passed on or stored. A run which finishes without having been
 told keeps its result, even if "Cancel" was pressed. A run which had not started yet is not
 started. Meanwhile the Runs view says "cancelling…".

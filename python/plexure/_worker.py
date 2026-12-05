@@ -46,6 +46,7 @@ from plexure._plexure import (
     node_functions,
     table_classes,
 )
+from plexure._types import Run
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
@@ -1384,7 +1385,7 @@ def _browser_sources(script: Path) -> dict:
 
 
 class Canceller:
-    """What ``cancel()`` gives a run: whether it is to stop."""
+    """What an input annotated ``ShouldStop`` gets: whether the run is to stop."""
 
     def __init__(self) -> None:
         self.requested = False
@@ -1413,7 +1414,7 @@ def _amount(name: str, value: Any) -> float:
 
 
 class Reporter:
-    """What ``progress()`` gives a run. Only so many reports are sent; the latest
+    """What an input annotated ``SetProgress`` gets. Only so many reports are sent; the latest
     one follows, unless there are no threads to wait on."""
 
     def __init__(self, send, run: int, threads: bool) -> None:
@@ -1848,11 +1849,15 @@ class Worker:
                     layer = self.annotated[node].get(arg["name"])
                     values[arg["name"]] = _annotations(arg["data"], arg["form"], layer)
                 elif arg["kind"] == "progress":
-                    reporter = Reporter(self.send, run, self.threads)
+                    reporter = reporter or Reporter(self.send, run, self.threads)
                     values[arg["name"]] = reporter
                 elif arg["kind"] == "cancel":
                     canceller = canceller or Canceller()
                     values[arg["name"]] = canceller
+                elif arg["kind"] == "run":
+                    reporter = reporter or Reporter(self.send, run, self.threads)
+                    canceller = canceller or Canceller()
+                    values[arg["name"]] = Run(reporter, canceller)
                 elif arg["kind"] == "setter":
                     values[arg["name"]] = _setter.Setter(
                         arg["parameter"],

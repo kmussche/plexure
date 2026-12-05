@@ -993,7 +993,7 @@ impl Session {
                     .ok_or_else(|| format!("`{name}` is not running"))?;
                 if !engine.is_cancellable(run) {
                     return Err(format!(
-                        "`{name}` cannot be told to stop: it has no input bound to `cancel()`"
+                        "`{name}` cannot be told to stop: it has no input annotated `plexure.Run` or `plexure.ShouldStop`"
                     ));
                 }
                 state.shown.engine.cancel(run);

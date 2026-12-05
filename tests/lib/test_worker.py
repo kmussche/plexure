@@ -1778,11 +1778,10 @@ def test_setters_only_work_while_handling_the_users_events(setters):
 LONG = """
 import threading
 import time
-from plexure import bind, cancel, node, progress
+from plexure import Cancelled, Run, SetProgress, ShouldStop, node
 
 @node()
-@bind(report=progress(), stop=cancel())
-def slow(report: object, stop: object, obey: bool) -> int:
+def slow(report: SetProgress, stop: ShouldStop, obey: bool) -> int:
     for i in range(100):
         report(i, 100)
     report(100)
@@ -1792,23 +1791,33 @@ def slow(report: object, stop: object, obey: bool) -> int:
     return 1
 
 @node()
-@bind(stop=cancel())
-def deaf(stop: object) -> int:
+def deaf(stop: ShouldStop) -> int:
     time.sleep(0.2)
     return 2
 
 @node()
-@bind(stop=cancel())
-def raises(stop: object) -> int:
+def raises(stop: ShouldStop) -> int:
     while not stop():
         time.sleep(0.01)
     raise RuntimeError("stopped")
 
 @node()
-@bind(report=progress())
-def wrong(report: object) -> int:
-    report("half")
+def wrong(report: SetProgress) -> int:
+    report("half")  # type: ignore[arg-type]
     return 1
+
+@node()
+def tracked(run: Run, n: int) -> int:
+    total = 0
+    for i in run.track(range(n)):
+        total += i
+    return total
+
+@node()
+def checked(run: Run) -> int:
+    while True:
+        run.check_cancel()
+        time.sleep(0.01)
 """
 
 
@@ -1851,6 +1860,43 @@ def test_a_worker_left_alone_tells_runs_to_stop(start):
     send(worker, op="run", run=1, node=2, args=long_args("cancel"))
     worker.stdin.close()
     assert worker.wait(timeout=5) == 0
+
+
+def test_a_run_has_progress_and_cancel_in_one_input(start):
+    worker, loaded = start(LONG)
+    tracked = loaded["graph"]["nodes"][4]
+    assert tracked["inputs"][0]["binding"] == {"kind": "run"}
+    assert loaded["graph"]["nodes"][5]["inputs"][0]["binding"] == {"kind": "run"}
+    count = {"kind": "value", "name": "n", "ty": "int", "text": "3"}
+    send(worker, op="run", run=1, node=4, args=[{"kind": "run", "name": "run"}, count])
+    assert receive(worker) == {"event": "progress", "run": 1, "n": 0.0, "total": 3.0}
+    seen = receive(worker)
+    while seen["event"] == "progress":
+        seen = receive(worker)
+    assert seen["event"] == "done"
+
+    send(worker, op="run", run=2, node=5, args=[{"kind": "run", "name": "run"}])
+    send(worker, op="cancel", runs=[2])
+    assert receive(worker) == {"event": "cancelled", "run": 2}
+
+
+def test_run_tracks_and_stops_without_a_worker():
+    from plexure import Cancelled, Run
+
+    reports = []
+    stop = False
+    run = Run(lambda n, total=None: reports.append((n, total)), lambda: stop)
+    assert list(run.track(iter("ab"), total=5)) == ["a", "b"]
+    assert reports == [(0, 5), (1, 5), (2, 5)]
+    run.total = 7
+    run.advance(2)
+    assert reports[-2:] == [(2, 7), (4, 7)]
+    stop = True
+    with pytest.raises(Cancelled):
+        run.check_cancel()
+    with pytest.raises(Cancelled):
+        next(run.track([1]))
+    assert Run.null().cancelled is False
 
 
 OVERLAYS = """

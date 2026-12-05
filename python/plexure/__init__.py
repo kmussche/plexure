@@ -4,9 +4,9 @@ Decorate functions with :func:`node`, connect them with :func:`bind` (also to on
 of several sources, with :func:`conditional`, or to all
 stored results of one, with :func:`query`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
-computations report :func:`progress` and be told to :func:`cancel` (the inputs of
-these are annotated :class:`SetValue`, :class:`SetProgress` and
-:class:`ShouldStop`), show arrays
+computations report progress and be told to stop (inputs annotated :class:`Run`,
+or :class:`SetProgress` and :class:`ShouldStop`; those of :func:`setter` are
+annotated :class:`SetValue`), show arrays
 with :func:`image`, have the user enter :func:`metadata` about them (draw on them)
 and :func:`query` what was saved,
 choose how plots are drawn with :func:`plot`, and :func:`display` values from
@@ -29,7 +29,6 @@ from ._plexure import (
     Parameter,
     add,
     bind,
-    cancel,
     clear_graph,
     conditional,
     graph_json,
@@ -37,7 +36,6 @@ from ._plexure import (
     metadata,
     node,
     plot,
-    progress,
     query,
     select,
     setter,
@@ -45,23 +43,24 @@ from ._plexure import (
     view,
 )
 from ._shapes import Point, Polygon, Rectangle
-from ._types import SetProgress, SetValue, ShouldStop
+from ._types import Cancelled, Run, SetProgress, SetValue, ShouldStop
 
 __version__ = version()
 __all__ = [
+    "Cancelled",
     "Image",
     "Node",
     "Parameter",
     "Point",
     "Polygon",
     "Rectangle",
+    "Run",
     "SetProgress",
     "SetValue",
     "ShouldStop",
     "__version__",
     "add",
     "bind",
-    "cancel",
     "clear_graph",
     "conditional",
     "display",
@@ -70,7 +69,6 @@ __all__ = [
     "metadata",
     "node",
     "plot",
-    "progress",
     "query",
     "select",
     "setter",

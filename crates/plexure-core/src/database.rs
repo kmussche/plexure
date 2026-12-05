@@ -551,7 +551,10 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         let mut inputs = Vec::new();
         for (i, input) in n.inputs.iter().enumerate() {
             // What a node reports and when it stops do not change what it returns.
-            if matches!(input.binding, Binding::Progress | Binding::Cancel) {
+            if matches!(
+                input.binding,
+                Binding::Progress | Binding::Cancel | Binding::Run
+            ) {
                 continue;
             }
             let bound = match input.binding {
@@ -575,7 +578,9 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                     "setter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
                 Binding::Conditional(ref c) => conditional_of(graph, c),
-                Binding::Implicit | Binding::Progress | Binding::Cancel => Json::Null,
+                Binding::Implicit | Binding::Progress | Binding::Cancel | Binding::Run => {
+                    Json::Null
+                }
             };
             // What the function gets which no column says.
             let fixed = graph

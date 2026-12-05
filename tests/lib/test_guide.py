@@ -101,7 +101,7 @@ def compute_every_node(path):
                             "run": binding["node"],
                         }
                     )
-                elif binding["kind"] in ("progress", "cancel"):
+                elif binding["kind"] in ("progress", "cancel", "run"):
                     args.append({"kind": binding["kind"], "name": input["name"]})
                 elif binding["kind"] == "setter":
                     parameter = parameters[binding["parameter"]]

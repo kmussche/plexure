@@ -524,11 +524,10 @@ def costly() -> int:
 /// Waits to be told to stop, then notes that it was.
 const COOPERATIVE: &str = "
 import pathlib, time
-from plexure import bind, cancel, node, progress
+from plexure import SetProgress, ShouldStop, node
 
 @node()
-@bind(report=progress(), stop=cancel())
-def wait(report: object, stop: object, seconds: float = 30.0) -> float:
+def wait(report: SetProgress, stop: ShouldStop, seconds: float = 30.0) -> float:
     report(1, 2)
     until = time.monotonic() + seconds
     while time.monotonic() < until:

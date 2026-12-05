@@ -299,7 +299,7 @@ impl Binding {
                 return condition.into_iter().chain(branches).collect();
             }
             // Between the nodes which edit the table and this one, see [`declared`].
-            Self::Table { .. } | Self::Progress | Self::Cancel | Self::Implicit => {
+            Self::Table { .. } | Self::Progress | Self::Cancel | Self::Run | Self::Implicit => {
                 return Vec::new();
             }
         };

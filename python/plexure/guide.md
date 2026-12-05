@@ -114,7 +114,7 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   in the browser, and the server ends with the session.
 - `confirm NODE` confirms the call of a `@node(confirm=True)` node which the node
   waits for. **An AI agent must ask the user first**: the confirmation is theirs to give.
-- `cancel NODE` asks its run to stop (it needs `cancel()`), `resume NODE` runs it again,
+- `cancel NODE` asks its run to stop (it needs an input annotated `Run` or `ShouldStop`), `resume NODE` runs it again,
   `recompute NODE` computes it and what depends on it anew. `clear NODE` removes what is
   stored of it and of what depends on it, in the database and in memory; what is shown
   stays.
@@ -1167,35 +1167,40 @@ def video(pattern: str) -> str:
 
 ## Long computations
 
+Annotate an input with `plexure.Run` and the node gets an object for reporting progress and
+for being told to stop. No `bind` is needed.
+
 ```python
 import time
-from plexure import SetProgress, ShouldStop, bind, cancel, node, progress
+from plexure import Run, node
 
 @node()
-@bind(set_progress=progress(), stop=cancel())
-def total(set_progress: SetProgress, stop: ShouldStop, count: int = 20) -> int:
+def total(run: Run, count: int = 20) -> int:
     result = 0
-    for i in range(count):
-        if stop():
-            raise RuntimeError("cancelled")
+    for i in run.track(range(count)):  # progress bar, and a stop point per item
         time.sleep(0.01)  # the work
         result += i
-        set_progress(i + 1, count)
     return result
 ```
 
-- `@bind(name=progress())` gives the input a function `(n, total=None)` (`SetProgress`): `n` is the amount
-  done so far, `total` the amount to do, if known. Call it as often as you like, from any
+- `run.track(iterable, total=None)` gives the items like `tqdm` does and reports progress. The
+  total is `total`, else `len(iterable)` if it has one. Before each item it checks whether the run
+  is to stop and then raises `plexure.Cancelled`.
+- Without a loop: `run.progress(n, total=None)` (`n` is the amount done so far, `total` the
+  amount to do, if known), `run.advance(k=1)` (adds to the amount done) and `run.total = N`
+  (when the total becomes known). They may be called as often as you like, from any
   thread. The UI shows a progress bar and the estimated time left.
-- `@bind(name=cancel())` gives the input a function (`ShouldStop`) returning `True` once the run is to
-  stop: the user pressed "Cancel" in Runs or ⏹ in its row, its inputs changed, or the file is reloaded
-  or closed. Check it regularly and then return or raise: **whatever the node does after
-  it got `True` is discarded**, also from the cache and database.
+- `run.cancelled` is `True` once the run is to stop: the user pressed "Cancel" in Runs or ⏹ in its
+  row, its inputs changed, or the file is reloaded or closed. `run.check_cancel()` raises
+  `plexure.Cancelled` then. Check it regularly, and then return or raise: **whatever the node does
+  after it got `True` is discarded**, also from the cache and database.
+- A node with a `Run` input can be cancelled. For only one of the two, annotate an input with
+  `plexure.SetProgress` (a function `(n, total=None)`) or `plexure.ShouldStop` (a function
+  returning `bool`); a node with only `SetProgress` cannot be cancelled.
 - A cancelled node has a "▶" button to run it again.
 - On reload a node has 1 second to stop, on shutdown 10, before its process is killed.
 - Not for browser nodes in the browser, where it is always `False`.
-- To call the function yourself, pass the functions: `total(lambda n, total=None: None,
-  lambda: False)`.
+- To call the node yourself, pass `Run.null()`: `total(Run.null())`.
 
 ### Confirming: @node(confirm=True)
 

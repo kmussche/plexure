@@ -1021,42 +1021,6 @@ fn setter(target: &Bound<'_, PyAny>) -> PyResult<Setter> {
     })
 }
 
-/// A function reporting progress, as `progress` gives it to `bind`.
-#[pyclass(module = "plexure", frozen, name = "Progress")]
-struct Progress;
-
-#[pymethods]
-impl Progress {
-    fn __repr__(&self) -> &'static str {
-        "progress()"
-    }
-}
-
-/// Binds an input to a function with which the node says how far it is:
-/// `@bind(set_progress=progress())`.
-#[pyfunction]
-fn progress() -> Progress {
-    Progress
-}
-
-/// A function telling whether to stop, as `cancel` gives it to `bind`.
-#[pyclass(module = "plexure", frozen, name = "Cancel")]
-struct Cancel;
-
-#[pymethods]
-impl Cancel {
-    fn __repr__(&self) -> &'static str {
-        "cancel()"
-    }
-}
-
-/// Binds an input to a function telling whether the node is to stop:
-/// `@bind(cancel=cancel())`.
-#[pyfunction]
-fn cancel() -> Cancel {
-    Cancel
-}
-
 /// What one branch of `conditional` gives.
 enum BranchOf {
     Node(Py<Node>),
@@ -1399,8 +1363,12 @@ fn conditional(
 
 /// What a bind decoration binds an input to.
 enum Source {
+    /// Not bound by the user: an input annotated `plexure.SetProgress`.
     Progress,
+    /// An input annotated `plexure.ShouldStop`.
     Cancel,
+    /// An input annotated `plexure.Run`.
+    Run,
     Setter(Target),
     Node(Py<Node>),
     Query {
@@ -1422,6 +1390,7 @@ impl Source {
         match self {
             Self::Progress => Self::Progress,
             Self::Cancel => Self::Cancel,
+            Self::Run => Self::Run,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Query { node, what } => Self::Query {
@@ -2303,14 +2272,10 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             Source::Conditional(conditional.clone().unbind())
         } else if let Ok(setter) = value.cast::<Setter>() {
             Source::Setter(setter.get().target.clone_ref(py))
-        } else if value.is_instance_of::<Progress>() {
-            Source::Progress
-        } else if value.is_instance_of::<Cancel>() {
-            Source::Cancel
         } else {
             return Err(PyTypeError::new_err(format!(
                 "input `{name}` can only be bound to a node, a Parameter, a query, \
-                 a setter, progress(), cancel() or conditional(), not {}",
+                 a setter or conditional(), not {}",
                 value.get_type().qualname()?
             )));
         };
@@ -2444,6 +2409,42 @@ struct Decorations<'a> {
     plugin_view: Option<PluginName>,
 }
 
+/// The inputs of a signature, not bound, whose annotation is `plexure.SetProgress`,
+/// `plexure.ShouldStop` or `plexure.Run`, with what they are bound to.
+fn given_by_annotation(
+    py: Python<'_>,
+    signature: &Bound<'_, PyAny>,
+    bindings: &[(&str, &Source)],
+) -> PyResult<Vec<(String, Source)>> {
+    let types = py.import("plexure._types")?;
+    let progress = types.getattr("SetProgress")?;
+    let stop = types.getattr("ShouldStop")?;
+    let run = types.getattr("Run")?;
+    let mut out = Vec::new();
+    for item in signature
+        .getattr("parameters")?
+        .call_method0("items")?
+        .try_iter()?
+    {
+        let (name, param): (String, Bound<'_, PyAny>) = item?.extract()?;
+        if bindings.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let annotation = param.getattr("annotation")?;
+        let source = if annotation.is(&progress) {
+            Source::Progress
+        } else if annotation.is(&stop) {
+            Source::Cancel
+        } else if annotation.is(&run) {
+            Source::Run
+        } else {
+            continue;
+        };
+        out.push((name, source));
+    }
+    Ok(out)
+}
+
 /// Inspects `func` and adds it to the global graph.
 fn register(
     py: Python<'_>,
@@ -2468,6 +2469,16 @@ fn register(
     let empty = inspect.getattr("Parameter")?.getattr("empty")?;
     let kind_var_positional = inspect.getattr("Parameter")?.getattr("VAR_POSITIONAL")?;
     let kind_var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
+
+    // Inputs which an annotation alone binds: the functions of a run, which
+    // nothing else could fill.
+    let injected = given_by_annotation(py, &signature, bindings)?;
+    let bindings: Vec<(&str, &Source)> = bindings
+        .iter()
+        .copied()
+        .chain(injected.iter().map(|(n, s)| (n.as_str(), s)))
+        .collect();
+    let bindings = bindings.as_slice();
 
     // The tables of metadata the node edits or queries.
     let mut infos: Vec<TableInfo> = Vec::new();
@@ -2571,6 +2582,7 @@ fn register(
                         | Source::Setter(_)
                         | Source::Progress
                         | Source::Cancel
+                        | Source::Run
                         | Source::Conditional(_)
                 )
             );
@@ -2581,7 +2593,7 @@ fn register(
             _ => None,
         };
         // Functions of plexure's, whatever the annotation says.
-        let given = matches!(bound, Some(Source::Progress | Source::Cancel));
+        let given = matches!(bound, Some(Source::Progress | Source::Cancel | Source::Run));
         // What the user chooses from, if the input chooses its branch itself.
         let selector = match bound {
             Some(Source::Conditional(c)) => Some(c.get().selector(py)),
@@ -2819,6 +2831,7 @@ fn register(
             }
             Some((_, Source::Progress)) => Binding::Progress,
             Some((_, Source::Cancel)) => Binding::Cancel,
+            Some((_, Source::Run)) => Binding::Run,
             Some((_, Source::Conditional(c))) => {
                 let c = c.get();
                 let (condition, by_node) = match &c.condition {
@@ -3342,10 +3355,6 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ConditionalSource>()?;
     m.add_function(wrap_pyfunction!(conditional, m)?)?;
     m.add_function(wrap_pyfunction!(node_decisions, m)?)?;
-    m.add_function(wrap_pyfunction!(progress, m)?)?;
-    m.add_class::<Progress>()?;
-    m.add_function(wrap_pyfunction!(cancel, m)?)?;
-    m.add_class::<Cancel>()?;
     m.add_function(wrap_pyfunction!(image, m)?)?;
     m.add_function(wrap_pyfunction!(_is_color, m)?)?;
     m.add_function(wrap_pyfunction!(plot, m)?)?;

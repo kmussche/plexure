@@ -350,7 +350,7 @@ const ACTIONS: &str = "
 import dataclasses
 import time
 import numpy
-from plexure import Rectangle, bind, cancel, image, metadata, node
+from plexure import Rectangle, ShouldStop, bind, image, metadata, node
 
 @metadata(keys=[], many=True)
 @dataclasses.dataclass
@@ -367,8 +367,7 @@ def after(v: int) -> int:
     return v + 1
 
 @node()
-@bind(stop=cancel())
-def endless(stop: object, seconds: float) -> str:
+def endless(stop: ShouldStop, seconds: float) -> str:
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         if stop():

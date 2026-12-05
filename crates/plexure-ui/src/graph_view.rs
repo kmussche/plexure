@@ -382,6 +382,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 }
                 Binding::Progress => (format!("{}  · progress", input.name), visuals.text_color()),
                 Binding::Cancel => (format!("{}  · cancel", input.name), visuals.text_color()),
+                Binding::Run => (format!("{}  · run", input.name), visuals.text_color()),
                 Binding::Query {
                     what: Query::History,
                     ..

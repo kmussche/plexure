@@ -63,6 +63,8 @@ pub enum Arg {
     /// A function telling whether the run was asked to stop, see
     /// [`Request::Cancel`].
     Cancel { name: String },
+    /// Both in one object, `plexure.Run`.
+    Run { name: String },
 }
 
 /// What a node bound to annotations is given them as.

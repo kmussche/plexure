@@ -67,6 +67,9 @@ pub enum Binding {
     Progress,
     /// A function telling the node whether to stop. No data dependency.
     Cancel,
+    /// Both of them in one object (`plexure.Run`): progress, whether to stop and
+    /// tracking a loop. No data dependency.
+    Run,
     /// One of several sources, by the value of a parameter, of which only the
     /// chosen one is computed.
     Conditional(Conditional),
@@ -473,9 +476,12 @@ impl Node {
             || is_supported_output(&self.returns)
     }
 
-    /// Whether it can be asked to stop: it has a [`Binding::Cancel`] input.
+    /// Whether it can be asked to stop: it has a [`Binding::Cancel`] or
+    /// [`Binding::Run`] input.
     pub fn cancellable(&self) -> bool {
-        self.inputs.iter().any(|i| i.binding == Binding::Cancel)
+        self.inputs
+            .iter()
+            .any(|i| matches!(i.binding, Binding::Cancel | Binding::Run))
     }
 
     /// The first non-empty line of the docstring, as plain text: without the
@@ -855,7 +861,8 @@ impl Graph {
             | Binding::Table { .. }
             | Binding::Setter { .. }
             | Binding::Progress
-            | Binding::Cancel => None,
+            | Binding::Cancel
+            | Binding::Run => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
