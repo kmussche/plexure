@@ -359,8 +359,8 @@ mod tests {
 
     fn plugin_query() -> PluginQuery {
         PluginQuery {
-            plugin: "gstreamer".into(),
-            op: "pipeline".into(),
+            plugin: "example".into(),
+            op: "query".into(),
             payload: json!({"a": 1}),
         }
     }
@@ -377,8 +377,8 @@ mod tests {
             }),
             UiQuery::Plugin(plugin_query()),
             UiQuery::PluginAll(PluginAllQuery {
-                plugin: "gstreamer".into(),
-                op: "pipelines".into(),
+                plugin: "example".into(),
+                op: "query-all".into(),
                 payload: json!(null),
                 target: Some(("a.py".into(), json!([1]))),
             }),

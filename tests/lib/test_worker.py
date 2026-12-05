@@ -2588,6 +2588,8 @@ def test_the_display_example_shows_what_it_says(start):
     require("numpy")
     require("polars")
     path = Path(__file__).parents[2] / "examples" / "display.py"
+    if not path.is_file():
+        pytest.skip("examples not available")
     worker, loaded = start(path.read_text())
     assert [n["name"] for n in loaded["graph"]["nodes"]] == [
         "relax",
