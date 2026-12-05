@@ -1027,10 +1027,7 @@ mod web {
         fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
             let mut replies = std::mem::take(&mut *self.replies.borrow_mut());
             let follower = &mut self.browser.follower;
-            replies.extend(follower.take_pages().into_iter().map(UiReply::Page));
-            replies.extend(follower.take_images().into_iter().map(UiReply::Image));
-            replies.extend(follower.take_frames().into_iter().map(UiReply::Frame));
-            replies.extend(follower.take_values().into_iter().map(UiReply::Value));
+            replies.extend(follower.take_replies());
             replies
         }
 

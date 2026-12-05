@@ -10,16 +10,18 @@
 //! the events of the browser's worker and the values it asked for, and emits
 //! [`Action`]s. Like the [`Engine`] it does nothing itself.
 
+use crate::driver::{Answer, Asked, Driver, Handled};
 use crate::engine::{Engine, NodeState};
+use crate::frontend::UiReply;
 use crate::graph::{Graph, NodeId};
 use crate::history::{MAX_RUN_ENTRIES, RunRecord};
-use crate::image::{ImageData, ImageQuery};
-use crate::interact::{FrameData, InteractQuery};
+use crate::image::ImageQuery;
+use crate::interact::InteractQuery;
 use crate::logs::{LogRecord, MAX_LOG_ENTRIES};
 use crate::protocol::{Arg, BrowserSources, Event, Failure, Request, RunId};
-use crate::state::{PyodideMode, Run, Snapshot};
-use crate::table::{Page, PageQuery};
-use crate::tree::{ValueData, ValueQuery};
+use crate::state::{PyodideMode, Snapshot};
+use crate::table::PageQuery;
+use crate::tree::ValueQuery;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -101,13 +103,6 @@ enum Interpreter {
     Failed,
 }
 
-enum Query {
-    Page(PageQuery),
-    Image(ImageQuery),
-    Interact(InteractQuery),
-    Value(ValueQuery),
-}
-
 /// The state of the browser's computations for one graph.
 struct Following {
     /// That of its worker.
@@ -120,7 +115,8 @@ struct Following {
     history: VecDeque<LogRecord>,
     /// The runs which ended.
     runs: VecDeque<RunRecord>,
-    engine: Engine,
+    /// The engine, and the queries and run times of the worker.
+    driver: Driver<()>,
     interpreter: Interpreter,
     /// Runs not given to the worker yet.
     queue: VecDeque<Request>,
@@ -134,28 +130,8 @@ struct Following {
     fetching: Option<RunId>,
     /// A result was gone: wait for the server to say what replaced it.
     outdated: bool,
-    /// When unfinished runs were started, in seconds.
-    started: HashMap<RunId, f64>,
     /// The worker is through importing, successfully or not.
     imported_sources: bool,
-}
-
-/// The runs of `following` which ended, as of `now`.
-fn ended(following: &mut Following, now: f64) -> Vec<RunRecord> {
-    let ended = following.engine.take_ended().into_iter();
-    ended
-        .filter_map(|ended| {
-            // Nothing to say about what never started.
-            let started = following.started.remove(&ended.run)?;
-            Some(RunRecord {
-                node: ended.node,
-                params: ended.params,
-                started: String::new(),
-                duration_secs: (now - started).max(0.0),
-                outcome: ended.outcome,
-            })
-        })
-        .collect()
 }
 
 fn keep(runs: &mut VecDeque<RunRecord>, record: RunRecord) {
@@ -180,13 +156,8 @@ pub struct Follower {
     /// Numbers workers.
     generation: u64,
     actions: Vec<Action>,
-    /// Queries the worker has not answered, by id.
-    queries: HashMap<u64, Query>,
-    next_query: u64,
-    pages: Vec<Page>,
-    images: Vec<ImageData>,
-    frames: Vec<FrameData>,
-    values: Vec<ValueData>,
+    /// What the worker answered, not yet taken.
+    replies: Vec<UiReply>,
     /// What the shown graph's worker logged, not yet taken.
     logs: Vec<LogRecord>,
     /// `logs` replaces what was taken before, as another file is shown.
@@ -210,6 +181,25 @@ fn left_to_server(snapshot: &Snapshot) -> bool {
 }
 
 const GONE: &str = "this result is no longer available";
+
+/// Fails the queries `following` has not had answered.
+fn fail_queries(replies: &mut Vec<UiReply>, following: &mut Following) {
+    for (answer, ()) in following.driver.drop_queries(GONE) {
+        replies.extend(reply_of(answer));
+    }
+}
+
+/// What the UI is answered with, if it asked.
+fn reply_of(answer: Answer) -> Option<UiReply> {
+    match answer {
+        Answer::Page(page) => Some(UiReply::Page(page)),
+        Answer::Image(image) => Some(UiReply::Image(image)),
+        Answer::Frame(frame) => Some(UiReply::Frame(frame)),
+        Answer::Value(value) => Some(UiReply::Value(value)),
+        // Browsers are not asked for the rest.
+        Answer::Plugin(_) | Answer::PluginFile(_) | Answer::Export(_) => None,
+    }
+}
 
 impl Follower {
     /// Takes in what the server says, at `now` seconds.
@@ -258,10 +248,13 @@ impl Follower {
         if newer {
             following.outdated = false;
         }
-        following.engine.set_demand(&self.demand);
-        following.engine.set_debug(&self.debug);
-        following.engine.follow_digests(&server.storing.digests);
-        following.engine.follow(
+        following.driver.engine_mut().set_demand(&self.demand);
+        following.driver.engine_mut().set_debug(&self.debug);
+        following
+            .driver
+            .engine_mut()
+            .follow_digests(&server.storing.digests);
+        following.driver.engine_mut().follow(
             &server.params,
             &server.nodes,
             server.awaiting_restore,
@@ -276,10 +269,10 @@ impl Follower {
         let Some(following) = &mut self.following else {
             return false;
         };
-        if !following.engine.owns(node) {
+        if !following.driver.engine_mut().owns(node) {
             return false;
         }
-        following.engine.recompute(node);
+        following.driver.engine_mut().recompute(node);
         self.changed = true;
         true
     }
@@ -288,7 +281,7 @@ impl Follower {
     pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
         self.demand.clone_from(demanded);
         if let Some(following) = &mut self.following {
-            following.engine.set_demand(demanded);
+            following.driver.engine_mut().set_demand(demanded);
             self.changed = true;
         }
     }
@@ -297,7 +290,7 @@ impl Follower {
     pub fn set_debug(&mut self, debug: &BTreeSet<String>) {
         self.debug.clone_from(debug);
         if let Some(following) = &mut self.following {
-            following.engine.set_debug(debug);
+            following.driver.engine_mut().set_debug(debug);
             self.changed = true;
         }
     }
@@ -305,7 +298,7 @@ impl Follower {
     /// Runs a lazy browser node which nothing else would.
     pub fn resume(&mut self, node: NodeId) {
         if let Some(following) = &mut self.following {
-            following.engine.resume(node);
+            following.driver.engine_mut().resume(node);
             self.changed = true;
         }
     }
@@ -313,7 +306,7 @@ impl Follower {
     /// Confirms a call of a browser node, asked about as `run`.
     pub fn confirm(&mut self, run: RunId) {
         if let Some(following) = &mut self.following {
-            following.engine.confirm(run);
+            following.driver.engine_mut().confirm(run);
             self.changed = true;
         }
     }
@@ -362,7 +355,6 @@ impl Follower {
 
     /// Turns to another graph: of another file, or loaded anew.
     fn switch(&mut self, same_session: bool) {
-        self.drop_queries();
         let off = left_to_server(&self.server);
         let mut history = VecDeque::new();
         let mut kept_logs = false;
@@ -372,6 +364,8 @@ impl Follower {
         let had = self.following.take();
         let replaced = had.is_some();
         if let Some(mut following) = had {
+            // Whatever was asked of it will not be answered, parked or not.
+            fail_queries(&mut self.replies, &mut following);
             let version = following.graph_version;
             let open = self
                 .server
@@ -386,8 +380,8 @@ impl Follower {
             } else {
                 // A reload keeps the log and the runs of the file.
                 if following.file == self.server.graph_file {
-                    following.engine.interrupt();
-                    for record in ended(&mut following, now) {
+                    following.driver.engine_mut().interrupt();
+                    for record in following.driver.ended(now) {
                         keep(&mut following.runs, record.clone());
                         self.runs.push(record);
                     }
@@ -432,7 +426,7 @@ impl Follower {
             graph: self.server.graph.clone(),
             history,
             runs,
-            engine: Engine::follower(self.server.graph.clone(), first_run),
+            driver: Driver::new(Engine::follower(self.server.graph.clone(), first_run)),
             interpreter: Interpreter::Starting,
             queue: VecDeque::new(),
             busy: None,
@@ -440,7 +434,6 @@ impl Follower {
             refused: HashMap::new(),
             fetching: None,
             outdated: false,
-            started: HashMap::new(),
             imported_sources: false,
         });
         self.actions.push(Action::Start {
@@ -515,56 +508,19 @@ impl Follower {
                 }
             }
             Ok(Event::LoadError { error }) | Err(error) => self.lose(generation, &error),
-            Ok(Event::Done { run, output }) => {
-                following.busy = following.busy.filter(|&b| b != run);
-                following.engine.done(run, output);
-            }
-            Ok(Event::Failed { run, failure }) => {
-                following.busy = following.busy.filter(|&b| b != run);
-                following.engine.failed(run, failure);
-            }
-            // Never: a browser cannot tell a run to stop.
-            Ok(Event::Cancelled { run }) => {
-                following.busy = following.busy.filter(|&b| b != run);
-                following.engine.cancelled(run);
-            }
-            Ok(Event::Debug { run, shown }) => following.engine.displayed(run, shown),
-            Ok(Event::Progress { run, n, total }) => {
-                if let Some(started) = following.started.get(&run) {
-                    let at = (now - started).max(0.0);
-                    following.engine.progress(run, n, total, at);
+            Ok(event) => {
+                // It is not busy with a run which is over.
+                if let Event::Done { run, .. }
+                | Event::Failed { run, .. }
+                | Event::Cancelled { run } = &event
+                {
+                    following.busy = following.busy.filter(|b| b != run);
+                }
+                // Browsers have no use for the answers of plugins, rows or records.
+                if let Handled::Answer { answer, .. } = following.driver.event(event, now) {
+                    self.replies.extend(reply_of(answer));
                 }
             }
-            // Browser nodes have nothing to select in.
-            Ok(Event::Row { .. } | Event::Described { .. }) => {}
-            Ok(Event::Page { id, rows, marked }) => {
-                if let Some(Query::Page(query)) = self.queries.remove(&id) {
-                    self.pages.push(Page {
-                        query,
-                        rows,
-                        marked,
-                        outdated: Vec::new(),
-                    });
-                }
-            }
-            Ok(Event::Image { id, content }) => {
-                if let Some(Query::Image(query)) = self.queries.remove(&id) {
-                    self.images.push(ImageData { query, content });
-                }
-            }
-            Ok(Event::Frame { id, content, .. }) => {
-                if let Some(Query::Interact(query)) = self.queries.remove(&id) {
-                    self.frames.push(FrameData::new(&query, content));
-                }
-            }
-            Ok(Event::Value { id, page }) => {
-                if let Some(Query::Value(query)) = self.queries.remove(&id) {
-                    self.values.push(ValueData { query, page });
-                }
-            }
-            // Browsers have no GStreamer.
-            Ok(Event::Plugin { .. }) => {}
-            Ok(Event::Export { .. } | Event::Log { .. }) => {}
         }
     }
 
@@ -587,23 +543,17 @@ impl Follower {
 
     /// There is no worker (any more): all its browser nodes fail with `error`.
     fn lose(&mut self, generation: u64, error: &str) {
-        if self
-            .following
-            .as_ref()
-            .is_some_and(|f| f.generation == generation)
-        {
-            self.drop_queries();
-        }
         let found = self.following.iter_mut().chain(self.parked.values_mut());
         let Some(following) = found.into_iter().find(|f| f.generation == generation) else {
             return;
         };
+        fail_queries(&mut self.replies, following);
         following.interpreter = Interpreter::Failed;
         following.queue.clear();
         following.busy = None;
         // The last line of a traceback says what is wrong.
         let reason = error.trim().lines().next_back().unwrap_or("unknown error");
-        following.engine.worker_lost(Failure {
+        following.driver.engine_mut().worker_lost(Failure {
             message: format!("cannot compute in the browser: {reason}"),
             details: error.to_owned(),
         });
@@ -644,14 +594,14 @@ impl Follower {
     /// Notes the runs which ended, as of `now`.
     fn collect(&mut self, now: f64) {
         if let Some(following) = &mut self.following {
-            for record in ended(following, now) {
+            for record in following.driver.ended(now) {
                 keep(&mut following.runs, record.clone());
                 self.runs.push(record);
                 self.changed = true;
             }
         }
         for following in self.parked.values_mut() {
-            for record in ended(following, now) {
+            for record in following.driver.ended(now) {
                 keep(&mut following.runs, record);
             }
         }
@@ -680,12 +630,9 @@ impl Follower {
         let ready = following.interpreter == Interpreter::Ready;
         let generation = following.generation;
         loop {
-            for request in following.engine.take_requests() {
+            for request in following.driver.take_requests(now) {
                 match request {
-                    Request::Run { run, .. } => {
-                        following.started.insert(run, now);
-                        following.queue.push_back(request);
-                    }
+                    Request::Run { .. } => following.queue.push_back(request),
                     // Without a worker there is nothing to forget.
                     _ if ready => self.actions.push(Action::Send {
                         generation,
@@ -695,13 +642,11 @@ impl Follower {
                 }
             }
             // Runs whose inputs changed before they started are not started.
-            let engine = &mut following.engine;
-            let started = &mut following.started;
+            let driver = &mut following.driver;
             let changed = &mut self.changed;
             following.queue.retain(|request| match request {
-                Request::Run { run, .. } if engine.is_stale(*run) => {
-                    engine.abandon(*run);
-                    started.remove(run);
+                Request::Run { run, .. } if driver.engine().is_stale(*run) => {
+                    driver.abandon(*run);
                     *changed = true;
                     false
                 }
@@ -738,7 +683,7 @@ impl Follower {
                     details: format!("input `{name}` cannot be sent to the browser: {error}"),
                 };
                 following.queue.pop_front();
-                following.engine.failed(run, failure);
+                following.driver.engine_mut().failed(run, failure);
                 self.changed = true;
                 continue;
             }
@@ -754,7 +699,8 @@ impl Follower {
         // Values of the server which are not current any more.
         if ready {
             let current: BTreeSet<RunId> = following
-                .engine
+                .driver
+                .engine()
                 .node_states()
                 .iter()
                 .filter_map(|state| match state {
@@ -779,7 +725,7 @@ impl Follower {
         let Some(following) = &self.following else {
             return snapshot;
         };
-        let engine = &following.engine;
+        let engine = following.driver.engine();
         for (i, state) in snapshot.nodes.iter_mut().enumerate() {
             if engine.owns(NodeId(i))
                 && let Some(own) = engine.node_states().get(i)
@@ -799,22 +745,14 @@ impl Follower {
                 progress.remaining_secs = progress.remaining_secs.map(|r| (r - since).max(0.0));
             }
         }
-        snapshot.running.extend(engine.active().map(|a| {
-            let started = following.started.get(&a.run);
-            let elapsed_secs = started.map_or(0.0, |t| (now - t).max(0.0));
-            Run {
-                id: a.run,
-                node: a.node,
-                elapsed_secs,
-                stale: a.stale,
+        snapshot
+            .running
+            .extend(following.driver.running(now).into_iter().map(|mut run| {
                 // There is no telling a run in Pyodide.
-                cancellable: false,
-                cancelling: false,
-                progress: a.progress.map(|p| p.progress(elapsed_secs)),
-                params: a.params.clone(),
-                started: String::new(),
-            }
-        }));
+                run.cancellable = false;
+                run.cancelling = false;
+                run
+            }));
         snapshot
     }
 
@@ -823,113 +761,56 @@ impl Follower {
         std::mem::take(&mut self.changed)
     }
 
-    /// Asks the worker; `None` if there is none to ask.
-    fn ask(&mut self, query: Query) -> Option<Query> {
+    /// Asks the worker; the answer, or why there is none, comes with
+    /// [`Self::take_replies`].
+    fn ask(&mut self, asked: Asked) {
         let ready = self
             .following
-            .as_ref()
+            .as_mut()
             .filter(|f| f.interpreter == Interpreter::Ready);
-        let Some(generation) = ready.map(|f| f.generation) else {
-            return Some(query);
+        let Some(following) = ready else {
+            self.replies.extend(reply_of(asked.fail(GONE)));
+            return;
         };
-        self.next_query += 1;
-        let id = self.next_query;
-        let request = match &query {
-            Query::Page(query) => Request::Page {
-                id,
-                query: query.clone(),
-            },
-            Query::Image(query) => Request::Image {
-                id,
-                query: query.clone(),
-            },
-            Query::Interact(query) => Request::Interact {
-                id,
-                query: query.clone(),
-            },
-            Query::Value(query) => Request::Value {
-                id,
-                query: query.clone(),
-            },
+        let generation = following.generation;
+        let actions = &mut self.actions;
+        let sent = |request| {
+            actions.push(Action::Send {
+                generation,
+                request,
+            });
+            true
         };
-        self.queries.insert(id, query);
-        self.actions.push(Action::Send {
-            generation,
-            request,
-        });
-        None
-    }
-
-    fn fail(&mut self, query: Query) {
-        match query {
-            Query::Page(query) => self.pages.push(Page {
-                query,
-                rows: Err(GONE.into()),
-                marked: None,
-                outdated: Vec::new(),
-            }),
-            Query::Image(query) => self.images.push(ImageData {
-                query,
-                content: Err(GONE.into()),
-            }),
-            Query::Interact(query) => self.frames.push(FrameData::new(&query, Err(GONE.into()))),
-            Query::Value(query) => self.values.push(ValueData {
-                query,
-                page: Err(GONE.into()),
-            }),
-        }
-    }
-
-    fn drop_queries(&mut self) {
-        let queries: Vec<Query> = self.queries.drain().map(|(_, q)| q).collect();
-        for query in queries {
-            self.fail(query);
-        }
+        let failed = following.driver.ask(asked, (), sent);
+        self.replies
+            .extend(failed.and_then(|(answer, ())| reply_of(answer)));
     }
 
     /// Asks for rows of a data frame of a browser run.
     pub fn page(&mut self, query: PageQuery) {
-        if let Some(query) = self.ask(Query::Page(query)) {
-            self.fail(query);
-        }
+        self.ask(Asked::Page(query));
     }
 
     /// Asks for an image of a browser run.
     pub fn image(&mut self, query: ImageQuery) {
-        if let Some(query) = self.ask(Query::Image(query)) {
-            self.fail(query);
-        }
+        self.ask(Asked::Image(query));
     }
 
     /// Asks what an interactive plot of a browser run looks like after what was
     /// done with it.
     pub fn interact(&mut self, query: InteractQuery) {
-        if let Some(query) = self.ask(Query::Interact(query)) {
-            self.fail(query);
-        }
+        self.ask(Asked::Interact(query));
     }
 
     /// Asks for part of a structured result of a browser run.
     pub fn value(&mut self, query: ValueQuery) {
-        if let Some(query) = self.ask(Query::Value(query)) {
-            self.fail(query);
-        }
+        self.ask(Asked::Value(query));
     }
 
-    pub fn take_pages(&mut self) -> Vec<Page> {
-        std::mem::take(&mut self.pages)
-    }
-
-    pub fn take_images(&mut self) -> Vec<ImageData> {
-        std::mem::take(&mut self.images)
-    }
-
-    pub fn take_frames(&mut self) -> Vec<FrameData> {
-        std::mem::take(&mut self.frames)
-    }
-
-    pub fn take_values(&mut self) -> Vec<ValueData> {
-        std::mem::take(&mut self.values)
+    /// What was asked of the workers, answered or failed, in the order of the
+    /// answers.
+    pub fn take_replies(&mut self) -> Vec<UiReply> {
+        std::mem::take(&mut self.replies)
     }
 }
 
@@ -1214,7 +1095,7 @@ mod tests {
             limit: 1,
             mark: None,
         });
-        assert!(follower.take_pages()[0].rows.is_err());
+        assert!(matches!(&follower.take_replies()[0], UiReply::Page(page) if page.rows.is_err()));
 
         // Another graph gets a new worker, and old events are ignored.
         server.graph_version += 1;

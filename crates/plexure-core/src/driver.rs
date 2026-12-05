@@ -85,7 +85,7 @@ impl Asked {
     }
 
     /// The answer that there is no data, and why.
-    fn fail(self, error: &str) -> Answer {
+    pub fn fail(self, error: &str) -> Answer {
         match self {
             Self::Page(query) => Answer::Page(Page {
                 query,
