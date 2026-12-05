@@ -8,13 +8,11 @@ by an agent step by step. **Do them in this order**:
    frontend (`crates/plexure-core/src/frontend.rs`), in place of about 50 `Backend`
    methods mirrored by three implementations, 40 routes and the session. The names
    differ from the plan's `Action`, `Query` and `Reply`, which core already has.
-2. [`02-engine-driver.md`](02-engine-driver.md): one pure `Driver` in
-   `plexure-core` that connects an `Engine` to one worker. `Session` and
-   `Follower` both use it instead of each having their own copy. Uses the
-   `UiReply` type of plan 1.
+2. Done: one pure `Driver` in `plexure-core` (`driver.rs`) that connects an `Engine` to
+   one worker; `Session` and `Follower` both use it. A browser node shown by a
+   plugin is refused at import.
 3. [`03-engine-split.md`](03-engine-split.md): split `Engine` (34 fields) into
-   sub-structs that own their state. Independent of 1 and 2: it can be done at
-   any time.
+   sub-structs that own their state. Independent of 1 and 2.
 
 None of them changes what the user sees, except one bug fix in plan 2
 (step 0): a browser node shown by a plugin is refused at import. Each step of

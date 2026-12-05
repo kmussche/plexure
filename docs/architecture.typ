@@ -141,6 +141,8 @@ impl Engine {
 
 Every input ends in `schedule`, which walks the topological order once and computes a `NodeState` per node (`Waiting`, `Pending`, `Running`, `Done`, `Failed`, `Idle`, `Blocked`, …). A node whose inputs are ready gets a fresh `RunId` and a `Request::Run` naming its arguments as `Arg`s: a parameter value as text, a choice index, or `Arg::Result { run }` for an upstream result. Results that become unreachable are released with `Request::Forget`. The engine also holds the in-memory cache index (`cache.rs`: which run holds the result for a `Key`, the node plus the values of its parameter set), looks up persisted results through a `Database` value from `database.rs`, and tracks progress, cancellation, selections and annotation drafts. A run that finishes after its inputs changed is _stale_: its result is discarded. Since the engine has no clock, durations of runs are added by the driver.
 
+*Driver.* `driver.rs` connects one `Engine` to one worker, purely: it notes when runs start, keeps the queries waiting for an answer (matched by id, failed when the worker goes), hands `Done`, `Failed`, `Progress` and the rest of what a worker says to the engine, turns answers into `Answer`s for the caller to deliver, and keeps the texts the worker gave for metadata records. It leaves loading, logs and a worker's exit to its caller, who handles them differently. The session and the browser follower both go through it, so a fix of how events reach an engine is made once. Time is the caller's own clock in seconds; the driver only takes differences.
+
 The same pattern recurs where state is subtle: `Follower` (`browser.rs`) for browser nodes, `Connection` for what a web page knows of its server (snapshots arrive out of order), `interact.rs` for merging events of interactive plots, `annotations.rs` for records and drafts, and `command.rs` for the command line. Each is tested by feeding inputs and asserting on outputs, with no processes involved.
 
 *Snapshots.* `Snapshot` (`state.rs`) is everything a UI shows of a session at one moment: graph, parameters, node states, runs underway, selections, warnings, and a `revision` that increases on every change. It is `Serialize`, cheap enough to send whole, and the only state a UI receives; large values are fetched separately by queries (§4).
@@ -161,7 +163,7 @@ Run ids are `u64`s that never repeat within a session, distinct between engines,
 
 = The session
 
-`plexure-cli/src/session.rs` connects engines to worker processes and is shared by every frontend that runs in the `plexure` process. `Session` is a cloneable handle to `Arc<Inner>`, which holds `Mutex<State>`, a `Condvar` and two `tokio::sync::watch` senders (snapshot revisions, log changes). `State` keeps a `Computed` (engine, worker, graph version, database path) for the file shown, `parked` ones for other files opened before, and `retiring` ones whose workers are being replaced.
+`plexure-cli/src/session.rs` connects engines to worker processes and is shared by every frontend that runs in the `plexure` process. `Session` is a cloneable handle to `Arc<Inner>`, which holds `Mutex<State>`, a `Condvar` and two `tokio::sync::watch` senders (snapshot revisions, log changes). `State` keeps a `Computed` (a `Driver`, worker, graph version, database path) for the file shown, `parked` ones for other files opened before, and `retiring` ones whose workers are being replaced.
 
 Each worker has three threads: a writer draining an `mpsc` channel of `Request`s into stdin, so the session never blocks on a pipe; a reader parsing events from stdout; and one forwarding stderr. The reader holds a `Weak<Inner>`, so dropping the last `Session` handle drops the workers, whose `Drop` kills the child. Everything else happens under the lock in short critical sections:
 
@@ -169,16 +171,16 @@ Each worker has three threads: a writer draining an `mpsc` channel of `Request`s
 // Condensed from session.rs: what the reader thread does with one line.
 let event: Event = serde_json::from_str(&line)?;        // + trailing bytes, if any
 let mut state = inner.lock();
-match event {
-    Event::Done { run, output } => computed.engine.done(run, output),
-    Event::Failed { run, failure } => computed.engine.failed(run, failure),
-    // ...
+match computed.driver.event(event, state.now()) {
+    Handled::Changed => {}                                   // publish below
+    Handled::Answer { answer, token, changed } => token(answer), // + publish if changed
+    Handled::Nothing | Handled::Unhandled(_) => return,       // Loaded, Log: handled here
 }
-inner.publish(&mut state);   // for each Computed: engine.take_requests() -> writer;
+inner.publish(&mut state);   // for each Computed: driver.take_requests(now) -> writer;
                              // revision += 1; notify watch subscribers and the UI
 ```
 
-Queries for pages, images or values take a reply closure; the session records it under a fresh id, sends the request, and calls the closure from the reader thread when the answer arrives. Frontends turn that into a channel (native) or a future (axum).
+Queries for pages, images or values take a reply closure; the session gives it to the worker's driver as the token of the query, which sends the request under a fresh id and returns the closure with the answer, to be called from the reader thread when that arrives. Frontends turn that into a channel (native) or a future (axum).
 
 *Reloading* starts a new worker beside the old one. Only when it reports `Loaded` does it replace the old one: runs that can be cancelled get `RELOAD_GRACE` to stop, the new graph is handed to the engine with the parameter values carried over, and the old worker moves to `retiring`. If the import fails, the error is shown and the previous graph keeps working. Watching the file for changes is a timer thread of the backend, not something the UI frame loop polls, because the UI idles at one frame per second.
 
@@ -195,7 +197,7 @@ The UI never decides computation: e.g. which lazy nodes run is the engine's answ
 
 = Browser nodes
 
-Nodes marked `browser=True` run in Pyodide in each browser tab, so that interactive work does not round-trip to the server. The graph builder only lets browser nodes take from browser nodes, so data flows server → browser only. The server's engine runs with `Place::Server` and marks browser nodes `NodeState::Browser`; the page's `Follower` holds an `Engine` with `Place::Browser`, follows the server's snapshots (states and results of server nodes) and emits `Action`s: start or stop a web worker, send it a `Request`, or fetch the encoded result of a server run (`POST /data`, `_codec.py`). The web worker (`pyodide_worker.js`) runs the very same `_worker.py` through `_browser.py`, speaking the same protocol; as Pyodide has no threads, runs there cannot be cancelled. Because the follower is pure core code, its interplay with the server is unit-tested without a browser; Playwright tests (`tests/e2e`) cover the integration. The Pyodide distribution is not shipped: the wheel carries plexure built for Emscripten and pins (`nix/pyodide.json`) from which `plexure pyodide fetch` assembles the rest in the user's cache.
+Nodes marked `browser=True` run in Pyodide in each browser tab, so that interactive work does not round-trip to the server. The graph builder only lets browser nodes take from browser nodes, so data flows server → browser only. The server's engine runs with `Place::Server` and marks browser nodes `NodeState::Browser`; the page's `Follower` holds a `Driver` (an `Engine` with `Place::Browser`) per web worker, follows the server's snapshots (states and results of server nodes) and emits `Action`s: start or stop a web worker, send it a `Request`, or fetch the encoded result of a server run (`POST /data`, `_codec.py`). The web worker (`pyodide_worker.js`) runs the very same `_worker.py` through `_browser.py`, speaking the same protocol; as Pyodide has no threads, runs there cannot be cancelled. Because the follower is pure core code, its interplay with the server is unit-tested without a browser; Playwright tests (`tests/e2e`) cover the integration. The Pyodide distribution is not shipped: the wheel carries plexure built for Emscripten and pins (`nix/pyodide.json`) from which `plexure pyodide fetch` assembles the rest in the user's cache.
 
 = Storage
 
