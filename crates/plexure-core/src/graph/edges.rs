@@ -6,9 +6,9 @@
 //! one place which gives all of that. What each [`EdgeKind`] means is said by its methods
 //! and nowhere else, so that a new kind has to answer them.
 //!
-//! Every edge but [`EdgeKind::Feedback`] puts what it comes from before what it
-//! goes to ([`EdgeKind::orders`]): in the order of computing, in the layout, and
-//! for cycles.
+//! Every edge but [`EdgeKind::Feedback`] and [`EdgeKind::Table`] puts what it
+//! comes from before what it goes to ([`EdgeKind::orders`]): in the order of
+//! computing, in the layout, and for cycles.
 //!
 //! [`Input::binding`]: super::Input::binding
 //! [`Node::overlays`]: super::Node::overlays
