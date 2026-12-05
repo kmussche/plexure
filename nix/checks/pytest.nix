@@ -30,6 +30,7 @@ pkgs.runCommand "pytest"
     export __EGL_VENDOR_LIBRARY_DIRS=${pkgs.mesa}/share/glvnd/egl_vendor.d
     export PLEXURE_REQUIRE_OPENGL=1
     cp -r ${../../tests/lib} tests
-    pytest tests
+    # imgui_first: see the plugin.
+    PYTHONPATH=$PWD/tests:$PYTHONPATH pytest -p imgui_first tests
     touch $out
   ''

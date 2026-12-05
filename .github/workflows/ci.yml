@@ -1,4 +1,4 @@
-name: nix flake check
+name: ci
 on:
   push:
     branches: ["**"]
