@@ -1,0 +1,235 @@
+// Plexure software architecture. Build with `just pdf`.
+#set document(title: "Plexure software architecture")
+#set page(paper: "a4", margin: (x: 2cm, top: 1.8cm, bottom: 1.6cm), numbering: "1")
+#set text(size: 9.5pt)
+#set par(justify: true, leading: 0.55em, spacing: 0.75em)
+#set heading(numbering: "1.")
+#show heading: set block(above: 1.1em, below: 0.55em)
+#show heading.where(level: 1): set text(size: 11pt)
+#show raw.where(block: true): set text(size: 7.8pt)
+#show raw.where(block: true): block.with(fill: luma(246), inset: 6pt, radius: 2pt, width: 100%)
+#show figure.caption: set text(size: 8.5pt)
+#show figure: set block(spacing: 1em)
+
+// A small drawing kit: coordinates in cm.
+#let u = 1cm
+#let bh = 0.9
+#let unit(x, y, w, body, h: bh, fill: white) = place(dx: x * u, dy: y * u, box(
+  width: w * u, height: h * u, radius: 2pt, stroke: 0.6pt, fill: fill,
+  align(center + horizon, { set par(justify: false); text(size: 7.5pt, body) }),
+))
+#let frame(x, y, w, h, label) = {
+  place(dx: x * u, dy: y * u, rect(width: w * u, height: h * u, radius: 3pt,
+    stroke: (paint: luma(120), thickness: 0.6pt, dash: "dashed"), fill: luma(248)))
+  place(dx: (x + 0.15) * u, dy: (y + 0.08) * u, text(size: 7pt, style: "italic", fill: luma(80), label))
+}
+#let head(x1, y1, x2, y2, paint) = {
+  let (dx, dy) = (x2 - x1, y2 - y1)
+  let l = calc.sqrt(dx * dx + dy * dy)
+  let (ux, uy) = (dx / l, dy / l)
+  let (hx, hy) = (x2 - 0.18 * ux, y2 - 0.18 * uy)
+  place(polygon(fill: paint, stroke: none, (x2 * u, y2 * u),
+    ((hx - 0.07 * uy) * u, (hy + 0.07 * ux) * u), ((hx + 0.07 * uy) * u, (hy - 0.07 * ux) * u)))
+}
+// An arrow from (x1, y1) to (x2, y2), with heads at both ends if `both`.
+#let arrow(x1, y1, x2, y2, both: false, label: none, dx: 0.08, dy: -0.32, paint: black) = {
+  place(line(start: (x1 * u, y1 * u), end: (x2 * u, y2 * u), stroke: 0.7pt + paint))
+  head(x1, y1, x2, y2, paint)
+  if both { head(x2, y2, x1, y1, paint) }
+  if label != none {
+    place(dx: ((x1 + x2) / 2 + dx) * u, dy: ((y1 + y2) / 2 + dy) * u, text(size: 6.5pt, label))
+  }
+}
+
+#align(center)[
+  #text(size: 15pt, weight: "bold")[Plexure software architecture] \
+  #v(0.2em)
+  #text(size: 9pt)[For engineers who will change the code. Where this note and the code differ, the code is right; `AGENTS.md` and `docs/specification.md` have the details.]
+]
+
+#block(inset: (x: 1.2cm))[
+  #set text(size: 9pt)
+  *Abstract.* Plexure runs a Python script as a parameterized compute graph and shows it in an egui UI, natively or in a browser. Python only runs the user's functions; everything else is Rust. This note describes how the code is cut: a frontend-independent core of pure state machines that perform no I/O (§3), a JSON-lines protocol to a Python worker process that keeps all large values (§4), a session that connects the two with threads and a mutex (§5), thin frontends behind one `Backend` trait (§6), and the same engine again in the browser for nodes computed by Pyodide (§7). §8–§10 cover storage, plugins and the build. The graph model itself (edge kinds, keys, conditionals) is the subject of the companion note, `docs/whitepaper.typ`.
+]
+
+#{
+  show outline.entry: set block(spacing: 0.45em)
+  set text(size: 9pt)
+  outline(title: text(size: 11pt)[Contents], depth: 1)
+}
+
+= Overview
+
+A user writes ordinary functions, decorated with `@plexure.node()` and `@plexure.bind(...)`, and runs `plexure ui script.py` or `plexure web script.py`. The decorators are implemented in Rust (`plexure-py`, a PyO3 module): importing the script builds a graph in Rust data structures. The `plexure` binary then imports the script in a child Python process, the _worker_, receives the graph from it, and decides which functions to call with which arguments. Results stay in the worker; the UI asks for the part it shows (a page of rows, one image, the children of one tree node). @processes shows the processes for both frontends.
+
+#figure(
+  box(width: 16cm, height: 5.0cm, {
+    frame(0, 0, 4.4, 4.5, [browser tab (wasm)])
+    unit(0.2, 0.45, 4.0, [`PlexureApp` + `ServerBackend`])
+    unit(0.2, 1.85, 4.0, [`Follower`: an `Engine` for browser nodes])
+    unit(0.2, 3.25, 4.0, [web worker: Pyodide, `_worker.py`])
+    frame(5.3, 0, 5.4, 4.5, [`plexure ui | web | serve`])
+    unit(5.5, 0.45, 2.4, [axum: `POST`s, SSE])
+    unit(8.1, 0.45, 2.4, [eframe: `PlexureApp`])
+    unit(5.5, 1.85, 5.0, [`Session`: `Engine` + worker per file])
+    unit(5.5, 3.25, 5.0, [SQLite (results, UI state) · control socket])
+    unit(12.0, 1.85, 3.9, [Python worker: script, \ node functions, results])
+    unit(12.0, 3.25, 3.9, [`plexure start | set | show`])
+    arrow(4.2, 0.9, 5.5, 0.9, both: true, label: [HTTP], dx: -0.28)
+    arrow(2.2, 1.35, 2.2, 1.85, both: true)
+    arrow(2.2, 2.75, 2.2, 3.25, both: true, label: [`postMessage`], dx: 0.1, dy: -0.12)
+    arrow(6.7, 1.35, 6.7, 1.85, both: true)
+    arrow(9.3, 1.35, 9.3, 1.85, both: true, label: [`Backend`], dx: 0.1, dy: -0.12)
+    arrow(8.0, 2.75, 8.0, 3.25, both: true)
+    arrow(10.5, 2.3, 12.0, 2.3, both: true, label: [JSON lines], dx: -0.5)
+    arrow(12.0, 3.7, 10.5, 3.7, label: [Unix socket], dx: -0.55)
+    arrow(2.2, 4.5, 2.2, 4.9, paint: luma(150))
+    place(dx: 2.35 * u, dy: 4.55 * u, text(size: 6.5pt, fill: luma(90))[inputs of browser nodes: `POST /data`])
+  }),
+  kind: image,
+  caption: [Processes and the main components in each. The native app (`plexure ui`) runs `PlexureApp` in the same process as the session and calls it directly; the web server (`plexure web`) serves the wasm build of the same app over HTTP. A headless `plexure serve` has neither, only the control socket.],
+) <processes>
+
+Three decisions shape the rest:
+
++ *Python runs only user code.* The graph, scheduling, caching, the database, the HTTP server and the UI are Rust. This keeps one implementation for native and web, and makes the logic testable without an interpreter.
++ *The logic is sans-I/O.* The engine, the browser follower and the parts of the web client that interpret server state are state machines that take inputs and emit requests. They own no threads, sockets, processes or clocks; drivers around them do.
++ *Values stay where they are made.* A data frame, image or figure lives in the worker that computed it, addressed by the _run id_ of that computation. Rust moves descriptions and the visible part, never whole results, except across the server/browser boundary of §7.
+
+= Crates
+
+The workspace is split so that frontend-independent logic sits in one crate and every frontend is thin (@crates). Optional parts are cargo features, on by default at the top crates and passed down to `plexure-ui` and `plexure-core`, whose workspace dependencies have `default-features = false`. CI checks both ways.
+
+#figure(
+  table(columns: (auto, auto, 1fr), stroke: 0.4pt + luma(160), inset: 3.5pt,
+    table.header([*Crate*], [*Targets*], [*Role*]),
+    [`plexure-core`], [all], [Graph, engine, protocol, cache keys, database model, snapshots, table/image/tree paging, command-line messages, browser follower, plugin registry. No I/O beyond what callers hand in; compiles to wasm.],
+    [`plexure-ui`], [native, wasm], [`PlexureApp`: the egui UI, a docking layout of tabs. Talks only to `trait Backend`. Tested headless with `egui_kittest`.],
+    [`plexure-cli`], [native], [The `plexure` binary: `Session`, the axum web server, the eframe app, SQLite (`results_db`, `state_db`), the control socket and its client.],
+    [`plexure-web`], [wasm], [Entry point of the web page: `ServerBackend` (fetch + `EventSource`), the Pyodide web worker, IndexedDB store.],
+    [`plexure-py`], [abi3 module], [PyO3 bindings: decorators build a `GraphBuilder` in a global; keeps the Python function objects and choice values beside it.],
+    [`plexure-ext`], [all], [The only crate that lists plugins; has a feature per plugin and `register()`.],
+    [`plexure-gstreamer`, `-imgui`], [all], [Plugins: a core part (model, `Plugin` impl) and a `ui` feature with their egui views.],
+  ),
+  caption: [The crates of `crates/`. The Python package `python/plexure/` holds the worker and the user-facing API around the native module.],
+) <crates>
+
+Dependencies point one way: frontends → `plexure-ui` → `plexure-core`, and `plexure-ext` → plugins → core. A nix check (`boundaries`) fails if `plexure-core`, `plexure-ui` or the generic Python modules name a plugin.
+
+= The core: data and state machines
+
+*Graph.* `GraphBuilder` is plain, serializable data being put together; `Graph` is its checked, immutable form. All validity rules live in `graph/builder.rs`, and `build` also computes an index (`graph/index.rs`: edges by both ends, topological order, parameter sets). Every relation between vertices is an `EdgeKind`, and what a kind means is answered by exhaustive matches in `graph/edges.rs` only (`carries_result`, `passes`, …), so adding a relation is a compiler-guided change. Traversals go through `Graph::reach(direction, kinds)`, not ad-hoc loops. Because a `Graph` never changes, it is cloned freely; conditional inputs are handled by producing a new graph (`Graph::choose`) with its own index, rather than by special cases in consumers. The worker sends the graph as JSON, and Rust builds and checks it again on receipt.
+
+*Engine.* `plexure-core/src/engine.rs` decides what runs. Its interface is a set of inputs and one output queue:
+
+```rust
+impl Engine {
+    // inputs: what the user did ...
+    pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>);
+    pub fn set_demand(&mut self, demanded: &BTreeSet<String>);   // open views
+    pub fn recompute(&mut self, node: NodeId);
+    // ... and what the worker said
+    pub fn done(&mut self, run: RunId, output: Output);
+    pub fn failed(&mut self, run: RunId, failure: Failure);
+    // output: what the worker is to do (Run, Load, Cancel, Forget, ...)
+    pub fn take_requests(&mut self) -> Vec<Request>;
+    // read side, for snapshots
+    pub fn node_states(&self) -> &[NodeState];
+    pub fn params(&self) -> Vec<Param>;
+}
+```
+
+Every input ends in `schedule`, which walks the topological order once and computes a `NodeState` per node (`Waiting`, `Pending`, `Running`, `Done`, `Failed`, `Idle`, `Blocked`, …). A node whose inputs are ready gets a fresh `RunId` and a `Request::Run` naming its arguments as `Arg`s: a parameter value as text, a choice index, or `Arg::Result { run }` for an upstream result. Results that become unreachable are released with `Request::Forget`. The engine also holds the in-memory cache index (`cache.rs`: which run holds the result for a `Key`, the node plus the values of its parameter set), looks up persisted results through a `Database` value from `database.rs`, and tracks progress, cancellation, selections and annotation drafts. A run that finishes after its inputs changed is _stale_: its result is discarded. Since the engine has no clock, durations of runs are added by the driver.
+
+The same pattern recurs where state is subtle: `Follower` (`browser.rs`) for browser nodes, `Connection` for what a web page knows of its server (snapshots arrive out of order), `interact.rs` for merging events of interactive plots, `annotations.rs` for records and drafts, and `command.rs` for the command line. Each is tested by feeding inputs and asserting on outputs, with no processes involved.
+
+*Snapshots.* `Snapshot` (`state.rs`) is everything a UI shows of a session at one moment: graph, parameters, node states, runs underway, selections, warnings, and a `revision` that increases on every change. It is `Serialize`, cheap enough to send whole, and the only state a UI receives; large values are fetched separately by queries (§4).
+
+= The worker protocol
+
+`plexure-core/src/protocol.rs` defines the messages between Rust and `python/plexure/_worker.py`: one JSON object per line, requests on the worker's stdin and events on its stdout. An event may announce a length of raw bytes that follows its line (`Event::bytes_following`), used for image pixels and plot frames, so binary data is not base64-encoded. The worker starts each run on a thread of its own and stays responsive to queries meanwhile.
+
+#table(columns: (auto, 1fr), stroke: 0.4pt + luma(160), inset: 3.5pt,
+  table.header([*Requests (Rust → Python)*], [*Events (Python → Rust)*]),
+  [`Run`, `Load` (a stored result), `Cancel`, `Forget`, `Alias`], [`Loaded { graph, … }`, `LoadError`, `Done { run, output }`, `Failed`, `Cancelled`, `Progress`, `Debug`, `Log`],
+  [`Page`, `Row`, `Image`, `Interact`, `Value`, `Describe`, `Export`, `Import`, `Plugin`], [the answers: `Page`, `Row`, `Image`, `Frame`, `Value`, `Described`, `Export`, `Plugin`, matched by `id`],
+)
+
+`Output` describes a result rather than containing it: a short text, the shape of a data frame (`TableInfo`), the size of an image, the top of a tree, or a stored value to persist. To show 50 rows the UI sends a `PageQuery` for run $r$ and rows $a..b$; the worker slices the frame it holds under $r$. Rust does the formatting where it can (`image.rs` applies `vmin`/`vmax` to raw values, `table.rs` formats cells), which keeps the Python side small and makes the UI's behaviour testable in Rust. Optional Python libraries (Polars, numpy, Pillow, matplotlib, pydantic) are detected in the worker and never imported by plexure itself.
+
+Run ids are `u64`s that never repeat within a session, distinct between engines, and above `FIRST_BROWSER_RUN` = $2^48$ for browsers. UI caches are keyed by run id and treat what they hold as immutable, so no invalidation protocol is needed between UI and engine: a new result is a new run.
+
+= The session
+
+`plexure-cli/src/session.rs` connects engines to worker processes and is shared by every frontend that runs in the `plexure` process. `Session` is a cloneable handle to `Arc<Inner>`, which holds `Mutex<State>`, a `Condvar` and two `tokio::sync::watch` senders (snapshot revisions, log changes). `State` keeps a `Computed` (engine, worker, graph version, database path) for the file shown, `parked` ones for other files opened before, and `retiring` ones whose workers are being replaced.
+
+Each worker has three threads: a writer draining an `mpsc` channel of `Request`s into stdin, so the session never blocks on a pipe; a reader parsing events from stdout; and one forwarding stderr. The reader holds a `Weak<Inner>`, so dropping the last `Session` handle drops the workers, whose `Drop` kills the child. Everything else happens under the lock in short critical sections:
+
+```rust
+// Condensed from session.rs: what the reader thread does with one line.
+let event: Event = serde_json::from_str(&line)?;        // + trailing bytes, if any
+let mut state = inner.lock();
+match event {
+    Event::Done { run, output } => computed.engine.done(run, output),
+    Event::Failed { run, failure } => computed.engine.failed(run, failure),
+    // ...
+}
+inner.publish(&mut state);   // for each Computed: engine.take_requests() -> writer;
+                             // revision += 1; notify watch subscribers and the UI
+```
+
+Queries for pages, images or values take a reply closure; the session records it under a fresh id, sends the request, and calls the closure from the reader thread when the answer arrives. Frontends turn that into a channel (native) or a future (axum).
+
+*Reloading* starts a new worker beside the old one. Only when it reports `Loaded` does it replace the old one: runs that can be cancelled get `RELOAD_GRACE` to stop, the new graph is handed to the engine with the parameter values carried over, and the old worker moves to `retiring`. If the import fails, the error is shown and the previous graph keeps working. Watching the file for changes is a timer thread of the backend, not something the UI frame loop polls, because the UI idles at one frame per second.
+
+*Control socket.* Each process holding a session serves a Unix socket (`control.rs`, one JSON line each way, messages in `command.rs`); `plexure start|set|show|stop` find the right process by asking each socket which file it shows. A command never switches the file a UI shows, and `stop` never ends a UI.
+
+= Frontends
+
+`PlexureApp` (`plexure-ui`) is an immediate-mode egui app that renders the latest `Snapshot` and turns user actions into calls on `Box<dyn Backend>`. The trait is the whole contract between UI and frontend: `poll` returns a new snapshot if there is one, and methods such as `set_parameter`, `recompute`, `demand`, `request_page`/`poll_pages`, `request_image`/`poll_images` send actions or queries whose answers are polled on later frames. Panels and tabs are an `egui_dock` layout; the `open` flags of the views are the truth, and `sync_dock` makes the tabs match them. What survives a restart is decided in `persist.rs` and kept by a `Store` per frontend (SQLite on a thread of its own natively, IndexedDB on the web); `SCHEMA_VERSION` is bumped whenever stored shapes change, and old versions are discarded.
+
+- *Native* (`plexure-cli/src/ui.rs`): the backend holds a `Session` and calls it directly; `poll` compares revisions and takes a snapshot under the lock. The session's change callback requests a repaint.
+- *Web* (`plexure-cli/src/web.rs` and `plexure-web`): the server is axum on tokio; `/events` is a server-sent event stream that sends a whole snapshot after each revision (throttled to 20 ms), plus streams of log and run records. Actions are `POST`s with JSON bodies; images are binary and frames gzipped. The wasm `ServerBackend` keeps a `Connection` and serves the same trait. The bundle is embedded into the binary at compile time (`build.rs`, `rust-embed`).
+
+The UI never decides computation: e.g. which lazy nodes run is the engine's answer to the set of tabs the UI reports open (`Backend::demand`), which the web server unions over clients. Hence any number of browser tabs and the command line can watch one session consistently.
+
+= Browser nodes
+
+Nodes marked `browser=True` run in Pyodide in each browser tab, so that interactive work does not round-trip to the server. The graph builder only lets browser nodes take from browser nodes, so data flows server → browser only. The server's engine runs with `Place::Server` and marks browser nodes `NodeState::Browser`; the page's `Follower` holds an `Engine` with `Place::Browser`, follows the server's snapshots (states and results of server nodes) and emits `Action`s: start or stop a web worker, send it a `Request`, or fetch the encoded result of a server run (`POST /data`, `_codec.py`). The web worker (`pyodide_worker.js`) runs the very same `_worker.py` through `_browser.py`, speaking the same protocol; as Pyodide has no threads, runs there cannot be cancelled. Because the follower is pure core code, its interplay with the server is unit-tested without a browser; Playwright tests (`tests/e2e`) cover the integration. The Pyodide distribution is not shipped: the wheel carries plexure built for Emscripten and pins (`nix/pyodide.json`) from which `plexure pyodide fetch` assembles the rest in the user's cache.
+
+= Storage
+
+Two SQLite databases, both written only by Rust (`rusqlite`, bundled):
+
+- *Results* of `persist` nodes (`results_db.rs`). `database.rs` (pure) decides table names, columns (one per parameter of the node's parameter set), a fingerprint of the graph upstream, which paths a row may name, and why persistence is off. The engine looks results up while scheduling and asks the worker to `Load` one; the worker serializes values to the files or bytes a `Request::Run::store` names (`_store.py`). Rust owns rows and files and is the only one that deletes. The same file keeps metadata tables with drafts and recent parameter values. Layout changes bump `FORMAT` (`METADATA_FORMAT` for metadata, which is never dropped or rewritten silently: `plexure metadata migrate|archive`).
+- *UI state* (`state_db.rs`), see §6.
+
+The in-memory `cache=True` keeps results in the worker under their run; the engine (`cache.rs`) alone decides which keys find them and which runs the worker may `Forget`.
+
+= Plugins
+
+Optional integrations (GStreamer pipelines, Dear ImGui views) live in crates and Python packages of their own, and the core names none of them. `plexure-core/src/plugin.rs` has a `Plugin` trait (which return annotations it claims, how `plexure show` renders its results) and a process-wide registry filled by `plexure_ext::register()` at start-up. Traffic is one opaque envelope through every layer: `Request::Plugin`/`Event::Plugin` to the worker, `Backend::request_plugin`/`poll_plugin` in the UI, `POST /plugin` on the web. A plugin's egui half implements `UiPlugin` and is lent a narrow `Host`, so `PlexureApp` has no field for any plugin. On the Python side, `_plugin.py` imports `plexure/ext/NAME` only when a node is shown with it. Disabling a feature turns the claimed annotations into unsupported outputs, and `clippy-no-features` keeps that build compiling.
+
+= Build, test and CI
+
+Everything builds with Nix flakes (Blueprint, Crane); the toolchain is pinned, builds are offline, and `Cargo.lock` is committed. Shipped artifacts (`plexure`, `plexure-web`, a manylinux wheel built with maturin and zig that bundles the binary) use fat LTO; local builds do not. `just` has recipes for incremental work (`build-py`, `build-web`, `build-pyodide`, `run`, `pdf`). CI runs `nix flake check`, whose checks are:
+
+#table(columns: (auto, 1fr), stroke: 0.4pt + luma(160), inset: 3.5pt,
+  [Rust], [`clippy` (with and without default features, and for wasm), `cargo-test` (core state machines, session against a real worker, headless UI with `egui_kittest`), `boundaries`],
+  [Python], [`pytest` (library and the examples in the user guide), `ruff`, `basedpyright` (also on code in the guide)],
+  [Integration], [`examples` (every example through `plexure web`), `wheel` (offline install and test), `e2e` (Playwright), `vm` (NixOS VM tests)],
+)
+
+= Where to look
+
+#table(columns: (auto, 1fr), stroke: 0.4pt + luma(160), inset: 3.5pt,
+  table.header([*To change …*], [*Start at*]),
+  [a relation between nodes], [`graph/edges.rs` (`EdgeKind`), `graph/builder.rs`, then the binding in `plexure-py`],
+  [what runs when], [`engine.rs`: `schedule`, `next_state`, `needed`, `key`],
+  [a message to Python], [`protocol.rs` and `_worker.py`, both sides in one change],
+  [what the UI sees], [`state.rs` (`Snapshot`), then `session.rs` and the `Backend` impls in `ui.rs` and `plexure-web`],
+  [a new HTTP action], [`web.rs` route, `ServerBackend` in `plexure-web`, a `Backend` method],
+  [persistence], [`database.rs` (pure decisions), `results_db.rs` (SQLite), `_store.py`],
+  [browser nodes], [`browser.rs` (`Follower`), `pyodide_worker.js`, `_browser.py`],
+  [an optional integration], [a new plugin crate, listed in `plexure-ext`; `docs/plugins.md`],
+)

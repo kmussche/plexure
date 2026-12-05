@@ -5,6 +5,7 @@ This document provides guidelines for AI agents working on this project.
 ## What plexure is
 The functional specification is in `docs/specification.md`; keep it up to date. So is the user documentation in `python/plexure/guide.md` (shipped in the wheel, shown by `plexure docs` and the UI; `tests/lib/test_guide.py` runs its examples; the UI renders it with `egui_commonmark`; Python code is highlighted by the small highlighter of `egui_extras`, so keep `better_syntax_highlighting` and `syntect` off). In short:
 - `docs/whitepaper.typ` (Typst, `just pdf` builds the PDF, which is git-ignored and neither shipped nor shown in the UI) is the graph-theoretic background, for readers at MSc level: a running example, the typed and acyclic graph, parameters and keys (the symbolic reading), the effective instantiation by conditionals, evaluation and feedback across steps, and related work. Keep it in step when edge kinds, keys, persistence or conditional semantics change.
+- `docs/architecture.typ` (Typst, also built by `just pdf`, git-ignored likewise) is the software architecture, for engineers who know Rust, in a handful of pages: crates and their boundaries, processes, the pure state machines of the core, the worker protocol, the session, frontends, browser nodes, storage, plugins, build and CI. Keep it in step when crates, processes, the protocol or the session change shape.
 - A **Python library** `plexure` and a **tool** `plexure` (CLI, native egui app, web egui app).
 - Meant to be used with Python, but as much as possible is written in Rust.
 
