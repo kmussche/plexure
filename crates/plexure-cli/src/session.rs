@@ -7,13 +7,14 @@ use crate::stats::{self, Gpu};
 use plexure_core::command::{self, Answer, Assignment, NodeCommand};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc, FileReply,
-    FolderQuery, Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery, Listing,
-    LogBatch, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey,
+    ActionRequest, AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc,
+    FileReply, FolderQuery, Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery,
+    Listing, LogBatch, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey,
     PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
     PluginReply, PyodideMode, RecentValues, Restore, RowQuery, Run, RunBatch, RunBuffer, RunRecord,
     SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats,
-    Storing, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
+    Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc, file_key, files,
+    search,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -199,7 +200,7 @@ struct State {
     next_worker: u64,
     notify: Option<Box<dyn Fn() + Send>>,
     /// Requests for data not answered yet, by id, with the worker asked.
-    queries: HashMap<u64, (u64, Query)>,
+    queries: HashMap<u64, (u64, Pending)>,
     next_query: u64,
     /// Whether a UI still has to say what to restore.
     awaiting_restore: bool,
@@ -237,7 +238,7 @@ pub enum RootAccess {
 }
 
 /// A request for data of a result, with what receives the answer.
-enum Query {
+enum Pending {
     Page(PageQuery, Box<dyn FnOnce(Page) + Send>),
     Image(ImageQuery, Box<dyn FnOnce(ImageData) + Send>),
     Interact(InteractQuery, Box<dyn FnOnce(FrameData) + Send>),
@@ -256,7 +257,7 @@ enum Query {
     Describe(usize, Vec<plexure_core::annotations::Describe>),
 }
 
-impl Query {
+impl Pending {
     fn request(&self, id: u64) -> Request {
         match self {
             Self::Page(query, _) => Request::Page {
@@ -391,7 +392,7 @@ impl State {
     }
 
     /// The reply to query `id`.
-    fn answered(&mut self, id: u64) -> Option<Query> {
+    fn answered(&mut self, id: u64) -> Option<Pending> {
         self.queries.remove(&id).map(|(_, query)| query)
     }
 
@@ -477,14 +478,14 @@ impl State {
         for (table, items) in wanted {
             self.next_query += 1;
             let id = self.next_query;
-            let query = Query::Describe(table, items);
+            let query = Pending::Describe(table, items);
             match &self.shown.worker {
                 Some(worker) if worker.requests.send(query.request(id)).is_ok() => {
                     self.queries.insert(id, (worker.id, query));
                 }
                 _ => {
                     // Not to be asked again, and listed without text.
-                    if let Query::Describe(table, items) = query {
+                    if let Pending::Describe(table, items) = query {
                         for item in items {
                             self.shown.texts.insert((table, item.key), String::new());
                         }
@@ -1116,7 +1117,7 @@ impl Session {
                 .collect::<Vec<_>>()
         };
         if !columns.is_empty() {
-            self.ask(Query::Row(action.row, columns));
+            self.ask(Pending::Row(action.row, columns));
         }
     }
 
@@ -1220,29 +1221,29 @@ impl Session {
             reply(page);
             return;
         }
-        self.ask(Query::Page(query, Box::new(reply)));
+        self.ask(Pending::Page(query, Box::new(reply)));
     }
 
     /// Fetches an image of a result, like [`Self::page`] does rows.
     pub fn image(&self, query: ImageQuery, reply: impl FnOnce(ImageData) + Send + 'static) {
-        self.ask(Query::Image(query, Box::new(reply)));
+        self.ask(Pending::Image(query, Box::new(reply)));
     }
 
     /// Deals with what was done with an interactive plot, answering with what it
     /// then looks like, like [`Self::page`] does with rows.
     pub fn interact(&self, query: InteractQuery, reply: impl FnOnce(FrameData) + Send + 'static) {
-        self.ask(Query::Interact(query, Box::new(reply)));
+        self.ask(Pending::Interact(query, Box::new(reply)));
     }
 
     /// Fetches part of a structured result, like [`Self::page`] does rows.
     pub fn value(&self, query: ValueQuery, reply: impl FnOnce(ValueData) + Send + 'static) {
-        self.ask(Query::Value(query, Box::new(reply)));
+        self.ask(Pending::Value(query, Box::new(reply)));
     }
 
     /// Asks a plugin of the worker of the file shown, like [`Self::page`] does
     /// for rows.
     pub fn plugin(&self, query: PluginQuery, reply: impl FnOnce(PluginData) + Send + 'static) {
-        self.ask(Query::Plugin(query, Box::new(reply)));
+        self.ask(Pending::Plugin(query, Box::new(reply)));
     }
 
     /// Asks a plugin of the workers of all files kept, also those which are not
@@ -1327,7 +1328,7 @@ impl Session {
             };
             state.next_query += 1;
             let id = state.next_query;
-            let asked = Query::PluginFile(
+            let asked = Pending::PluginFile(
                 PluginQuery {
                     plugin: query.plugin.clone(),
                     op: query.op.clone(),
@@ -1354,7 +1355,7 @@ impl Session {
             .iter()
             .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
         if current {
-            self.ask(Query::Export(run, Box::new(reply)));
+            self.ask(Pending::Export(run, Box::new(reply)));
         } else {
             reply(DataReply::Gone);
         }
@@ -1406,7 +1407,99 @@ impl Session {
         })
     }
 
-    fn ask(&self, query: Query) {
+    /// What the UI of a frontend did: the one entry for all of its actions, which
+    /// call the methods above. The root is not checked for access here, as who
+    /// may change it is for the frontend to say.
+    pub fn apply(&self, request: ActionRequest) {
+        let ActionRequest {
+            graph_version,
+            client,
+            action,
+        } = request;
+        match action {
+            UiAction::Reload => self.reload(),
+            UiAction::ReloadIfChanged => self.reload_if_changed(),
+            UiAction::CheckChanges => self.check_changes(),
+            UiAction::Restore(restore) => self.restore(restore),
+            UiAction::SetParameter { key, text } => self.set_parameter(key, text),
+            UiAction::ForgetRecent { key, value } => self.forget_recent(key, &value),
+            UiAction::ResetParameters => self.reset_parameters(),
+            UiAction::SelectRow(row) => self.select(SelectRow { graph_version, row }),
+            UiAction::Unselect(table) => self.unselect(Unselect {
+                graph_version,
+                table,
+            }),
+            UiAction::Annotate(edit) => self.annotate(AnnotateRequest {
+                graph_version,
+                edit,
+            }),
+            UiAction::Recompute { node } => self.recompute(NodeAction {
+                graph_version,
+                node,
+            }),
+            UiAction::ClearResults { node } => self.clear_results(NodeAction {
+                graph_version,
+                node,
+            }),
+            UiAction::Resume { node } => self.resume(NodeAction {
+                graph_version,
+                node,
+            }),
+            UiAction::Cancel { run } => self.cancel(run),
+            UiAction::Confirm { run } => self.confirm(run),
+            UiAction::Demand {
+                graph_version,
+                nodes,
+                debug,
+            } => self.demand(Demand {
+                client,
+                graph_version,
+                nodes,
+                debug,
+            }),
+            UiAction::SetTheme { dark } => self.set_theme(dark),
+            UiAction::SetPyodide { mode } => self.set_pyodide(mode),
+            UiAction::OpenFile { file } => self.open(&file),
+            UiAction::ChangeRoot { root } => {
+                // One which cannot be used changes nothing, as the snapshot says.
+                if let Err(error) = self.set_root(&root) {
+                    eprintln!("error: {error}");
+                }
+            }
+            UiAction::Shutdown { file } => self.shutdown(&file),
+            UiAction::ClearLogs => self.clear_logs(),
+            UiAction::ClearRuns => self.clear_runs(),
+        }
+    }
+
+    /// What the UI of a frontend asks: `reply` is called once, perhaps on another
+    /// thread, perhaps before this returns, and must not call back into the
+    /// session. Answering a [`UiQuery::slow`] one may take long, so the caller
+    /// keeps it off the thread which has to stay quick. With `confined`, paths may
+    /// be browsed below the root only (see [`Self::browse`]).
+    pub fn query(
+        &self,
+        query: UiQuery,
+        confined: bool,
+        reply: impl FnOnce(UiReply) + Send + 'static,
+    ) {
+        match query {
+            UiQuery::Page(q) => self.page(q, move |r| reply(UiReply::Page(r))),
+            UiQuery::Image(q) => self.image(q, move |r| reply(UiReply::Image(r))),
+            UiQuery::Frame(q) => self.interact(q, move |r| reply(UiReply::Frame(r))),
+            UiQuery::Value(q) => self.value(q, move |r| reply(UiReply::Value(r))),
+            UiQuery::Plugin(q) => self.plugin(q, move |r| reply(UiReply::Plugin(r))),
+            UiQuery::PluginAll(q) => self.plugin_all(q, move |r| reply(UiReply::PluginAll(r))),
+            UiQuery::Stats => reply(UiReply::Stats(self.stats())),
+            UiQuery::Dir(q) => reply(UiReply::Dir(self.list_dir(q))),
+            UiQuery::Search(q) => reply(UiReply::Search(self.search(q))),
+            UiQuery::Doc(q) => reply(UiReply::Doc(self.file_doc(q))),
+            UiQuery::Folders(q) => reply(UiReply::Folders(self.folders(q))),
+            UiQuery::Paths(q) => reply(UiReply::Paths(self.browse(q, confined))),
+        }
+    }
+
+    fn ask(&self, query: Pending) {
         let mut state = self.lock();
         state.next_query += 1;
         let id = state.next_query;
@@ -1780,7 +1873,7 @@ impl Inner {
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
             Some(Ok(Event::Export { id: export, data })) if running => {
-                if let Some(Query::Export(_, reply)) = state.answered(export) {
+                if let Some(Pending::Export(_, reply)) = state.answered(export) {
                     reply(match data {
                         Ok(data) => DataReply::Value(data),
                         Err(error) => DataReply::Error(error),
@@ -1816,7 +1909,7 @@ impl Inner {
                 computed.engine.progress(run, n, total, at);
             }
             Some(Ok(Event::Described { id: asked, texts })) if running => {
-                let Some(Query::Describe(table, items)) = state.answered(asked) else {
+                let Some(Pending::Describe(table, items)) = state.answered(asked) else {
                     return;
                 };
                 let computed = computed(&mut state, &parked);
@@ -1827,7 +1920,7 @@ impl Inner {
                 }
             }
             Some(Ok(Event::Row { id: asked, row })) if running => {
-                let (Some(Query::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {
+                let (Some(Pending::Row(query, _)), Ok(row)) = (state.answered(asked), row) else {
                     return;
                 };
                 let computed = computed(&mut state, &parked);
@@ -1838,7 +1931,7 @@ impl Inner {
                 rows,
                 marked,
             })) if running => {
-                if let Some(Query::Page(query, reply)) = state.answered(page) {
+                if let Some(Pending::Page(query, reply)) = state.answered(page) {
                     reply(Page {
                         query,
                         rows,
@@ -1850,7 +1943,7 @@ impl Inner {
                 return;
             }
             Some(Ok(Event::Image { id: image, content })) if running => {
-                if let Some(Query::Image(query, reply)) = state.answered(image) {
+                if let Some(Pending::Image(query, reply)) = state.answered(image) {
                     reply(ImageData { query, content });
                 }
                 return;
@@ -1860,7 +1953,7 @@ impl Inner {
                 mut content,
                 ..
             })) if running => {
-                let Some(Query::Interact(query, reply)) = state.answered(frame) else {
+                let Some(Pending::Interact(query, reply)) = state.answered(frame) else {
                     return;
                 };
                 // What callbacks set is for the engine, not the UI.
@@ -1877,7 +1970,7 @@ impl Inner {
                     .set_by_plot(query.run, set);
             }
             Some(Ok(Event::Value { id: value, page })) if running => {
-                if let Some(Query::Value(query, reply)) = state.answered(value) {
+                if let Some(Pending::Value(query, reply)) = state.answered(value) {
                     reply(ValueData { query, page });
                 }
                 return;
@@ -1889,11 +1982,11 @@ impl Inner {
                 ..
             })) if running => {
                 match state.answered(asked) {
-                    Some(Query::Plugin(query, reply)) => reply(PluginData {
+                    Some(Pending::Plugin(query, reply)) => reply(PluginData {
                         query,
                         reply: PluginReply { content, data },
                     }),
-                    Some(Query::PluginFile(_, reply)) => reply(content),
+                    Some(Pending::PluginFile(_, reply)) => reply(content),
                     _ => {}
                 }
                 return;

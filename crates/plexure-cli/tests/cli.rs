@@ -7,11 +7,13 @@ use plexure_cli::session::Session;
 use plexure_cli::source::Source;
 use plexure_cli::web;
 use plexure_core::{
+    ActionRequest, Demand, NodeAction, NodeId, Origin, PageQuery, UiAction, UiQuery, UiReply,
+};
+use plexure_core::{
     COMMIT, COMMIT_EVENT, ChangeRoot, DirQuery, ImageData, ImageQuery, Listing, NodeState,
     OpenFile, ParamKey, Restore, SavedValue, Search, SearchQuery, SetParameter, Snapshot,
     ValueData, ValueQuery, file_key,
 };
-use plexure_core::{Demand, NodeAction, NodeId, Origin};
 use plexure_core::{Outcome, RUNS_EVENT};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -1674,6 +1676,100 @@ fn cached_results_are_used_until_recomputed_or_cleared() {
     session.clear_results(action());
     set(&session, "count.x", "2");
     shows("2 3");
+}
+
+#[test]
+fn actions_are_applied_unless_they_are_for_another_graph() {
+    let session = session(&script(
+        "import itertools\n\
+         from plexure import node\n\
+         calls = itertools.count()\n\
+         @node(cache=True)\n\
+         def count(x: int) -> str:\n    return f'{x} {next(calls)}'\n",
+    ));
+    let shows = |expected: &str| {
+        wait_until(
+            &session,
+            |s| matches!(node(s, "count"), NodeState::Done { output, .. } if output.text == expected),
+        )
+    };
+    let apply = |graph_version, action| {
+        session.apply(ActionRequest {
+            graph_version,
+            client: 0,
+            action,
+        });
+    };
+    let graph_version = session.snapshot().graph_version;
+    let key = key(&session.snapshot(), "count.x");
+    apply(
+        graph_version,
+        UiAction::SetParameter {
+            key,
+            text: Some("1".into()),
+        },
+    );
+    shows("1 0");
+    // Of another graph than shown: ignored.
+    apply(0, UiAction::Recompute { node: NodeId(0) });
+    apply(0, UiAction::ClearResults { node: NodeId(0) });
+    assert!(matches!(
+        node(&session.snapshot(), "count"),
+        NodeState::Done {
+            origin: Origin::Computed,
+            ..
+        }
+    ));
+    apply(graph_version, UiAction::Recompute { node: NodeId(0) });
+    shows("1 1");
+}
+
+#[test]
+fn queries_are_answered_like_the_methods_do() {
+    let session = session(&script(MATHS));
+    let (text, _) = result(&session, "items");
+    assert_eq!(text, "[1, 2]");
+    let snapshot = session.snapshot();
+    let NodeState::Done { run, .. } = node(&snapshot, "items") else {
+        panic!("{snapshot:#?}");
+    };
+    let ask = |query: UiQuery| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        session.query(query, false, move |reply| {
+            sender.send(reply).unwrap();
+        });
+        receiver.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    let query = ValueQuery {
+        run: *run,
+        path: Vec::new(),
+        offset: 0,
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    session.value(query.clone(), move |value| sender.send(value).unwrap());
+    let expected = receiver.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(ask(UiQuery::Value(query)), UiReply::Value(expected));
+
+    // There is no data frame of this run, which is said the same way.
+    let query = PageQuery {
+        run: 1_000,
+        path: Vec::new(),
+        stored: None,
+        sort: None,
+        offset: 0,
+        limit: 10,
+        mark: None,
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    session.page(query.clone(), move |page| sender.send(page).unwrap());
+    let expected = receiver.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(expected.rows.is_err());
+    assert_eq!(ask(UiQuery::Page(query)), UiReply::Page(expected));
+
+    let UiReply::Dir(listing) = ask(UiQuery::Dir(DirQuery { dir: String::new() })) else {
+        panic!("not a listing");
+    };
+    assert!(listing.entries.is_ok());
 }
 
 #[test]
