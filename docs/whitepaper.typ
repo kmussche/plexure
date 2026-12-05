@@ -49,6 +49,12 @@
   *Abstract.* Plexure turns a Python script into a graph of functions whose inputs are bound to other functions or to parameters that the user edits. This note describes the model behind it: a directed graph with typed edges (§3); parameters that name every result by the values it depends on, which gives caching, invalidation and storage from one definition (§4); inputs that choose their source at run time without changing the shape of the graph (§5); and a scheduler that computes only what is both affected and wanted, while all feedback goes through the user from one evaluation to the next (§6). §7 relates the model to build systems and incremental computation. It assumes familiarity with graphs and basic programming-language semantics, and nothing about plexure.
 ]
 
+#{
+  show outline.entry: set block(spacing: 0.45em)
+  set text(size: 9pt)
+  outline(title: text(size: 11pt)[Contents], depth: 1)
+}
+
 = Why a graph model
 
 An analysis script is mostly a chain of functions: load data, clean it, fit a model, plot. While exploring, a user changes one setting at a time and looks again. Whether that feels instant or slow depends on three questions:
