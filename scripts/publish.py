@@ -102,12 +102,28 @@ def upload(directories):
         "TWINE_USERNAME": os.environ["REGISTRY_USER"],
         "TWINE_PASSWORD": os.environ["REGISTRY_TOKEN"],
     }
-    # A job run again uploads files which are there already.
-    subprocess.run(
-        ["twine", "upload", "--non-interactive", "--skip-existing", *files],
-        env=env,
-        check=True,
-    )
+    # A job run again uploads files which are there already. Not --skip-existing,
+    # which not every registry supports (Forgejo's does not): one file at a time, and
+    # a refusal because the file is there is not a failure.
+    failed = []
+    for file in files:
+        run = subprocess.run(
+            ["twine", "upload", "--non-interactive", file],
+            env=env,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        print(run.stdout, end="")
+        if run.returncode == 0:
+            continue
+        if re.search(r"409|already exists|conflict", run.stdout, re.IGNORECASE):
+            print(f"{file} is there already, left as it is")
+        else:
+            failed.append(file)
+    if failed:
+        sys.exit(f"not uploaded: {', '.join(failed)}")
 
 
 def main():
