@@ -1412,4 +1412,59 @@ mod tests {
         assert!(requests.is_empty(), "{requests:?}");
         drop(table);
     }
+
+    #[test]
+    fn a_table_kept_by_a_node_returning_a_parameter_waits_for_it() {
+        let mut graph = GraphBuilder::new();
+        let sample = graph
+            .add_node("sample", None, vec![], "Parameter[int]")
+            .unwrap();
+        let frame = graph.add_parameter("int", Some("sample".into()));
+        graph.parameters[frame.0].source = Some(sample);
+        let table = graph.push_table(Metadata::new("Note", vec![frame], false));
+        let inputs = vec![input(
+            "frame",
+            "int",
+            Binding::Parameter { parameter: frame },
+        )];
+        let img = graph.add_node("img", None, inputs, "ndarray").unwrap();
+        graph.nodes[img.0].annotate = Some(Annotate {
+            tables: vec![table],
+        });
+        let built = graph.build().unwrap();
+        let found = annotations::table(&built, table, "a.py").unwrap();
+        assert_eq!(found.params.len(), 1);
+        let mut e = Engine::new(Place::Server);
+        e.set_database(Some(Database {
+            results: Box::new(Records::default()),
+            tables: Default::default(),
+            annotations: [(table, Ok(found))].into(),
+            disabled: Default::default(),
+            data: None,
+        }));
+        e.set_graph(built);
+
+        // The node has not said what the parameter is yet.
+        assert!(e.annotation_views()[&img].at.is_none());
+        let run = e
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Run { run, node, .. } if node == sample.0 => Some(run),
+                _ => None,
+            })
+            .expect("the node defining the parameter runs");
+        let limits = crate::value::Limits {
+            default: Some("3".into()),
+            ..Default::default()
+        };
+        e.done(
+            run,
+            Output {
+                parameter: Some(Box::new(limits)),
+                ..Output::default()
+            },
+        );
+        assert!(e.annotation_views()[&img].at.is_some());
+    }
 }

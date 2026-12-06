@@ -1531,3 +1531,35 @@ def test_other_classes_called_path_are_no_paths():
         return 1
 
     assert plexure.graph()["nodes"][0]["inputs"][0]["ty"] != "pathlib.Path"
+
+
+def test_metadata_is_kept_by_a_node_returning_a_parameter():
+    @node()
+    def sample() -> plexure.Parameter[int]:
+        return plexure.Parameter[int](default=0)
+
+    @plexure.metadata(keys=[sample])
+    @dataclasses.dataclass
+    class Note:
+        text: str = ""
+
+    @node()
+    @plexure.image("HxW", annotate=Note)
+    @plexure.bind(sample=sample)
+    def picture(sample: int) -> object:
+        raise NotImplementedError
+
+    graph = plexure.graph()
+    (table,) = graph["metadata"]
+    (parameter,) = [p for p in graph["parameters"] if p["name"] == "sample"]
+    assert table["keys"] == [graph["parameters"].index(parameter)]
+
+    @node()
+    def plain() -> int:
+        return 1
+
+    plexure.metadata(keys=[sample])
+    with pytest.raises(TypeError, match="made with Parameter"):
+        plexure.metadata(keys=[plain])  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError, match="more than once"):
+        plexure.metadata(keys=[sample, sample])

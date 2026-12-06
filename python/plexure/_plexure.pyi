@@ -125,7 +125,8 @@ class _MetadataDecorator:
     def __call__(self, cls: _M) -> _M: ...
 
 def metadata(
-    keys: Parameter[Any] | list[Parameter[Any]], many: bool = False
+    keys: Node[..., Any] | Parameter[Any] | list[Node[..., Any] | Parameter[Any]],
+    many: bool = False,
 ) -> _MetadataDecorator:
     """Declares what the user enters about what nodes show: a dataclass or
     pydantic model with fields of the types ``float``, ``int``, ``bool``, ``str``,
@@ -134,7 +135,7 @@ def metadata(
     a record is.
 
     It is kept in the database by the values of the parameters ``keys``, each a
-    ``Parameter`` with a name. With ``many=True`` there can be more than one record
+    ``Parameter`` with a name or a node returning one (which must be defined first). With ``many=True`` there can be more than one record
     for the same values of them, else one.
 
     Enter it with ``@image(annotate=...)`` and read it with :func:`query`.

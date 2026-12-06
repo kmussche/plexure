@@ -1809,8 +1809,10 @@ class Defect:
     quality: Quality = Quality.GOOD
     comment: str = ""
 ```
-- `keys` is a `Parameter`, or a list of them: the table is kept by their values (a record
-  is of the values of all of them). They need a name (`Parameter[T]("name")`). An empty list
+- `keys` is a `Parameter` or a node returning one (`-> Parameter[T]`, defined before the
+  class), or a list of them: the table is kept by their values (a record is of the values of
+  all of them; records of a node's parameter follow the value the node gives). A `Parameter`
+  needs a name (`Parameter[T]("name")`). An empty list
   makes one table for all values. The key columns are not fields of the model.
 - `many=True`: any number of records for the same values of the keys, and for a batch of
   images (`B` in `dims`) of the same image, else one: the table has a unique key for that.

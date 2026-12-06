@@ -1452,6 +1452,27 @@ impl Target {
         }
     }
 
+    /// `value`, a key of a table of metadata: a named `Parameter` or a node
+    /// returning one.
+    fn key(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(parameter) = value.cast::<Parameter>() {
+            if parameter.get().name.is_none() {
+                return Err(PyValueError::new_err(
+                    "a parameter metadata is kept by needs a name: Parameter[type](name)",
+                ));
+            }
+            return Ok(Self::Parameter(parameter.clone().unbind()));
+        }
+        match value.cast::<Node>() {
+            Ok(node) if node.get().parameter.is_some() => Ok(Self::Node(node.clone().unbind())),
+            _ => Err(PyTypeError::new_err(format!(
+                "`keys` takes parameters made with Parameter[type](name) or nodes returning \
+                 one, not {}",
+                value.repr()?
+            ))),
+        }
+    }
+
     /// `value`, given for `what`.
     fn of(what: &str, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         if let Ok(parameter) = value.cast::<Parameter>() {
@@ -1863,7 +1884,7 @@ fn table_of(
 /// Gives the model what tells the graph how it is kept (see [`metadata`]).
 #[pyclass(module = "plexure", frozen)]
 struct MetadataDecorator {
-    keys: Vec<Py<Parameter>>,
+    keys: Vec<Target>,
     many: bool,
 }
 
@@ -1872,7 +1893,13 @@ impl MetadataDecorator {
     fn __call__(&self, py: Python<'_>, class: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         // Said now, not when it is used.
         table_of(class)?;
-        let keys = PyList::new(py, self.keys.iter().map(|k| k.clone_ref(py)))?;
+        let keys = PyList::new(
+            py,
+            self.keys.iter().map(|k| match k {
+                Target::Node(n) => n.clone_ref(py).into_any(),
+                Target::Parameter(p) => p.clone_ref(py).into_any(),
+            }),
+        )?;
         class.setattr("__plexure_keys__", keys)?;
         class.setattr("__plexure_many__", self.many)?;
         Ok(class.clone().unbind())
@@ -1888,25 +1915,15 @@ impl MetadataDecorator {
 #[pyfunction]
 #[pyo3(signature = (keys, many=false))]
 fn metadata(keys: &Bound<'_, PyAny>, many: bool) -> PyResult<MetadataDecorator> {
-    let mut found: Vec<Py<Parameter>> = Vec::new();
+    let mut found: Vec<Target> = Vec::new();
     for key in listed(keys)? {
-        let Ok(parameter) = key.cast::<Parameter>() else {
-            return Err(PyTypeError::new_err(format!(
-                "`keys` takes parameters made with Parameter[type](name), not {}",
-                key.repr()?
-            )));
-        };
-        if parameter.get().name.is_none() {
-            return Err(PyValueError::new_err(
-                "a parameter metadata is kept by needs a name: Parameter[type](name)",
-            ));
-        }
-        if found.iter().any(|p| p.is(parameter)) {
+        let target = Target::key(&key)?;
+        if found.iter().any(|t| t.same(&target)) {
             return Err(PyValueError::new_err(
                 "`keys` has a parameter more than once",
             ));
         }
-        found.push(parameter.clone().unbind());
+        found.push(target);
     }
     Ok(MetadataDecorator { keys: found, many })
 }
@@ -1948,7 +1965,7 @@ fn annotation_tables(annotate: &Bound<'_, PyAny>) -> PyResult<Vec<Py<PyAny>>> {
 /// said, and what the model is made of.
 struct TableInfo {
     class: Py<PyAny>,
-    keys: Vec<Py<Parameter>>,
+    keys: Vec<Target>,
     many: bool,
     name: String,
     region: Option<Region>,
@@ -1969,7 +1986,7 @@ impl TableInfo {
         };
         let keys = listed(&keys)?
             .into_iter()
-            .map(|k| Ok(k.cast::<Parameter>()?.clone().unbind()))
+            .map(|k| Target::key(&k))
             .collect::<PyResult<Vec<_>>>()?;
         let many = class.getattr("__plexure_many__")?.is_truthy()?;
         let (name, region, fields, python) = table_of(class)?;
@@ -2757,14 +2774,14 @@ fn register(
         }
         let mut keys = Vec::new();
         for key in &info.keys {
-            let key = key.get();
-            if key.epoch != epoch {
+            if key.epoch() != epoch {
                 return Err(PyValueError::new_err(format!(
                     "the metadata {} is kept by a parameter from before `clear_graph()` was called",
                     info.name
                 )));
             }
-            keys.push(staged.parameter(py, key));
+            // A node returning a parameter has made it already.
+            keys.extend(staged.target(py, key));
         }
         table_ids.push(MetadataId(g.graph.metadata.len() + new_tables.len()));
         let mut table = Metadata::new(info.name.clone(), keys, info.many);

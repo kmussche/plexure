@@ -535,7 +535,8 @@ def per_frame(defects: pl.DataFrame) -> pl.DataFrame:
   `Optional` is not supported, and the UI does not know pydantic's constraints: a value
   they refuse fails the node using it. A field without a default starts as `0`, `False`,
   `""`, the first choice or no flags.
-- **`keys`** are `Parameter`s with a name, which have to be upstream of every node which
+- **`keys`** are `Parameter`s with a name, or nodes returning one (defined before the
+  class; the records follow the value the node gives), which have to be upstream of every node which
   edits the table. A table without them (`keys=[]`) is one for all values. The key columns
   are not fields of the model.
 - **`many`.** With `many=True` there can be any number of records for the same values of
