@@ -3,7 +3,9 @@
 
     publish.py plan            decide from the environment what this run publishes
                                and give the sources the version for it
-    publish.py version dev     give the sources the version of a dev snapshot
+    publish.py version dev     give the sources the version of a dev snapshot: the
+                               patch version after the last release tag, with the
+                               number of commits (releases are made by release.py)
     publish.py version TAG     check that the sources have the version of a release tag
     publish.py upload DIR...   upload what is in the directories to a package registry
                                which speaks the PyPI upload protocol
@@ -39,11 +41,64 @@ def replace(file, pattern, replacement, count):
     path.write_text(text)
 
 
+def parse(version):
+    """`X.Y.Z` as a tuple of numbers, or None."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def dev_base(cargo, tag):
+    """The release a dev snapshot leads to: the patch version after the last release
+    (the tag, `vX.Y.Z` or None), unless Cargo.toml was set to something later by hand,
+    for the next minor version say. Cargo.toml has the last release otherwise."""
+    current = parse(cargo)
+    if current is None:
+        sys.exit(f"Cargo.toml has to have a version like X.Y.Z, not {cargo}")
+    released = parse(tag.removeprefix("v")) if tag else None
+    if released is None:
+        return cargo
+    after = (released[0], released[1], released[2] + 1)
+    return ".".join(map(str, max(current, after)))
+
+
+def last_tag():
+    """The nearest release tag in the history, or None."""
+    run = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "describe",
+            "--tags",
+            "--abbrev=0",
+            "--match",
+            "v[0-9]*",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return run.stdout.strip() if run.returncode == 0 else None
+
+
+def set_cargo_version(old, new):
+    """Give the workspace crates, in Cargo.toml and in Cargo.lock (which nix builds
+    with `--locked`), the version `new`."""
+    old = re.escape(old)
+    replace("Cargo.toml", rf'^version = "{old}"$', f'version = "{new}"', 1)
+    members = len(list((ROOT / "crates").glob("*/Cargo.toml")))
+    replace(
+        "Cargo.lock",
+        rf'^(name = "plexure-[a-z]+"\nversion = )"{old}"$',
+        rf'\g<1>"{new}"',
+        members,
+    )
+
+
 def set_dev_version():
     """`X.Y.Z-dev.N` (`X.Y.Z.devN` for Python), N being the number of commits."""
-    base = cargo_version()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", base):
-        sys.exit(f"Cargo.toml has to have the version of the next release, not {base}")
+    cargo = cargo_version()
+    base = dev_base(cargo, last_tag())
     git = ["git", "-C", str(ROOT)]
     shallow = subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"])
     if shallow.strip() != b"false":
@@ -51,16 +106,7 @@ def set_dev_version():
     number = int(subprocess.check_output([*git, "rev-list", "--count", "HEAD"]))
     version = f"{base}-dev.{number}"
 
-    old = re.escape(base)
-    replace("Cargo.toml", rf'^version = "{old}"$', f'version = "{version}"', 1)
-    # The crates of the workspace, which nix builds with `--locked`.
-    members = len(list((ROOT / "crates").glob("*/Cargo.toml")))
-    replace(
-        "Cargo.lock",
-        rf'^(name = "plexure-[a-z]+"\nversion = )"{old}"$',
-        rf'\g<1>"{version}"',
-        members,
-    )
+    set_cargo_version(cargo, version)
     print(version)
 
 

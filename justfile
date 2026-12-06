@@ -17,3 +17,8 @@ run *args:
 pdf:
     typst compile docs/whitepaper.typ docs/whitepaper.pdf
     typst compile docs/architecture.typ docs/architecture.pdf
+
+# Give the sources the version of a release: `just release 0.1.3`, or `just release
+# patch` for the one after the last tag (scripts/release.py says what comes next).
+release version:
+    python3 scripts/release.py {{ version }}
