@@ -11,6 +11,12 @@ inputs:
       The version of nix, the one the other CI runs. A new version may change what a
       derivation builds, so raise it with the runners'.
     default: "2.34.9"
+  nix-installer-sha256:
+    description: >
+      The SHA-256 of that version's installer script, so that what is run is what was
+      looked at: `curl -L https://releases.nixos.org/nix/nix-VERSION/install | sha256sum`.
+      Change it with nix-version.
+    default: a03ce2e9eaf4ea1560260b9a93e311dbaf589d28fb5c9318f8d9e768ee6339d8
 runs:
   using: composite
   steps:
@@ -23,6 +29,7 @@ runs:
       uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       with:
         install_url: https://releases.nixos.org/nix/nix-${{ inputs.nix-version }}/install
+        install_sha256: ${{ inputs.nix-installer-sha256 }}
         extra_nix_config: |
           sandbox = true
           # What a build needed stays in the store, to be cached with it.

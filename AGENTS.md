@@ -86,7 +86,7 @@ The repository is pushed to Forgejo, which runs CI and mirrors `main`, `release/
 - `.forgejo/workflows/ci.yml` (Forgejo): the whole `nix flake check`, then the publishing.
 - `.github/workflows/ci.yml` (GitHub): only the wheel (`nix build .#plexure-wheel`, with the nix store kept between runs by `cache-nix-action`) and the PDF documents (`just pdf`), both as workflow artifacts; a tag attaches the PDFs to the GitHub release. Uploading is by trusted publishing from the job `publish` (environment `publish`), so that the registry has the attestations.
 - `PUBLISH` is `dev` (every push to `main`, as `X.Y.Z.devN`), `release` (every tag `vX.Y.Z`), or both; `REGISTRY_URL` says where. For Forgejo that is its PyPI endpoint, for GitHub `https://test.pypi.org/legacy/` and then `https://upload.pypi.org/legacy/`. `scripts/publish.py plan` decides from them and the ref, `.github/actions/build-wheel` is what both workflows share. Dev snapshots are not pruned by us: the registry has a cleanup rule. Releases are kept.
-- Tooling is the same on both because both run nix with `flake.lock`: `nix/devshells/ci.nix` is the shell of CI (`just`, `typst`, `python3`, `twine`, `git`) and the default shell builds on it. Keep the nix version of `.github/actions/setup-nix` in step with the runners'.
+- Tooling is the same on both because both run nix with `flake.lock`: `nix/devshells/ci.nix` is the shell of CI (`just`, `typst`, `python3`, `twine`, `git`) and the default shell builds on it. Keep the nix version of `.github/actions/setup-nix` in step with the runners', and its installer hash with the version.
 - Third-party actions are pinned by commit.
 - `Cargo.toml` has the version of the next release, so bump it after releasing.
 
