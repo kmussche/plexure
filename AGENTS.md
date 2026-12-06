@@ -118,10 +118,11 @@ This project uses the Jujutsu VCS.
   ```bash
   jj describe -m "type: your commit message"
   ```
-- **Commit and push after every change**: once a change is done, move the `main` bookmark to the working-copy revision, push, and start a fresh revision for the next change:
+- **Work in `feat/` branches**: all development happens on a bookmark named `feat/NAME` (for example `feat/image-zoom`), never on `main`. `main` is protected: it only changes by merging a pull request. Start from `main` with `jj new main`, and name the bookmark when you first push.
+- **Commit and push after every change**: once a change is done, move the feature bookmark to the working-copy revision and push it. If it does not exist yet, create it with `jj bookmark create feat/NAME -r @`:
   ```bash
-  jj bookmark set main -r @ && jj git push -b main
+  jj bookmark set feat/NAME -r @ && jj git push -b feat/NAME
   ```
-  `jj git push` makes the pushed revision immutable and already creates a new empty working-copy revision; only run `jj new` if `jj log` shows none, so no stray empty revisions are left behind.
+  `jj git push` makes the pushed revision immutable and already creates a new empty working-copy revision; only run `jj new` if `jj log` shows none, so no stray empty revisions are left behind. Do not move `main` yourself and do not push to it; the user merges.
 - **Constraints**:
   - Do **not** perform other jujutsu operations that rewrite history (rebase, squash, abandon of others' work, force pushes) unless explicitly requested.
