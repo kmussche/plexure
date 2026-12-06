@@ -1,0 +1,41 @@
+name: ci
+# The whole suite, and the packages. Configured by repository variables:
+#   RUNNER        the label of the runner, which has nix
+#   PUBLISH       `dev` (every push to main), `release` (every tag vX.Y.Z), or both
+#   REGISTRY_URL  the upload endpoint of the registry (its PyPI one)
+#   REGISTRY_USER with the secret REGISTRY_TOKEN
+# Pushes to the other host are not made here: the repository is mirrored.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+
+jobs:
+  check:
+    runs-on: ${{ vars.RUNNER }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      # Show the logs of what fails, and every failure rather than the first.
+      - run: nix flake check -L --keep-going
+
+  publish:
+    needs: check
+    # Only what can be published is built again here.
+    if: vars.PUBLISH != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ${{ vars.RUNNER }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+        with:
+          fetch-depth: 0 # the dev version counts the commits
+      - id: build
+        uses: ./.github/actions/build-wheel
+        with:
+          publish: ${{ vars.PUBLISH }}
+          registry-url: ${{ vars.REGISTRY_URL }}
+      - name: upload
+        if: steps.build.outputs.mode == 'dev' || steps.build.outputs.mode == 'release'
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+          REGISTRY_USER: ${{ vars.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: nix develop .#ci -c python3 scripts/publish.py upload dist

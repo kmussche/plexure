@@ -1,7 +1,16 @@
 name: set up nix
 description: >
-  Installs nix on the runners of GitHub, which have none. Self-hosted runners are
-  expected to have it.
+  Installs nix on the runners of GitHub, which have none (self-hosted runners are
+  expected to have it), and keeps the nix store between runs.
+inputs:
+  cache:
+    description: Keep the nix store in the cache of GitHub Actions (for builds, not for the small shells).
+    default: "false"
+  nix-version:
+    description: >
+      The version of nix, the one the other CI runs. A new version may change what a
+      derivation builds, so raise it with the runners'.
+    default: "2.34.9"
 runs:
   using: composite
   steps:
@@ -11,12 +20,27 @@ runs:
       run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
     - name: install nix
       if: runner.environment == 'github-hosted'
-      shell: bash
-      run: |
-        curl --proto '=https' --tlsv1.2 -sSfL https://install.determinate.systems/nix \
-          | sh -s -- install linux --no-confirm --extra-conf "sandbox = true"
-        echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        install_url: https://releases.nixos.org/nix/nix-${{ inputs.nix-version }}/install
+        extra_nix_config: |
+          sandbox = true
+          # What a build needed stays in the store, to be cached with it.
+          keep-outputs = true
+    - name: keep the nix store
+      if: runner.environment == 'github-hosted' && inputs.cache == 'true'
+      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        # What the build is made of: a change of any of it makes a new cache, which
+        # starts from the newest one (the default branch's, where the branch has none).
+        primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/**') }}
+        restore-prefixes-first-match: nix-${{ runner.os }}-
+        # The cache of a repository is 10 GB in all.
+        gc-max-store-size-linux: 8G
+        purge: true
+        purge-prefixes: nix-${{ runner.os }}-
+        purge-created: 0
+        purge-primary-key: never
     - name: show nix
-      if: runner.environment == 'github-hosted'
       shell: bash
       run: nix --version && nix config show | grep -E 'experimental|sandbox'

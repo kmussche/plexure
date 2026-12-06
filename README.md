@@ -46,19 +46,27 @@ The wheel also has what nodes run in the browser need apart from Pyodide: plexur
 it and the pinned hashes of Pyodide's files. Pyodide itself is not distributed; users get it
 with `plexure pyodide fetch` (see `plexure docs`).
 
-To release, push a tag `vX.Y.Z` matching the version in `Cargo.toml`. The workflow
-`.github/workflows/release.yml` checks the tag, runs the checks, builds the wheel and
-publishes it to PyPI by trusted publishing (no token: the publisher is registered on PyPI
-for this repository, the workflow and the environment `pypi`). Then raise the version in
-`Cargo.toml` (also in `Cargo.lock`): dev snapshots of a released version count as older than
-the release.
+To release, push a tag `vX.Y.Z` matching the version in `Cargo.toml` (and set the
+repository variable `PUBLISH` to include `release`). The GitHub workflow
+`.github/workflows/ci.yml` checks the tag, builds the wheel and publishes it by trusted
+publishing (no token: the publisher is registered at PyPI for this repository, the workflow
+and the environment `publish`), and attaches the PDF documents to the GitHub release. Then
+raise the version in `Cargo.toml` (also in `Cargo.lock`): dev snapshots of a released
+version count as older than the release.
 
-### Dev snapshots
-Where the repository variable `REGISTRY_URL` is set (with `REGISTRY_USER` and the secret
-`REGISTRY_TOKEN`), every state of `main` which passes the checks is uploaded as
-`X.Y.Z.devN` (N being the number of commits) to that PyPI-compatible package registry, by
-`scripts/publish.py`; so are releases. Keeping only the newest is up to the registry. Nothing
-is sent to PyPI but releases. `RUNNER` chooses the runner label (else `ubuntu-latest`).
+### Dev snapshots and CI variables
+What is published, and where, is up to repository variables, so the same workflows serve
+every host:
+
+- `PUBLISH`: `dev` (every state of `main` which passes the checks, as `X.Y.Z.devN`, N being
+  the number of commits), `release` (every tag), or both. Empty: nothing is published.
+- `REGISTRY_URL`: the upload endpoint of a PyPI-compatible registry, for instance
+  `https://test.pypi.org/legacy/`. `REGISTRY_USER` and the secret `REGISTRY_TOKEN` are for
+  registries without trusted publishing.
+- `RUNNER`: the runner label (GitHub: `ubuntu-latest` if not set).
+
+How many dev snapshots a registry keeps is for the registry to say. The PDF documents
+(`just pdf`, from `docs/`) are artifacts of every GitHub run.
 
 ## Compute graphs
 The user documentation comes with plexure: `plexure docs`, or **Help → Documentation** in

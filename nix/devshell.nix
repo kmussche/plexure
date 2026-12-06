@@ -101,20 +101,21 @@ let
   '';
 in
 craneLib.devShell {
+  # The tools of CI (`nix/devshells/ci.nix`): the same for CI and for the developer.
+  inputsFrom = [ flake.devShells.${system}.ci ];
+
   packages =
     gstreamer.libraries
     ++ (with pkgs; [
       nixd
       cargo-edit
       cargo-release
-      just
       interactive-check
       build-web
       build-py
       build-licenses
       build-pyodide
       cargo-about
-      typst
       jq
       e2e
       rust-analyzer

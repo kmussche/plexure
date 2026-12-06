@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Versions and uploads for the CI (the workflows in `.github/workflows`).
+"""Versions and uploads for the CI (the workflows in `.forgejo` and `.github`).
 
+    publish.py plan            decide from the environment what this run publishes
+                               and give the sources the version for it
     publish.py version dev     give the sources the version of a dev snapshot
     publish.py version TAG     check that the sources have the version of a release tag
     publish.py upload DIR...   upload what is in the directories to a package registry
                                which speaks the PyPI upload protocol
 
-`upload` needs $REGISTRY_URL (of the upload endpoint), $REGISTRY_USER,
-$REGISTRY_TOKEN and twine. Releases on PyPI do not use it. Keeping only the newest
-snapshots is for the registry to do.
+`plan` reads $PUBLISH, a list of `dev` (every push to main) and `release` (every tag
+`vX.Y.Z`), and the ref in $GITHUB_REF. It prints `none`, `dev` or `release` and, where
+$GITHUB_OUTPUT is, writes it there as `mode`. Publishing needs $REGISTRY_URL (of the
+upload endpoint). `upload` also needs $REGISTRY_USER, $REGISTRY_TOKEN and twine; where
+trusted publishing is used (GitHub) the workflow uploads instead. How many dev snapshots
+are kept is for the registry to say.
 """
 
 import os
@@ -66,9 +71,32 @@ def check_release_version(tag):
     print(version)
 
 
+def plan():
+    wanted = os.environ.get("PUBLISH", "").replace(",", " ").split()
+    unknown = sorted(set(wanted) - {"dev", "release"})
+    if unknown:
+        sys.exit(f"PUBLISH has `dev` and `release`, not {', '.join(unknown)}")
+    ref = os.environ.get("GITHUB_REF", "")
+    mode = "none"
+    if ref.startswith("refs/tags/v") and "release" in wanted:
+        mode = "release"
+    elif ref == "refs/heads/main" and "dev" in wanted:
+        mode = "dev"
+    if mode != "none" and not os.environ.get("REGISTRY_URL"):
+        sys.exit(f"{ref} is to be published ({mode}), but REGISTRY_URL is not set")
+    # The tag is not a branch: a tag which is not the version is wrong whatever else.
+    if mode == "release":
+        check_release_version(os.environ["GITHUB_REF_NAME"])
+    elif mode == "dev":
+        set_dev_version()
+    print(f"mode={mode}")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a") as f:
+            f.write(f"mode={mode}\n")
+
+
 def upload(directories):
     files = [str(file) for d in directories for file in sorted(Path(d).iterdir())]
-    # Not pypi.org: that takes the releases, through trusted publishing (see release.yml).
     env = os.environ | {
         "TWINE_REPOSITORY_URL": os.environ["REGISTRY_URL"],
         "TWINE_USERNAME": os.environ["REGISTRY_USER"],
@@ -84,6 +112,8 @@ def upload(directories):
 
 def main():
     match sys.argv[1:]:
+        case ["plan"]:
+            plan()
         case ["version", "dev"]:
             set_dev_version()
         case ["version", tag]:

@@ -1,84 +1,107 @@
 name: ci
+# GitHub builds the wheel and the documents; the other checks (the whole `nix flake
+# check`) are run where the repository is pushed to. Configured by repository variables:
+#   PUBLISH       `dev` (every push to main), `release` (every tag vX.Y.Z), or both
+#   REGISTRY_URL  the upload endpoint, e.g. https://test.pypi.org/legacy/ or
+#                 https://upload.pypi.org/legacy/
+#   REGISTRY_USER (with the secret REGISTRY_TOKEN) only without trusted publishing
+#   RUNNER        the runner label, else ubuntu-latest
+# Publishing is by trusted publishing, so that PyPI has the attestations: the publisher
+# is registered at (test.)pypi.org for this repository, this workflow and the
+# environment `publish`.
 on:
   push:
-    branches: ["**"]
-  pull_request:
+    branches: [main, "release/**", "test/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A run which publishes is not stopped half way.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
 jobs:
-  # The whole suite, as nix checks, on the runner named by the repository variable
-  # RUNNER. Not on GitHub: it has the lighter job below.
-  check:
-    if: github.server_url != 'https://github.com'
+  wheel:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: write # the nix cache purges its old entries
+    outputs:
+      mode: ${{ steps.build.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the dev version counts the commits
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache: "true"
+      - id: build
+        uses: ./.github/actions/build-wheel
+        with:
+          publish: ${{ vars.PUBLISH }}
+          registry-url: ${{ vars.REGISTRY_URL }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  docs:
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nix
-      # Show the logs of what fails, and every failure rather than the first.
-      - run: nix flake check -L --keep-going
-
-  # GitHub's runners: cargo and pytest as they are, without nix. What needs nix (the
-  # wheel, Pyodide, the web bundle, e2e and VM tests) is only checked by the job above.
-  cargo:
-    if: github.server_url == 'https://github.com'
-    runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust, as pinned for nix
-        run: |
-          version=$(grep -oP 'stable\."\K[0-9.]+' nix/cranelib.nix)
-          rustup toolchain install "$version" --profile minimal --component clippy
-          rustup default "$version"
-      - uses: Swatinem/rust-cache@v2
-      - name: system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
-      - uses: actions/setup-python@v5
+      - run: nix develop .#ci -c just pdf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          python-version: "3.14"
-      - name: Python libraries
-        run: pip install pytest numpy pillow polars tifffile pydantic matplotlib plotnine imgui-bundle
-      - run: python3 scripts/check-boundaries.py
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-      # The Python module, where the tests of the library and of the sessions find it.
-      - name: build the Python module
-        env:
-          PYO3_PYTHON: python3
-        run: |
-          cargo build --package plexure-py --features extension-module
-          cp target/debug/lib_plexure.so python/plexure/_plexure.abi3.so
-      - name: cargo test
-        env:
-          PLEXURE_PYTHON: python3
-          PYTHONPATH: python
-        run: cargo test --workspace
-      - name: pytest
-        run: pytest tests/lib -p no:cacheprovider
+          name: docs
+          path: docs/*.pdf
+          if-no-files-found: error
 
-  # A snapshot of every state of main which passes the checks, in the package registry
-  # named by the repository variable REGISTRY_URL (none: no snapshots).
-  snapshot:
-    needs: check
-    if: vars.REGISTRY_URL != '' && github.ref == 'refs/heads/main'
+  # Apart from the build, so that only this job can ask for the identity token and it
+  # runs nothing but the upload.
+  publish:
+    needs: wheel
+    if: needs.wheel.outputs.mode == 'dev' || needs.wheel.outputs.mode == 'release'
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    environment: publish
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          fetch-depth: 0 # the version counts the commits
-      - uses: ./.github/actions/setup-nix
-      - name: set the dev version
-        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#git -c python3 scripts/publish.py version dev
-      # Setting the version makes the tree dirty, so tell the build its commit.
-      - name: build
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: ${{ vars.REGISTRY_URL }}
+          # Without a token it is trusted publishing, with attestations.
+          user: ${{ vars.REGISTRY_USER || '__token__' }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+          attestations: ${{ secrets.REGISTRY_TOKEN == '' }}
+          skip-existing: true
+
+  # The documents come with the release.
+  release-docs:
+    needs: docs
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs
+          path: docs/
+      - name: attach to the release
         env:
-          PLEXURE_COMMIT: ${{ github.sha }}
-        run: nix build -L --impure .#plexure-wheel -o dist
-      - name: upload
-        env:
-          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
-          REGISTRY_USER: ${{ vars.REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
-        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#twine -c python3 scripts/publish.py upload dist
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" docs/*.pdf --clobber

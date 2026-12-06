@@ -1,0 +1,41 @@
+name: build the wheel
+description: >
+  Decides what this run publishes (scripts/publish.py plan), which gives the sources
+  the version for it, and builds the wheel and the sdist into dist/. Run it in a full
+  clone (the dev version counts the commits), with nix set up.
+inputs:
+  publish:
+    description: The repository variable PUBLISH, `dev` and/or `release`; empty publishes nothing.
+    default: ""
+  registry-url:
+    description: The repository variable REGISTRY_URL, checked where something is to be published.
+    default: ""
+outputs:
+  mode:
+    description: "`none`, `dev` or `release`: what is to be published of dist/"
+    value: ${{ steps.plan.outputs.mode }}
+runs:
+  using: composite
+  steps:
+    - name: plan
+      id: plan
+      shell: bash
+      env:
+        PUBLISH: ${{ inputs.publish }}
+        REGISTRY_URL: ${{ inputs.registry-url }}
+      run: nix develop .#ci -c python3 scripts/publish.py plan
+    - name: build
+      shell: bash
+      env:
+        MODE: ${{ steps.plan.outputs.mode }}
+        # The version of a dev snapshot makes the tree dirty, so tell the build its commit.
+        PLEXURE_COMMIT: ${{ github.sha }}
+      run: |
+        if [ "$MODE" = dev ]; then
+          nix build -L --impure .#plexure-wheel -o result
+        else
+          nix build -L .#plexure-wheel -o result
+        fi
+        # `result` is a link into the nix store.
+        mkdir dist && cp -L result/* dist/
+        ls -l dist
