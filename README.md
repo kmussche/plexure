@@ -1,5 +1,10 @@
 # Plexure
 
+[![PyPI version](https://img.shields.io/pypi/v/plexure.svg)](https://pypi.org/project/plexure/)
+[![Python versions](https://img.shields.io/pypi/pyversions/plexure.svg)](https://pypi.org/project/plexure/)
+[![CI](https://github.com/kmussche/plexure/actions/workflows/ci.yml/badge.svg)](https://github.com/kmussche/plexure/actions/workflows/ci.yml)
+[![License](https://img.shields.io/pypi/l/plexure.svg)](https://github.com/kmussche/plexure/blob/main/LICENSE)
+
 Plexure turns Python functions into a graph. You see the graph in a window or in a browser.
 You change a value. plexure runs again only the functions that depend on it.
 
