@@ -635,8 +635,11 @@ For the database:
 - For `float`, `int`, `bool` and `str` results, 💾 "Show stored results" in the node's menu
   shows all stored results of its current version as a table: the parameters, the versions upstream and
   `result`.
-- Rewiring what is upstream of a node without changing its version disables its database,
-  with a warning in its menu. Change the version then.
+- Rewiring what is upstream of a node, or changing its inputs, without changing its
+  version disables its database, with a warning in its menu. Change the version then, or
+  🗑 "Clear stored results" (`plexure clear NODE`): that deletes the table of the current
+  version with all its rows and files and starts a new one, so the node keeps its results
+  again.
 
 ### query: what the database has of a node
 

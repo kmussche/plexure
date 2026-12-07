@@ -3786,6 +3786,7 @@ fn db_nodes_say_how_they_are_kept() {
             disabled: Default::default(),
             results: Box::new(NoResults),
             tables: [(NodeId(1), Err(why.to_owned()))].into(),
+            mismatched: Default::default(),
             data: None,
         }));
         let graph = s.engine.graph().clone();
@@ -3804,6 +3805,59 @@ fn db_nodes_say_how_they_are_kept() {
         "Results are kept in the database, version \"3\". Changes to the code of these \
          unversioned nodes upstream are not noticed: compute."
     );
+}
+
+#[test]
+fn a_table_which_no_longer_fits_can_be_cleared() {
+    let mut graph = sample().to_builder();
+    graph.nodes[1].storage = plexure_core::Storage {
+        persist: true,
+        version: Some("3".into()),
+        ..plexure_core::Storage::default()
+    };
+    let graph = graph.build().unwrap();
+    let table = plexure_core::database::table(&graph, NodeId(1), "a.py").unwrap();
+    let why = "its table in the database has other columns: change the version of the \
+               node, or clear its stored results";
+    let mock = Mock::new(graph);
+    mock.update(|s| {
+        s.engine.set_database(Some(plexure_core::Database {
+            annotations: Default::default(),
+            disabled: Default::default(),
+            results: Box::new(NoResults),
+            tables: [(NodeId(1), Err(why.to_owned()))].into(),
+            mismatched: [(
+                NodeId(1),
+                plexure_core::database::Mismatched { table, rows: 2 },
+            )]
+            .into(),
+            data: None,
+        }));
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    harness.run_steps(3);
+    open_details(&mut harness, "answer, with warnings");
+    harness.get_by_label_contains(
+        "or clear its stored results. Clear its stored results to start a new table \
+         (this deletes its 2 rows).",
+    );
+    let clear = harness.get_by_label("clear answer");
+    assert!(!clear.accesskit_node().is_disabled());
+    clear.hover();
+    harness.run_steps(40);
+    harness.get_by_label_contains("no longer fits and start a new one");
+    harness.get_by_label("clear answer").click();
+    harness.run_steps(3);
+    harness.get_by_label_contains(
+        "The table of this version of answer no longer fits; clearing deletes its 2 rows \
+         and makes a new one.",
+    );
+    harness.get_by_label("Clear results").click();
+    harness.run();
+    assert_eq!(mock.calls(), ["clear 1"]);
 }
 
 #[test]
@@ -4044,6 +4098,7 @@ fn the_stored_results_of_db_nodes_are_shown_as_tables() {
             disabled: Default::default(),
             results: Box::<TwoRows>::default(),
             tables: [(node, Ok(table))].into(),
+            mismatched: Default::default(),
             data: None,
         }));
         let graph = s.engine.graph().clone();

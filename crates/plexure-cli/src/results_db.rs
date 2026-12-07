@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::annotations;
 use plexure_core::database::{
-    self, Cell, FORMAT as FORMAT_COLUMN, RESULT, ResultType, Stored, Table,
+    self, Cell, FORMAT as FORMAT_COLUMN, Mismatched, RESULT, ResultType, Stored, Table,
 };
 use plexure_core::{Database, Graph, MetadataId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
@@ -185,6 +185,63 @@ fn matching(table: &Table) -> String {
     format!(" WHERE {}", columns.join(" AND "))
 }
 
+/// The columns `table` is made of, with their SQL types.
+fn columns_of(table: &Table) -> Vec<(String, String)> {
+    let results = table.result_columns().into_iter();
+    table
+        .columns
+        .iter()
+        .map(|c| (c.name.clone(), c.ty.sql()))
+        .chain(results.map(|(name, ty)| (name.to_owned(), ty)))
+        .map(|(name, ty)| (name, ty.to_owned()))
+        .collect()
+}
+
+/// Makes `table`, which is not there, and notes its fingerprint.
+fn create(transaction: &rusqlite::Transaction<'_>, table: &Table) -> rusqlite::Result<()> {
+    let optional = |name: &String| table.columns.iter().any(|c| c.optional && c.name == *name);
+    let mut definitions: Vec<String> = columns_of(table)
+        .iter()
+        .map(|(name, ty)| {
+            let null = if optional(name) { "" } else { " NOT NULL" };
+            format!("{} {ty}{null}", quote(name))
+        })
+        .collect();
+    if !table.columns.is_empty() {
+        let keys: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
+        definitions.push(format!("PRIMARY KEY ({})", keys.join(", ")));
+    }
+    let create = format!(
+        "CREATE TABLE {} ({})",
+        quote(&table.name),
+        definitions.join(", ")
+    );
+    transaction.execute(&create, [])?;
+    transaction.execute(
+        &format!("INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"),
+        [&table.name, &table.fingerprint],
+    )?;
+    Ok(())
+}
+
+/// Why the table of a node cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrepareError {
+    /// The database has a table of its name which no longer fits: other columns
+    /// or another fingerprint. Clearing makes it again (see [`Results::replace`]).
+    Mismatch(String),
+    /// Anything else, such as a database which cannot be read.
+    Other(String),
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mismatch(why) | Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SqliteResults {
     connection: Connection,
@@ -251,24 +308,14 @@ impl SqliteResults {
 
     /// Creates `table`, or checks that the one there is of the same columns and
     /// fingerprint.
-    pub fn prepare(&mut self, table: &Table) -> Result<(), String> {
-        let sql = |e: rusqlite::Error| format!("cannot open the database: {e}");
+    pub fn prepare(&mut self, table: &Table) -> Result<(), PrepareError> {
+        let sql =
+            |e: rusqlite::Error| PrepareError::Other(format!("cannot open the database: {e}"));
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let mut expected: Vec<(String, String)> = table
-            .columns
-            .iter()
-            .map(|c| (c.name.clone(), c.ty.sql()))
-            .chain(
-                table
-                    .result_columns()
-                    .into_iter()
-                    .map(|(name, ty)| (name.to_owned(), ty)),
-            )
-            .map(|(name, ty)| (name, ty.to_owned()))
-            .collect();
+        let mut expected = columns_of(table);
         let mut found: Vec<(String, String)> = transaction
             .prepare("SELECT name, type FROM pragma_table_info(?1)")
             .map_err(sql)?
@@ -277,39 +324,15 @@ impl SqliteResults {
             .collect::<rusqlite::Result<_>>()
             .map_err(sql)?;
         if found.is_empty() {
-            let optional =
-                |name: &String| table.columns.iter().any(|c| c.optional && c.name == *name);
-            let mut definitions: Vec<String> = expected
-                .iter()
-                .map(|(name, ty)| {
-                    let null = if optional(name) { "" } else { " NOT NULL" };
-                    format!("{} {ty}{null}", quote(name))
-                })
-                .collect();
-            if !table.columns.is_empty() {
-                let keys: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
-                definitions.push(format!("PRIMARY KEY ({})", keys.join(", ")));
-            }
-            let create = format!(
-                "CREATE TABLE {} ({})",
-                quote(&table.name),
-                definitions.join(", ")
-            );
-            transaction.execute(&create, []).map_err(sql)?;
-            transaction
-                .execute(
-                    &format!("INSERT OR REPLACE INTO {TABLES} (name, fingerprint) VALUES (?1, ?2)"),
-                    [&table.name, &table.fingerprint],
-                )
-                .map_err(sql)?;
+            create(&transaction, table).map_err(sql)?;
         } else {
             expected.sort();
             found.sort();
-            let change = "change the version of the node";
+            let change = "change the version of the node, or clear its stored results";
             if found != expected {
-                return Err(format!(
+                return Err(PrepareError::Mismatch(format!(
                     "its table in the database has other columns: {change}"
-                ));
+                )));
             }
             let fingerprint: Option<String> = transaction
                 .query_row(
@@ -320,10 +343,10 @@ impl SqliteResults {
                 .optional()
                 .map_err(sql)?;
             if fingerprint.as_ref() != Some(&table.fingerprint) {
-                return Err(format!(
+                return Err(PrepareError::Mismatch(format!(
                     "what is upstream of it changed since its table in the database was \
                      made (another fingerprint): {change}"
-                ));
+                )));
             }
         }
         transaction.commit().map_err(sql)
@@ -1257,11 +1280,85 @@ impl Results for SqliteResults {
         for old in old.into_iter().flatten() {
             self.remove(table, &old, &[]);
         }
-        // Unless something else is in it.
+        self.remove_folder(table);
+        Ok(())
+    }
+
+    fn replace(&mut self, table: &Table) -> Result<u64, String> {
+        let sql = |e: rusqlite::Error| e.to_string();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let name = quote(&table.name);
+        // Those of the table there, which may not be those of `table`.
+        let columns: Vec<String> = transaction
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .map_err(sql)?
+            .query_map([&table.name], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        let mut rows = 0;
+        // What its rows name; only what `table` may have is removed (see
+        // `remove`), as the name of the table and so its folder are the same.
+        let mut old = Vec::new();
+        if !columns.is_empty() {
+            let count = format!("SELECT count(*) FROM {name}");
+            let count: i64 = transaction
+                .query_row(&count, [], |row| row.get(0))
+                .map_err(sql)?;
+            rows = u64::try_from(count).unwrap_or_default();
+            let has = |column: &str| columns.iter().any(|c| c == column);
+            if has(RESULT) && has(FORMAT_COLUMN) {
+                let query = format!(
+                    "SELECT {}, {} FROM {name}",
+                    quote(FORMAT_COLUMN),
+                    quote(RESULT)
+                );
+                let mut statement = transaction.prepare(&query).map_err(sql)?;
+                let found = statement
+                    .query_map([], |row| {
+                        let text = |i| -> rusqlite::Result<Option<String>> {
+                            Ok(match row.get_ref(i)? {
+                                ValueRef::Text(text) => {
+                                    std::str::from_utf8(text).ok().map(str::to_owned)
+                                }
+                                _ => None,
+                            })
+                        };
+                        Ok(match (text(0)?.as_deref(), text(1)?) {
+                            (Some("file"), Some(path)) => Some(Stored::File(path)),
+                            (Some("json"), Some(json)) => Some(Stored::Json(json)),
+                            _ => None,
+                        })
+                    })
+                    .map_err(sql)?;
+                for result in found {
+                    old.extend(result.map_err(sql)?);
+                }
+            }
+        }
+        transaction
+            .execute(&format!("DROP TABLE IF EXISTS {name}"), [])
+            .map_err(sql)?;
+        create(&transaction, table).map_err(sql)?;
+        transaction.commit().map_err(sql)?;
+        for old in &old {
+            self.remove(table, old, &[]);
+        }
+        self.remove_folder(table);
+        Ok(rows)
+    }
+}
+
+impl SqliteResults {
+    /// Removes the directory of the files of `table`, unless something else is in
+    /// it.
+    fn remove_folder(&self, table: &Table) {
         if let Some(data) = &self.data {
             let _ = std::fs::remove_dir(data.join(&table.folder));
         }
-        Ok(())
     }
 }
 
@@ -1373,21 +1470,34 @@ pub fn open(
     };
     let mut results = opened.map(|(results, _)| results);
     let mut stores_files = false;
+    let mut mismatched = BTreeMap::new();
     let tables = nodes
         .iter()
         .map(|node| {
             let table = database::table(graph, node.id, &name).and_then(|table| {
-                match &mut results {
-                    Ok(results) => results.prepare(&table)?,
-                    Err(error) => return Err(error.clone()),
+                let results = results.as_mut().map_err(|error| error.clone())?;
+                let prepared = results.prepare(&table);
+                if let Err(PrepareError::Other(why)) = prepared {
+                    return Err(why);
                 }
+                // Also of a table which clearing makes again.
                 if table.result == ResultType::Object {
                     if let Some(Err(error)) = &data {
-                        return Err(error.clone());
+                        return Err(prepared.err().map_or(error.clone(), |e| e.to_string()));
                     }
                     stores_files = true;
                 }
-                Ok(table)
+                match prepared {
+                    Ok(()) => Ok(table),
+                    Err(PrepareError::Other(why)) => Err(why),
+                    // Counted now, so that the user is told how many rows clearing
+                    // removes without asking the database.
+                    Err(PrepareError::Mismatch(why)) => {
+                        let rows = results.count(&table).unwrap_or_default();
+                        mismatched.insert(node.id, Mismatched { table, rows });
+                        Err(why)
+                    }
+                }
             });
             (node.id, table)
         })
@@ -1419,6 +1529,7 @@ pub fn open(
         database: Database {
             results,
             tables,
+            mismatched,
             annotations,
             disabled,
             data: data.clone(),
@@ -1744,7 +1855,10 @@ mod tests {
         let other = other.build().unwrap();
         let again = database::table(&other, total, "a.py").unwrap();
         let error = results.prepare(&again).unwrap_err();
-        assert!(error.contains("fingerprint"), "{error}");
+        assert!(
+            matches!(&error, PrepareError::Mismatch(why) if why.contains("fingerprint")),
+            "{error}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1904,7 +2018,11 @@ mod tests {
         prepare(&mut results, &graph("int", "x")).unwrap();
         prepare(&mut results, &graph("int", "x")).unwrap();
         let columns = prepare(&mut results, &graph("float", "x")).unwrap_err();
-        assert!(columns.contains("other columns"), "{columns}");
+        assert!(
+            matches!(&columns, PrepareError::Mismatch(why) if why.contains("other columns")),
+            "{columns}"
+        );
+        assert!(columns.to_string().contains("or clear its stored results"));
         // The same columns, but made of something else.
         let mut other = graph("int", "x").to_builder();
         let unfillable = Input {
@@ -1916,10 +2034,147 @@ mod tests {
         };
         other.nodes[0].inputs.push(unfillable);
         let fingerprint = prepare(&mut results, &other.clone().build().unwrap()).unwrap_err();
-        assert!(fingerprint.contains("fingerprint"), "{fingerprint}");
+        assert!(
+            matches!(&fingerprint, PrepareError::Mismatch(why) if why.contains("fingerprint")),
+            "{fingerprint}"
+        );
         // Another version has a table of its own.
         other.nodes[0].storage.version = Some("2".into());
         prepare(&mut results, &other.build().unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `F(x, ...) -> numpy.ndarray`, stored, with the inputs `more` too.
+    fn arrays(more: &[&str]) -> Graph {
+        let mut g = graph("numpy.ndarray", "x").to_builder();
+        g.nodes[0].stored_as = Some(ResultKind::Array);
+        for name in more {
+            g.nodes[0].inputs.push(Input {
+                name: (*name).into(),
+                ty: "float".into(),
+                binding: Binding::Implicit,
+                default: None,
+                choices: None,
+            });
+        }
+        g.build().unwrap()
+    }
+
+    #[test]
+    fn clearing_a_table_with_other_columns_makes_it_again_without_its_files() {
+        let dir = scratch("replace");
+        let script = dir.join("s.py");
+        std::fs::write(&script, "").unwrap();
+        let (path, data) = (dir.join("r.sqlite3"), dir.join("data"));
+        let opened = |graph: &Graph| {
+            open(graph, &script, Some(&path), Some(&data))
+                .unwrap()
+                .database
+        };
+        let before = arrays(&[]);
+        let mut database = opened(&before);
+        let table = database.tables[&NodeId(0)].clone().unwrap();
+        let folder = data.join(&table.folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = |n: u8| format!("{n:032x}");
+        // A file, a directory, and what is no result of this table.
+        let file = format!("{}/{}.npy", table.folder, id(1));
+        std::fs::write(data.join(&file), "").unwrap();
+        let own = format!("{}/{}", table.folder, id(2));
+        std::fs::create_dir_all(data.join(&own)).unwrap();
+        std::fs::write(data.join(&own).join("0.npy"), "").unwrap();
+        let other = format!("other@1-0123456789abcdef/{}.npy", id(3));
+        std::fs::create_dir_all(data.join(&other).parent().unwrap()).unwrap();
+        std::fs::write(data.join(&other), "").unwrap();
+        std::fs::write(dir.join("mine"), "").unwrap();
+        let unnamed = folder.join("notes.txt");
+        std::fs::write(&unnamed, "").unwrap();
+        let json = format!(r#"[{{"$plexure": "array", "file": "{own}/0.npy"}}]"#);
+        let rows = [
+            Stored::File(file.clone()),
+            Stored::Json(json),
+            Stored::File(other.clone()),
+            Stored::File("../mine".into()),
+            Stored::Npy("AA==".into()),
+        ];
+        for (x, result) in rows.iter().enumerate() {
+            let row = row(&table, &before, &x.to_string());
+            database.results.save(&table, &row, result).unwrap();
+        }
+        drop(database);
+
+        let after = arrays(&["y"]);
+        let mut database = opened(&after);
+        let why = database.tables[&NodeId(0)].clone().unwrap_err();
+        assert!(why.contains("other columns"), "{why}");
+        let mismatched = database.mismatched.remove(&NodeId(0)).unwrap();
+        assert_eq!(mismatched.rows, 5);
+        // Where the files of the new table are to go.
+        assert_eq!(database.data.as_deref(), Some(data.as_path()));
+        assert_eq!(database.results.replace(&mismatched.table), Ok(5));
+        assert!(!data.join(&file).exists() && !data.join(&own).exists());
+        // Only what is of a result of this table is removed.
+        assert!(data.join(&other).exists() && dir.join("mine").exists());
+        assert!(unnamed.exists());
+        assert_eq!(database.results.count(&mismatched.table), Ok(0));
+        let new = row(&mismatched.table, &after, "1");
+        assert_eq!(new.len(), 2);
+        let npy = Stored::Npy("AQ==".into());
+        database
+            .results
+            .save(&mismatched.table, &new, &npy)
+            .unwrap();
+        drop(database);
+        // It is the table of the node now.
+        let database = opened(&after);
+        assert!(database.mismatched.is_empty());
+        let mut table = database.tables[&NodeId(0)].clone().unwrap();
+        let mut results = database.results;
+        assert_eq!(results.load(&table, &new), Ok(Some(npy)));
+        // Without files, the folder goes too.
+        std::fs::remove_file(&unnamed).unwrap();
+        table.fingerprint = "other".into();
+        assert_eq!(results.replace(&table), Ok(1));
+        assert!(!folder.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_a_table_of_another_fingerprint_makes_it_again() {
+        let dir = scratch("refingerprint");
+        let script = dir.join("s.py");
+        std::fs::write(&script, "").unwrap();
+        let path = dir.join("r.sqlite3");
+        let opened = |graph: &Graph| open(graph, &script, Some(&path), None).unwrap().database;
+        let before = graph("int", "x");
+        let mut database = opened(&before);
+        let table = database.tables[&NodeId(0)].clone().unwrap();
+        let one = row(&table, &before, "1");
+        database.results.save(&table, &one, &int(1)).unwrap();
+        drop(database);
+        // The same columns, but made of something else.
+        let mut after = before.to_builder();
+        after.nodes[0].inputs.push(Input {
+            name: "y".into(),
+            ty: "list".into(),
+            binding: Binding::Implicit,
+            default: None,
+            choices: None,
+        });
+        let after = after.build().unwrap();
+        let mut database = opened(&after);
+        let why = database.tables[&NodeId(0)].clone().unwrap_err();
+        assert!(why.contains("fingerprint"), "{why}");
+        let mismatched = database.mismatched.remove(&NodeId(0)).unwrap();
+        assert_eq!(mismatched.rows, 1);
+        assert_eq!(database.results.replace(&mismatched.table), Ok(1));
+        assert_eq!(database.results.load(&mismatched.table, &one), Ok(None));
+        drop(database);
+        let database = opened(&after);
+        assert!(database.tables[&NodeId(0)].is_ok() && database.mismatched.is_empty());
+        // What else keeps a node from storing is not cleared away.
+        let database = opened(&graph("set", "x"));
+        assert!(database.tables[&NodeId(0)].is_err() && database.mismatched.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

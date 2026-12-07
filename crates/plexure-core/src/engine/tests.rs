@@ -1006,6 +1006,13 @@ impl Results for Fake {
         self.check()?.rows.retain(|(name, ..)| *name != table.name);
         Ok(())
     }
+
+    fn replace(&mut self, table: &Table) -> Result<u64, String> {
+        let mut state = self.check()?;
+        let before = state.rows.len();
+        state.rows.retain(|(name, ..)| *name != table.name);
+        Ok((before - state.rows.len()) as u64)
+    }
 }
 
 /// `first(x)` and `second(first)`, the second one kept in `fake`.
@@ -1026,6 +1033,7 @@ fn persisted(fake: &Fake, cache: bool) -> Engine {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: [(NodeId(1), Ok(table))].into(),
+        mismatched: Default::default(),
         data: None,
     }));
     e.set_graph(g);
@@ -1099,6 +1107,7 @@ fn queried(fake: &Fake) -> Engine {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: tables.into(),
+        mismatched: Default::default(),
         data: None,
     }));
     e.set_graph(g.build().unwrap());
@@ -1208,6 +1217,7 @@ fn a_node_which_cannot_be_queried_fails_the_query() {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: [(NodeId(0), Err("no".into()))].into(),
+        mismatched: Default::default(),
         data: None,
     }));
     e.set_graph(graph);
@@ -1295,6 +1305,80 @@ fn recomputing_replaces_and_clearing_removes_rows() {
 }
 
 #[test]
+fn clearing_a_table_which_no_longer_fits_makes_it_again() {
+    let fake = Fake::default();
+    let mut e = persisted(&fake, false);
+    set(&mut e, "1");
+    both(&mut e, "10.0");
+    // The graph changed since: the table there no longer fits.
+    let graph = e.graph().clone();
+    fake.0.lock().unwrap().loads = 0;
+    let table = crate::database::table(&graph, NodeId(1), "a.py").unwrap();
+    let mismatched = crate::database::Mismatched { table, rows: 1 };
+    let mut e = Engine::default();
+    e.set_database(Some(Database {
+        annotations: Default::default(),
+        disabled: Default::default(),
+        results: Box::new(fake.clone()),
+        tables: [(NodeId(1), Err("other columns".into()))].into(),
+        mismatched: [(NodeId(1), mismatched)].into(),
+        data: None,
+    }));
+    e.set_graph(graph);
+    set(&mut e, "1");
+    both(&mut e, "20.0");
+    // Computed, but neither read nor stored.
+    assert_eq!(fake.0.lock().unwrap().loads, 0);
+    assert_eq!(
+        fake.0.lock().unwrap().rows[0].2,
+        Stored::Value(Cell::Real(10.0))
+    );
+    assert_eq!(e.resettable(), [(NodeId(1), 1)].into());
+    assert_eq!(e.disabled().len(), 1);
+
+    // Clearing the node upstream clears it too.
+    e.clear_results(NodeId(0));
+    assert!(e.resettable().is_empty() && e.disabled().is_empty());
+    assert!(fake.0.lock().unwrap().rows.is_empty());
+    assert!(e.warnings().is_empty(), "{:?}", e.warnings());
+    // It is computed again, only it, and kept.
+    assert_eq!(results(&e)[0], computed("first"));
+    let again = runs(&mut e);
+    assert_eq!(again.iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
+    e.done(again[0].0, stored("20.0"));
+    assert_eq!(
+        fake.0.lock().unwrap().rows[0].2,
+        Stored::Value(Cell::Real(20.0))
+    );
+    // Clearing again only empties the table.
+    e.clear_results(NodeId(1));
+    assert!(fake.0.lock().unwrap().rows.is_empty());
+    assert!(runs(&mut e).is_empty());
+}
+
+#[test]
+fn a_table_which_cannot_be_made_again_says_why() {
+    let fake = Fake::default();
+    let graph = persisted(&fake, false).graph().clone();
+    let table = crate::database::table(&graph, NodeId(1), "a.py").unwrap();
+    let mut e = Engine::default();
+    e.set_database(Some(Database {
+        annotations: Default::default(),
+        disabled: Default::default(),
+        results: Box::new(fake.clone()),
+        tables: [(NodeId(1), Err("other columns".into()))].into(),
+        mismatched: [(NodeId(1), crate::database::Mismatched { table, rows: 3 })].into(),
+        data: None,
+    }));
+    e.set_graph(graph);
+    fake.0.lock().unwrap().broken = true;
+    e.clear_results(NodeId(1));
+    let warning = e.warnings().get(&NodeId(1)).cloned().unwrap_or_default();
+    assert!(warning.contains("cannot clear"), "{warning}");
+    assert_eq!(e.resettable(), [(NodeId(1), 3)].into());
+}
+
+#[test]
 fn results_which_cannot_be_stored_say_why() {
     let fake = Fake::default();
     let mut e = persisted(&fake, true);
@@ -1369,6 +1453,7 @@ fn persisted_array(fake: &Fake) -> Engine {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: [(NodeId(1), Ok(table))].into(),
+        mismatched: Default::default(),
         data: Some("/data".into()),
     }));
     e.set_graph(g);
@@ -1897,6 +1982,7 @@ fn stored_results_restore_their_parameters_and_set_what_is_mapped() {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: [(node, Ok(table))].into(),
+        mismatched: Default::default(),
         data: None,
     }));
     e.set_graph(graph.build().unwrap());
@@ -2421,6 +2507,7 @@ fn stored_results_of_conditional_bindings_restore_only_what_counted() {
         disabled: Default::default(),
         results: Box::new(fake.clone()),
         tables: [(pick, Ok(table))].into(),
+        mismatched: Default::default(),
         data: None,
     }));
     e.set_graph(g.build().unwrap());

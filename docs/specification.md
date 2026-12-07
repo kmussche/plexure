@@ -152,11 +152,11 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
 | `resume NODE` | Runs a cancelled node after all. |
 | `recompute NODE` | As in the UI. |
-| `clear NODE` | As 🗑 in the UI: removes the stored results of the node and of what depends on it, in the database (files included) and in memory. What is shown stays. |
+| `clear NODE` | As 🗑 in the UI: removes the stored results of the node and of what depends on it, in the database (files included) and in memory. What is shown stays. A table which no longer fits is made again (see "Origin, recomputing and clearing"). |
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
-| `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so. |
+| `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
 | `sessions` | Lists the sessions: id, kind and file. |
 | `stop [--all]` | Ends a session, giving cancellable runs the time to stop. |
@@ -1393,8 +1393,13 @@ of the output table (see "Output table") that stays and says why. The node is co
   queried nodes, have the same name;
 - a default that belongs in the fingerprint is not `None`, a `bool`, `int`, `float`,
   `str`, `bytes`, an enum member or a tuple of these (others may look different every time);
-- the table exists with other columns or another fingerprint. This is fixed by changing the
-  node's `version`;
+- the table exists with other columns or another fingerprint ("its table in the database
+  has other columns", "what is upstream of it changed … (another fingerprint)"). This is
+  fixed by changing the node's `version`, or by clearing its stored results (see "Origin,
+  recomputing and clearing"), which deletes the table of that version with its rows and
+  files and makes it again for the graph as it is. The warning says how many rows that
+  deletes, and `plexure status` says "table out of date (N rows): clear or change the
+  version";
 - the database cannot be opened, was written by a plexure with another format or is some
   other database. It is left as it is;
 - results go into files, but no data storage is given and there is no home directory.
@@ -1581,8 +1586,14 @@ entries for:
 - **Clear** (🗑, nodes with `cache` or `persist`, or with such nodes downstream): after a
   confirmation, removes all stored results of the node and everything downstream of it:
   all of the memory cache, and all rows of the tables of their current versions with
-  their files. What is shown stays. Tables of nodes whose persistence is disabled are left alone. Since clones
-  share the database, this affects them too.
+  their files. What is shown stays. Tables of nodes whose persistence is disabled are left
+  alone, but for those whose table no longer fits (other columns or another fingerprint,
+  see "When persistence is disabled"): that table is dropped with its rows and the files
+  they name (only those which can be results of that table), and made again for the graph
+  as it is. The confirmation says how many rows go. Such a node keeps its results from
+  then on, and is computed again so that its current result is kept too. Tables of
+  metadata are never dropped this way. Since clones share the database, this affects them
+  too.
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

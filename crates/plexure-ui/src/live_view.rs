@@ -1118,12 +1118,18 @@ fn clear_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let Some(label) = node.map(|n| format!("clear {}", n.name)) else {
         return;
     };
+    let hint = if app.snapshot.storing.resettable.contains_key(&id) {
+        "Clear: delete the table of this node which no longer fits and start a new \
+         one, and remove the stored results of what depends on it"
+    } else {
+        "Clear: remove the stored results of this node and what depends on it"
+    };
     let clicked = menu_entry(
         ui,
         app.connected(),
         entry_button(compact, icons::CLEAR, "Clear stored results"),
         &label,
-        "Clear: remove the stored results of this node and what depends on it",
+        hint,
     );
     if clicked {
         app.confirm_clear = Some(id);
@@ -1182,7 +1188,14 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
     };
     // About the database, whatever the state of the node.
     if let Some(why) = app.snapshot.storing.disabled.get(&id) {
-        warnings.push(format!("Results are not kept in the database: {why}"));
+        let mut warning = format!("Results are not kept in the database: {why}");
+        if let Some(&rows) = app.snapshot.storing.resettable.get(&id) {
+            warning += &format!(
+                ". Clear its stored results to start a new table (this deletes its {}).",
+                crate::clear_dialog::rows_text(rows)
+            );
+        }
+        warnings.push(warning);
     }
     warnings.extend(app.snapshot.storing.warnings.get(&id).cloned());
     if app.debug.contains(&node.name) && node.storage.any() {

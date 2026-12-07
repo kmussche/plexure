@@ -876,6 +876,7 @@ mod tests {
         engine.set_database(Some(Database {
             results: Box::new(results.clone()),
             tables: Default::default(),
+            mismatched: Default::default(),
             annotations: [(table, Ok(found))].into(),
             disabled: Default::default(),
             data: None,
@@ -912,6 +913,7 @@ mod tests {
         engine.set_database(Some(Database {
             results: Box::new(Records::default()),
             tables: Default::default(),
+            mismatched: Default::default(),
             annotations: [(table, Ok(found))].into(),
             disabled: Default::default(),
             data: None,
@@ -1438,6 +1440,7 @@ mod tests {
         e.set_database(Some(Database {
             results: Box::new(Records::default()),
             tables: Default::default(),
+            mismatched: Default::default(),
             annotations: [(table, Ok(found))].into(),
             disabled: Default::default(),
             data: None,

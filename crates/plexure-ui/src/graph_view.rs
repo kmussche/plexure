@@ -71,11 +71,8 @@ pub(crate) fn edge_text(graph: &Graph, edge: &Edge) -> (String, Vec<String>) {
         what.to_owned(),
     ];
     if edge.kind == EdgeKind::Branch
-        && let Some(label) = edge
-            .to
-            .node()
-            .zip(edge.input)
-            .and_then(|(node, i)| match &graph.node(node)?.inputs.get(i)?.binding {
+        && let Some(label) = edge.to.node().zip(edge.input).and_then(|(node, i)| {
+            match &graph.node(node)?.inputs.get(i)?.binding {
                 Binding::Conditional(conditional) => conditional
                     .branches
                     .iter()
@@ -83,14 +80,16 @@ pub(crate) fn edge_text(graph: &Graph, edge: &Edge) -> (String, Vec<String>) {
                         (plexure_core::graph::BranchSource::Node { node }, Vertex::Node(from)) => {
                             node == from
                         }
-                        (plexure_core::graph::BranchSource::Parameter { parameter }, Vertex::Parameter(from)) => {
-                            parameter == from
-                        }
+                        (
+                            plexure_core::graph::BranchSource::Parameter { parameter },
+                            Vertex::Parameter(from),
+                        ) => parameter == from,
                         _ => false,
                     })
                     .map(|branch| branch.label.clone()),
                 _ => None,
-            })
+            }
+        })
     {
         lines.push(format!("Branch for the value {label}."));
     }
@@ -576,8 +575,10 @@ fn inspect_edges(
     };
     for edge in hovered.into_iter().chain(pinned) {
         if let Some((_, points)) = paths.iter().find(|(other, _)| *other == edge) {
-            ui.painter()
-                .add(egui::Shape::line(points.clone(), Stroke::new(3.5, accent.color)));
+            ui.painter().add(egui::Shape::line(
+                points.clone(),
+                Stroke::new(3.5, accent.color),
+            ));
         }
         for vertex in [edge.from, edge.to] {
             ui.painter()

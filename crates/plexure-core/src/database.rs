@@ -353,6 +353,13 @@ pub trait Results: Debug + Send {
     fn discard(&mut self, table: &Table, result: &Stored);
     /// Removes all rows, and their files.
     fn clear(&mut self, table: &Table) -> Result<(), String>;
+    /// Drops the table of the name of `table`, which no longer fits (see
+    /// [`Database::mismatched`]), with the files its rows name as far as
+    /// [`parts`] allows them for `table`, and makes it again as `table` is.
+    /// Returns how many rows were removed.
+    fn replace(&mut self, _: &Table) -> Result<u64, String> {
+        Err("there is no database".into())
+    }
     /// How many rows there are.
     fn count(&mut self, table: &Table) -> Result<u64, String>;
     /// All saved records of a table, in the order of their ids.
@@ -416,6 +423,10 @@ pub struct Database {
     pub results: Box<dyn Results>,
     /// The tables of the `persist` nodes, or why one keeps nothing.
     pub tables: BTreeMap<NodeId, Result<Table, String>>,
+    /// Of the nodes which keep nothing as the table the database has for them
+    /// no longer fits (other columns, another fingerprint), the table as the
+    /// graph wants it: clearing them makes it (see [`Results::replace`]).
+    pub mismatched: BTreeMap<NodeId, Mismatched>,
     /// The tables of metadata, or why one cannot be used.
     pub annotations: BTreeMap<MetadataId, Result<annotations::Table, String>>,
     /// Of those which cannot be used, what the model needs, so that what is in
@@ -423,6 +434,16 @@ pub struct Database {
     pub disabled: BTreeMap<MetadataId, annotations::Table>,
     /// The data storage, for tables of [`ResultType::Object`].
     pub data: Option<PathBuf>,
+}
+
+/// A table of the database which no longer fits the graph, see
+/// [`Database::mismatched`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mismatched {
+    /// What it is to be.
+    pub table: Table,
+    /// How many rows the one there has.
+    pub rows: u64,
 }
 
 /// Why `persist` cannot be given `mode` for a node returning `returns`, stored as

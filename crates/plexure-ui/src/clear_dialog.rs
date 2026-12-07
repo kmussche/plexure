@@ -37,6 +37,17 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
             "."
         };
     }
+    // Tables which no longer fit go as a whole.
+    for n in &storing {
+        if let Some(&rows) = app.snapshot.storing.resettable.get(&n.id) {
+            question += &format!(
+                "\n\nThe table of this version of {} no longer fits; clearing deletes its {} \
+                 and makes a new one.",
+                n.name,
+                rows_text(rows)
+            );
+        }
+    }
     let mut open = true;
     let mut answer = None;
     egui::Window::new(format!("Clear {}", node.name))
@@ -65,5 +76,13 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     if answer.is_some() || !open {
         app.confirm_clear = None;
         ctx.request_repaint();
+    }
+}
+
+/// How many rows a table has, in words.
+pub(crate) fn rows_text(rows: u64) -> String {
+    match rows {
+        1 => "1 row".to_owned(),
+        rows => format!("{rows} rows"),
     }
 }

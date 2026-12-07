@@ -2091,6 +2091,64 @@ fn results_of_db_nodes_survive_the_session() {
 }
 
 #[test]
+fn clearing_a_node_whose_table_no_longer_fits_starts_a_new_one() {
+    let source_of = |inputs: &str| {
+        format!(
+            "import itertools\n\
+             from plexure import node\n\
+             calls = itertools.count()\n\
+             @node(persist=True, version='1')\n\
+             def total({inputs}) -> str:\n    return f'{{locals()}} call {{next(calls)}}'\n"
+        )
+    };
+    let path = script(&source_of("x: int = 1"));
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone()).with_database(Some(database.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let origin = |session: &Session| {
+        let snapshot = wait_until(session, |s| finished(s, "total"));
+        match node(&snapshot, "total") {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+    let first = start();
+    assert_eq!(origin(&first).1, Origin::Computed);
+    drop(first);
+
+    // Another input: the table has other columns.
+    std::fs::write(&path, source_of("x: int = 1, y: int = 2")).unwrap();
+    let second = start();
+    assert_eq!(origin(&second).1, Origin::Computed);
+    let snapshot = second.snapshot();
+    let why = &snapshot.storing.disabled[&NodeId(0)];
+    assert!(why.contains("or clear its stored results"), "{why}");
+    assert_eq!(snapshot.storing.resettable, [(NodeId(0), 1)].into());
+    second.clear_results(NodeAction {
+        graph_version: snapshot.graph_version,
+        node: NodeId(0),
+    });
+    // Computed again, and stored.
+    let snapshot = wait_until(&second, |s| {
+        s.storing
+            .tables
+            .get(&NodeId(0))
+            .is_some_and(|t| t.info.as_ref().is_ok_and(|i| i.rows == 1))
+    });
+    assert!(snapshot.storing.disabled.is_empty() && snapshot.storing.resettable.is_empty());
+    let (text, _) = origin(&second);
+    assert!(text.ends_with("call 1"), "{text}");
+    drop(second);
+
+    let third = start();
+    assert_eq!(origin(&third), (text, Origin::Database));
+}
+
+#[test]
 fn results_of_conditional_bindings_are_kept_by_the_choice() {
     let path = script(
         "import itertools\n\

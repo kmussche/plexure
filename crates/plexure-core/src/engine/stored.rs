@@ -13,6 +13,17 @@ use crate::table::{Column, MAX_PAGE, Page, PageQuery, Rows, TableInfo};
 use crate::value::ValueType;
 use std::collections::{BTreeMap, HashMap};
 
+/// What clearing did to the table of a node.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Cleared {
+    /// Its rows are gone.
+    Emptied,
+    /// It no longer fitted and was made again: the node keeps its results now.
+    Replaced,
+    /// Why it could not be cleared.
+    Failed(String),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Stored {
     database: Option<Database>,
@@ -185,21 +196,41 @@ impl Stored {
         })
     }
 
+    /// Of the nodes whose table no longer fits, how many rows it has: clearing
+    /// them makes a new one (see [`Database::mismatched`]).
+    pub(super) fn resettable(&self) -> BTreeMap<NodeId, u64> {
+        let mismatched = self.database.iter().flat_map(|d| &d.mismatched);
+        mismatched.map(|(&node, m)| (node, m.rows)).collect()
+    }
+
     /// Removes everything stored of `node`: `None` if it keeps nothing in the
-    /// database, else why it could not, if it could not.
-    pub(super) fn clear_node(&mut self, node: NodeId) -> Option<Option<String>> {
+    /// database, else what became of it.
+    pub(super) fn clear_node(&mut self, node: NodeId) -> Option<Cleared> {
         let database = self.database.as_mut()?;
-        // A table of a node which keeps nothing there is left alone.
+        // A table which no longer fits is made again, empty.
+        if let Some(mismatched) = database.mismatched.get(&node) {
+            let cleared = match database.results.replace(&mismatched.table) {
+                Ok(_) => {
+                    let table = database.mismatched.remove(&node)?.table;
+                    database.tables.insert(node, Ok(table));
+                    Cleared::Replaced
+                }
+                Err(error) => Cleared::Failed(format!("cannot clear the database: {error}")),
+            };
+            self.saved.retain(|(saved, _), _| *saved != node);
+            return Some(cleared);
+        }
+        // A table of a node which keeps nothing there for other reasons is left
+        // alone.
         let Some(Ok(table)) = database.tables.get(&node) else {
             return None;
         };
-        let warning = database
-            .results
-            .clear(table)
-            .err()
-            .map(|error| format!("cannot clear the database: {error}"));
+        let cleared = match database.results.clear(table) {
+            Ok(()) => Cleared::Emptied,
+            Err(error) => Cleared::Failed(format!("cannot clear the database: {error}")),
+        };
         self.saved.retain(|(saved, _), _| *saved != node);
-        Some(warning)
+        Some(cleared)
     }
 
     /// Notes that the database has nothing for `key` of `node`.

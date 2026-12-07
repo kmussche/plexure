@@ -81,3 +81,31 @@ disabled because `database` is false).
 
 - Keeping the old rows (that is what a new `version` is for; the explorer, plan 08,
   can delete old versions).
+
+## Done
+
+As planned, with these differences in detail:
+
+- `Database::mismatched` holds a `Mismatched { table, rows }`: the row count is taken in
+  `open` with the table, and `Storing::resettable` (`Engine::resettable`) comes from it.
+- `Results::replace` has a default which is an error, like `migrate_table`, so `Unusable`
+  (and the test fakes) need nothing. `SqliteResults::replace` reads `format`/`result` of
+  the old rows only if the old table has both columns, and removes files through `remove`,
+  i.e. only what `database::parts` allows for the table (same name, so same folder);
+  tested with rows naming another table's folder and a file outside the data storage.
+- Clear did not compute anything again, so scheduling alone would not have stored the
+  node's result: `clear_results` now has nodes whose table was made again computed again
+  (`redo` + `invalidate`, only those, as `recompute` does for a node), so that the
+  current result is stored too.
+- The Clear button was not disabled for such nodes (it is shown for every node which keeps
+  results); only its hover text and the warning in the menu changed.
+- The node report is printed by `plexure status`, not `show`: `NodeReport::out_of_date`
+  adds "table out of date (N rows): clear or change the version".
+- A table of files whose data storage is missing is not resettable: the error of the
+  data storage stays what keeps it from storing.
+- The end-to-end test is in `crates/plexure-cli/tests/cli.rs` (sessions with a real
+  worker), as `tests/lib/test_store.py` only tests `_store`. No example: it needs a script
+  which changes between runs.
+- `nix fmt` formats no `.rs` file in this checkout ("no formatter for path"), so the Rust
+  code was formatted with `cargo fmt --all`, which also formatted `graph_view.rs` of plan
+  01.

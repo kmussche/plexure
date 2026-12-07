@@ -1524,6 +1524,7 @@ impl Session {
                 database: shown.database.as_ref().map(|p| p.display().to_string()),
                 data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
                 disabled: shown.engine().disabled(),
+                resettable: shown.engine().resettable(),
                 warnings: {
                     let mut warnings = shown.engine().warnings().clone();
                     for (node, why) in shown.engine().selection_warnings() {

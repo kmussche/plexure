@@ -360,6 +360,10 @@ pub struct NodeReport {
     /// Why a `persist` node keeps nothing in the database.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_off: Option<String>,
+    /// Of those, whether that is because its table no longer fits, with the rows
+    /// it has: clearing makes a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_date: Option<u64>,
     /// What plugins have to say about the result, such as what is wrong with the
     /// description of a pipeline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -614,6 +618,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             status: status(node.id),
             warning: snapshot.storing.warnings.get(&node.id).cloned(),
             persistence_off: snapshot.storing.disabled.get(&node.id).cloned(),
+            out_of_date: snapshot.storing.resettable.get(&node.id).copied(),
             notes: plugin_notes(snapshot, node.id),
         })
         .collect();
@@ -795,6 +800,13 @@ pub fn render(report: &Report) -> String {
             }
             if let Some(why) = &node.persistence_off {
                 let _ = writeln!(text, "      persistence is off: {why}");
+            }
+            if let Some(rows) = node.out_of_date {
+                let _ = writeln!(
+                    text,
+                    "      table out of date ({rows} {}): clear or change the version",
+                    if rows == 1 { "row" } else { "rows" }
+                );
             }
         }
     }
@@ -1447,6 +1459,7 @@ mod tests {
             },
             warning: None,
             persistence_off: Some("the table has other columns".into()),
+            out_of_date: Some(2),
             notes: Vec::new(),
         };
         let text = |origin| {
@@ -1461,6 +1474,10 @@ mod tests {
         assert!(stored.contains("done (from the database): 1"), "{stored}");
         assert!(
             stored.contains("persistence is off: the table has other columns"),
+            "{stored}"
+        );
+        assert!(
+            stored.contains("table out of date (2 rows): clear or change the version"),
             "{stored}"
         );
         // Reports of older sessions have no origin.
@@ -1490,6 +1507,7 @@ mod tests {
                 },
                 warning: None,
                 persistence_off: None,
+                out_of_date: None,
                 notes: Vec::new(),
             }],
             ..Report::default()

@@ -95,6 +95,10 @@ pub struct Storing {
     /// Why `persist` nodes keep nothing there.
     #[serde(default)]
     pub disabled: BTreeMap<NodeId, String>,
+    /// Of those, the ones whose table no longer fits the graph, with how many
+    /// rows it has: clearing their results makes a new one.
+    #[serde(default)]
+    pub resettable: BTreeMap<NodeId, u64>,
     /// Why the result of a node was not stored, or what went wrong with it.
     #[serde(default)]
     pub warnings: BTreeMap<NodeId, String>,

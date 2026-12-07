@@ -37,7 +37,7 @@ use runs::Runs;
 pub use runs::{Active, Ended};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use stored::{Stored, columns_of};
+use stored::{Cleared, Stored, columns_of};
 
 /// The value of a parameter as the user sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,6 +663,12 @@ impl Engine {
         self.stored.disabled()
     }
 
+    /// Of those, the ones whose table no longer fits, with how many rows it has:
+    /// clearing them makes a new one.
+    pub fn resettable(&self) -> BTreeMap<NodeId, u64> {
+        self.stored.resettable()
+    }
+
     /// What is to be said about results and the database, by node.
     pub fn warnings(&self) -> &BTreeMap<NodeId, String> {
         &self.warnings
@@ -1281,22 +1287,51 @@ impl Engine {
     }
 
     /// Removes everything stored of `node` and what is downstream of it. What is
-    /// shown stays.
+    /// shown stays, but for nodes whose table no longer fitted: they are computed
+    /// again, as they keep their results now.
     pub fn clear_results(&mut self, node: NodeId) {
         if node.0 >= self.nodes.len() {
             return;
         }
         let nodes = self.with_downstream(node);
+        let mut replaced = BTreeSet::new();
         for &node in &nodes {
             *self.flushes.cleared.entry(node).or_default() += 1;
-            if let Some(warning) = self.stored.clear_node(node) {
-                if let Some(warning) = warning {
+            let Some(cleared) = self.stored.clear_node(node) else {
+                continue;
+            };
+            match cleared {
+                Cleared::Emptied => {}
+                Cleared::Replaced => {
+                    replaced.insert(node);
+                }
+                Cleared::Failed(warning) => {
                     self.warnings.insert(node, warning);
                 }
-                self.refresh(node);
             }
+            self.refresh(node);
         }
-        let dropped = self.drop_memory(nodes);
+        let mut dropped = self.drop_memory(nodes);
+        replaced.retain(|&n| self.owns(n));
+        let wanted: Vec<NodeId> = replaced
+            .iter()
+            .copied()
+            .filter(|&n| {
+                self.graph.on_demand(n)
+                    && matches!(
+                        self.nodes[n.0],
+                        NodeState::Done { .. }
+                            | NodeState::Running { .. }
+                            | NodeState::Failed { .. }
+                    )
+            })
+            .collect();
+        dropped.extend(self.redo(&replaced));
+        self.invalidate(replaced);
+        // What is there of a lazy node is to be there again.
+        for node in wanted {
+            self.demand.want(node);
+        }
         self.forget_unused(dropped);
         // What queries something cleared runs again.
         self.schedule();

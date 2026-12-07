@@ -197,6 +197,7 @@ impl Mock {
                 database: state.database.clone(),
                 data_storage: state.data_storage.clone(),
                 disabled: state.engine.disabled(),
+                resettable: state.engine.resettable(),
                 warnings: state.engine.warnings().clone(),
                 tables: state.engine.stored_tables().clone(),
                 digests: state.engine.digests().clone(),
