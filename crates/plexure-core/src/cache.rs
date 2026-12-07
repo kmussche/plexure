@@ -94,6 +94,25 @@ impl Key {
                 data: Vec::new(),
             })
     }
+
+    /// The parameters which keep `node` from having a key by [`Self::of`].
+    pub fn missing(
+        graph: &Graph,
+        node: NodeId,
+        text: impl Fn(ParamKey) -> Option<String>,
+    ) -> Vec<ParamKey> {
+        let missing = |&param: &ParamKey| {
+            graph
+                .parameter_kind(param)
+                .is_some_and(|kind| text(param).and_then(|t| Value::of(kind, &t)).is_none())
+        };
+        graph
+            .parameter_set(node)
+            .iter()
+            .copied()
+            .filter(missing)
+            .collect()
+    }
 }
 
 /// A result which is kept.

@@ -222,3 +222,38 @@ inheriting again.
   node's instance); step 3 replaces it by resolution and "not wanted".
 - Memory (`cache`), stored results, demand, displays, warnings and
   `Runs::discard_of` stay by node: memory is by node and key already.
+
+### Step 2
+
+- `engine/chosen.rs` (new part): a `Choice` is the branch of every conditional binding
+  (in the order of `Graph::conditionals`) and the optional parameters not used;
+  `Chosen` has the graph of each choice some context makes (`HashMap<Choice, Graph>`,
+  made from the graph as given with `Graph::choose_with`) and the choice of each
+  context (the root only), and drops a graph as soon as no context makes its choice.
+  The field `Engine::graph` is now the graph as given; `Engine::choice` computes the
+  root's choice (its values, the decisions of results that are done,
+  `Params::unused`) and `use_branches` hands it to `Chosen`. Everything which read the graph in use reads
+  `self.chosen.graph(ROOT)`, which is also what `Engine::graph()` returns to
+  snapshots; only what is the same in every choice (whether a node is a browser node,
+  its storage, the source of a parameter, the conditional bindings themselves) reads
+  the graph as given. Step 3 gives the functions which read `graph(ROOT)` a context.
+- `Resolved` is `Is(Instance)`, `Missing(Vec<ParamKey>)` (the parameters without a
+  value, from `Key::missing`) and `Deciding(NodeId)`; `Instance::key` is no longer an
+  `Option`. A node which is no instance has a state of the context's own
+  (`Resolution::own`), not one shared by instances with key `None`: in a child
+  context such a node may be `Pending`, `Blocked`, `UpstreamFailed`… for reasons of
+  that context only, so `Missing` is not only today's `Waiting` as the plan says.
+  The state moves with the node between its resolutions as between instances.
+- `Deciding` names the deciding node, not its instance: the decider may have none
+  (missing a value, deciding itself), and what it is in the same context is found
+  through that context's resolution, which a copy could only make stale.
+- A node waiting for a decision still has the key of the values so far, and a result
+  kept by it is found as before (`Engine::found` then makes the node that instance):
+  the key of a kept result has the parameter set of the branches it was computed
+  with, so it equals the partial key only where the choice added no parameters, and
+  the same values chose it. Dropping that lookup would have changed what lazy deciders
+  are computed for.
+- Instances keep one `Resolution` per context in a map with only the root; the
+  per-node methods still mean the root. With several contexts, `Instances::resolve`
+  moving an unsettled state from one instance to another must not take it from other
+  contexts resolving to the old one (step 3).

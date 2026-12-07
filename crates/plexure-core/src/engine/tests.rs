@@ -2710,6 +2710,32 @@ fn a_result_which_chooses_no_branch_leaves_the_input_without_or_fails() {
 }
 
 #[test]
+fn a_node_is_no_instance_while_a_value_or_its_decision_is_missing() {
+    let mut e = deciding(false);
+    let (decide, pick) = (NodeId(0), NodeId(3));
+    let resolved = |e: &Engine, node| e.instances.resolved(node).cloned();
+    assert!(matches!(resolved(&e, decide), Some(Resolved::Is(_))));
+    assert_eq!(resolved(&e, pick), Some(Resolved::Deciding(decide)));
+    assert_eq!(e.node_states()[3], NodeState::Pending);
+    let run = runs(&mut e)[0].0;
+    e.done(run, decided("b"));
+    let Some(Resolved::Is(instance)) = resolved(&e, pick) else {
+        panic!("{:?}", resolved(&e, pick));
+    };
+    // With the parameters of what decides and of the branch it chose.
+    let keys: Vec<_> = instance.key.params.iter().map(|(key, _)| *key).collect();
+    assert_eq!(keys, [explicit(0), explicit(2)]);
+
+    e.set_parameter(explicit(0), None);
+    assert_eq!(
+        resolved(&e, decide),
+        Some(Resolved::Missing(vec![explicit(0)]))
+    );
+    assert!(matches!(resolved(&e, pick), Some(Resolved::Missing(_))));
+    assert_eq!(e.node_states()[3], NodeState::Waiting);
+}
+
+#[test]
 fn a_failing_node_which_decides_fails_what_waits_for_it() {
     let mut e = deciding(false);
     let decide = runs(&mut e)[0].0;

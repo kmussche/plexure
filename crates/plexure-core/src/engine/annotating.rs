@@ -8,6 +8,7 @@
 //! the records of it. What nodes get from a table are the saved records.
 
 use super::Engine;
+use super::instances::ROOT;
 use crate::annotations::{
     Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus,
 };
@@ -150,7 +151,7 @@ impl Engine {
     /// What the records of the table are kept by for the current values; `None`
     /// while one is missing.
     fn annotation_values(&self, table: &Table) -> Result<Option<Vec<Cell>>, String> {
-        table.key(&self.graph, |param| {
+        table.key(self.chosen.graph(ROOT), |param| {
             self.resolved(param).filter(|_| !self.pending(param))
         })
     }
@@ -176,7 +177,11 @@ impl Engine {
     /// The current parameter values of the records of the tables of `node`, a
     /// name for them all, and why a table cannot be edited.
     fn annotation_at(&self, node: NodeId) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
-        let tables = self.graph.node(node).and_then(|n| n.annotate.as_ref());
+        let tables = self
+            .chosen
+            .graph(ROOT)
+            .node(node)
+            .and_then(|n| n.annotate.as_ref());
         let keys: Vec<Result<Vec<Cell>, String>> = tables
             .into_iter()
             .flat_map(|a| &a.tables)
@@ -199,7 +204,12 @@ impl Engine {
 
     /// The records of every node which has them, for the current values.
     pub fn annotation_views(&self) -> BTreeMap<NodeId, NodeAnnotations> {
-        let annotated = self.graph.nodes().iter().filter(|n| n.annotate.is_some());
+        let annotated = self
+            .chosen
+            .graph(ROOT)
+            .nodes()
+            .iter()
+            .filter(|n| n.annotate.is_some());
         annotated
             .map(|node| (node.id, self.annotation_view(node.id)))
             .collect()
@@ -208,7 +218,7 @@ impl Engine {
     fn annotation_view(&self, node: NodeId) -> NodeAnnotations {
         let mut view = NodeAnnotations::default();
         let (keys, at) = self.annotation_at(node);
-        let tables = self.graph.nodes()[node.0]
+        let tables = self.chosen.graph(ROOT).nodes()[node.0]
             .annotate
             .iter()
             .flat_map(|a| &a.tables);
@@ -303,7 +313,12 @@ impl Engine {
         if at.as_deref() != Some(edit.at.as_str()) {
             return;
         }
-        let Some(annotate) = self.graph.node(node).and_then(|n| n.annotate.clone()) else {
+        let Some(annotate) = self
+            .chosen
+            .graph(ROOT)
+            .node(node)
+            .and_then(|n| n.annotate.clone())
+        else {
             return;
         };
         let at = edit.at.clone();
@@ -344,7 +359,13 @@ impl Engine {
     /// What the nodes bound to `table` are given now, by the bindings.
     fn consumed(&self, table: MetadataId) -> Vec<(bool, Option<String>)> {
         let mut found: Vec<bool> = Vec::new();
-        for input in self.graph.nodes().iter().flat_map(|n| &n.inputs) {
+        for input in self
+            .chosen
+            .graph(ROOT)
+            .nodes()
+            .iter()
+            .flat_map(|n| &n.inputs)
+        {
             if let Binding::Table { table: t, all } = input.binding
                 && t == table
                 && !found.contains(&all)
@@ -363,7 +384,11 @@ impl Engine {
 
     /// The tables of `node`.
     fn tables_of(&self, node: NodeId) -> Vec<MetadataId> {
-        let annotate = self.graph.node(node).and_then(|n| n.annotate.as_ref());
+        let annotate = self
+            .chosen
+            .graph(ROOT)
+            .node(node)
+            .and_then(|n| n.annotate.as_ref());
         annotate.map(|a| a.tables.clone()).unwrap_or_default()
     }
 
@@ -394,7 +419,7 @@ impl Engine {
                 }
             }
             if self.consumed(table) != before {
-                self.invalidate(self.graph.table_dependents(table));
+                self.invalidate(self.chosen.graph(ROOT).table_dependents(table));
             }
         }
         self.schedule();
@@ -624,7 +649,7 @@ impl Engine {
             return status;
         };
         let mut known = Vec::new();
-        for metadata in self.graph.metadata() {
+        for metadata in self.chosen.graph(ROOT).metadata() {
             let table = database.annotations.get(&metadata.id);
             let name = match table {
                 Some(Ok(table)) => Some(table.name.clone()),
@@ -642,12 +667,13 @@ impl Engine {
                 _ => None,
             };
             let label = |&parameter: &crate::graph::ParamId| {
-                self.graph
+                self.chosen
+                    .graph(ROOT)
                     .parameter(parameter)
                     .map(|p| p.display_name())
                     .unwrap_or_default()
             };
-            let editors = self.graph.nodes().iter().filter(|n| {
+            let editors = self.chosen.graph(ROOT).nodes().iter().filter(|n| {
                 n.annotate
                     .as_ref()
                     .is_some_and(|a| a.tables.contains(&metadata.id))
@@ -677,7 +703,12 @@ impl Engine {
 
     /// The table of the model called `model`, whether it can be used or not.
     fn model_table(&self, model: &str) -> Result<Table, String> {
-        let metadata = self.graph.metadata().iter().find(|t| t.name == model);
+        let metadata = self
+            .chosen
+            .graph(ROOT)
+            .metadata()
+            .iter()
+            .find(|t| t.name == model);
         let metadata =
             metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
         let database = self.stored.database().ok_or("there is no database")?;
@@ -729,7 +760,7 @@ impl Engine {
             }
         }
         self.read_annotations();
-        self.invalidate(self.graph.table_dependents(table.id));
+        self.invalidate(self.chosen.graph(ROOT).table_dependents(table.id));
         self.schedule();
     }
 }
