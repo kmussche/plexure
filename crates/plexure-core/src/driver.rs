@@ -14,7 +14,7 @@
 
 use crate::annotations::{Describe, NodeAnnotations};
 use crate::browser::DataReply;
-use crate::engine::Engine;
+use crate::engine::{ContextId, Engine, ROOT};
 use crate::graph::NodeId;
 use crate::history::RunRecord;
 use crate::image::{ImageData, ImageQuery};
@@ -115,9 +115,9 @@ impl Asked {
 /// A query which awaits its answer.
 enum Pending<T> {
     Asked(Asked, T),
-    /// A row which was selected: the engine selects it once the worker says its
-    /// values.
-    Row(RowQuery),
+    /// A row which was selected in a context: the engine selects it there once
+    /// the worker says its values.
+    Row(RowQuery, ContextId),
     /// What `str()` says of records of a table.
     Describe(usize, Vec<Describe>),
 }
@@ -236,6 +236,17 @@ impl<T> Driver<T> {
         columns: Vec<String>,
         send: impl FnOnce(Request) -> bool,
     ) {
+        self.ask_row_in(query, ROOT, columns, send);
+    }
+
+    /// Like [`Self::ask_row`], setting the values in `context`.
+    pub fn ask_row_in(
+        &mut self,
+        query: RowQuery,
+        context: ContextId,
+        columns: Vec<String>,
+        send: impl FnOnce(Request) -> bool,
+    ) {
         let id = self.next_id();
         let request = Request::Row {
             id,
@@ -243,7 +254,7 @@ impl<T> Driver<T> {
             columns,
         };
         if send(request) {
-            self.queries.insert(id, Pending::Row(query));
+            self.queries.insert(id, Pending::Row(query, context));
         }
     }
 
@@ -424,10 +435,11 @@ impl<T> Driver<T> {
                 Handled::Changed
             }
             Event::Row { id, row } => {
-                let (Some(Pending::Row(query)), Ok(row)) = (self.answered(id), row) else {
+                let (Some(Pending::Row(query, context)), Ok(row)) = (self.answered(id), row) else {
                     return Handled::Nothing;
                 };
-                self.engine.select_row(query.table, query.run, row);
+                self.engine
+                    .select_row_in(context, query.table, query.run, row);
                 Handled::Changed
             }
             Event::Export { id, data } => Self::answer(self.answered(id), |asked| {

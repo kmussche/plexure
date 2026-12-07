@@ -282,6 +282,67 @@ def nested() -> dict:
 ";
 
 #[test]
+fn show_with_other_values_leaves_those_of_the_session() {
+    let project = Project::new();
+    project.ok(&["start", "model.py"]);
+    project.ok(&["set", "scale=1"]);
+    assert_eq!(project.ok(&["show", "total"]), "3.0\n");
+
+    assert_eq!(project.ok(&["show", "total", "--with", "scale=2"]), "6.0\n");
+    let both = [
+        "show",
+        "total",
+        "--with",
+        "scale=2",
+        "--with",
+        "values.count=5",
+    ];
+    assert_eq!(project.ok(&both), "20.0\n");
+    // A value which is not set elsewhere, and one which is no parameter.
+    assert_eq!(
+        project.ok(&["show", "echo", "--with", "echo.times=3"]),
+        "hahaha\n"
+    );
+    let (code, _, stderr) = project.run(&["show", "total", "--with", "scale=20"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("scale: `20` is not at most"), "{stderr}");
+    let (code, _, stderr) = project.run(&["show", "total", "--with", "nothing=1"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("nothing"), "{stderr}");
+
+    // The session still has its values, and its result.
+    let status = project.ok(&["status"]);
+    assert!(status.contains("scale: float = 1"), "{status}");
+    assert!(
+        status.contains("values.count: int = 3 (default)"),
+        "{status}"
+    );
+    assert_eq!(project.ok(&["show", "total"]), "3.0\n");
+}
+
+#[test]
+fn show_with_other_values_fetches_data_frames_before_they_go() {
+    let project = Project::new();
+    project.write(RESULTS);
+    project.ok(&["start", "model.py"]);
+    let shown = project.ok(&[
+        "show",
+        "frame",
+        "--with",
+        "frame.size=3",
+        "--desc",
+        "--sort",
+        "n",
+    ]);
+    assert_eq!(
+        shown,
+        "rows 0 to 2 of 3 (the first is 0)\nn (Int64)\n2\n1\n0\n"
+    );
+    let shown = project.ok(&["show", "frame", "--rows", "1"]);
+    assert!(shown.contains("of 30"), "{shown}");
+}
+
+#[test]
 fn data_frames_images_values_logs_and_runs_are_shown() {
     let project = Project::new();
     project.write(RESULTS);

@@ -42,7 +42,14 @@ pub enum Command {
     /// Give parameters values, all at once.
     Set { changes: Vec<Assignment>, wait: f64 },
     /// The result of a node, once it and what is upstream of it have settled.
-    Show { node: String, wait: f64 },
+    /// With `with`, for other values than the session's, answered with
+    /// [`Answer::Shown`].
+    Show {
+        node: String,
+        wait: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<ShowWith>,
+    },
     /// Wait for a node, or without one for all.
     Wait { node: Option<String>, wait: f64 },
     /// Import the file again.
@@ -78,6 +85,26 @@ pub enum Command {
     Runs { tail: usize },
     /// End the session.
     Stop,
+}
+
+/// What `plexure show --with` adds to [`Command::Show`]: the node is computed
+/// in a context below the root which sets `values`, and goes with it once it is
+/// shown, so that the session's values do not change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShowWith {
+    pub values: Vec<Assignment>,
+    /// What to fetch of the result before it goes, if [`fetches`] says so.
+    pub content: ContentQuery,
+    /// Whether parts of a structured result are asked for.
+    #[serde(default)]
+    pub parts: bool,
+}
+
+/// Whether `plexure show` fetches some of a result shown as `view` (see
+/// [`Status::Done`]): data frames, images and pipelines, which a report does not
+/// have, and the parts of values when they are asked for.
+pub fn fetches(view: Option<&str>, parts: bool) -> bool {
+    matches!(view, Some("table" | "image" | "pipeline")) || parts
 }
 
 /// What [`Command::Act`] does with a node.
@@ -272,6 +299,12 @@ pub struct Info {
 pub enum Answer {
     Info(Info),
     Report(Report),
+    /// The result of a node for the values `with` of [`Command::Show`] has, and
+    /// what was fetched of it.
+    Shown {
+        report: Report,
+        content: Option<Box<Content>>,
+    },
     Content(Content),
     Annotations(AnnotationsReport),
     Metadata(annotations::MetadataStatus),

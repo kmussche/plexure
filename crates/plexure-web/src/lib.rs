@@ -6,9 +6,9 @@ mod web {
     use js_sys::{Array, Uint8Array};
     use plexure_core::{
         Action, ActionRequest, BrowserMemory, Bundle, COMMIT, COMMIT_EVENT, COMMIT_HEADER,
-        Connection, DataReply, Event, ExportQuery, Follower, LOG_EVENT, LogBatch, PageAction,
-        RUNS_EVENT, RunBatch, SCHEMA_VERSION, Snapshot, Stats, UiAction, UiQuery, UiReply,
-        is_browser_run, page_action, wants_mirror,
+        Connection, ContextId, DataReply, Event, ExportQuery, Follower, LOG_EVENT, LogBatch,
+        PageAction, ROOT_CONTEXT, RUNS_EVENT, RunBatch, SCHEMA_VERSION, Snapshot, Stats, UiAction,
+        UiQuery, UiReply, is_browser_run, page_action, wants_mirror,
     };
     use plexure_ui::{
         Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, Store, WATCH_INTERVAL, window_title,
@@ -668,6 +668,9 @@ mod web {
         client: Option<u64>,
         /// What is in view, and the graph that is of.
         demand: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
+        /// The contexts this page made, as it last set them, with what each
+        /// has in view: the server forgets them when the connection is lost.
+        contexts: BTreeMap<ContextId, (UiAction, Option<UiAction>)>,
         /// When to open the events; `None` right away.
         reopen_at: Option<f64>,
         /// How often they were opened again without hearing from the server.
@@ -779,8 +782,79 @@ mod web {
                 graph_version,
                 nodes,
                 debug,
+                context: ROOT_CONTEXT,
             };
             self.post(demand, ctx);
+        }
+
+        /// Notes the contexts this page makes and drops, and what they have in
+        /// view, to make them again on a new connection.
+        fn note_context(&mut self, action: &UiAction) {
+            match action {
+                UiAction::SetContext { id, .. } => {
+                    let demand = self.contexts.remove(id).and_then(|(_, demand)| demand);
+                    self.contexts.insert(*id, (action.clone(), demand));
+                }
+                UiAction::Demand { context, .. } => {
+                    if let Some((_, demand)) = self.contexts.get_mut(context) {
+                        *demand = Some(action.clone());
+                    }
+                }
+                UiAction::DropContext { id } => {
+                    // With those below it.
+                    let mut gone = vec![*id];
+                    while let Some(parent) = gone.pop() {
+                        self.contexts.remove(&parent);
+                        gone.extend(self.contexts.iter().filter_map(|(&child, (set, _))| {
+                            let below = matches!(set, UiAction::SetContext { parent: p, .. } if *p == parent);
+                            below.then_some(child)
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// Makes the contexts of this page again, parents first, one after the
+        /// other.
+        fn post_contexts(&mut self) {
+            if self.contexts.is_empty() || gone(&self.server) {
+                return;
+            }
+            let mut made = vec![ROOT_CONTEXT];
+            let mut actions = Vec::new();
+            while made.len() <= self.contexts.len() {
+                let before = made.len();
+                for (&id, (set, demand)) in &self.contexts {
+                    let parent = match set {
+                        UiAction::SetContext { parent, .. } => *parent,
+                        _ => ROOT_CONTEXT,
+                    };
+                    if !made.contains(&id) && made.contains(&parent) {
+                        made.push(id);
+                        actions.push(set.clone());
+                        actions.extend(demand.clone());
+                    }
+                }
+                if made.len() == before {
+                    break;
+                }
+            }
+            let (graph_version, client) = (self.graph_version, self.client());
+            wasm_bindgen_futures::spawn_local(async move {
+                for action in actions {
+                    let request = ActionRequest {
+                        graph_version,
+                        client,
+                        action,
+                    };
+                    let body = serde_json::to_string(&request).expect("serializable");
+                    if let Err(error) = fetch_text("/action", Some(body), true).await {
+                        web_sys::console::warn_1(&error.into());
+                        return;
+                    }
+                }
+            });
         }
 
         /// Asks how much memory is used: the server's answer, with what the
@@ -946,31 +1020,42 @@ mod web {
             // What the browser does itself, besides telling the server.
             match &action {
                 // This browser tab's own.
-                UiAction::Confirm { run } if is_browser_run(*run) => {
+                UiAction::Confirm { run, .. } if is_browser_run(*run) => {
                     self.browser.follower.confirm(*run);
                     ctx.request_repaint();
                     return;
                 }
                 // A browser node is computed here, with what the server computes
                 // for it.
-                UiAction::Resume { node } => self.browser.follower.resume(*node),
+                UiAction::Resume {
+                    node,
+                    context: ROOT_CONTEXT,
+                } => self.browser.follower.resume(*node),
                 UiAction::Demand {
                     graph_version,
                     nodes,
                     debug,
+                    context: ROOT_CONTEXT,
                 } => {
                     self.browser.follower.set_demand(nodes);
                     self.browser.follower.set_debug(debug);
                     self.demand = Some((*graph_version, nodes.clone(), debug.clone()));
                 }
                 // This browser tab's own results.
-                UiAction::Recompute { node } if self.browser.follower.recompute(*node) => {
+                UiAction::Recompute {
+                    node,
+                    context: ROOT_CONTEXT,
+                } if self.browser.follower.recompute(*node) => {
                     // Done on the next frame.
                     ctx.request_repaint();
                     return;
                 }
                 UiAction::ClearLogs => self.browser.follower.clear_logs(),
                 UiAction::ClearRuns => self.browser.follower.clear_runs(),
+                // The server computes browser nodes in other contexts.
+                UiAction::SetContext { .. }
+                | UiAction::DropContext { .. }
+                | UiAction::Demand { .. } => self.note_context(&action),
                 // Also for browser nodes: all browser tabs follow the server.
                 _ => {}
             }
@@ -1055,9 +1140,11 @@ mod web {
         fn poll(&mut self, ctx: &Context) -> Option<Snapshot> {
             let now = ctx.input(|i| i.time);
             self.listen(ctx);
-            // The server forgot what was in view if the connection was lost.
+            // The server forgot what was in view if the connection was lost,
+            // and the contexts made.
             if self.opened.replace(false) {
                 self.post_demand(ctx);
+                self.post_contexts();
             }
             {
                 let mut server = self.server.borrow_mut();

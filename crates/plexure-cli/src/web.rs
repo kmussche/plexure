@@ -106,9 +106,10 @@ async fn action(
         return (StatusCode::FORBIDDEN, why).into_response();
     }
     let answers = request.action.answers_with_snapshot();
+    let client = request.client;
     session.apply(request);
     if answers {
-        state(&session)
+        snapshot_response(&session, Some(client))
     } else {
         StatusCode::NO_CONTENT.into_response()
     }
@@ -315,7 +316,8 @@ struct Listener {
     client: Option<u64>,
 }
 
-/// Says that a UI is gone once its stream of events is dropped.
+/// Says that a UI is gone once its stream of events is dropped: what it had
+/// in view, and the contexts it made, go with it.
 struct Present {
     session: Session,
     client: u64,
@@ -327,13 +329,15 @@ impl Drop for Present {
     }
 }
 
-/// Server-sent events: the commit of the server, then a snapshot of the session,
-/// right away and after every change, and what is logged.
+/// Server-sent events: the commit of the server, then a snapshot of the session
+/// (with the contexts the client made), right away and after every change, and
+/// what is logged.
 async fn events(
     State(session): State<Session>,
     Query(listener): Query<Listener>,
 ) -> impl IntoResponse {
-    let present = listener.client.map(|client| {
+    let client = listener.client;
+    let present = client.map(|client| {
         session.join(client);
         Present {
             session: session.clone(),
@@ -349,7 +353,7 @@ async fn events(
     let runs = record_events(session.clone(), RUNS_EVENT, Session::runs);
     let snapshots = stream::unfold(
         (session, changes, true),
-        |(session, mut changes, first)| async move {
+        move |(session, mut changes, first)| async move {
             if !first {
                 // Changes while waiting are in the snapshot taken after.
                 tokio::time::sleep(EVENT_INTERVAL).await;
@@ -357,7 +361,11 @@ async fn events(
             }
             // `None`: the server is shutting down.
             (*changes.borrow_and_update())?;
-            let event = Event::default().data(session.snapshot().to_json());
+            let snapshot = match client {
+                Some(client) => session.snapshot_for(client),
+                None => session.snapshot(),
+            };
+            let event = Event::default().data(snapshot.to_json());
             Some((event, (session, changes, false)))
         },
     );
@@ -371,10 +379,15 @@ async fn events(
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 
-fn state(session: &Session) -> Response {
+/// The snapshot of the session, with the contexts `client` made.
+fn snapshot_response(session: &Session, client: Option<u64>) -> Response {
+    let snapshot = match client {
+        Some(client) => session.snapshot_for(client),
+        None => session.snapshot(),
+    };
     (
         [(header::CONTENT_TYPE, "application/json")],
-        session.snapshot().to_json(),
+        snapshot.to_json(),
     )
         .into_response()
 }
@@ -421,7 +434,7 @@ fn routes(session: Session, access: Access) -> Router {
     Router::new()
         .route(
             "/state.json",
-            get(|State(s): State<Session>| async move { state(&s) }),
+            get(|State(s): State<Session>| async move { snapshot_response(&s, None) }),
         )
         .route("/events", get(events))
         .route(

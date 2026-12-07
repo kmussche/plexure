@@ -1,8 +1,8 @@
 //! What a UI shows, as sent from the plexure server to the web UI.
 
 use crate::annotations::NodeAnnotations;
-use crate::engine::{Display, Flushes, NodeState, Param};
-use crate::graph::{Graph, GraphError, NodeId};
+use crate::engine::{ContextId, Display, Flushes, NodeState, Param};
+use crate::graph::{Graph, GraphError, NodeId, ParamKey};
 use crate::history::RunParam;
 use crate::progress::Progress;
 use crate::select::Selected;
@@ -195,6 +195,28 @@ pub struct Snapshot {
     /// What the nodes with debug display have displayed.
     #[serde(default)]
     pub displays: BTreeMap<NodeId, Display>,
+    /// The contexts the UI it is for made (see [`crate::UiAction::SetContext`]),
+    /// parents first; everything above is of the root context. Those of other
+    /// UIs and those the session makes itself are not there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contexts: Vec<ContextSnapshot>,
+}
+
+/// A context below the root, as the UI which made it sees it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextSnapshot {
+    /// As the UI calls it.
+    pub id: ContextId,
+    /// Likewise; [`crate::engine::ROOT`] for the root.
+    pub parent: ContextId,
+    /// What it sets itself, as text; `None` is no value.
+    pub values: Vec<(ParamKey, Option<String>)>,
+    /// All parameters as they are there: set there or taken from above, with
+    /// the limits there.
+    pub params: Vec<Param>,
+    /// The state of every node there, indexed like the graph: that of the
+    /// instance it resolves the node to, which other contexts may share.
+    pub nodes: Vec<NodeState>,
 }
 
 impl Snapshot {
@@ -206,7 +228,13 @@ impl Snapshot {
     pub fn from_json(json: &str) -> Result<Self, GraphError> {
         let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
-        if !snapshot.nodes.is_empty() && snapshot.nodes.len() != snapshot.graph.nodes().len() {
+        let nodes = snapshot.graph.nodes().len();
+        let states =
+            std::iter::once(&snapshot.nodes).chain(snapshot.contexts.iter().map(|c| &c.nodes));
+        if states
+            .into_iter()
+            .any(|s| !s.is_empty() && s.len() != nodes)
+        {
             return Err(GraphError::Json(
                 "node states do not match the graph".into(),
             ));

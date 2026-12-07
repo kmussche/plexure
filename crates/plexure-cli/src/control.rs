@@ -4,13 +4,13 @@
 use crate::session::Session;
 use crate::web;
 use plexure_core::command::{
-    self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, RunningReport,
-    SessionKind, TableRows, ValuePart,
+    self, Answer, Command, Content, ContentQuery, Envelope, Info, NodeCommand, Report,
+    RunningReport, SessionKind, ShowWith, Status, TableRows, ValuePart,
 };
 use plexure_core::table::MAX_PAGE;
 use plexure_core::{
-    COMMIT, ImageQuery, NodeId, NodeState, PageQuery, PluginQuery, ShowHost, Snapshot, Sort,
-    TableInfo, ValueQuery,
+    COMMIT, ContextId, ImageQuery, NodeId, NodeState, PageQuery, PluginQuery, ShowHost, Snapshot,
+    Sort, TableInfo, ValueQuery,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
@@ -256,10 +256,6 @@ fn seconds(wait: f64) -> Duration {
 
 /// Does what a command asks.
 fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Answer, String> {
-    let name = |session: &Session| {
-        let file = session.file();
-        file.map(|f| f.display().to_string())
-    };
     // Only looking at what there is.
     match command {
         Command::Logs { node, level, tail } => return Ok(logs(session, node, level, tail)),
@@ -308,7 +304,7 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     if outdated {
         return Ok(Answer::Report(command::report(
             &loaded,
-            name(session),
+            name_of(session),
             None,
         )));
     }
@@ -341,6 +337,26 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     let node = node
         .map(|name| Ok::<_, String>((name, command::resolve_node(&loaded.graph, name)?)))
         .transpose()?;
+    if let (
+        Command::Show {
+            with: Some(with), ..
+        },
+        Some((name, node)),
+    ) = (&command, node)
+    {
+        still_shows(session, file)?;
+        let context = session.open_context(&with.values, name)?;
+        let shown = show_with(session, context, node, with, left());
+        session.close_context(context);
+        still_shows(session, file)?;
+        return shown.map(|(report, content)| Answer::Shown {
+            report: Report {
+                file: name_of(session),
+                ..report
+            },
+            content: content.map(Box::new),
+        });
+    }
     if let Command::Set { changes, .. } = &command {
         still_shows(session, file)?;
         session.assign(changes)?;
@@ -359,31 +375,62 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
             session.want(name);
         }
     }
-    // All of what the node asked about needs has to settle, not only itself.
-    let settled = |s: &Snapshot| {
-        let needed = node.map(|node| command::required(&s.graph, node));
-        // Held back until a UI has restored its state.
-        if s.awaiting_restore && s.running.is_empty() {
-            return !s.loading;
-        }
-        !s.loading
-            && s.nodes.iter().enumerate().all(|(id, state)| {
-                needed.as_ref().is_some_and(|n| !n.contains(&NodeId(id)))
-                    || !matches!(state, NodeState::Pending | NodeState::Running { .. })
-            })
-    };
     let left = match command {
         Command::Status => Duration::ZERO,
         _ => left(),
     };
-    let snapshot = session.wait_for(left, settled);
+    let snapshot = session.wait_for(left, |s| settled(s, node));
     // Another file may be shown by now.
     still_shows(session, file)?;
     Ok(Answer::Report(command::report(
         &snapshot,
-        name(session),
+        name_of(session),
         node,
     )))
+}
+
+/// The file `session` shows, as reports name it.
+fn name_of(session: &Session) -> Option<String> {
+    session.file().map(|f| f.display().to_string())
+}
+
+/// Whether what `node` needs has settled in `snapshot`, not only itself, or
+/// with no node, everything.
+fn settled(snapshot: &Snapshot, node: Option<NodeId>) -> bool {
+    let needed = node.map(|node| command::required(&snapshot.graph, node));
+    // Held back until a UI has restored its state.
+    if snapshot.awaiting_restore && snapshot.running.is_empty() {
+        return !snapshot.loading;
+    }
+    !snapshot.loading
+        && snapshot.nodes.iter().enumerate().all(|(id, state)| {
+            needed.as_ref().is_some_and(|n| !n.contains(&NodeId(id)))
+                || !matches!(state, NodeState::Pending | NodeState::Running { .. })
+        })
+}
+
+/// The report of `node` as context `context` of the command line has it once
+/// it settled, and what is fetched of its result: before the context goes,
+/// which takes the result with it.
+fn show_with(
+    session: &Session,
+    context: ContextId,
+    node: NodeId,
+    with: &ShowWith,
+    wait: Duration,
+) -> Result<(Report, Option<Content>), String> {
+    let snapshot = session
+        .wait_for_context(context, wait, |s| settled(s, Some(node)))
+        .ok_or("the file was loaded again, and the parameters given are no longer there")?;
+    let report = command::report(&snapshot, None, Some(node));
+    let fetch = match report.nodes.first().map(|n| &n.status) {
+        Some(Status::Done { view, .. }) => command::fetches(view.as_deref(), with.parts),
+        _ => false,
+    };
+    let content = fetch
+        .then(|| content(session, &snapshot, &with.content))
+        .transpose()?;
+    Ok((report, content))
 }
 
 fn logs(session: &Session, node: Option<String>, level: u32, tail: usize) -> Answer {

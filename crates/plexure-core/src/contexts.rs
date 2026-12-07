@@ -1,0 +1,387 @@
+//! The contexts frontends make in the engine of a file (see `engine.rs`): what
+//! a UI calls a context is its own, numbered as it likes, and the session gives
+//! it an id of the engine. Clients of one session (the browser tabs of a web
+//! server, the command line) so never meet each other's contexts, and what one
+//! made goes when it does. The values of a context are kept by the engine; here
+//! is who made it, what it has in view, and how it is set again after a reload,
+//! by the identity of its parameters (as saved values are, see
+//! [`crate::SavedValue`]).
+
+use crate::engine::{ContextId, Engine, Priority, ROOT};
+use crate::graph::{Graph, ParamKey};
+use crate::state::ContextSnapshot;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Contexts with this id and above are those a session makes itself, such as
+/// the combinations of a sweep: no context of a client is given one of them.
+pub const FIRST_SESSION_CONTEXT: ContextId = 1 << 31;
+
+/// What a parameter is across reloads: its label and type.
+type Identity = (String, String);
+
+/// The values a context sets, by the identity of the parameters.
+type Values = Vec<(Identity, Option<String>)>;
+
+/// A context a client made.
+#[derive(Clone, Debug)]
+struct Made {
+    client: u64,
+    /// What the client calls it.
+    id: ContextId,
+    /// The engine's id of its parent.
+    parent: ContextId,
+    /// The nodes it has in view, by name.
+    demand: BTreeSet<String>,
+}
+
+/// The contexts the clients of a session made in the engine of one file.
+#[derive(Debug, Default)]
+pub struct ClientContexts {
+    /// By the engine's id.
+    made: BTreeMap<ContextId, Made>,
+    /// The last engine id given.
+    last: ContextId,
+}
+
+impl ClientContexts {
+    /// The engine's id of what `client` calls `id`, if it made such a context;
+    /// the root is the root of every client.
+    pub fn engine_id(&self, client: u64, id: ContextId) -> Option<ContextId> {
+        if id == ROOT {
+            return Some(ROOT);
+        }
+        let found = self
+            .made
+            .iter()
+            .find(|(_, m)| m.client == client && m.id == id);
+        found.map(|(&engine_id, _)| engine_id)
+    }
+
+    /// Makes context `id` of `client` below `parent` (the root, or another of its
+    /// contexts), or replaces it, with `values` set there (as text; `None` is no
+    /// value). Returns the engine's id of it.
+    pub fn set(
+        &mut self,
+        engine: &mut Engine,
+        client: u64,
+        id: ContextId,
+        parent: ContextId,
+        values: Vec<(ParamKey, Option<String>)>,
+    ) -> Result<ContextId, String> {
+        if id == ROOT {
+            return Err("the root context has the values of the inputs".into());
+        }
+        let parent = self
+            .engine_id(client, parent)
+            .ok_or_else(|| format!("there is no context {parent}"))?;
+        let existing = self.engine_id(client, id);
+        let engine_id = match existing {
+            Some(engine_id) => engine_id,
+            None if self.last + 1 >= FIRST_SESSION_CONTEXT => {
+                return Err("there are too many contexts".into());
+            }
+            None => self.last + 1,
+        };
+        let values = values.into_iter().collect();
+        engine.set_context(
+            engine_id,
+            parent,
+            values,
+            Priority::Foreground,
+            BTreeSet::new(),
+        )?;
+        self.last = self.last.max(engine_id);
+        let demand = existing
+            .and_then(|e| self.made.get(&e))
+            .map(|m| m.demand.clone())
+            .unwrap_or_default();
+        self.made.insert(
+            engine_id,
+            Made {
+                client,
+                id,
+                parent,
+                demand,
+            },
+        );
+        Ok(engine_id)
+    }
+
+    /// Drops context `id` of `client` and those below it.
+    pub fn drop(&mut self, engine: &mut Engine, client: u64, id: ContextId) {
+        if let Some(engine_id) = self.engine_id(client, id).filter(|&e| e != ROOT) {
+            engine.drop_context(engine_id);
+            self.prune(engine);
+        }
+    }
+
+    /// Drops the contexts of a client which is gone; whether it had any.
+    pub fn leave(&mut self, engine: &mut Engine, client: u64) -> bool {
+        let of_it: Vec<ContextId> = self
+            .made
+            .iter()
+            .filter(|(_, m)| m.client == client)
+            .map(|(&engine_id, _)| engine_id)
+            .collect();
+        for &engine_id in &of_it {
+            engine.drop_context(engine_id);
+        }
+        self.prune(engine);
+        !of_it.is_empty()
+    }
+
+    /// Says which nodes context `id` of `client` has in view, by name: what is
+    /// computed there.
+    pub fn demand(
+        &mut self,
+        engine: &mut Engine,
+        client: u64,
+        id: ContextId,
+        nodes: BTreeSet<String>,
+    ) {
+        let Some(engine_id) = self.engine_id(client, id).filter(|&e| e != ROOT) else {
+            return;
+        };
+        if let Some(made) = self.made.get_mut(&engine_id) {
+            engine.set_demand_in(engine_id, &nodes);
+            made.demand = nodes;
+        }
+    }
+
+    /// Gives the engine another graph, which drops the contexts below the root,
+    /// and sets those made here again with the same ids: their values go to the
+    /// parameters of the same label and type. A context one of whose parameters
+    /// is no longer there is dropped, with those below it.
+    pub fn set_graph(&mut self, engine: &mut Engine, graph: Graph) {
+        let order = self.parents_first(|_| true);
+        let saved: Vec<(ContextId, Values)> = order
+            .iter()
+            .map(|&engine_id| {
+                let values = engine.context_values(engine_id).into_iter().flatten();
+                let values = values
+                    .map(|(&key, text)| (engine.parameter_identity(key), text.clone()))
+                    .collect();
+                (engine_id, values)
+            })
+            .collect();
+        engine.set_graph(graph);
+        let keys: HashMap<Identity, ParamKey> = engine
+            .graph()
+            .parameter_keys()
+            .into_iter()
+            .map(|key| (engine.parameter_identity(key), key))
+            .collect();
+        for (engine_id, values) in saved {
+            let made = &self.made[&engine_id];
+            let values: Option<BTreeMap<ParamKey, Option<String>>> = values
+                .into_iter()
+                .map(|(identity, text)| Some((*keys.get(&identity)?, text)))
+                .collect();
+            // Below one which is gone, it goes too.
+            let Some(values) = values.filter(|_| engine.has_context(made.parent)) else {
+                continue;
+            };
+            let parent = made.parent;
+            let set = engine.set_context(
+                engine_id,
+                parent,
+                values,
+                Priority::Foreground,
+                BTreeSet::new(),
+            );
+            if set.is_ok() {
+                engine.set_demand_in(engine_id, &made.demand);
+            }
+        }
+        self.prune(engine);
+    }
+
+    /// The contexts `client` made, as it calls them, parents first.
+    pub fn snapshots(&self, engine: &Engine, client: u64) -> Vec<ContextSnapshot> {
+        let client_id = |engine_id: ContextId| match engine_id {
+            ROOT => ROOT,
+            engine_id => self.made.get(&engine_id).map_or(ROOT, |m| m.id),
+        };
+        self.parents_first(|m| m.client == client)
+            .into_iter()
+            .map(|engine_id| {
+                let made = &self.made[&engine_id];
+                let values = engine.context_values(engine_id).into_iter().flatten();
+                ContextSnapshot {
+                    id: made.id,
+                    parent: client_id(made.parent),
+                    values: values.map(|(&key, text)| (key, text.clone())).collect(),
+                    params: engine.params_in(engine_id).unwrap_or_default(),
+                    nodes: engine.node_states_in(engine_id).unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
+    /// The engine's ids of the contexts made here which `which` accepts, each
+    /// after its parent.
+    fn parents_first(&self, which: impl Fn(&Made) -> bool) -> Vec<ContextId> {
+        let mut order = vec![ROOT];
+        let mut i = 0;
+        while i < order.len() {
+            let parent = order[i];
+            let children = self.made.iter().filter(|(_, m)| m.parent == parent);
+            order.extend(children.map(|(&engine_id, _)| engine_id));
+            i += 1;
+        }
+        order.remove(0);
+        order.retain(|engine_id| which(&self.made[engine_id]));
+        order
+    }
+
+    /// Forgets the contexts the engine no longer has.
+    fn prune(&mut self, engine: &Engine) {
+        self.made
+            .retain(|&engine_id, _| engine.has_context(engine_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::NodeState;
+    use crate::graph::{Binding, GraphBuilder, Input, NodeId};
+    use crate::protocol::{Output, Request};
+
+    fn input(name: &str) -> Input {
+        Input {
+            name: name.into(),
+            ty: "int".into(),
+            binding: Binding::Implicit,
+            default: None,
+            choices: None,
+            transform: None,
+        }
+    }
+
+    /// `f(p)`, and with `extra` also `g(q)`.
+    fn graph(extra: bool) -> Graph {
+        let mut graph = GraphBuilder::new();
+        graph.add_node("f", None, vec![input("p")], "int").unwrap();
+        if extra {
+            graph.add_node("g", None, vec![input("q")], "int").unwrap();
+        }
+        graph.build().unwrap()
+    }
+
+    const P: ParamKey = ParamKey::Implicit {
+        node: NodeId(0),
+        input: 0,
+    };
+    const Q: ParamKey = ParamKey::Implicit {
+        node: NodeId(1),
+        input: 0,
+    };
+
+    fn engine(extra: bool) -> Engine {
+        let mut engine = Engine::default();
+        engine.set_graph(graph(extra));
+        engine.set_parameter(P, Some("1".into()));
+        engine
+    }
+
+    fn value(text: &str) -> Option<String> {
+        Some(text.into())
+    }
+
+    #[test]
+    fn clients_have_ids_of_their_own() {
+        let mut engine = engine(false);
+        let mut contexts = ClientContexts::default();
+        let a = contexts.set(&mut engine, 1, 1, ROOT, vec![(P, value("2"))]);
+        let b = contexts.set(&mut engine, 2, 1, ROOT, vec![(P, value("3"))]);
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_ne!(a, b);
+        assert!(a < FIRST_SESSION_CONTEXT && b < FIRST_SESSION_CONTEXT);
+        assert_eq!(contexts.snapshots(&engine, 1).len(), 1);
+        assert_eq!(contexts.snapshots(&engine, 1)[0].id, 1);
+        assert_eq!(contexts.snapshots(&engine, 1)[0].values, [(P, value("2"))]);
+        assert_eq!(contexts.snapshots(&engine, 2)[0].values, [(P, value("3"))]);
+        assert_eq!(
+            contexts.snapshots(&engine, 2)[0].params[0].state.text,
+            value("3")
+        );
+        // Replacing keeps the id.
+        let again = contexts.set(&mut engine, 1, 1, ROOT, vec![(P, value("4"))]);
+        assert_eq!(again, Ok(a));
+        // A parent is one of the client's own.
+        let below = contexts.set(&mut engine, 2, 2, 1, Vec::new()).unwrap();
+        assert_eq!(contexts.snapshots(&engine, 2)[1].parent, 1);
+        assert_eq!(
+            contexts.snapshots(&engine, 2)[1].params[0].state.text,
+            value("3")
+        );
+        assert!(contexts.set(&mut engine, 1, 3, 7, Vec::new()).is_err());
+        assert!(
+            contexts
+                .set(&mut engine, 1, ROOT, ROOT, Vec::new())
+                .is_err()
+        );
+
+        assert!(contexts.leave(&mut engine, 2));
+        assert!(contexts.snapshots(&engine, 2).is_empty());
+        assert!(!engine.has_context(b) && !engine.has_context(below));
+        assert_eq!(contexts.snapshots(&engine, 1).len(), 1);
+        contexts.drop(&mut engine, 1, 1);
+        assert!(contexts.snapshots(&engine, 1).is_empty() && !engine.has_context(a));
+        assert!(!contexts.leave(&mut engine, 1));
+    }
+
+    #[test]
+    fn what_a_context_has_in_view_is_computed_there() {
+        let mut engine = engine(false);
+        engine.take_requests();
+        let mut contexts = ClientContexts::default();
+        contexts
+            .set(&mut engine, 1, 5, ROOT, vec![(P, value("2"))])
+            .unwrap();
+        contexts.demand(&mut engine, 1, 5, ["f".to_owned()].into());
+        let runs = engine.take_requests();
+        let runs: Vec<&Request> = runs
+            .iter()
+            .filter(|r| matches!(r, Request::Run { .. }))
+            .collect();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        let Request::Run { run, .. } = runs[0] else {
+            unreachable!()
+        };
+        engine.done(*run, Output::default());
+        let nodes = &contexts.snapshots(&engine, 1)[0].nodes;
+        assert!(matches!(nodes[0], NodeState::Done { .. }), "{nodes:?}");
+        // The root is as it was.
+        assert_eq!(engine.params()[0].state.text, value("1"));
+    }
+
+    #[test]
+    fn contexts_are_set_again_after_a_reload_or_dropped_with_their_parameters() {
+        let mut engine = engine(true);
+        let mut contexts = ClientContexts::default();
+        let a = contexts.set(&mut engine, 1, 1, ROOT, vec![(P, value("2"))]);
+        let b = contexts.set(&mut engine, 1, 2, 1, vec![(Q, value("3"))]);
+        let c = contexts.set(&mut engine, 1, 3, ROOT, vec![(Q, value("4"))]);
+        let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+        contexts.demand(&mut engine, 1, 1, ["f".to_owned()].into());
+
+        // The same graph again: everything is there.
+        contexts.set_graph(&mut engine, graph(true));
+        assert!(engine.has_context(a) && engine.has_context(b) && engine.has_context(c));
+        assert_eq!(contexts.snapshots(&engine, 1).len(), 3);
+
+        // `q` is gone, and with it 2 and 3; 1 keeps its value.
+        contexts.set_graph(&mut engine, graph(false));
+        let seen = contexts.snapshots(&engine, 1);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].id, 1);
+        assert_eq!(seen[0].values, [(P, value("2"))]);
+        assert_eq!(seen[0].params[0].state.text, value("2"));
+        assert!(engine.has_context(a) && !engine.has_context(b) && !engine.has_context(c));
+        // What it had in view is still computed there.
+        let pending = engine.node_states_in(a).unwrap();
+        assert!(!matches!(pending[0], NodeState::Idle), "{pending:?}");
+    }
+}

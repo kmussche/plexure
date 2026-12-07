@@ -54,7 +54,7 @@ pub use persist::{Store, Window};
 use plexure_core::PyodideMode;
 use plexure_core::{Graph, NodeId, NodeState, ParamKey, Snapshot, file_key, is_browser_run};
 use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
-use plexure_core::{UiAction, UiQuery, UiReply};
+use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery, UiReply};
 pub use plot_view::ShownPlot;
 pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
 pub use runs_view::RunUpdate;
@@ -759,7 +759,14 @@ impl PlexureApp {
             param.state.entered = true;
         }
         if let Some(backend) = &mut self.backend {
-            backend.send(ctx, UiAction::SetParameter { key, text });
+            backend.send(
+                ctx,
+                UiAction::SetParameter {
+                    key,
+                    text,
+                    context: ROOT_CONTEXT,
+                },
+            );
         }
         ctx.request_repaint();
     }
@@ -1066,6 +1073,7 @@ impl PlexureApp {
                     graph_version: demand.0,
                     nodes: demand.1.clone(),
                     debug: demand.2.clone(),
+                    context: ROOT_CONTEXT,
                 },
             );
             self.demanded = Some(demand);

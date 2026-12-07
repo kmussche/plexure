@@ -131,7 +131,7 @@ impl Backend for LocalBackend {
         if self.session.revision() == self.seen {
             return None;
         }
-        let snapshot = self.session.snapshot();
+        let snapshot = self.session.snapshot_for(0);
         self.seen = snapshot.revision;
         self.graph_version = snapshot.graph_version;
         Some(snapshot)
@@ -186,7 +186,7 @@ pub fn run(source: Source) -> eframe::Result {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             session.on_change(move || ctx.request_repaint());
-            let snapshot = session.snapshot();
+            let snapshot = session.snapshot_for(0);
             let seen = snapshot.revision;
             let graph_version = snapshot.graph_version;
             let mut app = PlexureApp::from_snapshot(snapshot)

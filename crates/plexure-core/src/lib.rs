@@ -8,6 +8,7 @@ pub mod cache;
 pub mod command;
 pub mod commit;
 pub mod connection;
+pub mod contexts;
 pub mod database;
 pub mod doc;
 pub mod driver;
@@ -41,11 +42,12 @@ pub use browser::{
 };
 pub use commit::{COMMIT, COMMIT_EVENT, COMMIT_HEADER, PageAction, page_action};
 pub use connection::Connection;
+pub use contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
 pub use database::{Database, Results};
 pub use doc::{DocQuery, FileDoc};
 pub use engine::{
     Active, ContextId, Display, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState,
-    Place, Priority,
+    Place, Priority, ROOT as ROOT_CONTEXT,
 };
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
 pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};
@@ -83,7 +85,8 @@ pub use select::{
 };
 pub use shapes::{Shape, parse_color};
 pub use state::{
-    Demand, NodeAction, OpenSession, PyodideMode, Run, Snapshot, StoredTable, Storing,
+    ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, Snapshot, StoredTable,
+    Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};

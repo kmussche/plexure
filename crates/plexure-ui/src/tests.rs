@@ -5282,3 +5282,47 @@ fn the_database_cannot_be_changed_by_who_may_not() {
             .is_disabled()
     );
 }
+
+#[test]
+fn snapshots_bring_the_contexts_the_app_made() {
+    let (mock, mut harness) = connected(sample());
+    let ctx = harness.ctx.clone();
+    let mut backend = mock.clone();
+    // Nothing in the app makes them yet: as the backend would answer it.
+    backend.send(
+        &ctx,
+        UiAction::SetContext {
+            id: 1,
+            parent: ROOT_CONTEXT,
+            values: vec![(SCALE, Some("2".into()))],
+        },
+    );
+    backend.send(
+        &ctx,
+        UiAction::Demand {
+            graph_version: 0,
+            nodes: ["bar".to_owned()].into(),
+            debug: Default::default(),
+            context: 1,
+        },
+    );
+    steps(&mut harness);
+    let snapshot = harness.state().snapshot().clone();
+    assert_eq!(snapshot.contexts.len(), 1);
+    let context = &snapshot.contexts[0];
+    assert_eq!((context.id, context.parent), (1, ROOT_CONTEXT));
+    assert_eq!(context.values, [(SCALE, Some("2".into()))]);
+    let scale = |params: &[plexure_core::Param]| {
+        let param = params.iter().find(|p| p.key == SCALE).unwrap();
+        param.state.text.clone()
+    };
+    assert_eq!(scale(&context.params), Some("2".into()));
+    assert_eq!(context.nodes.len(), snapshot.nodes.len());
+    // The inputs are those of the root.
+    assert_eq!(scale(&snapshot.params), None);
+
+    backend.send(&ctx, UiAction::DropContext { id: 1 });
+    steps(&mut harness);
+    assert!(harness.state().snapshot().contexts.is_empty());
+    assert!(mock.calls().contains(&"drop context 1".to_owned()));
+}

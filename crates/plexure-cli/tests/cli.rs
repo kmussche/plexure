@@ -7,7 +7,8 @@ use plexure_cli::session::Session;
 use plexure_cli::source::Source;
 use plexure_cli::web;
 use plexure_core::{
-    ActionRequest, Demand, NodeAction, NodeId, Origin, PageQuery, UiAction, UiQuery, UiReply,
+    ActionRequest, Demand, NodeAction, NodeId, Origin, PageQuery, ROOT_CONTEXT, UiAction, UiQuery,
+    UiReply,
 };
 use plexure_core::{
     COMMIT, COMMIT_EVENT, DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery,
@@ -936,6 +937,123 @@ async fn changes_are_sent_as_events_until_the_server_shuts_down() {
     while next_event(&mut body).await.is_some() {}
 }
 
+/// The first snapshot of `client` which `ready` accepts.
+fn wait_for_client(session: &Session, client: u64, ready: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = session.snapshot_for(client);
+        if ready(&snapshot) {
+            return snapshot;
+        }
+        assert!(Instant::now() < deadline, "timed out: {snapshot:#?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[tokio::test]
+async fn contexts_are_those_of_a_client_and_go_with_it() {
+    let session = session(&script(MATHS));
+    let router = web::router(session.clone());
+    // Two pages, listening to the events.
+    let listen = |client: u64| {
+        let request = request("GET", &format!("/events?client={client}"));
+        router.clone().oneshot(request)
+    };
+    let first = listen(1).await.unwrap().into_body();
+    let second = listen(2).await.unwrap().into_body();
+    let x = key(&session.snapshot(), "double.x");
+    let post = |client: u64, action: UiAction| {
+        let request = ActionRequest {
+            graph_version: session.snapshot().graph_version,
+            client,
+            action,
+        };
+        post_json("/action", &request)
+    };
+    let make = |text: &str| UiAction::SetContext {
+        id: 1,
+        parent: ROOT_CONTEXT,
+        values: vec![(x, Some(text.into()))],
+    };
+    // Both call theirs 1, and each is answered with its own.
+    let of_first = snapshot_of(send(&router, post(1, make("2"))).await);
+    let of_second = snapshot_of(send(&router, post(2, make("3"))).await);
+    for (snapshot, text) in [(&of_first, "2"), (&of_second, "3")] {
+        assert_eq!(snapshot.contexts.len(), 1);
+        assert_eq!(snapshot.contexts[0].id, 1);
+        assert_eq!(snapshot.contexts[0].values, [(x, Some(text.into()))]);
+    }
+    // Nobody else sees them, and the inputs keep their value.
+    assert!(session.snapshot().contexts.is_empty());
+    let unset = |s: &Snapshot| {
+        s.params
+            .iter()
+            .all(|p| p.key != x || p.state.text.is_none())
+    };
+    assert!(unset(&session.snapshot()));
+
+    // What a context has in view is computed there.
+    let demand = UiAction::Demand {
+        graph_version: session.snapshot().graph_version,
+        nodes: ["double".to_owned()].into(),
+        debug: Default::default(),
+        context: 1,
+    };
+    send(&router, post(1, demand)).await;
+    let double = names(&session.snapshot())
+        .iter()
+        .position(|n| *n == "double")
+        .unwrap();
+    let computed = wait_for_client(
+        &session,
+        1,
+        |s| matches!(&s.contexts[0].nodes[double], NodeState::Done { output, .. } if output.text == "4.0"),
+    );
+    assert!(unset(&computed));
+    assert_eq!(*node(&computed, "double"), NodeState::Waiting);
+
+    // A page which goes takes its contexts with it.
+    drop(first);
+    wait_for_client(&session, 1, |s| s.contexts.is_empty());
+    assert_eq!(session.snapshot_for(2).contexts.len(), 1);
+    // One which does not listen makes none.
+    let of_other = snapshot_of(send(&router, post(9, make("5"))).await);
+    assert!(of_other.contexts.is_empty());
+    drop(second);
+    wait_for_client(&session, 2, |s| s.contexts.is_empty());
+}
+
+#[test]
+fn contexts_are_set_again_after_a_reload_by_the_parameters_they_set() {
+    let path = script(MATHS);
+    let session = session(&path);
+    let x = key(&session.snapshot(), "double.x");
+    session
+        .set_context(0, 4, ROOT_CONTEXT, vec![(x, Some("2".into()))])
+        .unwrap();
+    // A node before it: `double.x` is the input of another node now.
+    let before = "@node()\ndef first() -> int:\n    return 1\n\n@node()\ndef double(";
+    std::fs::write(&path, MATHS.replacen("@node()\ndef double(", before, 1)).unwrap();
+    session.reload();
+    session.wait_loaded();
+    let snapshot = session.snapshot_for(0);
+    assert_eq!(names(&snapshot)[0], "first");
+    let moved = key(&snapshot, "double.x");
+    assert_ne!(moved, x);
+    assert_eq!(snapshot.contexts.len(), 1);
+    assert_eq!(snapshot.contexts[0].values, [(moved, Some("2".into()))]);
+
+    // Without it, the context goes.
+    std::fs::write(
+        &path,
+        MATHS.replace("def double(x: float)", "def double(y: float)"),
+    )
+    .unwrap();
+    session.reload();
+    session.wait_loaded();
+    assert!(session.snapshot_for(0).contexts.is_empty());
+}
+
 #[tokio::test]
 async fn parameters_are_only_accepted_as_json() {
     let session = session(&script(MATHS));
@@ -943,6 +1061,7 @@ async fn parameters_are_only_accepted_as_json() {
     let body = serde_json::to_string(&request_of(UiAction::SetParameter {
         key: key(&session.snapshot(), "double.x"),
         text: Some("4".into()),
+        context: ROOT_CONTEXT,
     }))
     .unwrap();
     let post = |content_type: &str| {
@@ -1915,11 +2034,18 @@ fn actions_are_applied_unless_they_are_for_another_graph() {
         UiAction::SetParameter {
             key,
             text: Some("1".into()),
+            context: ROOT_CONTEXT,
         },
     );
     shows("1 0");
     // Of another graph than shown: ignored.
-    apply(0, UiAction::Recompute { node: NodeId(0) });
+    apply(
+        0,
+        UiAction::Recompute {
+            node: NodeId(0),
+            context: ROOT_CONTEXT,
+        },
+    );
     apply(0, UiAction::ClearResults { node: NodeId(0) });
     assert!(matches!(
         node(&session.snapshot(), "count"),
@@ -1928,7 +2054,13 @@ fn actions_are_applied_unless_they_are_for_another_graph() {
             ..
         }
     ));
-    apply(graph_version, UiAction::Recompute { node: NodeId(0) });
+    apply(
+        graph_version,
+        UiAction::Recompute {
+            node: NodeId(0),
+            context: ROOT_CONTEXT,
+        },
+    );
     shows("1 1");
 }
 

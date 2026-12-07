@@ -85,6 +85,8 @@ pub struct Mock(pub Rc<RefCell<MockState>>);
 pub struct MockState {
     pub paths: Vec<PathListing>,
     pub engine: Engine,
+    /// The contexts the app made, as a session keeps those of a client.
+    pub contexts: plexure_core::ClientContexts,
     /// The runs which ended, not yet told.
     pub runs: Vec<RunRecord>,
     pub awaiting_restore: bool,
@@ -233,8 +235,17 @@ impl Mock {
                     started: "13:05:09".into(),
                 })
                 .collect(),
+            contexts: state.contexts.snapshots(&state.engine, 0),
             ..Snapshot::default()
         }
+    }
+
+    /// The engine's id of a context of the app, as the session has it.
+    fn context(state: &MockState, context: plexure_core::ContextId) -> plexure_core::ContextId {
+        state
+            .contexts
+            .engine_id(0, context)
+            .expect("a context the app made")
     }
 
     pub fn update(&self, change: impl FnOnce(&mut MockState)) {
@@ -275,11 +286,12 @@ impl Mock {
 
 impl Mock {
     /// Row `i` of a data frame has `i` in every column.
-    fn select_row(&mut self, row: RowQuery) {
+    fn select_row(&mut self, row: RowQuery, context: plexure_core::ContextId) {
         self.update(|s| {
             s.calls.push(format!("select {}", row.position));
+            let context = Self::context(s, context);
             if row.table.stored {
-                s.engine.select_stored(&row);
+                s.engine.select_stored_in(context, &row);
                 return;
             }
             let columns = plexure_core::select::targets(s.engine.graph(), row.table.node);
@@ -291,7 +303,7 @@ impl Mock {
                 row: index,
                 values: columns.iter().map(|_| index.into()).collect(),
             };
-            s.engine.select_row(row.table, row.run, picked);
+            s.engine.select_row_in(context, row.table, row.run, picked);
         });
     }
 
@@ -584,10 +596,17 @@ impl Backend for Mock {
             // The watcher of a frontend sends these.
             UiAction::ReloadIfChanged | UiAction::CheckChanges => {}
             UiAction::Restore(restore) => self.0.borrow_mut().restores.push(restore),
-            UiAction::SetParameter { key, text } => self.update(|s| {
+            UiAction::SetParameter { key, text, context } => self.update(|s| {
                 let label = s.engine.graph().parameter_label(key);
                 s.calls.push(format!("set {label} {text:?}"));
-                s.engine.set_parameter(key, text);
+                let context = Self::context(s, context);
+                s.engine.set_parameter_in(context, key, text);
+            }),
+            UiAction::UnsetParameter { key, context } => self.update(|s| {
+                let label = s.engine.graph().parameter_label(key);
+                s.calls.push(format!("unset {label} in {context}"));
+                let context = Self::context(s, context);
+                s.engine.unset_parameter(context, key);
             }),
             UiAction::ForgetRecent { key, value } => self.update(|s| {
                 s.calls.push(format!("forget {value}"));
@@ -597,26 +616,60 @@ impl Backend for Mock {
                 s.calls.push("reset".into());
                 s.engine.reset_parameters();
             }),
-            UiAction::SelectRow(row) => self.select_row(row),
+            UiAction::SelectRow { row, context } => self.select_row(row, context),
             UiAction::Unselect(table) => self.update(|s| {
                 s.calls.push("unselect".into());
                 s.engine.unselect(&table);
             }),
             UiAction::Annotate(edit) => self.0.borrow_mut().edits.push(edit),
-            UiAction::Recompute { node } => self.update(|s| {
+            UiAction::Recompute { node, context } => self.update(|s| {
                 s.calls.push(format!("recompute {}", node.0));
-                s.engine.recompute(node);
+                let context = Self::context(s, context);
+                s.engine.recompute_in(context, node);
             }),
             UiAction::ClearResults { node } => self.update(|s| {
                 s.calls.push(format!("clear {}", node.0));
                 s.engine.clear_results(node);
             }),
-            UiAction::Resume { node } => self.update(|s| s.engine.resume(node)),
+            UiAction::Resume { node, context } => self.update(|s| {
+                let context = Self::context(s, context);
+                s.engine.resume_in(context, node);
+            }),
             UiAction::Cancel { run } => self.update(|s| s.engine.cancel(run)),
-            UiAction::Confirm { run } => self.update(|s| s.engine.confirm(run)),
-            UiAction::Demand { nodes, debug, .. } => self.update(|s| {
+            UiAction::Confirm { run, context } => self.update(|s| {
+                let context = Self::context(s, context);
+                s.engine.confirm_in(context, run);
+            }),
+            UiAction::Demand {
+                nodes,
+                debug,
+                context: plexure_core::ROOT_CONTEXT,
+                ..
+            } => self.update(|s| {
                 s.engine.set_demand(&nodes);
                 s.engine.set_debug(&debug);
+            }),
+            UiAction::Demand { nodes, context, .. } => self.update(|s| {
+                let MockState {
+                    engine, contexts, ..
+                } = s;
+                contexts.demand(engine, 0, context, nodes);
+            }),
+            UiAction::SetContext { id, parent, values } => self.update(|s| {
+                s.calls.push(format!("set context {id} below {parent}"));
+                let MockState {
+                    engine, contexts, ..
+                } = s;
+                contexts
+                    .set(engine, 0, id, parent, values)
+                    .expect("a context which can be made");
+            }),
+            UiAction::DropContext { id } => self.update(|s| {
+                s.calls.push(format!("drop context {id}"));
+                let MockState {
+                    engine, contexts, ..
+                } = s;
+                contexts.drop(engine, 0, id);
             }),
             UiAction::SetTheme { dark } => self.update(|s| {
                 s.themes.push(dark);

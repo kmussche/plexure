@@ -6,7 +6,7 @@ use crate::{DatabaseCommand, MetadataCommand};
 use plexure_core::COMMIT;
 use plexure_core::command::{
     self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
-    NodeCommand, Report, SessionKind, Shown, Status,
+    NodeCommand, Report, SessionKind, ShowWith, Shown, Status,
 };
 use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
@@ -387,28 +387,48 @@ pub struct Show {
     pub full: bool,
     pub png: Option<PathBuf>,
     pub wait: f64,
+    /// Other values than the session's to compute the node with.
+    pub with: Vec<Assignment>,
 }
 
 pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
     let info = find(target)?;
     same_python(&info)?;
+    // Data frames and images are not in the report, nor parts of values.
+    let parts = options.tree || !options.query.at.is_empty();
+    let with = (!options.with.is_empty()).then(|| ShowWith {
+        values: options.with.clone(),
+        content: options.query.clone(),
+        parts,
+    });
     let command = Command::Show {
         node: options.query.node.clone(),
         wait: options.wait,
+        with,
     };
-    let mut report = report_of(&info, command)?;
+    let (mut report, fetched) = if options.with.is_empty() {
+        (report_of(&info, command)?, None)
+    } else {
+        // What there is of the result is fetched before it goes.
+        let path = socket(&runtime_dir()?, info.id);
+        match ask(&path, info.file.clone(), command, None) {
+            Ok(Answer::Shown { report, content }) => (report, content),
+            // Of a graph which did not load.
+            Ok(Answer::Report(report)) => (report, None),
+            Ok(Answer::Error(error)) => return Err(error),
+            Ok(other) => return Err(format!("unexpected answer: {other:?}")),
+            Err(e) => return Err(format!("cannot ask session {}: {e}", info.id)),
+        }
+    };
     let view = match report.nodes.first().map(|n| &n.status) {
         Some(Status::Done { view, .. }) => Some(view.clone()),
         _ => None,
     };
     let done = view.is_some();
-    // Data frames and images are not in the report, nor parts of values.
-    let fetch = view.is_some_and(|view| {
-        matches!(view.as_deref(), Some("table" | "image" | "pipeline"))
-            || options.tree
-            || !options.query.at.is_empty()
-    });
-    if fetch && report.error.is_none() {
+    let fetch = view.is_some_and(|view| command::fetches(view.as_deref(), parts));
+    if let Some(fetched) = fetched {
+        report.content = Some(shown(&info, options, *fetched)?);
+    } else if fetch && report.error.is_none() && options.with.is_empty() {
         report.content = Some(content(&info, options)?);
     }
     let code = conclude(&report, json, |r| command::render_result(r, options.full));
@@ -426,16 +446,23 @@ fn content(info: &Info, options: &Show) -> Result<Shown, String> {
     let answer = ask(&path, info.file.clone(), command, None)
         .map_err(|e| format!("cannot ask session {}: {e}", info.id))?;
     match answer {
-        Answer::Content(Content::Table(table)) => Ok(Shown::Table(table)),
-        Answer::Content(Content::Value(part)) => Ok(Shown::Value(part)),
-        Answer::Content(Content::Plugin { plugin, content }) => {
-            Ok(Shown::Plugin { plugin, content })
-        }
-        Answer::Content(Content::Image {
+        Answer::Content(content) => shown(info, options, content),
+        Answer::Error(error) => Err(error),
+        other => Err(format!("unexpected answer: {other:?}")),
+    }
+}
+
+/// What is shown of part of a result, writing an image to a file.
+fn shown(info: &Info, options: &Show, content: Content) -> Result<Shown, String> {
+    match content {
+        Content::Table(table) => Ok(Shown::Table(table)),
+        Content::Value(part) => Ok(Shown::Value(part)),
+        Content::Plugin { plugin, content } => Ok(Shown::Plugin { plugin, content }),
+        Content::Image {
             info: image,
             index,
             content,
-        }) => {
+        } => {
             let file = match &options.png {
                 Some(file) => file.clone(),
                 None => {
@@ -454,8 +481,6 @@ fn content(info: &Info, options: &Show) -> Result<Shown, String> {
                 shapes,
             })
         }
-        Answer::Error(error) => Err(error),
-        other => Err(format!("unexpected answer: {other:?}")),
     }
 }
 

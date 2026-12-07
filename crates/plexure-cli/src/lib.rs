@@ -146,6 +146,11 @@ pub enum Command {
         /// first, to see what negotiation comes to (it is stopped again).
         #[arg(short, long = "option", value_name = "KEY=VALUE", value_parser = parse_option)]
         options: Vec<(String, String)>,
+        /// Compute it with this value instead of the session's, `NAME=VALUE` as
+        /// `plexure set` takes it (the session's values do not change). Repeat
+        /// it for more.
+        #[arg(long, value_name = "NAME=VALUE", value_parser = client::assignment)]
+        with: Vec<Assignment>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]

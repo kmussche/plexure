@@ -79,6 +79,10 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   flags separated by `|`.
 - `show NODE` prints the result of a node, or the traceback if it failed, and computes
   lazy ones. Long results are shortened without `--full`.
+- `show NODE --with NAME=VALUE` (repeat it for more) computes the node with those
+  values instead of the session's, and prints the same. The session's values and
+  results do not change, and what does not depend on the values given is not computed
+  again. Use it to compare a few values without changing what the user sees.
 - Of a data frame `show` prints rows: `--rows` (20), `--offset`, `--sort COLUMN` and
   `--desc`.
 - An image or plot is written to a PNG file whose name `show` prints, or to

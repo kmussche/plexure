@@ -198,6 +198,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             index,
             png,
             options,
+            with,
             target,
             wait,
             output,
@@ -218,6 +219,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                 full,
                 png,
                 wait: wait.timeout,
+                with,
             };
             client::show(&target, &options, output.json)
         }

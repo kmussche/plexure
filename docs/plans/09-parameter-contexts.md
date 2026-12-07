@@ -339,3 +339,59 @@ inheriting again.
 - No existing test was changed; `engine/tests.rs` declares the new module
   `engine/tests/contexts.rs`, and `instances.rs`'s test helper builds `Instance`
   with the new field.
+
+### Step 4
+
+- `crates/plexure-core/src/contexts.rs` (new, pure): `ClientContexts`, one per file a
+  session keeps (`Computed::contexts`), maps what a client calls a context to the
+  engine's id and back, and keeps who made it and what it has in view. The values stay
+  in the engine (`Engine::context_values`, new; `Engine::parameter_identity`, new, the
+  identity of `params.rs`). Ids of clients' contexts are given from 1 up and not
+  reused; `FIRST_SESSION_CONTEXT` (`1 << 31`) and above are reserved for what the
+  session makes itself (sweeps, plan 10). The mapping is in the session, not in
+  `web.rs`: demand is unioned there too, and the web server only passes the client
+  (`?client=` of `/events`, `ActionRequest::client`) and asks `Session::snapshot_for`.
+  `/state.json`, events without a client and `Session::snapshot` have no contexts.
+  The native app is client 0 (`ui.rs` takes `snapshot_for(0)`).
+- Who may make contexts: the native app, the command line, and web clients whose
+  stream of events is open (else nothing would drop them). A client's contexts are
+  dropped in every file kept when its last stream ends (`Session::leave`).
+- Frontend types as planned: `UiAction::SetContext { id, parent, values }`,
+  `DropContext { id }`, `UnsetParameter { key, context }`, and `context` (serde
+  default the root, left out of the JSON for the root) on `SetParameter`, `SelectRow`,
+  `Recompute`, `Confirm`, `Demand`, and also `Resume` (same reason as Recompute).
+  `SelectRow` became a struct variant with the `RowQuery` flattened, so its JSON is
+  as before. `values` are `Vec<(ParamKey, Option<String>)>` (JSON maps cannot be keyed
+  by a `ParamKey`), in `ContextSnapshot` too. A context's `Demand` is by name and its
+  `debug` and `graph_version` are not used. `Snapshot::contexts` is left out of the
+  JSON when empty; `Snapshot::from_json` checks the length of each context's `nodes`.
+  `ContextSnapshot` has no graph: a context choosing other branches has other edges
+  (`Engine::graph_in`), which plans 11 and 13 may want to show.
+- Reload: `ClientContexts::set_graph` replaces `Engine::set_graph` in the session's
+  reload: it reads every context's values by identity (label, type) before, and
+  afterwards sets each again with the same id, parents first, with what it had in
+  view; one whose parameter is gone is dropped with those below it, so the UI learns
+  it from the snapshot. Loading another file starts with no contexts; those of a
+  parked file stay with it.
+- The web page notes the contexts it makes and their demand, and makes them again,
+  one request after the other and parents first, when its stream of events opens
+  again (the server dropped them), as it posts its demand again. Other actions are
+  posted concurrently, so a child's `SetContext` sent right after its parent's may
+  overtake it and be refused (plan 13 should send nested ones in order).
+- Row selection in a context: `Driver::ask_row_in`.
+- CLI: `Command::Show` has `with: Option<ShowWith { values, content, parts }>` and is
+  answered by `Answer::Shown { report, content }`: the session fetches the rows, image
+  or part (`command::fetches` decides, as the client did) before it drops the context,
+  which takes the result with it, so `--with` prints everything `show` does. The
+  context is the command line's (`Session::open_context`, `wait_for_context`,
+  `close_context`); values are checked like `set` does, against the root's limits.
+- Tests: `contexts.rs` (ids per client, demand, reload by identity),
+  `frontend.rs` (old JSON is the root, new actions survive JSON), `cli.rs`
+  (`contexts_are_those_of_a_client_and_go_with_it` over the router,
+  `contexts_are_set_again_after_a_reload_by_the_parameters_they_set`), `commands.rs`
+  (`show --with` for values and a data frame, the session's values unchanged), and a
+  kittest with the `Mock`, which keeps a `ClientContexts` for client 0. Existing tests
+  changed only by the new `context` field in struct literals: `cli.rs`
+  (`parameters_are_only_accepted_as_json`,
+  `actions_are_applied_unless_they_are_for_another_graph`) and those of `frontend.rs`.
+- Guide: a line on `show --with`. Nothing stored changed shape (`SCHEMA_VERSION`).

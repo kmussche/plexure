@@ -15,7 +15,7 @@ use egui::{Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiB
 use plexure_core::table::FloatFormat;
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
-use plexure_core::{UiAction, UiQuery};
+use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -208,12 +208,15 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
                 position,
             } => backend.send(
                 ui.ctx(),
-                UiAction::SelectRow(RowQuery {
-                    table,
-                    run,
-                    sort,
-                    position,
-                }),
+                UiAction::SelectRow {
+                    row: RowQuery {
+                        table,
+                        run,
+                        sort,
+                        position,
+                    },
+                    context: ROOT_CONTEXT,
+                },
             ),
             Clicked::Unselect => backend.send(ui.ctx(), UiAction::Unselect(table)),
         }

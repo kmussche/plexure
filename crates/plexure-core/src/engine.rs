@@ -2535,6 +2535,18 @@ impl Engine {
         self.contexts.contains(id)
     }
 
+    /// The values a context below the root sets itself (`None` for the root
+    /// and for no such context).
+    pub fn context_values(&self, id: ContextId) -> Option<&BTreeMap<ParamKey, Option<String>>> {
+        self.contexts.get(id).map(|c| &c.values)
+    }
+
+    /// What makes a parameter of the graph "the same" across reloads: its label
+    /// and type, as saved values have them.
+    pub fn parameter_identity(&self, key: ParamKey) -> (String, String) {
+        params::identity(&self.graph, key)
+    }
+
     /// Whether a foreground context has work: a run underway of what one of
     /// them wants. Background contexts start nothing meanwhile.
     pub fn foreground_busy(&self) -> bool {

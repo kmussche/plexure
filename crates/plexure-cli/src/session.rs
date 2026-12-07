@@ -11,13 +11,14 @@ use plexure_core::database::{
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
-    ActionRequest, AnnotateRequest, Bundle, DataReply, Demand, DirQuery, DocQuery, Engine, FileDoc,
-    FileReply, FolderQuery, Folders, FrameData, Graph, ImageData, ImageQuery, InteractQuery,
-    Listing, LogBatch, LogBuffer, NodeAction, NodeState, OpenSession, Page, PageQuery, ParamKey,
-    PathListing, PathQuery, Place, PluginAllData, PluginAllQuery, PluginData, PluginQuery,
-    PyodideMode, RecentValues, Restore, RunBatch, RunBuffer, RunRecord, SavedSelection, SavedValue,
-    Search, SearchQuery, SelectRow, SessionMemory, Snapshot, Stats, Storing, UiAction, UiQuery,
-    UiReply, Unselect, ValueData, ValueQuery, doc, file_key, files, search,
+    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
+    DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
+    ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, NodeAction, NodeState, OpenSession,
+    Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
+    PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
+    RunRecord, SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
+    Stats, Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc, file_key,
+    files, search,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -32,8 +33,10 @@ use tokio::sync::watch;
 const RELOAD_GRACE: Duration = Duration::from_secs(1);
 /// How long ending a session does, and exiting.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-/// The client the command line is, among those with demands.
+/// The client the command line is, among those with demands and contexts.
 const COMMAND_LINE: u64 = u64::MAX;
+/// The client the native app is, the only one of its session.
+const NATIVE: u64 = 0;
 
 /// What a UI has in view and wants the displays of, for the graph of a version.
 #[derive(Default)]
@@ -76,6 +79,8 @@ struct Computed {
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
+    /// The contexts the UIs and the command line made in its engine.
+    contexts: ClientContexts,
 }
 
 impl Computed {
@@ -179,6 +184,8 @@ struct State {
     selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
+    /// The last context the command line made.
+    command_context: ContextId,
     /// What the clock of the drivers counts from.
     epoch: Epoch,
     /// Which nodes engines compute.
@@ -363,6 +370,18 @@ impl State {
                 .as_ref()
                 .is_some_and(|requests| requests.send(request).is_ok())
         });
+    }
+
+    /// The files kept, the one shown first.
+    fn all_computed(&mut self) -> impl Iterator<Item = &mut Computed> {
+        let parked = self.parked.values_mut().map(|p| &mut p.computed);
+        std::iter::once(&mut self.shown).chain(parked)
+    }
+
+    /// Whether `client` may make contexts: those which go once they are gone
+    /// (with their stream of events), the native app and the command line.
+    fn makes_contexts(&self, client: u64) -> bool {
+        matches!(client, NATIVE | COMMAND_LINE) || self.connected.contains_key(&client)
     }
 
     /// Whether any run which was asked to stop has not yet.
@@ -719,28 +738,166 @@ impl Session {
             return;
         }
         state.connected.remove(&client);
+        let mut changed = false;
+        for computed in state.all_computed() {
+            let Computed {
+                driver, contexts, ..
+            } = computed;
+            changed |= contexts.leave(driver.engine_mut(), client);
+        }
         if let Some(wanted) = state.demands.remove(&client)
             && wanted.version == state.shown.graph_version
         {
             state.apply_demand();
+            changed = true;
+        }
+        if changed {
             self.inner.publish(&mut state);
         }
     }
 
     /// Confirms a call of the graph shown, asked about as `run`.
     pub fn confirm(&self, run: RunId) {
+        self.confirm_in(NATIVE, ROOT_CONTEXT, run);
+    }
+
+    /// Confirms a call asked about as `run` in context `context` of `client`.
+    pub fn confirm_in(&self, client: u64, context: ContextId, run: RunId) {
         let mut state = self.lock();
-        state.shown.engine_mut().confirm(run);
-        self.inner.publish(&mut state);
+        if let Some(context) = state.shown.contexts.engine_id(client, context) {
+            state.shown.engine_mut().confirm_in(context, run);
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Runs a node which was stopped after all.
     pub fn resume(&self, action: NodeAction) {
+        self.resume_in(NATIVE, ROOT_CONTEXT, action);
+    }
+
+    /// Runs a node which was stopped after all, in context `context` of
+    /// `client`.
+    pub fn resume_in(&self, client: u64, context: ContextId, action: NodeAction) {
         let mut state = self.lock();
-        if action.graph_version == state.shown.graph_version {
-            state.shown.engine_mut().resume(action.node);
+        let context = state.shown.contexts.engine_id(client, context);
+        if let Some(context) = context.filter(|_| action.graph_version == state.shown.graph_version)
+        {
+            state.shown.engine_mut().resume_in(context, action.node);
             self.inner.publish(&mut state);
         }
+    }
+
+    /// Makes context `id` of `client`, or replaces it (see
+    /// [`UiAction::SetContext`]).
+    pub fn set_context(
+        &self,
+        client: u64,
+        id: ContextId,
+        parent: ContextId,
+        values: Vec<(ParamKey, Option<String>)>,
+    ) -> Result<(), String> {
+        let mut state = self.lock();
+        if !state.makes_contexts(client) {
+            return Err("only a UI listening to the events makes contexts".into());
+        }
+        let Computed {
+            driver, contexts, ..
+        } = &mut state.shown;
+        let set = contexts.set(driver.engine_mut(), client, id, parent, values);
+        self.inner.publish(&mut state);
+        set.map(|_| ())
+    }
+
+    /// Drops context `id` of `client`, and those below it.
+    pub fn drop_context(&self, client: u64, id: ContextId) {
+        let mut state = self.lock();
+        let Computed {
+            driver, contexts, ..
+        } = &mut state.shown;
+        contexts.drop(driver.engine_mut(), client, id);
+        self.inner.publish(&mut state);
+    }
+
+    /// Says which nodes context `id` of `client` has in view, which are
+    /// computed there.
+    pub fn demand_in(&self, client: u64, id: ContextId, nodes: BTreeSet<String>) {
+        let mut state = self.lock();
+        let Computed {
+            driver, contexts, ..
+        } = &mut state.shown;
+        contexts.demand(driver.engine_mut(), client, id, nodes);
+        self.inner.publish(&mut state);
+    }
+
+    /// Makes a context below the root for the command line, setting the
+    /// parameters named in `changes` and showing `node`; its id. Nothing is
+    /// set unless every name and value is right.
+    pub fn open_context(&self, changes: &[Assignment], node: &str) -> Result<ContextId, String> {
+        let mut state = self.lock();
+        // Else nothing with parameters would run.
+        state.release();
+        let engine = state.shown.engine();
+        let values = changes
+            .iter()
+            .map(|change| {
+                let key = command::resolve_parameter(engine.graph(), &change.name)?;
+                engine
+                    .check_entry(key, change.value.as_deref())
+                    .map_err(|why| format!("{}: {why}", change.name))?;
+                Ok((key, change.value.clone()))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        state.command_context += 1;
+        let id = state.command_context;
+        let Computed {
+            driver, contexts, ..
+        } = &mut state.shown;
+        let engine = driver.engine_mut();
+        let opened = contexts.set(engine, COMMAND_LINE, id, ROOT_CONTEXT, values);
+        if opened.is_ok() {
+            contexts.demand(engine, COMMAND_LINE, id, [node.to_owned()].into());
+        }
+        self.inner.publish(&mut state);
+        opened.map(|_| id)
+    }
+
+    /// What context `id` of the command line has, as a snapshot whose graph,
+    /// parameters, nodes and selections are those of the context; `None` if
+    /// the file shown has no such context (any more).
+    pub fn context_snapshot(&self, id: ContextId) -> Option<Snapshot> {
+        let state = self.lock();
+        let context = state.shown.contexts.engine_id(COMMAND_LINE, id)?;
+        let engine = state.shown.engine();
+        Some(Snapshot {
+            graph: engine.graph_in(context)?.clone(),
+            params: engine.params_in(context)?,
+            nodes: engine.node_states_in(context)?,
+            selected: engine.selected_in(context).to_vec(),
+            ..snapshot_of(&state, None)
+        })
+    }
+
+    /// Like [`Self::wait_for`], with snapshots of context `id` of the command
+    /// line (see [`Self::context_snapshot`]); `None` once that is gone.
+    pub fn wait_for_context(
+        &self,
+        id: ContextId,
+        timeout: Duration,
+        ready: impl Fn(&Snapshot) -> bool,
+    ) -> Option<Snapshot> {
+        self.wait_with(timeout, || self.context_snapshot(id), ready)
+    }
+
+    /// Drops context `id` of the command line, whichever file it is of.
+    pub fn close_context(&self, id: ContextId) {
+        let mut state = self.lock();
+        for computed in state.all_computed() {
+            let Computed {
+                driver, contexts, ..
+            } = computed;
+            contexts.drop(driver.engine_mut(), COMMAND_LINE, id);
+        }
+        self.inner.publish(&mut state);
     }
 
     /// Decides who may change the root; nobody at first for [`Self::for_web`].
@@ -922,12 +1079,24 @@ impl Session {
 
     /// The first snapshot `ready` accepts, or the current one after `timeout`.
     pub fn wait_for(&self, timeout: Duration, ready: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let snapshot = self.wait_with(timeout, || Some(self.snapshot()), ready);
+        snapshot.expect("there is always a snapshot")
+    }
+
+    /// The first snapshot `take` makes that `ready` accepts, or the one after
+    /// `timeout`; `None` as soon as it makes none.
+    fn wait_with(
+        &self,
+        timeout: Duration,
+        take: impl Fn() -> Option<Snapshot>,
+        ready: impl Fn(&Snapshot) -> bool,
+    ) -> Option<Snapshot> {
         let deadline = Instant::now() + timeout;
         loop {
-            let snapshot = self.snapshot();
+            let snapshot = take()?;
             let left = deadline.saturating_duration_since(Instant::now());
             if ready(&snapshot) || left.is_zero() {
-                return snapshot;
+                return Some(snapshot);
             }
             let state = self.lock();
             // Not waiting if it changed since the snapshot.
@@ -952,10 +1121,37 @@ impl Session {
 
     /// Gives a parameter a value, `None` to unset it.
     pub fn set_parameter(&self, key: ParamKey, text: Option<String>) {
+        self.set_parameter_in(NATIVE, ROOT_CONTEXT, key, text);
+    }
+
+    /// Gives a parameter a value in context `context` of `client`, where `None`
+    /// is no value.
+    pub fn set_parameter_in(
+        &self,
+        client: u64,
+        context: ContextId,
+        key: ParamKey,
+        text: Option<String>,
+    ) {
         let mut state = self.lock();
         state.release();
-        state.shown.engine_mut().set_parameter(key, text);
+        if let Some(context) = state.shown.contexts.engine_id(client, context) {
+            state
+                .shown
+                .engine_mut()
+                .set_parameter_in(context, key, text);
+        }
         self.inner.publish(&mut state);
+    }
+
+    /// Has context `context` of `client` take the value of a parameter from its
+    /// parent again.
+    pub fn unset_parameter(&self, client: u64, context: ContextId, key: ParamKey) {
+        let mut state = self.lock();
+        if let Some(context) = state.shown.contexts.engine_id(client, context) {
+            state.shown.engine_mut().unset_parameter(context, key);
+            self.inner.publish(&mut state);
+        }
     }
 
     /// Removes a value from the recent ones of a parameter.
@@ -968,33 +1164,44 @@ impl Session {
     /// Selects a row of a data frame, setting what `@select` maps its columns to.
     /// The worker is asked for the row, so that this happens a little later.
     pub fn select(&self, action: SelectRow) {
-        let columns = {
+        self.select_in(NATIVE, ROOT_CONTEXT, action);
+    }
+
+    /// Selects a row of a data frame in context `context` of `client`.
+    pub fn select_in(&self, client: u64, context: ContextId, action: SelectRow) {
+        let (columns, context) = {
             let mut state = self.lock();
             if action.graph_version != state.shown.graph_version {
                 return;
             }
+            let Some(context) = state.shown.contexts.engine_id(client, context) else {
+                return;
+            };
             state.release();
             // Stored results are in the database, which the engine reads.
             if action.row.table.stored {
-                state.shown.engine_mut().select_stored(&action.row);
+                state
+                    .shown
+                    .engine_mut()
+                    .select_stored_in(context, &action.row);
                 self.inner.publish(&mut state);
                 return;
             }
             let node = action.row.table.node;
             let targets = plexure_core::select::targets(state.shown.engine().graph(), node);
             self.inner.publish(&mut state);
-            targets
-                .into_iter()
-                .map(|(column, _)| column)
-                .collect::<Vec<_>>()
+            let columns = targets.into_iter().map(|(column, _)| column);
+            (columns.collect::<Vec<_>>(), context)
         };
         if !columns.is_empty() {
             let mut state = self.lock();
             let shown = &mut state.shown;
             let worker = shown.worker.as_ref().map(|w| w.requests.clone());
-            shown.driver.ask_row(action.row, columns, |request| {
-                worker.is_some_and(|requests| requests.send(request).is_ok())
-            });
+            shown
+                .driver
+                .ask_row_in(action.row, context, columns, |request| {
+                    worker.is_some_and(|requests| requests.send(request).is_ok())
+                });
         }
     }
 
@@ -1158,11 +1365,19 @@ impl Session {
 
     /// Computes a node of the graph shown, and what depends on it, again.
     pub fn recompute(&self, action: NodeAction) {
+        self.recompute_in(NATIVE, ROOT_CONTEXT, action);
+    }
+
+    /// Computes a node again as context `context` of `client` has it (and so in
+    /// every context sharing its instance), with what depends on it.
+    pub fn recompute_in(&self, client: u64, context: ContextId, action: NodeAction) {
         let mut state = self.lock();
+        let context = state.shown.contexts.engine_id(client, context);
         // Not another node which a reload put there meanwhile.
-        if action.graph_version == state.shown.graph_version {
+        if let Some(context) = context.filter(|_| action.graph_version == state.shown.graph_version)
+        {
             state.release();
-            state.shown.engine_mut().recompute(action.node);
+            state.shown.engine_mut().recompute_in(context, action.node);
             self.inner.publish(&mut state);
         }
     }
@@ -1435,10 +1650,15 @@ impl Session {
             UiAction::ReloadIfChanged => self.reload_if_changed(),
             UiAction::CheckChanges => self.check_changes(),
             UiAction::Restore(restore) => self.restore(restore),
-            UiAction::SetParameter { key, text } => self.set_parameter(key, text),
+            UiAction::SetParameter { key, text, context } => {
+                self.set_parameter_in(client, context, key, text);
+            }
+            UiAction::UnsetParameter { key, context } => self.unset_parameter(client, context, key),
             UiAction::ForgetRecent { key, value } => self.forget_recent(key, &value),
             UiAction::ResetParameters => self.reset_parameters(),
-            UiAction::SelectRow(row) => self.select(SelectRow { graph_version, row }),
+            UiAction::SelectRow { row, context } => {
+                self.select_in(client, context, SelectRow { graph_version, row });
+            }
             UiAction::Unselect(table) => self.unselect(Unselect {
                 graph_version,
                 table,
@@ -1447,30 +1667,48 @@ impl Session {
                 graph_version,
                 edit,
             }),
-            UiAction::Recompute { node } => self.recompute(NodeAction {
-                graph_version,
-                node,
-            }),
+            UiAction::Recompute { node, context } => self.recompute_in(
+                client,
+                context,
+                NodeAction {
+                    graph_version,
+                    node,
+                },
+            ),
             UiAction::ClearResults { node } => self.clear_results(NodeAction {
                 graph_version,
                 node,
             }),
-            UiAction::Resume { node } => self.resume(NodeAction {
-                graph_version,
-                node,
-            }),
+            UiAction::Resume { node, context } => self.resume_in(
+                client,
+                context,
+                NodeAction {
+                    graph_version,
+                    node,
+                },
+            ),
             UiAction::Cancel { run } => self.cancel(run),
-            UiAction::Confirm { run } => self.confirm(run),
+            UiAction::Confirm { run, context } => self.confirm_in(client, context, run),
             UiAction::Demand {
                 graph_version,
                 nodes,
                 debug,
+                context: ROOT_CONTEXT,
             } => self.demand(Demand {
                 client,
                 graph_version,
                 nodes,
                 debug,
             }),
+            // Debug display is of the root only.
+            UiAction::Demand { nodes, context, .. } => self.demand_in(client, context, nodes),
+            UiAction::SetContext { id, parent, values } => {
+                // One which cannot be made is not in the snapshots.
+                if let Err(error) = self.set_context(client, id, parent, values) {
+                    eprintln!("error: context {id}: {error}");
+                }
+            }
+            UiAction::DropContext { id } => self.drop_context(client, id),
             UiAction::SetTheme { dark } => self.set_theme(dark),
             UiAction::SetPyodide { mode } => self.set_pyodide(mode),
             UiAction::OpenFile { file } => self.open(&file),
@@ -1588,68 +1826,14 @@ impl Session {
         self.lock().revision
     }
 
+    /// How things are, for whoever made no contexts.
     pub fn snapshot(&self) -> Snapshot {
-        let state = self.lock();
-        let shown = &state.shown;
-        let now = state.now();
-        Snapshot {
-            session: state.id,
-            revision: state.revision,
-            graph_version: shown.graph_version,
-            graph: shown.engine().graph().clone(),
-            root: Some(state.source.root_name()),
-            can_change_root: state.root_access != RootAccess::Nobody,
-            file: state.source.file_name(),
-            graph_file: shown.path().map(|p| state.source.name_of(&p)),
-            error: state.error.clone(),
-            loading: state.loading.is_some(),
-            changed: state.changed,
-            sessions: state
-                .sessions()
-                .into_iter()
-                .map(|(file, computed)| OpenSession {
-                    file,
-                    graph_version: computed.graph_version,
-                })
-                .collect(),
-            awaiting_restore: state.awaiting_restore,
-            dark: state.dark,
-            pyodide: state.pyodide,
-            computes_browser_nodes: state.place != Place::Server,
-            params: shown.engine().params(),
-            selected: shown.engine().selected().to_vec(),
-            annotations: shown.driver.annotation_views(),
-            displays: shown.engine().displays().clone(),
-            nodes: shown.engine().node_states().to_vec(),
-            flushes: shown.engine().flushes().clone(),
-            storing: Storing {
-                database: shown.database.as_ref().map(|p| p.display().to_string()),
-                data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
-                disabled: shown.engine().disabled(),
-                resettable: shown.engine().resettable(),
-                warnings: {
-                    let mut warnings = shown.engine().warnings().clone();
-                    for (node, why) in shown.engine().selection_warnings() {
-                        warnings
-                            .entry(node)
-                            .and_modify(|old| *old = format!("{old}\n{why}"))
-                            .or_insert(why);
-                    }
-                    warnings
-                },
-                tables: shown.engine().stored_tables().clone(),
-                digests: shown.engine().digests().clone(),
-            },
-            running: shown
-                .driver
-                .running(now)
-                .into_iter()
-                .map(|mut run| {
-                    run.started = time_of_day(run.elapsed_secs);
-                    run
-                })
-                .collect(),
-        }
+        snapshot_of(&self.lock(), None)
+    }
+
+    /// How things are for a UI: with the contexts it made.
+    pub fn snapshot_for(&self, client: u64) -> Snapshot {
+        snapshot_of(&self.lock(), Some(client))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1676,6 +1860,73 @@ impl Session {
             }
         }
         self.inner.publish(state);
+    }
+}
+
+/// How things are in a session, with the contexts `client` made, if any.
+fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
+    let shown = &state.shown;
+    let now = state.now();
+    Snapshot {
+        session: state.id,
+        revision: state.revision,
+        graph_version: shown.graph_version,
+        graph: shown.engine().graph().clone(),
+        root: Some(state.source.root_name()),
+        can_change_root: state.root_access != RootAccess::Nobody,
+        file: state.source.file_name(),
+        graph_file: shown.path().map(|p| state.source.name_of(&p)),
+        error: state.error.clone(),
+        loading: state.loading.is_some(),
+        changed: state.changed,
+        sessions: state
+            .sessions()
+            .into_iter()
+            .map(|(file, computed)| OpenSession {
+                file,
+                graph_version: computed.graph_version,
+            })
+            .collect(),
+        awaiting_restore: state.awaiting_restore,
+        dark: state.dark,
+        pyodide: state.pyodide,
+        computes_browser_nodes: state.place != Place::Server,
+        params: shown.engine().params(),
+        selected: shown.engine().selected().to_vec(),
+        annotations: shown.driver.annotation_views(),
+        displays: shown.engine().displays().clone(),
+        nodes: shown.engine().node_states().to_vec(),
+        flushes: shown.engine().flushes().clone(),
+        storing: Storing {
+            database: shown.database.as_ref().map(|p| p.display().to_string()),
+            data_storage: shown.data_storage.as_ref().map(|p| p.display().to_string()),
+            disabled: shown.engine().disabled(),
+            resettable: shown.engine().resettable(),
+            warnings: {
+                let mut warnings = shown.engine().warnings().clone();
+                for (node, why) in shown.engine().selection_warnings() {
+                    warnings
+                        .entry(node)
+                        .and_modify(|old| *old = format!("{old}\n{why}"))
+                        .or_insert(why);
+                }
+                warnings
+            },
+            tables: shown.engine().stored_tables().clone(),
+            digests: shown.engine().digests().clone(),
+        },
+        running: shown
+            .driver
+            .running(now)
+            .into_iter()
+            .map(|mut run| {
+                run.started = time_of_day(run.elapsed_secs);
+                run
+            })
+            .collect(),
+        contexts: client
+            .map(|client| shown.contexts.snapshots(shown.engine(), client))
+            .unwrap_or_default(),
     }
 }
 
@@ -1786,7 +2037,11 @@ impl Inner {
             state.graph_version += 1;
             state.shown.engine_mut().set_database(database);
             state.shown.engine_mut().set_recent_values(recent);
-            state.shown.engine_mut().set_graph(graph);
+            // The contexts are set again, for the parameters of the new graph.
+            let Computed {
+                driver, contexts, ..
+            } = &mut state.shown;
+            contexts.set_graph(driver.engine_mut(), graph);
         } else {
             state.park();
             state.graph_version += 1;

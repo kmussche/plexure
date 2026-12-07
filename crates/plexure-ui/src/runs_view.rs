@@ -6,8 +6,8 @@ use crate::records::Update;
 use crate::spinner::spinner;
 use crate::{PlexureApp, icons};
 use egui::{Align, Layout, RichText, Ui};
-use plexure_core::UiAction;
 use plexure_core::{NodeId, NodeState, Outcome, Run, RunParam, RunRecord};
+use plexure_core::{ROOT_CONTEXT, UiAction};
 
 pub type RunUpdate = Update<RunRecord>;
 
@@ -62,7 +62,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         });
     if let Some(backend) = &mut app.backend {
         if let Some(run) = confirm {
-            backend.send(ui.ctx(), UiAction::Confirm { run });
+            backend.send(
+                ui.ctx(),
+                UiAction::Confirm {
+                    run,
+                    context: ROOT_CONTEXT,
+                },
+            );
             ui.ctx().request_repaint();
         }
         if let Some(run) = cancel {

@@ -7,6 +7,7 @@
 use crate::annotations::Edit;
 use crate::database::{DatabaseQuery, DatabaseReply};
 use crate::doc::{DocQuery, FileDoc};
+use crate::engine::{ContextId, ROOT};
 use crate::files::{DirQuery, FolderQuery, Folders, Listing, PathListing, PathQuery};
 use crate::graph::{NodeId, ParamKey};
 use crate::image::{ImageData, ImageQuery};
@@ -37,38 +38,84 @@ pub enum UiAction {
     /// Tells a session that awaits it (see [`crate::Snapshot::awaiting_restore`])
     /// what to restore from an earlier one.
     Restore(Restore),
-    /// Gives a parameter a value, `None` to unset it.
-    SetParameter { key: ParamKey, text: Option<String> },
+    /// Gives a parameter a value, `None` to unset it, in a context: the root
+    /// (that of the inputs) or one the UI made, where `None` is no value.
+    SetParameter {
+        key: ParamKey,
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
+    /// Has a context the UI made take the value of a parameter from its parent
+    /// again. Nothing in the root, which has all values.
+    UnsetParameter { key: ParamKey, context: ContextId },
     /// Removes a value from the recent ones of a parameter.
     ForgetRecent { key: ParamKey, value: String },
     /// Gives all parameters their defaults again, or unsets them.
     ResetParameters,
-    /// Sets what `@select` maps the columns of a data frame to, from a row.
-    SelectRow(RowQuery),
+    /// Sets what `@select` maps the columns of a data frame to, from a row, in a
+    /// context.
+    SelectRow {
+        #[serde(flatten)]
+        row: RowQuery,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Unsets what selecting in a data frame set.
     Unselect(TableRef),
     /// Changes the records of the tables of metadata of a node, or saves them.
     Annotate(Edit),
-    /// Computes a node, and what depends on it, again.
-    Recompute { node: NodeId },
+    /// Computes a node, and what depends on it, again: the instance a context
+    /// resolves it to, so also in every context sharing that.
+    Recompute {
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Removes everything stored of a node and what depends on it.
     ClearResults { node: NodeId },
-    /// Runs a node which was stopped after all.
-    Resume { node: NodeId },
+    /// Runs a node which was stopped after all, in a context.
+    Resume {
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Asks a run to stop.
     Cancel { run: u64 },
-    /// Confirms a call, see [`crate::NodeState::Blocked`].
-    Confirm { run: u64 },
+    /// Confirms a call, see [`crate::NodeState::Blocked`], as a context has it.
+    Confirm {
+        run: u64,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Says which results of the graph shown are in view, by node name: lazy
     /// nodes are only computed for those. And for which nodes debug display is
     /// on, by name, which are computed again to keep what they display. It has a
     /// graph version of its own: that of what the UI has in view, which can differ
-    /// for a frame from that of the latest snapshot after a reload.
+    /// for a frame from that of the latest snapshot after a reload. Of a context
+    /// the UI made, what it has in view is what is computed there, and `debug`
+    /// does not count (debug display is of the root only).
     Demand {
         graph_version: u64,
         nodes: BTreeSet<String>,
         debug: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
     },
+    /// Makes a context of this UI, or replaces it: below `parent` (the root, or
+    /// another of its contexts), setting `values` (as text, `None` is no value)
+    /// and taking the others from there. Ids are the UI's own, other than the
+    /// root's ([`crate::ROOT_CONTEXT`]); its contexts are in its snapshots
+    /// ([`crate::Snapshot::contexts`]) until it drops them or goes.
+    SetContext {
+        id: ContextId,
+        #[serde(default)]
+        parent: ContextId,
+        #[serde(default)]
+        values: Vec<(ParamKey, Option<String>)>,
+    },
+    /// Drops a context of this UI, and those below it.
+    DropContext { id: ContextId },
     /// Chooses the dark or light theme, which figures are drawn for.
     SetTheme { dark: bool },
     /// Chooses how browsers compute browser nodes, see [`PyodideMode`].
@@ -86,6 +133,11 @@ pub enum UiAction {
     ClearRuns,
 }
 
+/// Whether a context is the root, which actions leave out.
+fn is_root(context: &ContextId) -> bool {
+    *context == ROOT
+}
+
 impl UiAction {
     /// Whether the session ignores it unless it is for the graph shown (the
     /// `graph_version` of its [`ActionRequest`] is the latest one's): a reload may
@@ -93,7 +145,7 @@ impl UiAction {
     pub fn is_for_graph(&self) -> bool {
         matches!(
             self,
-            Self::SelectRow(_)
+            Self::SelectRow { .. }
                 | Self::Unselect(_)
                 | Self::Annotate(_)
                 | Self::Recompute { .. }
@@ -452,11 +504,14 @@ mod tests {
                     input: 0,
                 },
                 text: Some("5".into()),
+                context: ROOT,
             },
         };
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["action"]["action"], "set_parameter");
         assert_eq!(json["action"]["text"], "5");
+        // The root is left out.
+        assert!(json["action"].get("context").is_none());
         assert_eq!(json["graph_version"], 2);
         for action in [
             UiAction::Reload,
@@ -464,16 +519,73 @@ mod tests {
             UiAction::CheckChanges,
             UiAction::Restore(Restore::default()),
             UiAction::ResetParameters,
-            UiAction::Recompute { node: NodeId(3) },
+            UiAction::Recompute {
+                node: NodeId(3),
+                context: ROOT,
+            },
+            UiAction::Recompute {
+                node: NodeId(3),
+                context: 2,
+            },
             UiAction::ClearResults { node: NodeId(3) },
-            UiAction::Resume { node: NodeId(3) },
+            UiAction::Resume {
+                node: NodeId(3),
+                context: 2,
+            },
             UiAction::Cancel { run: 4 },
-            UiAction::Confirm { run: 5 },
+            UiAction::Confirm { run: 5, context: 2 },
             UiAction::Demand {
                 graph_version: 1,
                 nodes: ["a".to_owned()].into(),
                 debug: BTreeSet::new(),
+                context: ROOT,
             },
+            UiAction::Demand {
+                graph_version: 1,
+                nodes: ["a".to_owned()].into(),
+                debug: BTreeSet::new(),
+                context: 3,
+            },
+            UiAction::SetParameter {
+                key: ParamKey::Implicit {
+                    node: NodeId(1),
+                    input: 0,
+                },
+                text: None,
+                context: 4,
+            },
+            UiAction::UnsetParameter {
+                key: ParamKey::Implicit {
+                    node: NodeId(1),
+                    input: 0,
+                },
+                context: 4,
+            },
+            UiAction::SelectRow {
+                row: RowQuery {
+                    table: TableRef {
+                        node: NodeId(2),
+                        path: vec![1],
+                        stored: false,
+                    },
+                    run: 7,
+                    sort: None,
+                    position: 3,
+                },
+                context: 5,
+            },
+            UiAction::SetContext {
+                id: 2,
+                parent: 1,
+                values: vec![(
+                    ParamKey::Implicit {
+                        node: NodeId(1),
+                        input: 0,
+                    },
+                    Some("2".into()),
+                )],
+            },
+            UiAction::DropContext { id: 2 },
             UiAction::SetTheme { dark: true },
             UiAction::SetPyodide {
                 mode: PyodideMode::Two,
@@ -505,8 +617,55 @@ mod tests {
     }
 
     #[test]
+    fn actions_of_clients_which_know_no_contexts_are_for_the_root() {
+        let key = json!({"kind": "implicit", "node": 1, "input": 0});
+        let old = json!({"action": "set_parameter", "key": key, "text": "5"});
+        assert_eq!(
+            serde_json::from_value::<UiAction>(old).unwrap(),
+            UiAction::SetParameter {
+                key: ParamKey::Implicit {
+                    node: NodeId(1),
+                    input: 0,
+                },
+                text: Some("5".into()),
+                context: ROOT,
+            }
+        );
+        let table = json!({"node": 2, "path": [], "stored": false});
+        let old = json!({"action": "select_row", "table": table, "run": 7, "position": 3});
+        match serde_json::from_value::<UiAction>(old).unwrap() {
+            UiAction::SelectRow { row, context } => {
+                assert_eq!(
+                    (row.run, row.position, row.sort, context),
+                    (7, 3, None, ROOT)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let old = json!({"action": "demand", "graph_version": 1, "nodes": ["a"], "debug": []});
+        assert!(matches!(
+            serde_json::from_value::<UiAction>(old).unwrap(),
+            UiAction::Demand { context: ROOT, .. }
+        ));
+        let old = json!({"action": "confirm", "run": 5});
+        assert_eq!(
+            serde_json::from_value::<UiAction>(old).unwrap(),
+            UiAction::Confirm {
+                run: 5,
+                context: ROOT
+            }
+        );
+    }
+
+    #[test]
     fn actions_say_what_they_need() {
-        assert!(UiAction::Recompute { node: NodeId(0) }.is_for_graph());
+        assert!(
+            UiAction::Recompute {
+                node: NodeId(0),
+                context: ROOT
+            }
+            .is_for_graph()
+        );
         assert!(!UiAction::Cancel { run: 0 }.is_for_graph());
         assert!(
             !UiAction::SetParameter {
@@ -514,7 +673,8 @@ mod tests {
                     node: NodeId(1),
                     input: 0,
                 },
-                text: None
+                text: None,
+                context: ROOT,
             }
             .is_for_graph()
         );
