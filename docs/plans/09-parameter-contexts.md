@@ -73,6 +73,13 @@ struct Engine {
   display stay in the root (v1).
 - **Clear is per node**, as stored results belong to the node: it drops every instance of
   the node and of what is downstream, in all contexts.
+- **Contexts may choose other branches**, sweeps included (a sweep may vary the condition
+  of a `conditional`): each distinct choice has a chosen graph of its own. No limit on
+  how many; the user watches memory with the indicator at the top right (maintainer's
+  decision).
+- **A value a child sets which the child's limits refuse makes the parameter missing
+  there** (as in the root today); it is not clamped and the parent's value is not used
+  instead (maintainer's decision).
 - Rejected alternatives, for the record:
   - an `Engine` per context following the root (`Engine::follow`, as browser engines):
     plumbing between engines (forgetting runs another engine uses, adopting cached
@@ -95,19 +102,24 @@ struct Engine {
   instance in the same context; plan 12 adds edges with overrides). Re-resolve a
   context when its values, an ancestor's values, a decision or the graph change.
 - **Chosen graphs**: `chosen` memoizes `Graph::choose` per choice vector; drop entries
-  no context uses. Everything the engine reads from "the graph in use" today
+  no context uses. No cap on their number (see "Decisions"). Everything the engine reads from "the graph in use" today
   (`parameter_set`, `parameter_in_use`, `inactive`, `on_demand`, keys of tables) is read
   from the graph of the context's choice.
 - **Wanted instances**: an instance is wanted if some context demands its node (or the
   node is needed as today by `Engine::needed`: not lazy, consumers to run) and it
   resolves to it, or a wanted instance takes it as input. Its priority is the highest of
   the contexts wanting it. The scheduler (`schedule`) starts foreground instances first
-  and background ones only when no foreground instance is ready or running.
+  and background ones only when no foreground instance is ready or running. A
+  background run already started is not cancelled when foreground work comes; it
+  finishes (maintainer's decision). `Engine::foreground_busy()` says whether there is
+  foreground work, for the session (plan 10 starts no combination meanwhile).
 - **Not wanted any more** (today's invalidation): a running instance nobody wants is told
   to stop if cancellable (`Request::Cancel`, as stale runs today) and otherwise left to
   finish, its result stored if `persist` as today; a done one is dropped and its run
   forgotten, unless `cache` keeps it (`cache.rs` decides which unwanted instances stay,
-  as it decides which runs today). The UI keeps the previous result under the spinner as
+  as it decides which runs today). No memory budget besides that (maintainer's
+  decision): the instances of an open tab are kept like today's results, those of a
+  sweep's context go when it is dropped. The UI keeps the previous result under the spinner as
   now (it holds the data; the engine has told the worker to forget the run).
 - **Recompute(node, ctx)**: the instance ctx resolves the node to, and the instances
   downstream of it that are wanted, get new runs.
@@ -118,7 +130,8 @@ struct Engine {
 - **Debug display**: root only; a debugged node's root instance is not shared (add a
   debug marker to its identity), as a debugged node has no cache or persist key today.
 - **Browser nodes**: browsers follow the root only (`Follower`, snapshots as today). In
-  other contexts the server computes browser nodes (as `set_without_browsers(true)`).
+  other contexts the server computes browser nodes (as `set_without_browsers(true)`);
+  agreed, browser nodes are not expected in sweeps.
 
 ## Parameters per context
 
@@ -142,9 +155,12 @@ inheriting again.
     { id, parent, values, params: Vec<Param> /* effective, with in_use and limits */,
     nodes: Vec<NodeState> /* resolved, per node */ }>` for contexts made by this client.
     Background contexts (sweeps) are not in snapshots.
-- Web server: context ids are per client (the server maps them, as it unions demand).
+- Web server: context ids are per client (the server maps them, as it unions demand);
+  a client's contexts are dropped when it goes (its event stream ends). Sweep contexts
+  belong to the session (ids from a range clients do not use).
 - Session (`session.rs`): contexts belong to the shown file; after a reload they are set
-  again from the UI (by parameter identity) or dropped.
+  again from the UI (by parameter identity) or dropped. Nothing of them is saved by this
+  plan: after a restart the UI makes them again from its saved state (plans 11, 13).
 - CLI: `plexure show NODE --with name=value …` computes in a temporary child of the
   root, prints, drops it; the session's values do not change.
 

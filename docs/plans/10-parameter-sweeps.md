@@ -32,13 +32,18 @@ fill again on their own.
   it out; a parameter left out keeps the value set in the inputs (and follows it while
   the sweep runs). The product is over the parameters given values, in the order they
   were added, the last one changing fastest.
-- **Running**: one combination at a time (v1), as a temporary child context of the
+- **Running**: at most `parallel` combinations at a time, a number of the sweep set in
+  the editor (default 1, at least 1), each as a temporary child context of the
   root (plan 09) with the combination's values, `priority: Background`, the included
   `confirm` nodes as `confirmed`, and the targets demanded; dropped when all targets
   settled. Combinations already stored or cached resolve to finished instances and cost
   nothing; a combination equal to the root's values shares the root's instances.
-- **Low priority**: the engine runs background instances only when no foreground
-  instance is ready or running (plan 09). Runs already started are not interrupted.
+- **Low priority** (maintainer's decision): a sweep starts only when the session is
+  idle. When other work comes (a foreground instance ready or running), it stops
+  starting new combinations, and new background instances within them, until idle again;
+  runs already started finish and are not cancelled. The engine does this (plan 09: no
+  background instance starts while a foreground one is ready or running); the session
+  starts no new combination while the engine has foreground work.
 - **Automatic**: a sweep is either run once (started from the panel, gone when done) or
   saved and automatic. Automatic sweeps are kept per file in the UI's saved state and
   sent to the session when the file is shown. The session runs them at background
@@ -57,7 +62,7 @@ fill again on their own.
     /* keep_recent */ }`, expanded with the parameter's `Limits` (values the limits
     refuse are reported before starting);
   - `Sweep { id, name, targets: Vec<String>, confirmed: Vec<String>, axes:
-    Vec<(SavedKey, Values)>, automatic: bool }`: nodes by name and parameters by
+    Vec<(SavedKey, Values)>, automatic: bool, parallel: u32 }`: nodes by name and parameters by
     identity, so that it can be saved and survives reloads;
   - `Sweep::needs_confirming(&Graph) -> Vec<NodeId>`: the `confirm` targets and the
     `confirm` nodes upstream of the targets on `Graph::all_branches`;
@@ -65,8 +70,9 @@ fill again on their own.
     `ResolvedSweep::combinations()` (an iterator) and `count()`. A sweep over more than
     1000 combinations needs confirming (UI) / `--yes` (CLI).
 - Session (`session.rs`): `sweeps: Vec<SweepState { sweep, next: usize, done, failed:
-  Vec<(combination, Failure)>, paused }>`; on every engine update: if a sweep is not
-  paused and has no combination underway, set the context of the next combination
+  Vec<(combination, Failure)>, paused, underway }>`; on every engine update: if a sweep
+  is not paused, the engine has no foreground work, and fewer than `parallel`
+  combinations are underway, set the context of the next combination
   (`SetContext`, with an id from a range the UI does not use); when the targets as that
   context resolves them are `Done`/`Failed`/`Cancelled`, record that, `DropContext`
   and go on. After a reload or an invalidation of a target, automatic sweeps start
@@ -81,7 +87,8 @@ fill again on their own.
   - editor: targets (checkboxes of the `persist`/`cache` nodes), then the parameters
     their sets offer, each with "keep current value" or values: a list text, range
     fields for numbers, "all choices" for bool/enum/`Literal`; the number of
-    combinations; "Automatic" checkbox; Start / Save;
+    combinations; "At once" (`parallel`, default 1); "Automatic" checkbox; Start /
+    Save;
   - the node's "…" menu in Outputs gets "Sweep…" (only for `persist`/`cache` nodes),
     opening the editor with the node chosen.
   - Saved state (`persist.rs`, `saved.rs`): automatic sweeps per file; bump
@@ -96,8 +103,10 @@ fill again on their own.
 - `sweep.rs`: product order, ranges with float steps (no drift: compute `start + i *
   step`), limits refusing values, `AllChoices` for bool/enum, `resolve` dropping a
   target or axis that is gone.
-- Session: a sweep over 3×2 values of a `persist` node stores 6 rows; changing a
-  parameter in the root while the sweep runs computes the root first; an automatic
+- Session: a sweep over 3×2 values of a `persist` node stores 6 rows; with
+  `parallel: 2` two combinations run at once, never more; changing a parameter in the
+  root while the sweep runs computes the root first, the combination already running
+  finishes and no new one starts until the root is done; an automatic
   sweep starts over after a reload and computes only what is missing.
 - `sweep.rs`: `needs_confirming` finds a `confirm` node upstream on a branch not in
   use; a sweep missing one in `confirmed` is refused.
@@ -113,5 +122,5 @@ fill again on their own.
 
 ## Out of scope
 
-- Running combinations in parallel; priorities between sweeps; sweeping over the values
+- Priorities between sweeps; sweeping over the values
   of a node-defined parameter which change with its node.

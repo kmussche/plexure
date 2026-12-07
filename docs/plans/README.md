@@ -12,8 +12,9 @@ deletes `docs/plans/` (the specification and the guide describe the result).
 ## Order
 
 Simple to complex, which is also the order of implementation. Status is one of
-`ready`, `done`, `hold` (do not start). Plans 09–13 are on hold: the details of 09 are
-discussed with the maintainer once 01–08 are done.
+`ready`, `done`, `hold` (do not start). The details of 09 were settled with the
+maintainer after 01–08. Plan 09 is done step by step (see its "Steps"), each step
+reviewed by the orchestrating session before the next starts.
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
@@ -25,11 +26,12 @@ discussed with the maintainer once 01–08 are done.
 | 06 | [Transform bindings](06-transform-bindings.md) | M | – | done |
 | 07 | [Optional parameter nodes](07-optional-parameter-nodes.md) | M | – | done |
 | 08 | [Database explorer](08-database-explorer.md) | M–L | 02 | done |
-| 09 | [Parameter contexts (engine core)](09-parameter-contexts.md) | L | 01–08 | **hold: details to be discussed after 08** |
-| 10 | [Parameter sweeps](10-parameter-sweeps.md) | M–L | 09 | hold |
-| 11 | [Parameter values per tab](11-tab-parameters.md) | M | 09 | hold |
-| 12 | [Overrides in bindings](12-bind-overrides.md) | L | 09, 06 | hold |
-| 13 | [Parameter scopes](13-parameter-scopes.md) | L | 09, 11 | hold |
+| 09 | [Parameter contexts (engine core)](09-parameter-contexts.md) | L | 01–08 | ready |
+| 10 | [Parameter sweeps](10-parameter-sweeps.md) | M–L | 09 | ready |
+| 11 | [Parameter values per tab](11-tab-parameters.md) | M | 09 | ready |
+| 12 | [Overrides in bindings](12-bind-overrides.md) | L | 09, 06 | ready |
+| 13 | [Parameter scopes](13-parameter-scopes.md) | L | 09, 11 | ready |
+| 14 | [The name in text, and the package metadata](14-name-and-package-info.md) | S | – | ready |
 
 ```
 01  02 ─► 08   03   04   05   06 ─┐   07
