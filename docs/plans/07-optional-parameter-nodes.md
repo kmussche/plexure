@@ -81,3 +81,32 @@ consumer then gets `None`, and the channel slider is grayed out.
   persist (optional column).
 - Example: add an optional parameter node to an example (e.g. a channel picker which is
   `None` for single-channel images).
+
+## Done
+
+As planned, reusing the path of a conditional which chose nothing. Differences:
+
+- Where "not used" lives: `graph::Parameter::unused`, set like `Conditional::chosen` by
+  `Graph::choose_with` (the generalisation of `Graph::choose`) in `Engine::use_branches`,
+  from `Params::unused`, which `Engine::apply` updates. An argument of an unused parameter
+  is an `EdgeKind::Branch` edge (`edges::in_use`, used by `declared` and by the parameter
+  sets in `index.rs`), so parameter sets, keys, `no_branches` (`Column::optional`),
+  `all_branches` and `parameter_in_use` follow without anything of their own;
+  `next_state` resolves the input to `Resolved::Absent`. The snapshot's graph carries it to
+  the UI (no separate `in_use` field); `Param::unused` carries it to browser engines,
+  whose graph is not replaced by snapshots.
+- A change between used and not used invalidates the nodes bound to the parameter
+  (`use_branches` compares the graphs); otherwise it would not, as no parameter value
+  changes.
+- While the node runs again, the parameter stays unused (as limits stay): what is bound
+  to it keeps its result, and waits if it has to run. Flipping to "used" while running
+  would compute it twice each time.
+- Fingerprint: an input bound to an optional parameter has `"optional": true` (only
+  then), because the database compares columns by name and type, not `NOT NULL`.
+- A parameter which may be unused cannot be the condition of a `conditional` (refused by
+  the binding and `GraphBuilder::build`): a condition needs a value.
+- `plexure status` says "not used: `node` returned None" (`ParamReport::unused_by`);
+  `plexure show NODE` lists only the parameters which count for the node, and an unused
+  one does not.
+- Example: `window` in `examples/parameters.py` (a channel picker would need numpy); the
+  guide has the channel picker.

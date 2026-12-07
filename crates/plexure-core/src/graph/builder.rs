@@ -7,7 +7,7 @@ use super::{
 };
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 /// A graph being put together, or one received and not checked yet: nothing is
@@ -184,13 +184,28 @@ impl Graph {
     /// branch is in use changes neither which edges order nor what is bound
     /// to what, so it is still.
     pub fn choose(&self, chosen: &[(NodeId, usize, Option<usize>)]) -> Self {
+        let unused = self.parameters.iter().filter(|p| p.unused);
+        let unused: BTreeSet<ParamId> = unused.map(|p| p.id).collect();
+        self.choose_with(chosen, &unused)
+    }
+
+    /// The same, and with the optional parameters in `unused` not in use
+    /// ([`Parameter::unused`]): what is bound to them is as a conditional
+    /// binding which chose nothing.
+    pub fn choose_with(
+        &self,
+        chosen: &[(NodeId, usize, Option<usize>)],
+        unused: &BTreeSet<ParamId>,
+    ) -> Self {
         let differs = |&&(node, input, branch): &&(NodeId, usize, Option<usize>)| {
             matches!(
                 self.node(node).and_then(|n| n.inputs.get(input)).map(|i| &i.binding),
                 Some(Binding::Conditional(c)) if c.chosen != branch
             )
         };
-        if !chosen.iter().filter(differs).any(|_| true) {
+        let not_used = |p: &Parameter| p.optional && unused.contains(&p.id);
+        let other_use = self.parameters.iter().any(|p| p.unused != not_used(p));
+        if !other_use && !chosen.iter().filter(differs).any(|_| true) {
             return self.clone();
         }
         let mut nodes = self.nodes.to_vec();
@@ -203,9 +218,18 @@ impl Graph {
                 c.chosen = branch.filter(|&b| b < c.branches.len());
             }
         }
+        let parameters = if other_use {
+            let mut parameters = self.parameters.to_vec();
+            for p in &mut parameters {
+                p.unused = not_used(p);
+            }
+            parameters.into()
+        } else {
+            self.parameters.clone()
+        };
         let mut graph = Self {
             nodes: nodes.into(),
-            parameters: self.parameters.clone(),
+            parameters,
             metadata: self.metadata.clone(),
             index: Default::default(),
         };
@@ -218,26 +242,29 @@ impl Graph {
     }
 
     /// The same graph with every branch of the conditional bindings taken as in
-    /// use, none of them only possible: what a node may be made of, whichever
-    /// choice is made. It is the graph a table of stored results is made from
-    /// (its columns and fingerprint do not change with the choice), not one to
-    /// compute with.
+    /// use, none of them only possible, and every optional parameter too: what
+    /// a node may be made of, whichever choice is made. It is the graph a table
+    /// of stored results is made from (its columns and fingerprint do not change
+    /// with the choice), not one to compute with.
     pub fn all_branches(&self) -> Self {
         self.with_index(true)
     }
 
-    /// The same graph with no branch in use, so that what is left are the parameters
-    /// and nodes which count whichever the choice is.
+    /// The same graph with no branch in use, and no optional parameter, so that
+    /// what is left are the parameters and nodes which count whichever the
+    /// choice is.
     pub fn no_branches(&self) -> Self {
         let none: Vec<_> = self
             .conditionals()
             .map(|(node, input, _)| (node, input, None))
             .collect();
-        self.choose(&none)
+        let optional = self.parameters.iter().filter(|p| p.optional);
+        self.choose_with(&none, &optional.map(|p| p.id).collect())
     }
 
     fn with_index(&self, wide: bool) -> Self {
-        if self.conditionals().next().is_none() {
+        let unused = self.parameters.iter().any(|p| p.unused);
+        if self.conditionals().next().is_none() && !unused {
             return self.clone();
         }
         let mut graph = Self {
@@ -276,6 +303,10 @@ impl Graph {
                 if again || node.browser {
                     return Err(GraphError::BadSource(node.name.clone()));
                 }
+            }
+            // Only what a node says may not be used.
+            if (p.optional && p.source.is_none()) || (p.unused && !p.optional) {
+                return Err(GraphError::BadOptional(p.display_name()));
             }
         }
         self.check_tables()?;
@@ -452,6 +483,15 @@ impl Graph {
         }
         if conditional.condition.is_some() && conditional.by_node.is_some() {
             return bad("is decided by a parameter and by a node".into());
+        }
+        // Its value has to be there to decide.
+        if let Some(condition) = conditional.condition.and_then(|p| self.parameter(p))
+            && condition.optional
+        {
+            return bad(format!(
+                "is decided by `{}`, which its node may leave unused (returning None)",
+                condition.display_name()
+            ));
         }
         if conditional.by_node == Some(node.id) {
             return bad("is decided by its own node".into());

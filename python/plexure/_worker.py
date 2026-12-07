@@ -1643,8 +1643,10 @@ class Worker:
         self.aliases: dict[int, int] = {}
         self.functions: list = []
         self.returns: list[str] = []
-        # Which nodes say what a parameter is like.
+        # Which nodes say what a parameter is like, and which of them may say
+        # with ``None`` that it is not used.
         self.defines: set[int] = set()
+        self.may_leave_unused: set[int] = set()
         # The ``@image`` of each node, if it has one.
         self.specs: list[dict | None] = []
         # The plugins in use, by name; and which plugin shows the results of
@@ -1824,6 +1826,9 @@ class Worker:
             self.returns = [node["returns"] for node in graph["nodes"]]
             self.names = [node["name"] for node in graph["nodes"]]
             self.defines = {p["source"] for p in graph["parameters"] if "source" in p}
+            self.may_leave_unused = {
+                p["source"] for p in graph["parameters"] if p.get("optional")
+            }
             self.stored = [node.get("persist", False) for node in graph["nodes"]]
             self.objects = [
                 {
@@ -2100,6 +2105,9 @@ class Worker:
 
     def describe_parameter(self, node: int, result: Any) -> dict:
         """What is said about the ``Parameter`` a node returned."""
+        if result is None and node in self.may_leave_unused:
+            # Not used with the current settings: no ``parameter``.
+            return {"text": "None", "ty": "NoneType", "mismatch": False}
         if not isinstance(result, plexure.Parameter):
             raise TypeError(
                 f"the node is annotated to return {self.returns[node]}, but "

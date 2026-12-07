@@ -2972,3 +2972,225 @@ fn nodes_with_debug_display_neither_load_nor_store_results() {
     // Nor is the result stored.
     assert_eq!(fake.0.lock().unwrap().rows.len(), 1);
 }
+
+/// `load()`, `channels(load) -> Parameter[int] | None`, `gain` and
+/// `pick(c=channels, g=gain)`, which keeps its results as `storage` says.
+fn channels_graph(storage: Storage) -> GraphBuilder {
+    let mut g = GraphBuilder::new();
+    let load = g.add_node("load", None, vec![], "int").unwrap();
+    let x = input("x", "int", Binding::Node { node: load });
+    let channels = g
+        .add_node("channels", None, vec![x], "Parameter[int] | None")
+        .unwrap();
+    let p = g.add_parameter("int", Some("channels".into()));
+    g.parameters[p.0].source = Some(channels);
+    g.parameters[p.0].optional = true;
+    let gain = g.add_parameter("int", Some("gain".into()));
+    let c = input("c", "int | None", Binding::Parameter { parameter: p });
+    let gained = input("g", "int", Binding::Parameter { parameter: gain });
+    let pick = g.add_node("pick", None, vec![c, gained], "int").unwrap();
+    g.nodes[pick.0].storage = storage;
+    g
+}
+
+/// Runs `load` and `channels` (anew), which returns `None`, or a parameter of
+/// at most `max`.
+fn run_channels(e: &mut Engine, max: Option<&str>) {
+    let run = run_bounds(e);
+    let limits = max.map(|max| {
+        Box::new(Limits {
+            min: Some("0".into()),
+            max: Some(max.into()),
+            ..Limits::default()
+        })
+    });
+    let output = Output {
+        parameter: limits,
+        ..Output::default()
+    };
+    e.done(run, output);
+}
+
+#[test]
+fn a_parameter_its_node_returns_none_for_is_not_used_and_gives_nothing() {
+    let cache = Storage {
+        cache: true,
+        ..Storage::default()
+    };
+    let mut e = engine(channels_graph(cache).build().unwrap());
+    let (channels, gain) = (explicit(0), explicit(1));
+    e.set_parameter(channels, Some("2".into()));
+    e.set_parameter(gain, Some("5".into()));
+    run_channels(&mut e, Some("3"));
+    let args = args_of(&mut e, 2);
+    assert!(
+        matches!(&args[..], [Arg::Value { text, .. }, Arg::Value { .. }] if text == "2"),
+        "{args:?}"
+    );
+    let pick = e.active().next().unwrap().run;
+    e.done(pick, output("with 2"));
+    assert!(e.graph().parameter_in_use(channels));
+
+    // `None`: as a conditional which chose nothing.
+    e.recompute(NodeId(0));
+    run_channels(&mut e, None);
+    assert!(!e.graph().parameter_in_use(channels));
+    assert_eq!(e.graph().unused_parameter(channels), Some(NodeId(1)));
+    assert!(e.params()[0].unused);
+    assert_eq!(*e.graph().parameter_set(NodeId(2)), BTreeSet::from([gain]));
+    let args = args_of(&mut e, 2);
+    assert!(
+        matches!(&args[..], [Arg::Absent { name }, Arg::Value { .. }] if name == "c"),
+        "{args:?}"
+    );
+    let pick = e.active().next().unwrap().run;
+    e.done(pick, output("without"));
+    // What is entered stays, and changes nothing meanwhile.
+    assert_eq!(e.params()[0].state.text.as_deref(), Some("2"));
+    e.set_parameter(channels, Some("1".into()));
+    assert!(runs(&mut e).is_empty());
+    e.set_parameter(channels, Some("2".into()));
+    assert!(runs(&mut e).is_empty());
+
+    // A parameter again: the value entered, and the result kept for it.
+    e.recompute(NodeId(0));
+    run_channels(&mut e, Some("3"));
+    assert!(e.graph().parameter_in_use(channels) && !e.params()[0].unused);
+    assert!(runs(&mut e).is_empty());
+    let NodeState::Done { output, .. } = &e.node_states()[2] else {
+        panic!("{:?}", e.node_states());
+    };
+    assert_eq!(output.text, "with 2");
+    // And back: the key is that of nothing given again.
+    e.recompute(NodeId(0));
+    run_channels(&mut e, None);
+    assert!(runs(&mut e).is_empty());
+    let NodeState::Done { output, .. } = &e.node_states()[2] else {
+        panic!("{:?}", e.node_states());
+    };
+    assert_eq!(output.text, "without");
+}
+
+#[test]
+fn what_is_bound_to_an_unused_parameter_waits_while_its_node_runs_again() {
+    let mut e = engine(channels_graph(Storage::default()).build().unwrap());
+    e.set_parameter(explicit(1), Some("5".into()));
+    run_channels(&mut e, None);
+    let pick = runs(&mut e)[0].0;
+    e.done(pick, output("without"));
+    e.recompute(NodeId(0));
+    // The result stays while it is not known whether the parameter is used.
+    assert!(e.params()[0].unused && e.params()[0].pending);
+    assert!(matches!(e.node_states()[2], NodeState::Done { .. }));
+    // Asked anew, it waits.
+    e.recompute(NodeId(2));
+    assert_eq!(e.node_states()[2], NodeState::Pending);
+    run_channels(&mut e, None);
+    assert!(matches!(args_of(&mut e, 2)[..], [Arg::Absent { .. }, _]));
+}
+
+#[test]
+fn stored_results_of_an_unused_parameter_have_no_value_and_restore_none() {
+    let fake = Fake::default();
+    let persist = Storage {
+        persist: true,
+        version: Some("1".into()),
+        ..Storage::default()
+    };
+    let g = channels_graph(persist);
+    let pick = NodeId(2);
+    let table = crate::database::table(&g.clone().build().unwrap(), pick, "a.py").unwrap();
+    let optional: Vec<_> = table.columns.iter().map(|c| c.optional).collect();
+    assert_eq!(optional, [true, false]);
+    let mut e = Engine::default();
+    e.set_database(Some(Database {
+        annotations: Default::default(),
+        disabled: Default::default(),
+        results: Box::new(fake.clone()),
+        tables: [(pick, Ok(table))].into(),
+        mismatched: Default::default(),
+        data: None,
+    }));
+    e.set_graph(g.build().unwrap());
+    let (channels, gain) = (explicit(0), explicit(1));
+    e.set_parameter(channels, Some("2".into()));
+    e.set_parameter(gain, Some("5".into()));
+    run_channels(&mut e, Some("3"));
+    let run = runs(&mut e)[0].0;
+    e.done(run, stored("7"));
+    e.recompute(NodeId(0));
+    run_channels(&mut e, None);
+    let run = runs(&mut e)[0].0;
+    e.done(run, stored("8"));
+    let rows: Vec<_> = fake.0.lock().unwrap().rows.clone();
+    let cells: Vec<_> = rows.iter().map(|(_, row, _)| row[..2].to_vec()).collect();
+    assert_eq!(
+        cells,
+        [
+            vec![Cell::Int(2), Cell::Int(5)],
+            vec![Cell::Null, Cell::Int(5)]
+        ]
+    );
+
+    // The row of no value leaves the value entered as it is.
+    e.set_parameter(channels, Some("1".into()));
+    e.set_parameter(gain, Some("9".into()));
+    let revision = e.stored_tables()[&pick].revision;
+    let query = |position| RowQuery {
+        table: TableRef {
+            node: pick,
+            path: Vec::new(),
+            stored: true,
+        },
+        run: revision,
+        sort: None,
+        position,
+    };
+    let texts = |e: &Engine| {
+        e.params()
+            .into_iter()
+            .map(|p| p.state.text)
+            .collect::<Vec<_>>()
+    };
+    e.select_stored(&query(1));
+    assert_eq!(texts(&e), [Some("1".into()), Some("5".into())]);
+    e.select_stored(&query(0));
+    assert_eq!(texts(&e), [Some("2".into()), Some("5".into())]);
+}
+
+#[test]
+fn a_branch_of_an_unused_parameter_gives_nothing_too() {
+    use crate::graph::{Branch, BranchSource, Conditional};
+    let mut g = channels_graph(Storage::default());
+    let flag = g.add_parameter("bool", Some("flag".into()));
+    let pick = &mut g.nodes[2];
+    pick.inputs[0].binding = Binding::Conditional(Conditional {
+        condition: Some(flag),
+        by_node: None,
+        branches: vec![Branch {
+            label: "true".into(),
+            source: BranchSource::Parameter {
+                parameter: ParamId(0),
+            },
+        }],
+        optional: true,
+        chosen: None,
+    });
+    let mut e = engine(g.build().unwrap());
+    e.set_parameter(explicit(0), Some("2".into()));
+    e.set_parameter(explicit(1), Some("5".into()));
+    e.set_parameter(explicit(2), Some("true".into()));
+    run_channels(&mut e, None);
+    assert_eq!(
+        *e.graph().parameter_set(NodeId(2)),
+        BTreeSet::from([explicit(1), explicit(2)])
+    );
+    assert!(matches!(args_of(&mut e, 2)[..], [Arg::Absent { .. }, _]));
+    e.recompute(NodeId(0));
+    run_channels(&mut e, Some("3"));
+    let args = args_of(&mut e, 2);
+    assert!(
+        matches!(&args[..], [Arg::Value { text, .. }, _] if text == "2"),
+        "{args:?}"
+    );
+}

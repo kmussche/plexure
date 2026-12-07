@@ -11,7 +11,7 @@ use crate::annotations;
 use crate::cache::{DataSource, Key, Value};
 use crate::graph::Query;
 use crate::graph::{
-    Binding, BranchSource, Conditional, Graph, MetadataId, NodeId, ParamKey, PersistMode,
+    Binding, BranchSource, Conditional, Graph, MetadataId, NodeId, ParamId, ParamKey, PersistMode,
     ResultKind,
 };
 use crate::protocol::QueryData;
@@ -592,9 +592,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                     "table": graph.table(table).map(|t| t.name.as_str()),
                     "all": all,
                 }),
-                Binding::Parameter { parameter } => json!({
-                    "parameter": graph.parameter(parameter).map(|p| p.display_name())
-                }),
+                Binding::Parameter { parameter } => parameter_of(graph, parameter),
                 Binding::Setter { parameter } => json!({
                     "setter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
@@ -733,6 +731,18 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
 
 /// What a conditional binding is, for the fingerprint: what decides and each
 /// branch. Which one is in use is not part of it: the columns say that.
+/// What an input bound to `parameter` is bound to, for the fingerprint: also
+/// whether its node may leave it unused, as that leaves the column empty.
+fn parameter_of(graph: &Graph, parameter: ParamId) -> Json {
+    let found = graph.parameter(parameter);
+    let mut bound = json!({"parameter": found.map(|p| p.display_name())});
+    // Only when it is, so that other fingerprints stay as they were.
+    if found.is_some_and(|p| p.optional) {
+        bound["optional"] = Json::Bool(true);
+    }
+    bound
+}
+
 fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
     let name = |node: NodeId| graph.node(node).map(|n| n.name.as_str());
     let branches: Vec<Json> = conditional
@@ -741,9 +751,7 @@ fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
         .map(|branch| {
             let source = match branch.source {
                 BranchSource::Node { node } => json!({"node": name(node)}),
-                BranchSource::Parameter { parameter } => {
-                    json!({"parameter": graph.parameter(parameter).map(|p| p.display_name())})
-                }
+                BranchSource::Parameter { parameter } => parameter_of(graph, parameter),
                 BranchSource::Constant => json!("constant"),
             };
             json!({"value": branch.label, "source": source})
@@ -1251,6 +1259,32 @@ mod tests {
         };
         c.optional = true;
         assert_ne!(fingerprint(&other, None), old);
+    }
+
+    #[test]
+    fn the_column_of_a_parameter_a_node_may_leave_unused_is_optional() {
+        let mut g = GraphBuilder::new();
+        let channels = g
+            .add_node("channels", None, vec![], "Parameter[int] | None")
+            .unwrap();
+        let p = g.add_parameter("int", Some("channels".into()));
+        g.parameters[p.0].source = Some(channels);
+        let c = input("c", "int | None", Binding::Parameter { parameter: p });
+        let pick = g.add_node("pick", None, vec![c], "int").unwrap();
+        g.nodes[pick.0].storage = versioned("1");
+        let of = |g: &GraphBuilder| table(&g.clone().build().unwrap(), pick, "a.py").unwrap();
+        let always = of(&g);
+        assert!(!always.columns[0].optional);
+        g.parameters[p.0].optional = true;
+        let optional = of(&g);
+        assert!(optional.columns[0].optional);
+        // Rows with an empty cell are new: another table.
+        assert_ne!(optional.fingerprint, always.fingerprint);
+        // Whether it is used now changes nothing.
+        let unused = g.clone().build().unwrap().choose_with(&[], &[p].into());
+        assert_eq!(table(&unused, pick, "a.py").unwrap(), optional);
+        let key = Key::of(&unused, pick, |_| Some("2".into())).unwrap();
+        assert_eq!(optional.row(&key), Ok(vec![Cell::Null]));
     }
 
     #[test]

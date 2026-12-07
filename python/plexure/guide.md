@@ -413,6 +413,38 @@ def above(values: list, least: float) -> int:
 - `above` waits while `threshold` is computed, and only runs again if the value changes.
 - Not with `persist` or `browser=True`.
 
+A node annotated `Parameter[type] | None` (or `Optional[Parameter[type]]`) may return
+`None`: its parameter is not used with the current settings.
+
+```python
+from plexure import Parameter, bind, node
+
+@node()
+def image(channels: int = 1) -> list:
+    return [[n * c for n in range(4)] for c in range(1, channels + 1)]
+
+@node()
+@bind(planes=image)
+def channel(planes: list) -> Parameter[int] | None:
+    if len(planes) == 1:
+        return None
+    return Parameter[int](min=0, max=len(planes) - 1, default=0)
+
+@node()
+@bind(planes=image, picked=channel)
+def shown(planes: list, picked: int | None) -> list:
+    return planes[picked or 0]
+```
+
+- While it returns `None`, the input gets `None`, or its default if it has one: annotate
+  it `type | None` or give it a default, else binding fails. It is as an input of a
+  `conditional` which chooses no source: the value is not part of the keys of `cache` and
+  `persist` (the column is empty), and changing it computes nothing.
+- The parameter stays in the inputs panel, grayed out and not editable, with "not used"
+  in its tooltip; `plexure show` says so. The value entered is kept, also by `plexure set`,
+  and used as soon as the node returns a `Parameter` again.
+- It cannot be the condition of a `conditional`.
+
 ### Arrays as tables
 
 An array without `@image` is shown as a table of its numbers, like a data frame but never

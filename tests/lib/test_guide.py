@@ -157,6 +157,10 @@ def compute_every_node(path):
                 elif binding["kind"] == "parameter":
                     parameter = parameters[binding["parameter"]]
                     source = parameter.get("source")
+                    if source is not None and returned[source] is None:
+                        # Its node returned None: not used, so given nothing.
+                        args.append({"kind": "absent", "name": input["name"]})
+                        continue
                     limits = (
                         parameter.get("limits", {})
                         if source is None

@@ -841,7 +841,8 @@ impl Parameter {
                 "a returned Parameter cannot have a name: it has that of its node",
             ));
         }
-        if format!("Parameter[{}]", self.ty) != annotation {
+        let returned = format!("Parameter[{}]", self.ty);
+        if returned != annotation && format!("{returned} | None") != annotation {
             return Err(PyTypeError::new_err(format!(
                 "the node is annotated to return {annotation}, but returned Parameter[{}]",
                 self.ty
@@ -2486,7 +2487,7 @@ impl NodeDecorator {
     }
 }
 
-/// Whether the return annotation of `func` is `Parameter[...]`.
+/// Whether the return annotation of `func` is `Parameter[...]`, or that or `None`.
 fn returns_parameter(func: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = func.py();
     let kwargs = PyDict::new(py);
@@ -2494,10 +2495,34 @@ fn returns_parameter(func: &Bound<'_, PyAny>) -> PyResult<bool> {
     let inspect = py.import("inspect")?;
     let signature = inspect.call_method("signature", (func,), Some(&kwargs))?;
     let returns = signature.getattr("return_annotation")?;
+    let (returns, _) = without_none(&returns)?;
     let origin = py
         .import("typing")?
         .call_method1("get_origin", (returns,))?;
     Ok(origin.is(py.get_type::<Parameter>()))
+}
+
+/// `annotation` without `None`, if it is a union of one type with it (`T | None`,
+/// `Optional[T]`), and whether it was; else `annotation` itself.
+fn without_none<'py>(annotation: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, bool)> {
+    let py = annotation.py();
+    if !allows_none(annotation)? || annotation.is_none() {
+        return Ok((annotation.clone(), false));
+    }
+    let typing = py.import("typing")?;
+    let none_type = py.None().bind(py).get_type();
+    let args = typing.call_method1("get_args", (annotation,))?;
+    let mut others = Vec::new();
+    for arg in args.try_iter()? {
+        let arg = arg?;
+        if !arg.is(&none_type) {
+            others.push(arg);
+        }
+    }
+    match <[_; 1]>::try_from(others) {
+        Ok([only]) => Ok((only, true)),
+        Err(_) => Ok((annotation.clone(), false)),
+    }
 }
 
 /// What shows results annotated like this, if they are seen in a tab of their
@@ -2783,6 +2808,37 @@ fn register(
                  so it needs a default, or an annotation which allows None"
             )));
         }
+        // What a node may leave unused (`-> Parameter[T] | None`) gives nothing
+        // then, as a conditional which chooses nothing.
+        let unused_by = match bound {
+            Some(Source::Node(n)) => may_be_unused(n.get()).then_some(n),
+            Some(Source::Conditional(c)) => {
+                let c = c.get();
+                if let Some(Condition::Target(Target::Node(n))) = &c.condition
+                    && may_be_unused(n.get())
+                {
+                    return Err(PyTypeError::new_err(format!(
+                        "node `{name}`: `{pname}` cannot be decided by `{}`, which may return \
+                         None: a condition needs a value",
+                        n.get().name
+                    )));
+                }
+                c.branches.iter().find_map(|(_, branch)| match branch {
+                    BranchOf::Parameter(Target::Node(n)) if may_be_unused(n.get()) => Some(n),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        if let Some(n) = unused_by
+            && !optional
+        {
+            return Err(PyTypeError::new_err(format!(
+                "node `{name}`: `{pname}` is bound to `{}`, which may return None, so it needs \
+                 a default, or an annotation which allows None",
+                n.get().name
+            )));
+        }
         inputs.push((pname, ty, default, choice, optional));
     }
     let returns = signature.getattr("return_annotation")?;
@@ -2833,7 +2889,10 @@ fn register(
         None => decider_of(&returns)?,
     };
     let returns = match &defines {
-        Some((ty, _)) => format!("Parameter[{ty}]"),
+        Some(Defines { ty, optional, .. }) => match optional {
+            true => format!("Parameter[{ty}] | None"),
+            false => format!("Parameter[{ty}]"),
+        },
         None => annotation_text(&returns)?,
     };
     if !decorations.select.is_empty() {
@@ -3104,9 +3163,15 @@ fn register(
         let tables = image.tables.iter().filter_map(table_id).collect();
         node.annotate = Some(AnnotateSpec { tables });
     }
-    let parameter = defines.map(|(ty, choice)| {
+    let parameter = defines.map(|defines| {
+        let Defines {
+            ty,
+            choice,
+            optional,
+        } = defines;
         let mut parameter = GraphParameter::new(ty, Some(name.clone()));
         parameter.source = Some(node.id);
+        parameter.optional = optional;
         parameter.choices = choice.as_ref().map(|c| c.choices.clone());
         staged.push(parameter, choice.map(|c| c.values))
     });
@@ -3168,6 +3233,18 @@ fn allows_none(annotation: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(false)
 }
 
+/// Whether `node` defines a parameter and may return `None` for it
+/// (`-> Parameter[T] | None`), which leaves the parameter unused.
+fn may_be_unused(node: &Node) -> bool {
+    let g = global();
+    // From before `clear_graph`: reported when binding to it.
+    node.epoch == g.epoch
+        && node
+            .parameter
+            .and_then(|p| g.graph.parameter(p))
+            .is_some_and(|p| p.optional)
+}
+
 /// The type of the parameter `node` defines, and what can be chosen for it.
 fn defined(py: Python<'_>, node: &Node, parameter: ParamId) -> Option<(String, Option<Choice>)> {
     let g = global();
@@ -3188,12 +3265,21 @@ fn defined(py: Python<'_>, node: &Node, parameter: ParamId) -> Option<(String, O
     Some((found.ty.clone(), choice))
 }
 
-/// For a return annotation of `Parameter[T]`: `T` as text, and what can be chosen
-/// for it. `None` for other annotations.
-fn returned_parameter(
-    node: &str,
-    returns: &Bound<'_, PyAny>,
-) -> PyResult<Option<(String, Option<Choice>)>> {
+/// What a node defining a parameter says of it by its return annotation.
+struct Defines {
+    /// `T` of `Parameter[T]`, as text.
+    ty: String,
+    /// What can be chosen for it.
+    choice: Option<Choice>,
+    /// `Parameter[T] | None`: the node may say that it is not used.
+    optional: bool,
+}
+
+/// For a return annotation of `Parameter[T]` or `Parameter[T] | None` (also
+/// written `Optional[Parameter[T]]`): what it says. `None` for other annotations.
+fn returned_parameter(node: &str, returns: &Bound<'_, PyAny>) -> PyResult<Option<Defines>> {
+    let (returns, optional) = without_none(returns)?;
+    let returns = &returns;
     let py = returns.py();
     let typing = py.import("typing")?;
     let class = py.get_type::<Parameter>();
@@ -3220,7 +3306,11 @@ fn returned_parameter(
     if choice.is_none() && ValueType::from_annotation(&ty).is_none() {
         return refused();
     }
-    Ok(Some((ty, choice)))
+    Ok(Some(Defines {
+        ty,
+        choice,
+        optional,
+    }))
 }
 
 fn stale(input: &str) -> PyErr {

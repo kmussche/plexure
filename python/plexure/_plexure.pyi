@@ -37,7 +37,9 @@ class Parameter(Generic[T]):
 
     A node can also return one, annotated ``Parameter[T]``, to say what its
     parameter is like: ``@bind`` inputs to that node to give them the value. It
-    then has the name of the node.
+    then has the name of the node. Annotated ``Parameter[T] | None``, the node
+    may return ``None``: the parameter is not used then, and the inputs bound to
+    it get ``None`` or their default.
     """
 
     name: str | None

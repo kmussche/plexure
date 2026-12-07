@@ -382,6 +382,10 @@ pub struct ParamReport {
     pub error: Option<String>,
     /// What can be chosen, if not anything of the type.
     pub choices: Vec<String>,
+    /// The node defining it, if that returned `None`: the parameter is not used
+    /// with the current settings (what is entered is kept for when it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused_by: Option<String>,
 }
 
 /// How a session is, as far as a command asked about.
@@ -649,6 +653,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
                 entered: p.state.entered,
                 error: p.state.error.clone(),
                 choices,
+                unused_by: graph.unused_parameter(p.key).map(name_of),
             }
         })
         .collect();
@@ -772,6 +777,9 @@ fn parameter_line(param: &ParamReport) -> String {
     }
     if !param.choices.is_empty() {
         let _ = write!(line, " [one of: {}]", param.choices.join(", "));
+    }
+    if let Some(node) = &param.unused_by {
+        let _ = write!(line, " — not used: `{node}` returned None");
     }
     line
 }

@@ -4510,6 +4510,53 @@ fn a_defined_parameter_waits_for_its_node() {
     assert!(has(&harness, "invalid"));
 }
 
+/// `channels() -> Parameter[int] | None` and `pick(c=channels)`.
+fn optional_channels() -> Graph {
+    let mut g = GraphBuilder::new();
+    let channels = g
+        .add_node("channels", None, vec![], "Parameter[int] | None")
+        .unwrap();
+    let p = g.add_parameter("int", Some("channels".into()));
+    g.parameters[p.0].source = Some(channels);
+    g.parameters[p.0].optional = true;
+    let c = input("c", "int | None", Binding::Parameter { parameter: p });
+    g.add_node("pick", None, vec![c], "int").unwrap();
+    g.build().unwrap()
+}
+
+#[test]
+fn a_parameter_its_node_returned_none_for_is_grayed_and_cannot_be_entered() {
+    let (mock, mut harness) = connected(optional_channels());
+    let disabled = |harness: &Harness<'static, PlexureApp>| {
+        let field = harness.get_by_label("value of channels");
+        field.accesskit_node().is_disabled()
+    };
+    let in_use = |mock: &Mock| {
+        let state = mock.0.borrow();
+        let key = ParamKey::Explicit {
+            parameter: ParamId(0),
+        };
+        state.engine.graph().parameter_in_use(key)
+    };
+    let run = mock.run_of(0);
+    mock.update(|s| s.engine.done(run, Output::default()));
+    steps(&mut harness);
+    // Still there, so that nothing moves.
+    assert!(disabled(&harness) && !in_use(&mock));
+
+    mock.update(|s| s.engine.recompute(NodeId(0)));
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            parameter: Some(Box::default()),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    steps(&mut harness);
+    assert!(!disabled(&harness) && in_use(&mock));
+}
+
 #[test]
 fn highlighting_follows_definitions_when_chosen() {
     use Relation::{Selected, Upstream};

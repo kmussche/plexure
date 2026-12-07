@@ -526,6 +526,17 @@ pub struct Parameter {
     /// The node which returns what the parameter is like, if one does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<NodeId>,
+    /// [`Self::source`] may return `None` (`-> Parameter[T] | None`): the
+    /// parameter is then not used, see [`Self::unused`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    /// What [`Self::source`] returned last was `None`, found by the engine
+    /// ([`Graph::choose_with`]). The inputs bound to it are then as one whose
+    /// conditional binding chose nothing: their edges from it are
+    /// [`EdgeKind::Branch`], so it is in no parameter set, and they are given
+    /// nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unused: bool,
 }
 
 impl Parameter {
@@ -539,6 +550,8 @@ impl Parameter {
             choices: None,
             limits: Limits::default(),
             source: None,
+            optional: false,
+            unused: false,
         }
     }
 
@@ -575,6 +588,9 @@ pub enum GraphError {
     BadConditional(String),
     /// A node which cannot say what a parameter is like does so.
     BadSource(String),
+    /// A parameter is said to be optional, or not used, without a node which
+    /// may return `None` for it.
+    BadOptional(String),
     /// A node which runs in the browser queries the database.
     BrowserHistory(String),
     /// A node which runs in the browser sets parameters.
@@ -617,6 +633,11 @@ impl fmt::Display for GraphError {
             }
             Self::BadMetadata(why) | Self::BadConditional(why) => write!(f, "{why}"),
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
+            Self::BadOptional(parameter) => write!(
+                f,
+                "parameter `{parameter}` can only be unused if a node defines it and may \
+                 return None"
+            ),
             Self::BrowserHistory(node) => write!(
                 f,
                 "node `{node}` cannot query a history: a browser node has no database"
@@ -732,10 +753,26 @@ impl Graph {
         self.index.inactive.get(node.0) == Some(&true)
     }
 
-    /// Whether any node in use is affected by `key`, or it affects none at all.
+    /// Whether any node in use is affected by `key`, or it affects none at all;
+    /// not if the node defining it returned `None` ([`Parameter::unused`]).
     pub fn parameter_in_use(&self, key: ParamKey) -> bool {
+        if self.unused_parameter(key).is_some() {
+            return false;
+        }
         let nodes = self.downstream_set(key);
         nodes.is_empty() || nodes.iter().any(|&n| !self.inactive(n))
+    }
+
+    /// The node defining `key`, if it returned `None` for it last
+    /// ([`Parameter::unused`]).
+    pub fn unused_parameter(&self, key: ParamKey) -> Option<NodeId> {
+        match key {
+            ParamKey::Explicit { parameter } => {
+                let parameter = self.parameter(parameter).filter(|p| p.unused)?;
+                parameter.source
+            }
+            ParamKey::Implicit { .. } => None,
+        }
     }
 
     /// The conditional bindings: of which input of which node.
@@ -797,7 +834,7 @@ impl Graph {
             graph
                 .parameters
                 .iter()
-                .map(|p| p.source)
+                .map(|p| (p.source, p.optional))
                 .collect::<Vec<_>>()
         };
         sources(self) == sources(other)
@@ -2069,5 +2106,83 @@ mod tests {
         ));
         builder.nodes[pick.0].browser = true;
         assert!(builder.build().is_ok());
+    }
+
+    /// `channels() -> Parameter[int] | None`, `gain` and `pick(c=channels, g=gain)`.
+    fn optional_parameter() -> (Graph, ParamId, ParamId, NodeId) {
+        let mut g = GraphBuilder::new();
+        let channels = g
+            .add_node("channels", None, vec![], "Parameter[int] | None")
+            .unwrap();
+        let p = g.add_parameter("int", Some("channels".into()));
+        g.parameters[p.0].source = Some(channels);
+        g.parameters[p.0].optional = true;
+        let gain = g.add_parameter("int", Some("gain".into()));
+        let c = input("c", Binding::Parameter { parameter: p });
+        let gained = input("g", Binding::Parameter { parameter: gain });
+        let pick = g.add_node("pick", None, vec![c, gained], "int").unwrap();
+        (g.build().unwrap(), p, gain, pick)
+    }
+
+    #[test]
+    fn an_unused_parameter_is_as_a_branch_which_is_not_chosen() {
+        let (g, p, gain, pick) = optional_parameter();
+        let key = |parameter| ParamKey::Explicit { parameter };
+        assert_eq!(*g.parameter_set(pick), BTreeSet::from([key(p), key(gain)]));
+        assert!(g.parameter_in_use(key(p)) && g.unused_parameter(key(p)).is_none());
+
+        let unused = g.choose_with(&[], &BTreeSet::from([p, gain]));
+        // Only what may be unused is.
+        assert!(!unused.parameters()[gain.0].unused);
+        assert_eq!(unused.parameter_set(pick), &BTreeSet::from([key(gain)]));
+        assert!(!unused.parameter_in_use(key(p)));
+        assert_eq!(unused.unused_parameter(key(p)), Some(NodeId(0)));
+        let edge = unused
+            .incoming(Vertex::Node(pick))
+            .find(|e| e.input == Some(0));
+        assert_eq!(edge.map(|e| e.kind), Some(EdgeKind::Branch));
+        // The order and layout stay; the graph is not the same.
+        assert_eq!(unused.layers(), g.layers());
+        assert_ne!(unused, g);
+        assert!(unused.same_shape(&g));
+        assert_eq!(unused.choose_with(&[], &BTreeSet::new()), g);
+        // And as for conditional bindings: what any choice has, and what all have.
+        assert_eq!(unused.all_branches().parameter_set(pick).len(), 2);
+        assert_eq!(
+            g.no_branches().parameter_set(pick),
+            &BTreeSet::from([key(gain)])
+        );
+    }
+
+    #[test]
+    fn only_what_a_node_defines_may_be_unused_and_it_decides_nothing() {
+        let (g, p, gain, pick) = optional_parameter();
+        let change = |edit: &dyn Fn(&mut GraphBuilder)| {
+            let mut builder = g.to_builder();
+            edit(&mut builder);
+            builder.build()
+        };
+        assert!(matches!(
+            change(&|b| b.parameters[gain.0].optional = true),
+            Err(GraphError::BadOptional(_))
+        ));
+        assert!(matches!(
+            change(&|b| b.parameters[gain.0].unused = true),
+            Err(GraphError::BadOptional(_))
+        ));
+        let decided = Binding::Conditional(Conditional {
+            condition: Some(p),
+            by_node: None,
+            branches: vec![Branch {
+                label: "1".into(),
+                source: BranchSource::Parameter { parameter: gain },
+            }],
+            optional: true,
+            chosen: None,
+        });
+        assert!(matches!(
+            change(&|b| b.nodes[pick.0].inputs[1].binding = decided.clone()),
+            Err(GraphError::BadConditional(_))
+        ));
     }
 }

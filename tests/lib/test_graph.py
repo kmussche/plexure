@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 import pytest
 
@@ -935,6 +935,58 @@ def test_nodes_returning_parameters():
     # Calling it gives the parameter, and adds nothing to the graph.
     assert repr(threshold(3)) == "Parameter[float](max=3.0)"
     assert len(plexure.graph()["parameters"]) == 2
+
+
+def test_a_node_may_return_none_instead_of_a_parameter():
+    @node()
+    def channels(n: int) -> Parameter[int] | None:
+        return Parameter[int](max=n - 1) if n > 1 else None
+
+    @node()
+    def gain() -> Optional[Parameter[float]]:  # noqa: UP045
+        return None
+
+    @node()
+    @bind(c=channels, g=gain)
+    def pick(c: int | None, g: float = 1.0) -> str:
+        return f"{c} {g}"
+
+    g = plexure.graph()
+    assert [(p["name"], p.get("optional")) for p in g["parameters"]] == [
+        ("channels", True),
+        ("gain", True),
+    ]
+    assert by_name(g, "channels")["returns"] == "Parameter[int] | None"
+    c, _ = by_name(g, "pick")["inputs"]
+    assert c["binding"] == {"kind": "parameter", "parameter": 0}
+    assert channels(1) is None
+
+
+def test_what_is_bound_to_a_parameter_which_may_be_unused_takes_none():
+    @node()
+    def channels() -> Parameter[int] | None:
+        return None
+
+    with pytest.raises(TypeError, match="may return None, so it needs a default"):
+
+        @node()
+        @bind(c=channels)
+        def strict(c: int) -> int:
+            return c
+
+    with pytest.raises(TypeError, match="cannot be decided by `channels`"):
+
+        @node()
+        @bind(c=plexure.conditional({1: channels}, channels))
+        def decided(c: int | None) -> int:
+            return c or 0
+
+    @node()
+    @bind(c=plexure.conditional(channels, Parameter[bool]("flag")))
+    def branch(c: int | None) -> int:
+        return c or 0
+
+    assert [n["name"] for n in plexure.graph()["nodes"]] == ["channels", "branch"]
 
 
 @pytest.mark.parametrize(

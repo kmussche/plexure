@@ -12,13 +12,15 @@ use crate::recent::{self, RecentValues};
 use crate::saved::SavedValue;
 use crate::select;
 use crate::value::{Kind, Limits};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Default)]
 pub(super) struct Params {
     values: BTreeMap<ParamKey, ParamState>,
     /// See [`Param::limits`]; those without any are not there.
     limits: BTreeMap<ParamKey, Limits>,
+    /// See [`Param::unused`].
+    unused: BTreeSet<ParamKey>,
     /// See [`Param::recent`], by what identifies parameters across reloads.
     recent: BTreeMap<(String, String), Vec<String>>,
     store: Option<Box<dyn RecentValues>>,
@@ -49,6 +51,20 @@ impl Params {
         self.limits.get(&key)
     }
 
+    /// The parameters whose nodes returned `None` last, see [`Param::unused`].
+    pub(super) fn unused(&self) -> &BTreeSet<ParamKey> {
+        &self.unused
+    }
+
+    /// Notes whether the node defining `key` returned `None`; `true` if that
+    /// is news.
+    pub(super) fn set_unused(&mut self, key: ParamKey, unused: bool) -> bool {
+        match unused {
+            true => self.unused.insert(key),
+            false => self.unused.remove(&key),
+        }
+    }
+
     /// The text entered for a parameter, if there is one.
     pub(super) fn text(&self, key: ParamKey) -> Option<String> {
         self.values.get(&key).and_then(|state| state.text.clone())
@@ -71,12 +87,14 @@ impl Params {
             .iter()
             .filter_map(|p| Some((p.key, p.limits.clone()?)))
             .collect();
+        self.unused = params.iter().filter(|p| p.unused).map(|p| p.key).collect();
     }
 
     /// Forgets all values, before switching to an unrelated graph.
     pub(super) fn clear(&mut self) {
         self.values.clear();
         self.limits.clear();
+        self.unused.clear();
         self.recent.clear();
     }
 
@@ -88,6 +106,7 @@ impl Params {
             state: self.values.get(&key).cloned().unwrap_or_default(),
             limits: self.limits.get(&key).cloned(),
             pending,
+            unused: self.unused.contains(&key),
             recent: self.recent_of(graph, key),
         }
     }
@@ -268,6 +287,8 @@ impl Params {
         }
         self.values.clear();
         self.limits.clear();
+        // What the nodes return is found again.
+        self.unused.clear();
         for key in graph.parameter_keys() {
             let (state, last) = old.remove(&identity(graph, key)).unzip();
             let limits = match key {

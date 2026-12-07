@@ -5,7 +5,11 @@ Run `python examples/parameters.py` to open it in the native UI, or
 
 Change some values: the Runs tab lists what ran, with the values it ran with. "↺ Reset"
 above the inputs restores the defaults, and "Parameter nodes" above the outputs hides the
-rows of `threshold`, `pick` and `sample`.
+rows of `threshold`, `pick`, `sample` and `window`.
+
+`window` returns `None` while there are fewer than 10 values: set `count` below 10 and
+its parameter is grayed out, and `smoothed` gets `None` for it. What you entered comes
+back with 10 values or more.
 
 Hover a name in "Inputs & Outputs" for its documentation, written in Markdown; "Read
 more…" in that of `values` shows all of it. In the file browser, hover a file for its
@@ -95,6 +99,24 @@ def above(data: list, least: float, name: str) -> str:
 @bind(first=pick, second=sample)
 def chosen(first: float, second: float) -> float:
     return first - second
+
+
+@node()
+@bind(data=values)
+def window(data: list) -> Parameter[int] | None:
+    "Not used for fewer than 10 values: then it returns None"
+    if len(data) < 10:
+        return None
+    return Parameter[int](min=1, max=len(data) // 2, default=3)
+
+
+@node()
+@bind(data=values, size=window)
+def smoothed(data: list, size: int | None) -> list:
+    "Running means over `window` values; the values themselves while it is not used"
+    if size is None:
+        return data
+    return [sum(data[i : i + size]) / size for i in range(len(data) - size + 1)]
 
 
 if __name__ == "__main__":

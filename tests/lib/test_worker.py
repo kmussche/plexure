@@ -2285,6 +2285,48 @@ def test_path_results_are_shown_and_stored_as_text(start):
     }
 
 
+OPTIONAL_PARAMETER = """
+from plexure import Parameter, bind, node
+
+@node()
+def channels(n: int) -> Parameter[int] | None:
+    return Parameter[int](max=n - 1) if n > 1 else None
+
+@node()
+def strict() -> Parameter[int]:
+    return None  # pyright: ignore[reportReturnType]
+
+@node()
+@bind(c=channels)
+def pick(c: int | None, *, scale: int = 2) -> str:
+    return repr(c)
+
+@node()
+@bind(c=channels)
+def defaulted(c: int = 7) -> str:
+    return repr(c)
+"""
+
+
+def test_a_node_returning_none_for_a_parameter_says_it_is_not_used(start):
+    worker, loaded = start(OPTIONAL_PARAMETER)
+    assert [p.get("optional") for p in loaded["graph"]["parameters"]] == [True, None]
+    n = {"kind": "value", "name": "n", "ty": "int", "text": "1"}
+    output = run(worker, 0, 1, [n])
+    assert "parameter" not in output
+    assert output["text"] == "None"
+    n["text"] = "3"
+    assert run(worker, 0, 2, [n])["parameter"] == {"max": "2"}
+    # Only where the annotation says so.
+    send(worker, op="run", run=3, node=1, args=[])
+    assert receive(worker)["event"] == "failed"
+    # What is bound to it is given nothing: None, or the default.
+    absent = {"kind": "absent", "name": "c"}
+    scale = {"kind": "value", "name": "scale", "ty": "int", "text": "2"}
+    assert run(worker, 2, 4, [absent, scale])["text"] == "None"
+    assert run(worker, 3, 5, [absent])["text"] == "7"
+
+
 IMGUI = """
 import plexure
 from imgui_bundle import imgui

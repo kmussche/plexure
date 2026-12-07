@@ -174,6 +174,11 @@ impl Index {
                 continue;
             }
             let edges = input.binding.edges_in(node.id, i, self.wide);
+            let parameters = &graph.parameters;
+            let edges: Vec<Edge> = edges
+                .into_iter()
+                .map(|edge| super::edges::in_use(edge, parameters, self.wide))
+                .collect();
             if edges.is_empty() {
                 // An implicit one, if it is a parameter at all.
                 found.extend(graph.input_parameter(node.id, i));

@@ -441,6 +441,26 @@ def select(t: float) -> int: ...   # receives the value entered
   parameter. So 🔄 and 🗑 do not pass this way, and highlighting only when asked to (see
   "User interface").
 - The output of the node is the `Parameter` as text.
+- **Optional.** Annotated `Parameter[T] | None` (or `Optional[Parameter[T]]`), the node may
+  return `None`: with the current settings the parameter is **not used**
+  (`graph::Parameter::optional`; the worker answers without `Output::parameter`). An input
+  bound to it is then treated exactly as one whose conditional binding chose nothing (see
+  "Conditional bindings"): it gets `None`, or its Python default (`Arg::Absent`), its edge
+  from the parameter is a `Branch` edge, so the parameter is in no parameter set and not
+  part of any key (its column is empty in stored rows, see "Persistence"), and changing it
+  computes nothing. The engine notes it (`Param::unused`, `graph::Parameter::unused`, in
+  the graph of the snapshot) until the node returns a `Parameter` again; while the node
+  runs again, the nodes bound to it wait as for any defined parameter, and keep what they
+  have. A change between used and not used computes the nodes bound to it again (or finds
+  what is kept for them).
+  - Inputs bound to such a node (also as a branch of a `conditional`) must take `None`: an
+    annotation which allows it, or a default; else binding fails. It cannot be the
+    condition of a `conditional`.
+  - The parameter stays in the inputs panel, grayed out as parameters not in use are, its
+    field disabled, with "Not used with the current settings: `node` returned None" as
+    tooltip; the graph view grays its box. The value entered is kept (`plexure set` is
+    accepted and stored) and used again when the node returns a `Parameter`; `plexure
+    show` adds "not used: `node` returned None" to its line.
 
 ### Conditional bindings
 `@bind(x=conditional(...))` feeds an input from one of several **branches**, chosen by the
@@ -1386,7 +1406,9 @@ repository, or else its full path. It has:
   the user interface. Where inputs are bound conditionally (see "Conditional bindings"),
   upstream is that of every branch, and a column which only some branches have may be empty
   (NULL, no `NOT NULL`): where the result was computed with another branch. Such rows are found
-  with `IS`, not `=`. The same goes for `q:` and `a:` columns;
+  with `IS`, not `=`. The same goes for `q:` and `a:` columns, and for the column of a
+  parameter whose node may return `None` (see "Parameters defined by nodes"): empty where
+  it was not used. Whether it may is part of the fingerprint;
 - a column `v:<node>` per versioned node upstream;
 - a column `q:<node>` per node queried by it or upstream of it, with a digest of the data;
 - a column `result`;

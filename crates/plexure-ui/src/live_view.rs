@@ -250,7 +250,22 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     supported.is_none(),
                     Selection::Parameter(key),
                 );
-                let unused = (!in_use).then(|| "Not used with the choices made".to_owned());
+                // Not used as the node defining it returned None: nothing to enter.
+                let unused_by = app
+                    .snapshot
+                    .graph
+                    .unused_parameter(key)
+                    .and_then(|source| app.snapshot.graph.node(source))
+                    .map(|node| {
+                        format!(
+                            "Not used with the current settings: `{}` returned None",
+                            node.name
+                        )
+                    });
+                let unused = match &unused_by {
+                    Some(why) => Some(why.clone()),
+                    None => (!in_use).then(|| "Not used with the choices made".to_owned()),
+                };
                 let hint = [Some(ty.clone()), limits.describe(), unused];
                 let hint = hint.into_iter().flatten().collect::<Vec<_>>().join("\n");
                 match &limits.description {
@@ -269,7 +284,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .filter(|_| param.pending)
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
-                let enabled = waiting.is_none() && !app.offline;
+                let enabled = waiting.is_none() && unused_by.is_none() && !app.offline;
                 let response = ui.add_enabled_ui(enabled, |ui| match supported {
                     None => {
                         ui.weak(format!("unsupported data type: {ty}"));
@@ -298,8 +313,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                         app.input_rects.push((label.clone(), rect));
                     }
                 });
-                if let Some(waiting) = waiting {
-                    response.response.on_hover_text(waiting);
+                if let Some(why) = waiting.or(unused_by) {
+                    response.response.on_hover_text(why);
                 }
                 ui.set_opacity(1.0);
                 ui.end_row();

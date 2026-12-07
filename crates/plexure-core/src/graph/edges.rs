@@ -71,9 +71,12 @@ pub enum EdgeKind {
     /// Selecting in the results of a node sets a parameter.
     Select,
     /// An input could be fed by a node or a parameter, but another source is
-    /// in use ([`Binding::Conditional`]). It orders, so that what is chosen
-    /// can change without changing the graph's layout, but nothing waits for
-    /// it or gets from it.
+    /// in use ([`Binding::Conditional`]), or none: also an input bound to a
+    /// parameter whose node returned `None` ([`Parameter::unused`]). It orders,
+    /// so that what is chosen can change without changing the graph's layout,
+    /// but nothing waits for it or gets from it.
+    ///
+    /// [`Parameter::unused`]: super::Parameter::unused
     Branch,
     /// The value of a parameter says what an input is fed by
     /// ([`Binding::Conditional`]).
@@ -154,7 +157,8 @@ impl EdgeKind {
             ),
             Self::Branch => (
                 "branch not in use",
-                "`from` could feed this input, but another source is in use. It only orders.",
+                "`from` could feed this input, but another source, or none, is in use. It \
+                 only orders.",
             ),
             Self::Condition => (
                 "condition",
@@ -420,14 +424,26 @@ impl Node {
     }
 }
 
+/// `edge` as it is with the parameters in use: unless `wide`, an argument of
+/// one which is not ([`Parameter::unused`]) is a [`EdgeKind::Branch`] edge, as
+/// that of a branch which is not chosen.
+pub(super) fn in_use(mut edge: Edge, parameters: &[Parameter], wide: bool) -> Edge {
+    let parameter = edge.from.parameter().and_then(|p| parameters.get(p.0));
+    if !wide && edge.kind == EdgeKind::Argument && parameter.is_some_and(|p| p.unused) {
+        edge.kind = EdgeKind::Branch;
+    }
+    edge
+}
+
 /// All relations: what the nodes declare, the editing of tables, then what
-/// defines parameters.
+/// defines parameters, as they are with the parameters in use ([`in_use`]).
 pub(super) fn declared<'a>(
     nodes: &'a [Node],
     parameters: &'a [Parameter],
     wide: bool,
 ) -> impl Iterator<Item = Edge> + 'a {
     let declared = nodes.iter().flat_map(move |n| n.edges_in(wide));
+    let declared = declared.map(move |edge| in_use(edge, parameters, wide));
     // Which nodes edit what a node queries.
     let tabled = nodes.iter().flat_map(move |node| {
         let inputs = node.inputs.iter().enumerate();

@@ -63,6 +63,10 @@ pub struct Param {
     /// The node defining it has no current result, so no value can be entered.
     #[serde(default)]
     pub pending: bool,
+    /// The node defining it returned `None` last: it is not used, and what is
+    /// bound to it is given nothing ([`crate::graph::Parameter::unused`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unused: bool,
     /// With `keep_recent`, the values used, the latest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<String>,
@@ -636,7 +640,19 @@ impl Engine {
         let Some(NodeState::Done { output, .. }) = self.nodes.get(node.0) else {
             return;
         };
-        let limits = output.parameter.as_deref().cloned().unwrap_or_default();
+        let returned = output.parameter.as_deref().cloned();
+        // `None`: not used, until it returns a parameter again. What it was like
+        // and the value stay.
+        let optional = matches!(key, ParamKey::Explicit { parameter }
+            if self.graph.parameter(parameter).is_some_and(|p| p.optional));
+        let unused = optional && returned.is_none();
+        if self.params.set_unused(key, unused) {
+            self.use_branches();
+        }
+        if unused {
+            return;
+        }
+        let limits = returned.unwrap_or_default();
         // What may have been computed with meanwhile.
         let before = self.last_resolved(key);
         if !self.params.define(&self.graph, key, limits) {
@@ -1554,6 +1570,11 @@ impl Engine {
     /// Puts in use the branches which the values of the conditions of conditional
     /// bindings choose. What follows from the edges comes with them: which
     /// parameters affect a node, and what a node waits for.
+    ///
+    /// So are the optional parameters whose nodes returned `None`
+    /// ([`crate::graph::Parameter::unused`]): the inputs bound to one coming
+    /// into use or out of it are given something else, so they are computed
+    /// again.
     fn use_branches(&mut self) {
         let chosen: Vec<_> = self
             .graph
@@ -1568,7 +1589,28 @@ impl Engine {
                 (node, input, branch)
             })
             .collect();
-        self.graph = self.graph.choose(&chosen);
+        let unused = self.params.unused().iter().filter_map(|key| match key {
+            ParamKey::Explicit { parameter } => Some(*parameter),
+            ParamKey::Implicit { .. } => None,
+        });
+        let before = self.graph.clone();
+        self.graph = self.graph.choose_with(&chosen, &unused.collect());
+        let changed = before
+            .parameters()
+            .iter()
+            .zip(self.graph.parameters())
+            .filter(|(old, new)| old.unused != new.unused);
+        let mut nodes = BTreeSet::new();
+        for (_, parameter) in changed {
+            let key = ParamKey::Explicit {
+                parameter: parameter.id,
+            };
+            nodes.extend(before.downstream_set(key));
+            nodes.extend(self.graph.downstream_set(key));
+        }
+        if !nodes.is_empty() {
+            self.invalidate(nodes);
+        }
     }
 
     /// The label of the branch the result of `node` chooses, once it has one.
@@ -1711,9 +1753,10 @@ impl Engine {
         match found.and_then(|b| Some((b, conditional.branches.get(b)?))) {
             Some((b, branch)) => match branch.source {
                 BranchSource::Node { node } => Resolved::Binding(Binding::Node { node }),
-                BranchSource::Parameter { parameter } => {
-                    Resolved::Binding(Binding::Parameter { parameter })
-                }
+                // Also a parameter its node said is not used: nothing then.
+                BranchSource::Parameter { parameter } => self
+                    .unused(parameter)
+                    .unwrap_or(Resolved::Binding(Binding::Parameter { parameter })),
                 BranchSource::Constant => Resolved::Constant(b),
             },
             None if conditional.optional => Resolved::Absent,
@@ -1726,6 +1769,18 @@ impl Engine {
                 ))
             }
         }
+    }
+
+    /// What an input bound to `parameter` is, if its node returned `None` for it
+    /// ([`crate::graph::Parameter::unused`]): nothing, as an input whose
+    /// conditional binding chose nothing, once the node is done.
+    fn unused(&self, parameter: ParamId) -> Option<Resolved> {
+        let key = ParamKey::Explicit { parameter };
+        self.graph.unused_parameter(key)?;
+        Some(match self.value_of(key) {
+            Err(waits) if self.pending(key) => Resolved::Held(waits),
+            _ => Resolved::Absent,
+        })
     }
 
     fn next_state(&mut self, id: NodeId, needed: bool) -> NodeState {
@@ -1758,8 +1813,14 @@ impl Engine {
             // A conditional binding is what its branch in use is, once the value
             // of its condition is known.
             let chosen;
-            let binding = match &input.binding {
-                Binding::Conditional(conditional) => match self.branch(id, i, conditional) {
+            let resolved = match &input.binding {
+                Binding::Conditional(conditional) => Some(self.branch(id, i, conditional)),
+                // As one whose conditional chose nothing.
+                Binding::Parameter { parameter } => self.unused(*parameter),
+                _ => None,
+            };
+            let binding = match resolved {
+                Some(resolved) => match resolved {
                     Resolved::Binding(binding) => {
                         chosen = binding;
                         &chosen
@@ -1788,7 +1849,7 @@ impl Engine {
                         continue;
                     }
                 },
-                other => other,
+                None => &input.binding,
             };
             if let Binding::Query {
                 node: from,

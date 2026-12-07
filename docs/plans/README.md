@@ -23,7 +23,7 @@ discussed with the maintainer once 01–08 are done.
 | 04 | [Watching imported project modules](04-watch-imported-modules.md) | S–M | – | done |
 | 05 | [Stable layout of zoomed plotnine plots](05-plot-zoom-layout.md) | S | – | done |
 | 06 | [Transform bindings](06-transform-bindings.md) | M | – | done |
-| 07 | [Optional parameter nodes](07-optional-parameter-nodes.md) | M | – | ready |
+| 07 | [Optional parameter nodes](07-optional-parameter-nodes.md) | M | – | done |
 | 08 | [Database explorer](08-database-explorer.md) | M–L | 02 | ready |
 | 09 | [Parameter contexts (engine core)](09-parameter-contexts.md) | L | 01–08 | **hold: details to be discussed after 08** |
 | 10 | [Parameter sweeps](10-parameter-sweeps.md) | M–L | 09 | hold |
