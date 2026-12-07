@@ -26,8 +26,9 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Identifies a version of the source file, to detect changes.
-pub type Fingerprint = Option<(SystemTime, u64)>;
+/// Identifies a version of the source file and the modules it imports, to detect
+/// changes: a file which is missing has `None`, so that deleting one counts.
+pub type Fingerprint = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 
 impl Source {
     /// Files are imported with `$PLEXURE_PYTHON`, default `python3`, which must be
@@ -164,10 +165,35 @@ impl Source {
         }
     }
 
-    /// Changes whenever the source file is modified.
-    pub fn fingerprint(&self) -> Fingerprint {
-        let meta = std::fs::metadata(self.path.as_ref()?).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+    /// Changes whenever the source file or one of `files` (the modules it
+    /// imported, as the worker said) is modified or removed. The script comes
+    /// first; empty without a script.
+    pub fn fingerprint(&self, files: &[PathBuf]) -> Fingerprint {
+        let Some(script) = &self.path else {
+            return Vec::new();
+        };
+        let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok() == b.canonicalize().ok();
+        let mut all: Vec<PathBuf> = vec![absolute(script)];
+        for file in files {
+            if !all.iter().any(|known| same(known, file)) {
+                all.push(file.clone());
+            }
+        }
+        all.into_iter()
+            .map(|path| {
+                let stamp = std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+                (path, stamp)
+            })
+            .collect()
+    }
+
+    /// Whether the script itself can be read.
+    pub fn exists(&self) -> bool {
+        self.fingerprint(&[])
+            .first()
+            .is_some_and(|(_, stamp)| stamp.is_some())
     }
 
     pub fn python(&self) -> String {

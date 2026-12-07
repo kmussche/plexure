@@ -216,6 +216,17 @@ fn key_of(path: &Path) -> String {
 }
 
 impl State {
+    /// The files the latest load found the chosen file to depend on (the
+    /// previous ones if that failed).
+    fn watched(&self) -> Vec<PathBuf> {
+        // Those of another file are not.
+        let script = self.source.fingerprint(&[]);
+        if self.loaded.first().map(|(path, _)| path) != script.first().map(|(path, _)| path) {
+            return Vec::new();
+        }
+        self.loaded.iter().map(|(path, _)| path.clone()).collect()
+    }
+
     /// Seconds since the session started, by which drivers measure time.
     fn now(&self) -> f64 {
         self.epoch.0.elapsed().as_secs_f64()
@@ -299,9 +310,9 @@ impl State {
         let chosen = self.source.file().as_ref() == Some(&path);
         let parked = Parked {
             loaded: if chosen {
-                self.loaded
+                self.loaded.clone()
             } else {
-                computed.fingerprint
+                computed.fingerprint.clone()
             },
             error: self.error.clone().filter(|_| chosen),
             computed,
@@ -474,7 +485,7 @@ impl Session {
         let file = restore.file.filter(|_| state.source.file_name().is_none());
         let source = file.and_then(|f| state.source.open(&f).ok());
         // A file that is gone by now is not worth an error.
-        let source = source.filter(|s| s.fingerprint().is_some());
+        let source = source.filter(Source::exists);
         state.release();
         if let Some(source) = source {
             state.source = source;
@@ -571,7 +582,7 @@ impl Session {
             if !again {
                 state.loading = None;
                 state.error = None;
-                state.loaded = state.shown.fingerprint;
+                state.loaded = state.shown.fingerprint.clone();
                 state.changed = false;
             }
             if retry {
@@ -617,7 +628,7 @@ impl Session {
             state.source = state.source.without_file();
             state.loading = None;
             state.error = None;
-            state.loaded = None;
+            state.loaded = Vec::new();
             state.changed = false;
         }
         self.inner.publish(&mut state);
@@ -791,7 +802,7 @@ impl Session {
     /// Reloads if the script changed since the last load.
     pub fn reload_if_changed(&self) {
         let mut state = self.lock();
-        if state.source.fingerprint() != state.loaded {
+        if state.source.fingerprint(&state.watched()) != state.loaded {
             self.start_loading(&mut state);
         }
     }
@@ -800,7 +811,7 @@ impl Session {
     /// load, without loading it.
     pub fn check_changes(&self) {
         let mut state = self.lock();
-        let changed = state.source.fingerprint() != state.loaded;
+        let changed = state.source.fingerprint(&state.watched()) != state.loaded;
         if changed != state.changed {
             state.changed = changed;
             self.inner.publish(&mut state);
@@ -1559,7 +1570,7 @@ impl Session {
             return;
         }
         // Taken before loading, so changes made while loading trigger another load.
-        state.loaded = state.source.fingerprint();
+        state.loaded = state.source.fingerprint(&state.watched());
         state.changed = false;
         state.next_worker += 1;
         // Without a file there is nothing to import: the graph stays empty.
@@ -1647,7 +1658,22 @@ impl Inner {
         }
     }
 
-    fn loaded(&self, state: &mut State, graph: Graph, browser: Option<Box<BrowserSources>>) {
+    fn loaded(
+        &self,
+        state: &mut State,
+        graph: Graph,
+        browser: Option<Box<BrowserSources>>,
+        sources: Vec<PathBuf>,
+    ) {
+        // The modules it imported now count. Those watched before keep the
+        // stamp of when the load started, so a change meanwhile is noticed.
+        let before = std::mem::take(&mut state.loaded);
+        state.loaded = state.source.fingerprint(&sources);
+        for (path, stamp) in &mut state.loaded {
+            if let Some((_, old)) = before.iter().find(|(known, _)| known == path) {
+                *stamp = *old;
+            }
+        }
         let worker = state.loading.take();
         let path = state.source.file();
         state.error = None;
@@ -1682,7 +1708,7 @@ impl Inner {
         }
         state.shown.graph_version = state.graph_version;
         state.shown.source = Some(state.source.clone());
-        state.shown.fingerprint = state.loaded;
+        state.shown.fingerprint = state.loaded.clone();
         // Without nodes there is nothing a session would be for: dropping the
         // worker ends it.
         state.shown.worker = worker.filter(|_| !state.shown.engine().graph().nodes().is_empty());
@@ -1782,8 +1808,12 @@ impl Inner {
                 self.logs_changed(&state);
                 return;
             }
-            Some(Ok(Event::Loaded { graph, browser })) if loading => match graph.build() {
-                Ok(graph) => self.loaded(&mut state, graph, browser),
+            Some(Ok(Event::Loaded {
+                graph,
+                browser,
+                sources,
+            })) if loading => match graph.build() {
+                Ok(graph) => self.loaded(&mut state, graph, browser, sources),
                 Err(e) => self.load_failed(&mut state, e.to_string()),
             },
             Some(Ok(Event::LoadError { error })) if loading => {

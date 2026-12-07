@@ -13,6 +13,7 @@ use crate::value::{Choices, Limits};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Identifies one execution of a node.
 pub type RunId = u64;
@@ -284,6 +285,10 @@ pub enum Event {
         /// What browsers need to compute the browser nodes, if there are any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<Box<BrowserSources>>,
+        /// The script and the project's modules it imported, as absolute paths:
+        /// the files whose change makes a reload due.
+        #[serde(default)]
+        sources: Vec<PathBuf>,
     },
     /// Importing failed; sent first, after which the worker exits.
     LoadError {

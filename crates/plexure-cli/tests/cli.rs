@@ -624,6 +624,53 @@ fn reload_keeps_values_and_recomputes() {
 }
 
 #[test]
+fn changes_of_imported_project_modules_are_noticed() {
+    let path = script(
+        "import helper\nimport plexure\n\n\n@plexure.node()\ndef double(x: float) -> float:\n    return helper.FACTOR * x\n",
+    );
+    let directory = path.parent().unwrap().to_owned();
+    let module = directory.join("helper.py");
+    std::fs::write(&module, "FACTOR = 2\n").unwrap();
+    let installed = directory.join(".venv/lib/site-packages");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("other.py"), "X = 1\n").unwrap();
+    let session = session(&path);
+    session.wait_loaded();
+    session.check_changes();
+    assert!(!session.snapshot().changed);
+
+    // Not the project's.
+    std::fs::write(installed.join("other.py"), "X = 22\n").unwrap();
+    session.check_changes();
+    assert!(!session.snapshot().changed);
+
+    std::fs::write(&module, "FACTOR = 30\n").unwrap();
+    session.check_changes();
+    assert!(session.snapshot().changed);
+    session.reload_if_changed();
+    session.wait_loaded();
+    assert!(!session.snapshot().changed);
+    set(&session, "double.x", "1");
+    assert_eq!(result(&session, "double").0, "30.0");
+
+    // A module which breaks the import stays watched, so fixing it is noticed.
+    std::fs::write(&module, "raise RuntimeError('boom')\n").unwrap();
+    session.reload_if_changed();
+    session.wait_loaded();
+    assert!(session.snapshot().error.is_some());
+    std::fs::write(&module, "FACTOR = 4\n").unwrap();
+    session.check_changes();
+    assert!(session.snapshot().changed);
+
+    // As does removing it.
+    session.reload_if_changed();
+    session.wait_loaded();
+    std::fs::remove_file(&module).unwrap();
+    session.check_changes();
+    assert!(session.snapshot().changed);
+}
+
+#[test]
 fn a_file_that_fails_to_import_keeps_the_previous_graph_working() {
     let path = script(MATHS);
     let session = session(&path);

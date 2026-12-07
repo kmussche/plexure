@@ -893,6 +893,7 @@ mod tests {
         Event::Loaded {
             graph: graph().to_builder(),
             browser: None,
+            sources: Vec::new(),
         }
     }
 
@@ -1332,6 +1333,7 @@ mod tests {
         let loaded = Event::Loaded {
             graph: graph.to_builder(),
             browser: None,
+            sources: Vec::new(),
         };
         follower.event(1, Ok(loaded), 0.0);
         follower.take_actions(0.0);

@@ -53,3 +53,14 @@ changes of the project's own modules which the script imports, not only of the s
 
 - Reloading only the changed module (`importlib.reload`): a reload is a new worker.
 - File system notifications (inotify): the timers of `Backend::watch` stay.
+
+## Done
+
+As planned, with these details: the list is not kept in a separate field of the
+session but is the paths of the kept `Fingerprint` (`State::loaded`, `Computed::fingerprint`),
+which so also survives parking. When a load succeeds, files watched before keep the
+stamp taken when that load started (a change during the load is noticed); new ones get
+the current stamp. The paths of another script are not used when another file is
+chosen. Added `Source::exists`. The tests are `changes_of_imported_project_modules_are_noticed`
+(`tests/cli.rs`, including the import error and a removed module) and
+`test_loaded_lists_the_project_modules_the_script_imported`.

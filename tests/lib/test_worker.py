@@ -2618,3 +2618,17 @@ def test_the_display_example_shows_what_it_says(start):
     *_, failed = events_until(worker, "failed")
     assert failed["failure"]["message"] == "RuntimeError: stopped on purpose"
     assert displayed(worker, 12)["children"][0]["text"] == "2"
+
+
+def test_loaded_lists_the_project_modules_the_script_imported(start, tmp_path):
+    (tmp_path / "helper.py").write_text("FACTOR = 2\n")
+    installed = tmp_path / ".venv" / "site-packages"
+    installed.mkdir(parents=True)
+    (installed / "other.py").write_text("X = 1\n")
+    _, loaded = start(
+        "import sys\n"
+        "sys.path.append(sys.path[0] + '/.venv/site-packages')\n"
+        "import helper, other, plexure\n"
+    )
+    names = {Path(path).name for path in loaded["sources"]}
+    assert names == {"nodebook.py", "helper.py"}

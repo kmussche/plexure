@@ -1349,16 +1349,16 @@ def _combine(values: list, indices: list, multiple: bool) -> Any:
     return combined
 
 
-def _local_sources(script: Path) -> dict:
-    """The script and the modules it imported from its directory, by their paths
-    relative to that directory."""
+def _local_paths(script: Path) -> list[Path]:
+    """The script and the modules it imported from its directory (the project's
+    own: not hidden directories, nor what is installed), as absolute paths."""
     root = script.parent
     paths = [script]
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None)
         if file and file.endswith(".py") and name.split(".")[0] != "plexure":
             paths.append(Path(file).resolve())
-    files = {}
+    selected = []
     for path in paths:
         if not path.is_relative_to(root):
             continue
@@ -1369,8 +1369,18 @@ def _local_sources(script: Path) -> dict:
             for part in relative.parts
         ):
             continue
+        if path not in selected:
+            selected.append(path)
+    return selected
+
+
+def _local_sources(script: Path) -> dict:
+    """The files of ``_local_paths``, by their paths relative to the script's
+    directory."""
+    files = {}
+    for path in _local_paths(script):
         with tokenize.open(path) as file:
-            files[relative.as_posix()] = file.read()
+            files[path.relative_to(script.parent).as_posix()] = file.read()
     return files
 
 
@@ -1818,7 +1828,11 @@ class Worker:
             self.annotated = node_annotations()
             self.table_classes = table_classes()
             self.plots = [_makes_figures(a) for a in annotations]
-            loaded = {"event": "loaded", "graph": graph}
+            loaded = {
+                "event": "loaded",
+                "graph": graph,
+                "sources": [str(path) for path in _local_paths(script)],
+            }
             if any(node.get("browser") for node in graph["nodes"]):
                 loaded["browser"] = _browser_sources(script)
         except BaseException as error:

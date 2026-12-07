@@ -915,6 +915,14 @@ button, "Reload settings", which opens (or closes) a small window with:
     again), and the user decides when to reload;
   - "Reload automatically" ("watching"): the file is reloaded whenever it changes, and
     the "⟳ Reload" button is disabled.
+  - "The file" is the script and the project's modules it imported: the `.py` files of
+    modules in `sys.modules` below the script's directory, not in hidden directories,
+    `site-packages` or `dist-packages`, not plexure (the same rule as for the sources
+    sent to Pyodide, `_worker._local_paths`). The worker lists them (absolute paths) in
+    `Event::Loaded::sources` right after the import succeeded; modules imported later
+    (inside a node function) are not watched. Deleting one counts as a change. After an
+    import error the previous list stays (plus the script), so that fixing the module
+    which broke the import is noticed.
 - In the web UI, "Browser nodes": off, one worker (at first) or two workers (see "Nodes
   in the browser").
 
