@@ -165,6 +165,11 @@ pub struct MockState {
     pub plugin_all_queries: Vec<plexure_core::PluginAllQuery>,
     pub plugin_all_answers: Vec<plexure_core::PluginAllData>,
     pub plugin_all_handler: Option<PluginAllHandler>,
+    /// What the database has, what it was asked and the answers not yet taken.
+    /// Deleting a table removes it.
+    pub inventory: plexure_core::database::Inventory,
+    pub database_queries: Vec<plexure_core::database::DatabaseQuery>,
+    pub database_answers: Vec<plexure_core::database::DatabaseReply>,
 }
 
 /// Answers what a plugin is asked, with what the state is.
@@ -506,6 +511,26 @@ impl Mock {
         });
     }
 
+    /// Answers with [`MockState::inventory`], after deleting a table if asked to.
+    fn answer_database(&mut self, query: plexure_core::database::DatabaseQuery) {
+        use plexure_core::database::{DatabaseReply, TableAction};
+        let mut state = self.0.borrow_mut();
+        state.database_queries.push(query.clone());
+        let outcome = query.change.as_ref().map(|change| match change.action {
+            TableAction::Drop => {
+                state.inventory.tables.retain(|t| t.name != change.table);
+                Ok(format!("deleted `{}`", change.table))
+            }
+            _ => Err("not here".to_owned()),
+        });
+        let inventory = Ok(state.inventory.clone());
+        state.database_answers.push(DatabaseReply {
+            query,
+            inventory,
+            outcome,
+        });
+    }
+
     /// Answers right away from the handler of the state.
     fn answer_plugin(&mut self, query: plexure_core::PluginQuery) {
         let mut state = self.0.borrow_mut();
@@ -636,6 +661,7 @@ impl Backend for Mock {
             UiQuery::Doc(query) => self.answer_file_doc(query),
             UiQuery::Folders(query) => self.list_folders(query),
             UiQuery::Paths(query) => self.browse_paths(query),
+            UiQuery::Database(query) => self.answer_database(query),
         }
     }
     fn poll_replies(&mut self, _: &Context) -> Vec<UiReply> {
@@ -670,6 +696,11 @@ impl Backend for Mock {
             std::mem::take(&mut state.folders)
                 .into_iter()
                 .map(UiReply::Folders),
+        );
+        replies.extend(
+            std::mem::take(&mut state.database_answers)
+                .into_iter()
+                .map(UiReply::Database),
         );
         if std::mem::take(&mut state.stats_due) {
             replies.push(UiReply::Stats(state.stats.clone()));

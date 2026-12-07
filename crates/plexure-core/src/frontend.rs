@@ -5,6 +5,7 @@
 //! an arm where the session deals with it.
 
 use crate::annotations::Edit;
+use crate::database::{DatabaseQuery, DatabaseReply};
 use crate::doc::{DocQuery, FileDoc};
 use crate::files::{DirQuery, FolderQuery, Folders, Listing, PathListing, PathQuery};
 use crate::graph::{NodeId, ParamKey};
@@ -155,6 +156,10 @@ pub enum UiQuery {
     /// What there is to pick paths from in a directory; outside the root only
     /// where that may be changed. Slow.
     Paths(PathQuery),
+    /// What the database of results of the file shown has, after deleting,
+    /// archiving or migrating a table if asked to; that only where the root may
+    /// be changed. Slow.
+    Database(DatabaseQuery),
 }
 
 /// The answer to a [`UiQuery`].
@@ -172,6 +177,7 @@ pub enum UiReply {
     Doc(FileDoc),
     Folders(Folders),
     Paths(PathListing),
+    Database(DatabaseReply),
 }
 
 fn from_json<A: serde::de::DeserializeOwned>(text: &str) -> Result<A, String> {
@@ -231,13 +237,21 @@ impl UiQuery {
                 incomplete: false,
                 query,
             }),
+            Self::Database(query) => UiReply::Database(DatabaseReply {
+                outcome: query.change.is_some().then(|| Err(error.clone())),
+                inventory: Err(error),
+                query,
+            }),
         }
     }
 
     /// Whether answering may take long, as it reads many files: it is not to be
     /// done on the thread asking.
     pub fn slow(&self) -> bool {
-        matches!(self, Self::Search(_) | Self::Doc(_) | Self::Paths(_))
+        matches!(
+            self,
+            Self::Search(_) | Self::Doc(_) | Self::Paths(_) | Self::Database(_)
+        )
     }
 
     /// Whether the answer travels as bytes (the length of a header, the header and
@@ -270,6 +284,7 @@ impl UiQuery {
             Self::Doc(_) => UiReply::Doc(from_json(text)?),
             Self::Folders(_) => UiReply::Folders(from_json(text)?),
             Self::Paths(_) => UiReply::Paths(from_json(text)?),
+            Self::Database(_) => UiReply::Database(from_json(text)?),
             Self::Image(_) | Self::Frame(_) | Self::Plugin(_) => {
                 return Err("the answer should be binary".into());
             }
@@ -312,6 +327,7 @@ impl UiReply {
             Self::Doc(doc) => json(&doc),
             Self::Folders(folders) => json(&folders),
             Self::Paths(paths) => json(&paths),
+            Self::Database(database) => json(&database),
         }
     }
 }
@@ -395,6 +411,13 @@ mod tests {
             UiQuery::Paths(PathQuery {
                 dir: String::new(),
                 hidden: false,
+            }),
+            UiQuery::Database(DatabaseQuery::default()),
+            UiQuery::Database(DatabaseQuery {
+                change: Some(crate::database::TableChange {
+                    action: crate::database::TableAction::Drop,
+                    table: "a.py@f@1".into(),
+                }),
             }),
         ]
     }
@@ -528,6 +551,16 @@ mod tests {
             UiQuery::Stats => UiReply::Stats(Stats {
                 app: Some(5),
                 ..Stats::default()
+            }),
+            UiQuery::Database(query) => UiReply::Database(DatabaseReply {
+                query,
+                inventory: Ok(crate::database::Inventory {
+                    path: "/db.sqlite3".into(),
+                    bytes: 4096,
+                    may_change: true,
+                    ..Default::default()
+                }),
+                outcome: Some(Ok("deleted".into())),
             }),
             other => other.fail("no".into()),
         }

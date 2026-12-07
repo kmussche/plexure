@@ -11,12 +11,12 @@
 //! The file browser is limited to the left and right: it has to be beside the main
 //! area, not above or below it, in a tab group with it, or floating.
 
-use crate::runs_view;
 use crate::value_view::Target;
 use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, table_view,
     value_view,
 };
+use crate::{database_view, runs_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
@@ -33,6 +33,8 @@ pub(crate) enum Tab {
     /// The tables of parameters and of outputs.
     Live,
     Runs,
+    /// What the database of results has.
+    Database,
     /// A panel of a plugin, such as the list of all pipelines.
     Panel {
         plugin: String,
@@ -76,16 +78,17 @@ impl Tab {
     }
 
     fn belongs_in_main(&self) -> bool {
-        self.is_document() || matches!(self, Self::Graph | Self::Docs)
+        self.is_document() || matches!(self, Self::Graph | Self::Docs | Self::Database)
     }
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 4] = [
+pub(crate) const PANELS: [(Tab, &str); 5] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Runs, "Runs"),
     (Tab::Logging, "Logging"),
+    (Tab::Database, "Database"),
 ];
 
 /// The least size of a pane, in points.
@@ -274,7 +277,7 @@ impl Docking {
             return;
         }
         match tab {
-            Tab::Graph => self.add_to_main(tab),
+            Tab::Graph | Tab::Database => self.add_to_main(tab),
             Tab::Runs | Tab::Logging | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
                 let other = self
@@ -547,6 +550,7 @@ impl Viewer<'_> {
             Tab::Files => file_view::show(app, ui),
             Tab::Live => live_view::show(app, ui),
             Tab::Runs => runs_view::show(app, ui),
+            Tab::Database => database_view::show(app, ui),
             Tab::Logging => log_view::show(app, ui),
             Tab::Docs => docs_view::show(ui, &mut app.docs),
             Tab::Table(target) => table_view::show(app, ui, target),
@@ -579,6 +583,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
+            Tab::Database => format!("{} Database", icons::DATABASE).into(),
             Tab::Panel { plugin, id } => self
                 .app
                 .plugins
@@ -634,7 +639,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs | Tab::Panel { .. } => [true, true],
+            Tab::Runs | Tab::Database | Tab::Panel { .. } => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.

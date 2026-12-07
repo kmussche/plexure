@@ -718,6 +718,32 @@ fn a_model_which_changed_is_disabled_until_it_is_migrated_or_put_aside() {
         )
         .unwrap();
     assert_eq!(old, 1);
+    let archived: String = connection
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%@archived@%' AND name NOT LIKE '%draft%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(connection);
+
+    // The database lists them; what users entered is only deleted once put aside.
+    let listed = project.ok(&["database"]);
+    assert!(
+        listed.contains("Archived metadata:")
+            && listed.contains(&format!("  {table}: 0 rows; in use")),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(&format!("{archived}: 1 rows; not used")),
+        "{listed}"
+    );
+    let (code, _, error) = project.run(&["database", "drop", &table]);
+    assert_ne!(code, 0);
+    assert!(error.contains("not deleted"), "{error}");
+    let said = project.ok(&["database", "drop", &archived]);
+    assert!(said.contains("deleted"), "{said}");
+    assert!(!project.ok(&["database"]).contains(&archived));
 }
 
 /// What a server answers a `GET` with.

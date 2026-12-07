@@ -408,6 +408,15 @@ fn columns_taken(table: &Table) -> HashSet<String> {
         .collect()
 }
 
+/// The name of the table of the records of the model `model` of the script `script`.
+pub fn table_name(script: &str, model: &str) -> String {
+    format!(
+        "{}@metadata@{}",
+        database::encode(script),
+        database::encode(model)
+    )
+}
+
 /// The table of `metadata` of the script at `script`; `Err` says why it has none.
 pub fn table(graph: &Graph, id: MetadataId, script: &str) -> Result<Table, String> {
     let metadata = graph.table(id).ok_or("there is no such table")?;
@@ -457,11 +466,7 @@ pub fn table(graph: &Graph, id: MetadataId, script: &str) -> Result<Table, Strin
     Ok(Table {
         id,
         model: metadata.name.clone(),
-        name: format!(
-            "{}@metadata@{}",
-            database::encode(script),
-            database::encode(&metadata.name)
-        ),
+        name: table_name(script, &metadata.name),
         params,
         batch: graph.table_is_batch(id),
         many: metadata.many,

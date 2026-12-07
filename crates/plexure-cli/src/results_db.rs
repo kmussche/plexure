@@ -7,12 +7,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::annotations;
 use plexure_core::database::{
-    self, Cell, FORMAT as FORMAT_COLUMN, Mismatched, RESULT, ResultType, Stored, Table,
+    self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
+    METADATA_TABLES, Mismatched, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
+    ResultType, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
 use plexure_core::{Database, Graph, MetadataId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,8 +23,6 @@ use std::time::Duration;
 const APPLICATION: i64 = 0x706c_7872;
 /// The format of what is in it (`PRAGMA user_version`).
 const FORMAT: i64 = 1;
-/// The fingerprint of every table of results.
-const TABLES: &str = "plexure_tables";
 
 /// How long to wait for another program writing, while the session waits too.
 const BUSY: Duration = Duration::from_millis(500);
@@ -440,7 +440,13 @@ impl SqliteResults {
     /// Removes the files of `result`, as far as they are those of a result of
     /// `table` and can be removed.
     fn remove(&self, table: &Table, result: &Stored, keep: &[String]) {
-        let (Some(data), Ok(parts)) = (&self.data, database::parts(table, result)) else {
+        self.remove_in(&table.folder, result, keep);
+    }
+
+    /// Removes the files of `result`, as far as they are those of a result of the
+    /// table whose files are in `folder` (see [`database::parts_in`]).
+    fn remove_in(&self, folder: &str, result: &Stored, keep: &[String]) {
+        let (Some(data), Ok(parts)) = (&self.data, database::parts_in(folder, result)) else {
             return;
         };
         for part in parts.iter().filter(|part| !keep.contains(part)) {
@@ -525,11 +531,6 @@ fn complete(rows: rusqlite::Result<Vec<Vec<Option<Cell>>>>) -> Result<Vec<Vec<Ce
 /// The format of the tables of metadata, apart from that of the rest of the
 /// database, so that a change of one does not make the other unusable.
 const METADATA_FORMAT: i64 = 1;
-/// What format the tables of metadata of the database are.
-const METADATA_FORMATS: &str = "plexure_metadata_format";
-/// What each table of metadata was made for: its columns, keys and so on, by the
-/// name of the table.
-const METADATA_TABLES: &str = "plexure_metadata";
 
 /// What the difference between what a table was made for and what the model
 /// needs now is, in words.
@@ -890,11 +891,11 @@ impl SqliteResults {
             .map_err(sql)?;
         let mut renamed = Vec::new();
         for (old, kind) in [(name, ""), (drafts, "draft@")] {
-            let mut new = format!("{name}@archived@{kind}{stamp}");
+            let mut new = format!("{name}{ARCHIVED}{kind}{stamp}");
             let mut number = 1;
             while Self::has_table(&transaction, &new).map_err(sql)? {
                 number += 1;
-                new = format!("{name}@archived@{kind}{stamp}-{number}");
+                new = format!("{name}{ARCHIVED}{kind}{stamp}-{number}");
             }
             // An index is not renamed with its table, and its name is needed.
             let drop = format!("DROP INDEX IF EXISTS {}", quote(&format!("{old}@unique")));
@@ -1291,54 +1292,9 @@ impl Results for SqliteResults {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
         let name = quote(&table.name);
-        // Those of the table there, which may not be those of `table`.
-        let columns: Vec<String> = transaction
-            .prepare("SELECT name FROM pragma_table_info(?1)")
-            .map_err(sql)?
-            .query_map([&table.name], |row| row.get(0))
-            .map_err(sql)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(sql)?;
-        let mut rows = 0;
         // What its rows name; only what `table` may have is removed (see
         // `remove`), as the name of the table and so its folder are the same.
-        let mut old = Vec::new();
-        if !columns.is_empty() {
-            let count = format!("SELECT count(*) FROM {name}");
-            let count: i64 = transaction
-                .query_row(&count, [], |row| row.get(0))
-                .map_err(sql)?;
-            rows = u64::try_from(count).unwrap_or_default();
-            let has = |column: &str| columns.iter().any(|c| c == column);
-            if has(RESULT) && has(FORMAT_COLUMN) {
-                let query = format!(
-                    "SELECT {}, {} FROM {name}",
-                    quote(FORMAT_COLUMN),
-                    quote(RESULT)
-                );
-                let mut statement = transaction.prepare(&query).map_err(sql)?;
-                let found = statement
-                    .query_map([], |row| {
-                        let text = |i| -> rusqlite::Result<Option<String>> {
-                            Ok(match row.get_ref(i)? {
-                                ValueRef::Text(text) => {
-                                    std::str::from_utf8(text).ok().map(str::to_owned)
-                                }
-                                _ => None,
-                            })
-                        };
-                        Ok(match (text(0)?.as_deref(), text(1)?) {
-                            (Some("file"), Some(path)) => Some(Stored::File(path)),
-                            (Some("json"), Some(json)) => Some(Stored::Json(json)),
-                            _ => None,
-                        })
-                    })
-                    .map_err(sql)?;
-                for result in found {
-                    old.extend(result.map_err(sql)?);
-                }
-            }
-        }
+        let (rows, old) = named_results(&transaction, &table.name).map_err(sql)?;
         transaction
             .execute(&format!("DROP TABLE IF EXISTS {name}"), [])
             .map_err(sql)?;
@@ -1356,10 +1312,233 @@ impl SqliteResults {
     /// Removes the directory of the files of `table`, unless something else is in
     /// it.
     fn remove_folder(&self, table: &Table) {
+        self.remove_folder_in(&table.folder);
+    }
+
+    fn remove_folder_in(&self, folder: &str) {
         if let Some(data) = &self.data {
-            let _ = std::fs::remove_dir(data.join(&table.folder));
+            let _ = std::fs::remove_dir(data.join(folder));
         }
     }
+}
+
+impl SqliteResults {
+    /// What the bookkeeping tables say.
+    fn bookkeeping(connection: &Connection) -> rusqlite::Result<Bookkeeping> {
+        let names = |table: &str| -> rusqlite::Result<BTreeSet<String>> {
+            if !Self::has_table(connection, table)? {
+                return Ok(BTreeSet::new());
+            }
+            let mut statement = connection.prepare(&format!("SELECT name FROM {table}"))?;
+            let names = statement.query_map([], |row| row.get(0))?;
+            names.collect()
+        };
+        Ok(Bookkeeping {
+            results: names(TABLES)?,
+            metadata: names(METADATA_TABLES)?,
+        })
+    }
+
+    /// Every table of the database: what it is to the graph `shown` (see
+    /// [`database::classify`]), how many rows it has and what the files of its
+    /// results take. Ordered by kind, then name.
+    pub fn inventory(&self, shown: Option<&Shown>) -> Result<Vec<TableEntry>, String> {
+        let sql = |e: rusqlite::Error| e.to_string();
+        let known = Self::bookkeeping(&self.connection).map_err(sql)?;
+        let names: Vec<String> = self
+            .connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .map_err(sql)?
+            .query_map([], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        let mut tables = Vec::new();
+        for name in names {
+            let mut entry = database::classify(&name, &known, shown);
+            let count = format!("SELECT count(*) FROM {}", quote(&name));
+            // A virtual table of a module this SQLite does not have cannot be
+            // counted.
+            entry.rows = self
+                .connection
+                .query_row(&count, [], |row| row.get::<_, i64>(0))
+                .map_or(0, |n| u64::try_from(n).unwrap_or_default());
+            if entry.kind == TableKind::Results
+                && let (Some(data), Some(folder)) = (&self.data, database::folder_of(&name))
+            {
+                entry.bytes = folder_size(&data.join(folder));
+            }
+            tables.push(entry);
+        }
+        tables.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+        Ok(tables)
+    }
+
+    /// Deletes the table `name` if [`database::check`] allows that, in one step: a
+    /// table of results with its bookkeeping and then the files its rows name (only
+    /// those [`database::parts_in`] allows for its folder), or an archived copy of
+    /// records. `shown` is the graph shown, `others` the other files the session
+    /// keeps. Says what was done.
+    pub fn drop_table(
+        &mut self,
+        name: &str,
+        shown: Option<&Shown>,
+        others: &[Shown],
+    ) -> Result<String, String> {
+        let sql = |e: rusqlite::Error| e.to_string();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        if !Self::has_table(&transaction, name).map_err(sql)? {
+            return Err(format!("the database has no table `{name}`"));
+        }
+        let known = Self::bookkeeping(&transaction).map_err(sql)?;
+        let entry = database::classify(name, &known, shown);
+        database::check(&entry, TableAction::Drop, others)?;
+        let results = entry.kind == TableKind::Results;
+        let (rows, old) = if results {
+            named_results(&transaction, name).map_err(sql)?
+        } else {
+            (entry.rows, Vec::new())
+        };
+        transaction
+            .execute(&format!("DROP TABLE {}", quote(name)), [])
+            .map_err(sql)?;
+        if results {
+            let forget = format!("DELETE FROM {TABLES} WHERE name = ?1");
+            transaction.execute(&forget, [name]).map_err(sql)?;
+        }
+        transaction.commit().map_err(sql)?;
+        if let Some(folder) = database::folder_of(name).filter(|_| results) {
+            for old in &old {
+                self.remove_in(&folder, old, &[]);
+            }
+            self.remove_folder_in(&folder);
+            return Ok(format!(
+                "deleted `{name}`, with its {rows} rows and their files"
+            ));
+        }
+        Ok(format!("deleted `{name}`"))
+    }
+
+    /// Puts the table of metadata `name` and its drafts aside, if
+    /// [`database::check`] allows that (see [`Self::drop_table`]); says where they
+    /// are. Those the graph shown uses are for the engine to put aside, which then
+    /// makes them again.
+    pub fn archive_unused(
+        &mut self,
+        name: &str,
+        shown: Option<&Shown>,
+        others: &[Shown],
+    ) -> Result<String, String> {
+        let known = Self::bookkeeping(&self.connection).map_err(|e| e.to_string())?;
+        let entry = database::classify(name, &known, shown);
+        database::check(&entry, TableAction::Archive, others)?;
+        if entry.usage == database::Usage::Current {
+            return Err("the file shown uses it: archive its model instead".into());
+        }
+        self.archive_named(name, &format!("{name}@draft"))
+    }
+}
+
+/// What the files below `path` take; `None` if it is no directory.
+fn folder_size(path: &Path) -> Option<u64> {
+    if !std::fs::symlink_metadata(path).ok()?.is_dir() {
+        return None;
+    }
+    let mut total = 0_u64;
+    let mut todo = vec![path.to_owned()];
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        // Links are not followed.
+        for meta in entries
+            .flatten()
+            .filter_map(|e| e.metadata().ok().map(|m| (e, m)))
+        {
+            match meta {
+                (entry, meta) if meta.is_dir() => todo.push(entry.path()),
+                (_, meta) => total = total.saturating_add(meta.len()),
+            }
+        }
+    }
+    Some(total)
+}
+
+/// What the database at `path` has, with the files of results in `data`, as
+/// [`SqliteResults::inventory`] says; nothing is made if it is not there.
+pub fn inventory(
+    path: &Path,
+    data: Option<&Path>,
+    shown: Option<&Shown>,
+) -> Result<Inventory, String> {
+    let mut inventory = Inventory {
+        path: path.display().to_string(),
+        data: data.map(|d| d.display().to_string()),
+        ..Inventory::default()
+    };
+    if !path.exists() {
+        return Ok(inventory);
+    }
+    let results = SqliteResults::open(path)?.with_data(data.map(Path::to_owned));
+    inventory.tables = results.inventory(shown)?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    inventory.bytes = [path.as_os_str(), &wal]
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    Ok(inventory)
+}
+
+/// How many rows the table `name` has (none if it is not there), and the results
+/// of files they name: of a table of results as it may have been made by another
+/// version of plexure, so its columns are read first.
+fn named_results(
+    transaction: &rusqlite::Transaction<'_>,
+    name: &str,
+) -> rusqlite::Result<(u64, Vec<Stored>)> {
+    let columns: Vec<String> = transaction
+        .prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([name], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut old = Vec::new();
+    if columns.is_empty() {
+        return Ok((0, old));
+    }
+    let name = quote(name);
+    let count: i64 = transaction.query_row(&format!("SELECT count(*) FROM {name}"), [], |row| {
+        row.get(0)
+    })?;
+    let has = |column: &str| columns.iter().any(|c| c == column);
+    if has(RESULT) && has(FORMAT_COLUMN) {
+        let query = format!(
+            "SELECT {}, {} FROM {name}",
+            quote(FORMAT_COLUMN),
+            quote(RESULT)
+        );
+        let mut statement = transaction.prepare(&query)?;
+        let found = statement.query_map([], |row| {
+            let text = |i| -> rusqlite::Result<Option<String>> {
+                Ok(match row.get_ref(i)? {
+                    ValueRef::Text(text) => std::str::from_utf8(text).ok().map(str::to_owned),
+                    _ => None,
+                })
+            };
+            Ok(match (text(0)?.as_deref(), text(1)?) {
+                (Some("file"), Some(path)) => Some(Stored::File(path)),
+                (Some("json"), Some(json)) => Some(Stored::Json(json)),
+                _ => None,
+            })
+        })?;
+        for result in found {
+            old.extend(result?);
+        }
+    }
+    Ok((u64::try_from(count).unwrap_or_default(), old))
 }
 
 /// Nothing is read or written without tables.
@@ -1539,10 +1718,9 @@ pub fn open(
     })
 }
 
-/// The table of the values used for parameters with `keep_recent`. It is made
-/// when first written to, and no other table is touched, so it needs no other
-/// [`FORMAT`].
-const RECENT: &str = "plexure_recent";
+// The table of the values used for parameters with `keep_recent` (`RECENT`) is
+// made when first written to, and no other table is touched, so it needs no other
+// [`FORMAT`].
 
 /// The recent values of a script, in its database of results. The database is
 /// only opened once something is asked of it, and only made once something is
@@ -2140,6 +2318,151 @@ mod tests {
         table.fingerprint = "other".into();
         assert_eq!(results.replace(&table), Ok(1));
         assert!(!folder.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// [`arrays`] of `version`.
+    fn arrays_of(version: &str) -> Graph {
+        let mut g = arrays(&[]).to_builder();
+        g.nodes[0].storage.version = Some(version.into());
+        g.build().unwrap()
+    }
+
+    #[test]
+    fn the_inventory_has_every_table_and_old_versions_are_deleted_with_their_files() {
+        let dir = scratch("inventory");
+        let script = dir.join("s.py");
+        std::fs::write(&script, "").unwrap();
+        let (path, data) = (dir.join("r.sqlite3"), dir.join("data"));
+        let name = locate(&script, Some(&path), Some(&data)).unwrap().script;
+        let opened = |graph: &Graph| {
+            open(graph, &script, Some(&path), Some(&data))
+                .unwrap()
+                .database
+        };
+        let (old, new) = (arrays_of("1"), arrays_of("2"));
+        let mut database = opened(&old);
+        let table = database.tables[&NodeId(0)].clone().unwrap();
+        let folder = data.join(&table.folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = |n: u8| format!("{n:032x}");
+        // Its own files, and what is no result of this table.
+        let file = format!("{}/{}.npy", table.folder, id(1));
+        std::fs::write(data.join(&file), "0123456789").unwrap();
+        let own = format!("{}/{}", table.folder, id(2));
+        std::fs::create_dir_all(data.join(&own)).unwrap();
+        std::fs::write(data.join(&own).join("0.npy"), "abc").unwrap();
+        let other = format!("other@1-0123456789abcdef/{}.npy", id(3));
+        std::fs::create_dir_all(data.join(&other).parent().unwrap()).unwrap();
+        std::fs::write(data.join(&other), "").unwrap();
+        std::fs::write(dir.join("mine"), "").unwrap();
+        let json = format!(r#"[{{"$plexure": "array", "file": "{own}/0.npy"}}]"#);
+        let rows = [
+            Stored::File(file.clone()),
+            Stored::Json(json),
+            Stored::File(other.clone()),
+            Stored::File("../mine".into()),
+        ];
+        for (x, result) in rows.iter().enumerate() {
+            let row = row(&table, &old, &x.to_string());
+            database.results.save(&table, &row, result).unwrap();
+        }
+        drop(database);
+        let database = opened(&new);
+        let current = database.tables[&NodeId(0)].clone().unwrap();
+        drop(database);
+
+        let shown = Shown::of(&new, &name);
+        let listed = inventory(&path, Some(&data), Some(&shown)).unwrap();
+        assert!(listed.bytes > 0);
+        assert_eq!(listed.path, path.display().to_string());
+        let entry = |listed: &Inventory, table: &str| {
+            listed.tables.iter().find(|t| t.name == table).cloned()
+        };
+        let before = entry(&listed, &table.name).unwrap();
+        assert_eq!(before.kind, TableKind::Results);
+        assert_eq!(before.usage, database::Usage::OtherVersion);
+        assert_eq!((before.rows, before.bytes), (4, Some(13)));
+        assert_eq!(before.version.as_deref(), Some("1"));
+        let now = entry(&listed, &current.name).unwrap();
+        assert_eq!(now.usage, database::Usage::Current);
+        assert_eq!((now.rows, now.bytes), (0, None));
+        assert!(entry(&listed, TABLES).is_some_and(|t| t.kind == TableKind::Internal));
+        // Nothing is made where there is no database.
+        let nowhere = dir.join("none.sqlite3");
+        assert!(inventory(&nowhere, None, None).unwrap().tables.is_empty());
+        assert!(!nowhere.exists());
+
+        let mut results = SqliteResults::open(&path)
+            .unwrap()
+            .with_data(Some(data.clone()));
+        let refused = results.drop_table(&current.name, Some(&shown), &[]);
+        assert!(refused.unwrap_err().contains("clear"));
+        assert!(results.drop_table(TABLES, Some(&shown), &[]).is_err());
+        let said = results.drop_table(&table.name, Some(&shown), &[]).unwrap();
+        assert!(said.contains("4 rows"), "{said}");
+        assert!(!data.join(&file).exists() && !data.join(&own).exists());
+        // Only what is of a result of this table is removed.
+        assert!(data.join(&other).exists() && dir.join("mine").exists());
+        assert!(!folder.exists());
+        let known: i64 = results
+            .connection
+            .query_row(
+                &format!("SELECT count(*) FROM {TABLES} WHERE name = ?1"),
+                [&table.name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(known, 0);
+        let listed = inventory(&path, Some(&data), Some(&shown)).unwrap();
+        assert!(entry(&listed, &table.name).is_none());
+        assert!(entry(&listed, &current.name).is_some());
+        let again = results.drop_table(&table.name, Some(&shown), &[]);
+        assert!(again.unwrap_err().contains("no table"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn records_are_not_deleted_but_their_archived_copies_are() {
+        let dir = scratch("drop-metadata");
+        let path = dir.join("a.sqlite3");
+        let table = model(false, Some(ShapeKind::Rectangle), &[]);
+        let mut results = SqliteResults::open(&path).unwrap();
+        results.prepare_annotations(&table).unwrap();
+        results
+            .put_draft(&table, &new_draft(record(1, 1.0, &[])))
+            .unwrap();
+        results.save_drafts(&table).unwrap();
+        // Of another script, so that nothing of the file shown is used.
+        let shown = Shown {
+            script: "b.py".into(),
+            ..Shown::default()
+        };
+        for name in [table.name.clone(), table.drafts()] {
+            let refused = results.drop_table(&name, Some(&shown), &[]).unwrap_err();
+            assert!(refused.contains("not deleted"), "{refused}");
+        }
+        assert_eq!(results.annotations(&table).unwrap().len(), 1);
+        // Nor archived while another file the session keeps uses it.
+        let mut user = Shown::default();
+        user.metadata.insert(table.name.clone(), "Box".into());
+        let kept = results.archive_unused(&table.name, Some(&shown), &[user]);
+        assert!(kept.unwrap_err().contains("shut it down"));
+        let said = results
+            .archive_unused(&table.name, Some(&shown), &[])
+            .unwrap();
+        assert!(said.contains(ARCHIVED), "{said}");
+        let listed = results.inventory(Some(&shown)).unwrap();
+        let archived: Vec<&TableEntry> = listed
+            .iter()
+            .filter(|t| t.kind == TableKind::Archived)
+            .collect();
+        assert_eq!(archived.len(), 2);
+        assert!(archived.iter().all(|t| t.holds_records()));
+        let copy = archived.iter().find(|t| t.rows == 1).unwrap().name.clone();
+        let said = results.drop_table(&copy, Some(&shown), &[]).unwrap();
+        assert!(said.contains(&copy), "{said}");
+        assert!(!SqliteResults::has_table(&results.connection, &copy).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -7,6 +7,7 @@
 //! with the names put back.
 
 use crate::annotations;
+use crate::database::{self, Inventory, TableKind};
 use crate::engine::{NodeState, Origin};
 use crate::graph::{Binding, Direction, EdgeKind, Graph, NodeId, ParamKey, Query, Vertex};
 use crate::history::{Outcome, RunRecord};
@@ -58,6 +59,11 @@ pub enum Command {
     Annotations { node: String },
     /// The tables of metadata, or what is done to one.
     Metadata { action: MetadataAction },
+    /// What the database of results has, or what is done to a table of it.
+    Database {
+        #[serde(default)]
+        change: Option<database::TableChange>,
+    },
     /// Part of the result of a node which has one: rows of a data frame, an
     /// image, or the children of a value.
     Content(ContentQuery),
@@ -269,6 +275,7 @@ pub enum Answer {
     Content(Content),
     Annotations(AnnotationsReport),
     Metadata(annotations::MetadataStatus),
+    Database(Inventory),
     /// What was done, for what is not a question.
     Done(String),
     /// Where the web UI of the session is.
@@ -1095,6 +1102,39 @@ pub fn render_metadata(status: &annotations::MetadataStatus) -> String {
     text
 }
 
+/// What the database has: where it is, then its tables by kind, a line each.
+pub fn render_database(inventory: &Inventory) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "{} ({})",
+        inventory.path,
+        database::size_text(inventory.bytes)
+    );
+    if let Some(data) = &inventory.data {
+        let _ = writeln!(text, "data storage: {data}");
+    }
+    if inventory.tables.is_empty() {
+        text.push_str("no tables\n");
+    }
+    let mut kind = None;
+    for table in &inventory.tables {
+        if kind != Some(table.kind) {
+            kind = Some(table.kind);
+            let _ = writeln!(text, "{}:", table.kind.title());
+        }
+        let _ = write!(text, "  {}: {} rows", table.name, table.rows);
+        if let Some(bytes) = table.bytes {
+            let _ = write!(text, ", {} of files", database::size_text(bytes));
+        }
+        if !matches!(table.kind, TableKind::Internal | TableKind::Recent) {
+            let _ = write!(text, "; {}", table.usage.text());
+        }
+        text.push('\n');
+    }
+    text
+}
+
 /// The runs, those underway last.
 pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
     let mut text = String::new();
@@ -1200,6 +1240,55 @@ mod tests {
     use crate::engine::Engine;
     use crate::graph::{GraphBuilder, Input};
     use crate::protocol::{Failure, Output, Request};
+
+    #[test]
+    fn the_database_is_told_by_kind_a_line_per_table() {
+        use crate::database::{TableEntry, Usage};
+        let entry = |name: &str, kind, rows, bytes, usage| TableEntry {
+            name: name.into(),
+            kind,
+            script: None,
+            node: None,
+            version: None,
+            rows,
+            bytes,
+            usage,
+        };
+        let inventory = Inventory {
+            path: "/db/a.sqlite3".into(),
+            data: Some("/data/a".into()),
+            bytes: 3 << 20,
+            tables: vec![
+                entry(
+                    "a.py@f@2",
+                    TableKind::Results,
+                    3,
+                    Some(2048),
+                    Usage::Current,
+                ),
+                entry("a.py@f@1", TableKind::Results, 1, None, Usage::OtherVersion),
+                entry(
+                    "plexure_tables",
+                    TableKind::Internal,
+                    2,
+                    None,
+                    Usage::Current,
+                ),
+            ],
+            may_change: true,
+        };
+        assert_eq!(
+            render_database(&inventory),
+            "/db/a.sqlite3 (3.0 MB)\ndata storage: /data/a\nResults:\n  a.py@f@2: 3 rows, \
+             2.0 kB of files; in use\n  a.py@f@1: 1 rows; other version\nBookkeeping:\n  \
+             plexure_tables: 2 rows\n"
+        );
+        let empty = Inventory {
+            path: "/db/b.sqlite3".into(),
+            ..Inventory::default()
+        };
+        assert_eq!(render_database(&empty), "/db/b.sqlite3 (0 B)\nno tables\n");
+    }
 
     #[test]
     fn metadata_is_told_in_a_line_per_table() {

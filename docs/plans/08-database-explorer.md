@@ -22,8 +22,8 @@ table with its files, migrate or archive a metadata table. The same as a command
   - the result table the shown graph uses: that is Clear (plan 02 / `clear_results`),
     offered there instead;
   - a metadata table (what users entered): only "archive" and "migrate" (existing
-    `Results::archive_table`/`migrate_table`); deleting an archived copy needs typing
-    its name;
+    `Results::archive_table`/`migrate_table`); deleting an archived copy is confirmed
+    like any other table (maintainer's choice: names are too long to type);
   - in the web UI only for clients with `RootAccess` (like changing the root), as the
     database may hold other scripts' tables.
 - Browsing the rows of a table not used by the graph is a second step (see "Later").
@@ -78,3 +78,44 @@ table with its files, migrate or archive a metadata table. The same as a command
 - Browsing the rows of any table (a `PageQuery` for a table by name, answered by
   `results_db` like `stored_page`), and opening them in a table tab.
 - Vacuum after deleting (`VACUUM` blocks the database; maybe a button).
+
+## Done
+
+As planned, with these differences in detail:
+
+- Changes go through the query, not through actions: `UiQuery::Database(DatabaseQuery {
+  change: Option<TableChange> })` is answered with `DatabaseReply { inventory, outcome }`.
+  Actions are answered by a snapshot and nothing else (errors are only printed), and in the
+  web UI a query sent after an action may overtake it; the panel needs the outcome ("deleted
+  …" or why not) and the list after the change. `TableChange { action: Drop | Archive |
+  Migrate, table }` stands for `DropTable`/`ArchiveTable`/`MigrateTable`.
+- Root access: the web server passes `confined` (no `RootAccess`) to `Session::query` as for
+  `Paths`; `Session::database` then refuses any change and says `may_change: false` in the
+  inventory, so the panel disables its buttons. Tested through the router
+  (`the_database_is_only_changed_by_whom_may_change_the_root`, also that the table in use
+  is refused from a local client).
+- `TableKind::Other` was added for tables something else made (left alone, never changed).
+  The pure parts are in `database/inventory.rs` (`classify` returns a `TableEntry` without
+  rows and size; `Shown::of(graph, script)` has the tables a graph uses; `check` says why an
+  action is refused). Table names are made by `database::table_name` and
+  `annotations::table_name`, so that `Shown` needs no full `Table`; `folder_of(name)` gives
+  the folder of the data storage from the name.
+- Archive works for metadata tables the file shown does not use too
+  (`SqliteResults::archive_unused`), so that they can be deleted (once archived); those of the file go through `Engine::archive_metadata`/`migrate_metadata`.
+  Migrate is offered for the file's tables only (it says "nothing to do" when they fit).
+- Besides "in use" by the graph shown, a table which another file kept by the session (a
+  parked one of the same database) uses is not deleted or archived.
+- `drop_table` handles both result tables (bookkeeping row and files, only what
+  `parts_in` allows for the table's folder, tested with rows naming another folder and a
+  file outside the data storage) and archived copies; refusals happen inside its
+  transaction.
+- The command is `plexure database [--script FILE] [drop TABLE]`, as the other commands name
+  the file with `--script`. Archive and migrate stay `plexure metadata`.
+- The bytes of a table are those of its folder in the data storage (`None` without one);
+  SQLite's own size per table is not counted (`dbstat` may not be compiled in). The
+  inventory has the size of the database file with its write-ahead log.
+- The panel asks when it becomes visible (not drawn in the frame before), after a new
+  graph, after a change and with its 🔄 button.
+- `SCHEMA_VERSION` 28, for the new `Tab::Database` in the saved layout.
+- The panel is a tab of the main area, beside the graph (maintainer's choice), not of the
+  bottom area with Runs and Logging.

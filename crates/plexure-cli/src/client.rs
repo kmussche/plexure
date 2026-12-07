@@ -1,8 +1,8 @@
 //! The commands which talk to a running session: finding it (or starting one),
 //! asking it, and printing what it says.
 
-use crate::MetadataCommand;
 use crate::control::{runtime_dir, socket};
+use crate::{DatabaseCommand, MetadataCommand};
 use plexure_core::COMMIT;
 use plexure_core::command::{
     self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
@@ -554,6 +554,27 @@ pub fn metadata(
     match answer_of(target, Command::Metadata { action })? {
         Answer::Metadata(status) if json => print_json(&status),
         Answer::Metadata(status) => print(&command::render_metadata(&status)),
+        Answer::Done(said) => print(&format!("{said}\n")),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn database(
+    target: &Target,
+    action: Option<DatabaseCommand>,
+    json: bool,
+) -> Result<u8, String> {
+    let change =
+        action.map(
+            |DatabaseCommand::Drop { table }| plexure_core::database::TableChange {
+                action: plexure_core::database::TableAction::Drop,
+                table,
+            },
+        );
+    match answer_of(target, Command::Database { change })? {
+        Answer::Database(inventory) if json => print_json(&inventory),
+        Answer::Database(inventory) => print(&command::render_database(&inventory)),
         Answer::Done(said) => print(&format!("{said}\n")),
         other => return Err(format!("unexpected answer: {other:?}")),
     }

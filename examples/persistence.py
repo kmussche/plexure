@@ -8,6 +8,9 @@ Run `python examples/persistence.py` to open it in the native UI, or
 1. Wait for all results: each node takes a moment.
 2. "⟳ Reload", or close plexure and start it again: they are there at once.
 3. Change `count`, and then back: the old results are there at once again.
+4. Change the `version` of a node in this file and reload: its results are stored
+   anew. "View" > "Database" lists the tables, also that of the old version, which
+   it can delete with its files (or `plexure database drop TABLE`).
 
 Hovering ℹ in the output table says whether a result was computed or came from
 the database, and where that and the files are. 🔄 computes a node again, and 🗑

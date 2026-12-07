@@ -22,6 +22,22 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Debug;
 use std::path::PathBuf;
 
+mod inventory;
+
+pub use inventory::{
+    ARCHIVED, Bookkeeping, DatabaseQuery, DatabaseReply, Inventory, Shown, TableAction,
+    TableChange, TableEntry, TableKind, Usage, check, classify, folder_of, size_text,
+};
+
+/// The table which has the fingerprint of every table of results.
+pub const RESULT_TABLES: &str = "plexure_tables";
+/// The table which says what each table of metadata was made for.
+pub const METADATA_TABLES: &str = "plexure_metadata";
+/// The table which says what format the tables of metadata are.
+pub const METADATA_FORMATS: &str = "plexure_metadata_format";
+/// The table of the values used for parameters with `keep_recent`.
+pub const RECENT_TABLE: &str = "plexure_recent";
+
 /// A value as the database holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
@@ -712,12 +728,7 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
         }),
         ResultType::Object => fields.clear(),
     }
-    let name = format!(
-        "{}@{}@{}",
-        encode(script),
-        encode(&node.name),
-        encode(version)
-    );
+    let name = table_name(script, &node.name, version);
     Ok(Table {
         folder: folder_name(&format!("{}@{version}", node.name), &name),
         name,
@@ -729,8 +740,31 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
     })
 }
 
-/// What a conditional binding is, for the fingerprint: what decides and each
-/// branch. Which one is in use is not part of it: the columns say that.
+/// The name of the table of `version` of the node `node` of the script `script`.
+pub fn table_name(script: &str, node: &str, version: &str) -> String {
+    format!("{}@{}@{}", encode(script), encode(node), encode(version))
+}
+
+/// A part of a name as [`encode`] wrote it; `None` if it is not one.
+pub(crate) fn decode(part: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut chars = part.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => {
+                let digits: String = chars.by_ref().take(2).collect();
+                let code = u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .filter(|_| digits.len() == 2)?;
+                text.push(char::from_u32(code)?);
+            }
+            '@' => return None,
+            _ => text.push(c),
+        }
+    }
+    Some(text)
+}
+
 /// What an input bound to `parameter` is bound to, for the fingerprint: also
 /// whether its node may leave it unused, as that leaves the column empty.
 fn parameter_of(graph: &Graph, parameter: ParamId) -> Json {
@@ -743,6 +777,8 @@ fn parameter_of(graph: &Graph, parameter: ParamId) -> Json {
     bound
 }
 
+/// What a conditional binding is, for the fingerprint: what decides and each
+/// branch. Which one is in use is not part of it: the columns say that.
 fn conditional_of(graph: &Graph, conditional: &Conditional) -> Json {
     let name = |node: NodeId| graph.node(node).map(|n| n.name.as_str());
     let branches: Vec<Json> = conditional
@@ -859,6 +895,11 @@ fn folder_name(readable: &str, name: &str) -> String {
 /// this table, as a row written by something else may: nothing of it is to be
 /// read or removed.
 pub fn parts(table: &Table, result: &Stored) -> Result<Vec<String>, String> {
+    parts_in(&table.folder, result)
+}
+
+/// [`parts`] of a result of the table whose files are in `folder`.
+pub fn parts_in(folder: &str, result: &Stored) -> Result<Vec<String>, String> {
     // The name plexure gave a result: 32 hexadecimal digits.
     let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
     let is_file =
@@ -868,15 +909,15 @@ pub fn parts(table: &Table, result: &Stored) -> Result<Vec<String>, String> {
     let part = |path: &str| {
         let names: Vec<&str> = path.split('/').collect();
         match names[..] {
-            [folder, file]
-                if folder == table.folder
+            [own, file]
+                if own == folder
                     && is_file(file)
                     && file.split_once('.').is_some_and(|(id, _)| is_id(id)) =>
             {
                 Ok(path.to_owned())
             }
-            [folder, id, file] if folder == table.folder && is_id(id) && is_file(file) => {
-                Ok(format!("{folder}/{id}"))
+            [own, id, file] if own == folder && is_id(id) && is_file(file) => {
+                Ok(format!("{own}/{id}"))
             }
             _ => Err(outside(path)),
         }

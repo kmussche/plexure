@@ -5,6 +5,9 @@ use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
 use plexure_core::command::{self, Answer, Assignment, NodeCommand};
+use plexure_core::database::{
+    DatabaseQuery, DatabaseReply, Inventory, Shown, TableAction, TableChange,
+};
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::{
@@ -1034,6 +1037,93 @@ impl Session {
         Ok(answer)
     }
 
+    /// What the database of results of the file shown has, after the change
+    /// `query` asks for, see [`UiQuery::Database`]. With `confined` nothing is
+    /// changed: the database holds the tables of other scripts too, so only who
+    /// may change the root may change it.
+    pub fn database(&self, query: DatabaseQuery, confined: bool) -> DatabaseReply {
+        let outcome = query.change.as_ref().map(|change| {
+            if confined {
+                return Err("the database can only be changed where the root may be".into());
+            }
+            self.change_table(change)
+        });
+        let inventory = self.inventory().map(|inventory| Inventory {
+            may_change: !confined,
+            ..inventory
+        });
+        DatabaseReply {
+            query,
+            inventory,
+            outcome,
+        }
+    }
+
+    fn inventory(&self) -> Result<Inventory, String> {
+        let (location, shown, _) = self.database_use(&self.lock())?;
+        results_db::inventory(&location.path, location.data.as_deref().ok(), Some(&shown))
+    }
+
+    /// Where the database of the file shown is, which tables its graph uses, and
+    /// which those of the other files kept which share it use.
+    fn database_use(
+        &self,
+        state: &State,
+    ) -> Result<(results_db::Location, Shown, Vec<Shown>), String> {
+        let locate = |computed: &Computed| {
+            let path = computed.path().ok_or("no file is shown")?;
+            let source = computed.source.as_ref().ok_or("no file is shown")?;
+            results_db::locate(&path, source.database(), source.data_storage())
+        };
+        let location = locate(&state.shown)?;
+        let shown = Shown::of(state.shown.engine().graph(), &location.script);
+        let others = state.parked.values().map(|p| &p.computed);
+        let others = others
+            .filter_map(|computed| {
+                let other = locate(computed).ok()?;
+                let graph = computed.engine().graph();
+                (other.path == location.path).then(|| Shown::of(graph, &other.script))
+            })
+            .collect();
+        Ok((location, shown, others))
+    }
+
+    /// Does `change` to a table of the database of the file shown; says what it
+    /// did. The tables of metadata of the graph shown are changed by its engine,
+    /// which then looks at them again.
+    fn change_table(&self, change: &TableChange) -> Result<String, String> {
+        let name = &change.table;
+        let (location, shown, others) = {
+            let mut state = self.lock();
+            let (location, shown, others) = self.database_use(&state)?;
+            if let Some(model) = shown.metadata.get(name) {
+                state.release();
+                let engine = state.shown.engine_mut();
+                let said = match change.action {
+                    TableAction::Archive => engine.archive_metadata(model),
+                    TableAction::Migrate => engine.migrate_metadata(model),
+                    TableAction::Drop => Err(
+                        "what users entered is not deleted: archive the table of metadata, then \
+                         its archived copy can be deleted"
+                            .into(),
+                    ),
+                };
+                self.inner.publish(&mut state);
+                return said;
+            }
+            (location, shown, others)
+        };
+        let mut results =
+            results_db::SqliteResults::open(&location.path)?.with_data(location.data.ok());
+        match change.action {
+            TableAction::Drop => results.drop_table(name, Some(&shown), &others),
+            TableAction::Archive => results.archive_unused(name, Some(&shown), &others),
+            TableAction::Migrate => {
+                Err("only the tables of metadata of the file shown can be migrated".into())
+            }
+        }
+    }
+
     /// See [`Engine::reset_parameters`].
     pub fn reset_parameters(&self) {
         let mut state = self.lock();
@@ -1420,6 +1510,7 @@ impl Session {
             UiQuery::Doc(q) => reply(UiReply::Doc(self.file_doc(q))),
             UiQuery::Folders(q) => reply(UiReply::Folders(self.folders(q))),
             UiQuery::Paths(q) => reply(UiReply::Paths(self.browse(q, confined))),
+            UiQuery::Database(q) => reply(UiReply::Database(self.database(q, confined))),
         }
     }
 

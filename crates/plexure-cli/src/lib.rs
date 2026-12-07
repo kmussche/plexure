@@ -43,6 +43,20 @@ pub enum MetadataCommand {
     },
 }
 
+/// What can be done to the database of results.
+#[derive(Debug, Subcommand)]
+pub enum DatabaseCommand {
+    /// Delete a table of results which the file does not use (of another version of
+    /// a node, of a node which is gone, or of another script), with the files of its
+    /// results; or an archived copy of records. Tables of metadata are archived with
+    /// `plexure metadata archive`, and the tables of the file's nodes are cleared
+    /// with `plexure clear`.
+    Drop {
+        /// The name of the table, as `plexure database` lists it.
+        table: String,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print the user documentation: decorators, types and examples.
@@ -222,6 +236,18 @@ pub enum Command {
     Metadata {
         #[command(subcommand)]
         action: Option<MetadataCommand>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// List the tables of the database of results of the file: of its `persist`
+    /// nodes, also of other versions and of other scripts sharing the database, of
+    /// metadata, archived records and recent values, with their rows, the size of
+    /// their files and whether the file uses them. `drop` deletes one.
+    Database {
+        #[command(subcommand)]
+        action: Option<DatabaseCommand>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]

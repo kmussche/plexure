@@ -155,6 +155,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `clear NODE` | As 🗑 in the UI: removes the stored results of the node and of what depends on it, in the database (files included) and in memory. What is shown stays. A table which no longer fits is made again (see "Origin, recomputing and clearing"). |
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
+| `database [drop TABLE]` | Lists the tables of the database of results of the file, as the Database panel does (see "Database explorer"); `drop` deletes one, where the panel may. |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
@@ -818,7 +819,7 @@ displayed something. There is no separate section.
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
 Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
 front), and the file browser, when open, in the
-**left** area.
+**left** area. The Database panel, when shown, is a tab of the main area.
 
 As in other docking interfaces, tabs can be dragged to reorder them, to move them into
 another group, or to split a group in two; dragging the line between two areas resizes
@@ -830,7 +831,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs, Runs and Logging (which return to where they are by default; the file
+Graph, Inputs & Outputs, Runs, Logging and Database (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -1649,6 +1650,47 @@ entries for:
   then on, and is computed again so that its current result is kept too. Tables of
   metadata are never dropped this way. Since clones share the database, this affects them
   too.
+
+### Database explorer
+The **Database** panel (🗄, from the "View" menu, a tab of the main area like the graph) and `plexure
+database` list every table of the database of results of the file shown (see "Which
+file"), also when the file has no `persist` node: the path and size of the database file,
+the data storage, and per table its name, node (or model) and version, number of rows,
+the size of the files of its results in the data storage, and its use. Tables are grouped
+by kind, which is told by their names and plexure's bookkeeping tables, not by their
+columns:
+- **Results**: tables of `persist` nodes (those with a fingerprint), of the file shown or
+  not. Their use is **in use** (the table of the current version of a node of the file),
+  **other version** (of a node of the file, at another version), **not used** (of the
+  file, of a node it no longer has or which no longer has `persist`) or **other script**
+  (of another script sharing the database);
+- **Metadata** and **Drafts**: the tables of records of metadata and of what was not
+  saved (see "Metadata");
+- **Archived metadata**: what `archive` put aside, `<table>@archived@<time>` and
+  `<table>@archived@draft@<time>`;
+- **Recent values** (`plexure_recent`), **Bookkeeping** (`plexure_tables`,
+  `plexure_metadata`, `plexure_metadata_format`, SQLite's own) and **Other tables**,
+  which something else made; these are left alone.
+
+The panel reads the database when it is shown, after a reload and after a change (🔄 reads
+it again), not periodically. What can be done, each after a confirmation:
+- **Delete** a table of results which is not in use: the table, its fingerprint and the
+  files its rows name, as far as they can be results of that table (in its folder of the
+  data storage; others are left), then the folder if it is empty. The confirmation says
+  how many rows and how much of files go. The table of a node of the file is not deleted
+  but cleared through the node (see "Origin, recomputing and clearing").
+- **Archive** a table of metadata (also of another script) with its drafts, and
+  **Migrate** one of the file shown, as `plexure metadata archive|migrate` do. Records
+  users entered are never deleted otherwise: a table of metadata or drafts cannot be
+  deleted, an archived copy only from the explorer, whose confirmation says it holds
+  records users entered.
+- Nothing is changed in a table which another file the session keeps uses ("shut it down
+  first").
+
+In the web UI only clients who may change the root (see "Changing the root") may change
+the database, as it holds the tables of other scripts; others see the list, with the
+buttons disabled, and the server refuses their changes. `VACUUM` is not run: the file
+keeps its size until SQLite reuses the space.
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

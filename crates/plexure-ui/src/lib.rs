@@ -10,6 +10,7 @@
 mod about;
 mod annotation_view;
 mod clear_dialog;
+mod database_view;
 mod dock;
 mod docs_view;
 mod file_view;
@@ -291,6 +292,8 @@ pub struct PlexureApp {
     setting_rects: Vec<(String, Rect)>,
     /// The node whose stored results are about to be cleared, while asking.
     confirm_clear: Option<NodeId>,
+    /// The "Database" panel.
+    database: database_view::DatabaseView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
@@ -355,6 +358,7 @@ impl Default for PlexureApp {
             highlight_buttons: Vec::new(),
             setting_rects: Vec::new(),
             confirm_clear: None,
+            database: database_view::DatabaseView::default(),
             requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
@@ -470,6 +474,7 @@ impl PlexureApp {
         self.values.retain_runs(&runs);
         if new_graph {
             self.confirm_clear = None;
+            self.database.graph_changed();
             self.drafts.clear();
             self.selection = None;
             self.highlighted = None;
@@ -558,6 +563,7 @@ impl PlexureApp {
         self.folder_dialog = None;
         self.path_dialog = None;
         self.confirm_clear = None;
+        self.database.stop_waiting();
     }
 
     /// The session can be reached again. It may be another one, as after a restart
@@ -812,6 +818,7 @@ impl PlexureApp {
                     }
                 }
                 UiReply::Stats(stats) => self.status.stats = Some(stats),
+                UiReply::Database(reply) => self.database.receive(reply),
                 UiReply::Plugin(data) => {
                     if let Some(plugin) = self
                         .plugins
@@ -963,6 +970,7 @@ impl PlexureApp {
         folder_dialog::show(self, ui.ctx());
         path_dialog::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
+        database_view::dialog(self, ui.ctx());
         if let Some(window) = &mut self.about
             && !about::show(window, ui.ctx())
         {
@@ -1097,7 +1105,13 @@ impl PlexureApp {
                     plugin.set_open(key, false);
                 }
             }
-            Tab::Graph | Tab::Live | Tab::Runs | Tab::Panel { .. } | Tab::Logging | Tab::Docs => {}
+            Tab::Graph
+            | Tab::Live
+            | Tab::Runs
+            | Tab::Database
+            | Tab::Panel { .. }
+            | Tab::Logging
+            | Tab::Docs => {}
         }
     }
 

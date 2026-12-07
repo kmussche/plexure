@@ -5173,3 +5173,112 @@ fn hovering_an_edge_says_what_it_is_and_clicking_keeps_it() {
             .is_none()
     );
 }
+
+#[test]
+fn the_database_panel_lists_the_tables_and_asks_before_deleting() {
+    use plexure_core::database::{Inventory, TableAction, TableEntry, TableKind, Usage};
+    let (mock, mut harness) = connected(sample());
+    let entry = |name: &str, kind, usage, rows| TableEntry {
+        name: name.into(),
+        kind,
+        script: Some("a.py".into()),
+        node: Some("f".into()),
+        version: Some("1".into()),
+        rows,
+        bytes: Some(2048),
+        usage,
+    };
+    let archived = "a.py@metadata@Box@archived@1";
+    mock.update(|s| {
+        s.inventory = Inventory {
+            path: "/db/a.sqlite3".into(),
+            data: None,
+            bytes: 8192,
+            tables: vec![
+                entry("a.py@f@2", TableKind::Results, Usage::Current, 3),
+                entry("a.py@f@1", TableKind::Results, Usage::OtherVersion, 5),
+                entry(archived, TableKind::Archived, Usage::Unused, 1),
+            ],
+            may_change: true,
+        };
+    });
+    let asked = |mock: &Mock| mock.0.borrow().database_queries.clone();
+    assert!(asked(&mock).is_empty());
+    // In the main area, beside the graph.
+    toggle_view(&mut harness, "Database");
+    steps(&mut harness);
+    let state = harness.state_mut().docking.state();
+    let node = |tab: &dock::Tab| state.find_tab(tab).map(|path| path.node_path());
+    assert_eq!(node(&dock::Tab::Database), node(&dock::Tab::Graph));
+    assert_eq!(asked(&mock).len(), 1);
+    harness.get_by_label("/db/a.sqlite3 (8.0 kB)");
+    harness.get_by_label("a.py@f@1");
+    harness.get_by_label("other version");
+    // That of the file is cleared through its node.
+    assert!(harness.query_by_label("drop a.py@f@2").is_none());
+
+    harness.get_by_label("drop a.py@f@1").click();
+    steps(&mut harness);
+    let question = "Delete the table `a.py@f@1` with its 5 rows and 2.0 kB of files? This \
+                    cannot be undone.";
+    harness.get_by_label(question);
+    harness.get_by_label("Cancel").click();
+    steps(&mut harness);
+    assert!(!has(&harness, question));
+    assert_eq!(asked(&mock).len(), 1);
+    harness.get_by_label("drop a.py@f@1").click();
+    steps(&mut harness);
+    harness.get_by_label("Delete").click();
+    steps(&mut harness);
+    let change = asked(&mock).last().unwrap().change.clone().unwrap();
+    assert_eq!(
+        (change.action, change.table.as_str()),
+        (TableAction::Drop, "a.py@f@1")
+    );
+    harness.get_by_label("deleted `a.py@f@1`");
+    assert!(harness.query_by_label("drop a.py@f@1").is_none());
+
+    // An archived copy is deleted with a confirmation that says it holds records.
+    harness.get_by_label(&format!("drop {archived}")).click();
+    steps(&mut harness);
+    assert!(has(&harness, "It holds records users entered."));
+    harness.get_by_label("Delete").click();
+    steps(&mut harness);
+    assert_eq!(asked(&mock).len(), 3);
+    assert!(
+        harness
+            .query_by_label(&format!("drop {archived}"))
+            .is_none()
+    );
+}
+
+#[test]
+fn the_database_cannot_be_changed_by_who_may_not() {
+    use plexure_core::database::{Inventory, TableEntry, TableKind, Usage};
+    let (mock, mut harness) = connected(sample());
+    mock.update(|s| {
+        s.inventory = Inventory {
+            path: "/db/a.sqlite3".into(),
+            tables: vec![TableEntry {
+                name: "b.py@f@1".into(),
+                kind: TableKind::Results,
+                script: Some("b.py".into()),
+                node: Some("f".into()),
+                version: Some("1".into()),
+                rows: 1,
+                bytes: None,
+                usage: Usage::OtherScript,
+            }],
+            ..Inventory::default()
+        };
+    });
+    toggle_view(&mut harness, "Database");
+    steps(&mut harness);
+    harness.get_by_label("This server does not let you change the database.");
+    assert!(
+        harness
+            .get_by_label("drop b.py@f@1")
+            .accesskit_node()
+            .is_disabled()
+    );
+}

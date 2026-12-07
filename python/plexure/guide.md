@@ -130,6 +130,9 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   database which it has no use for), with their records and what is not saved, and why
   one cannot be used; `metadata migrate NAME` and `metadata archive NAME` deal with one
   whose model changed (see "Metadata").
+- `database` lists every table of the database of the file, with rows, the size of its
+  files and whether the file uses it; `database drop TABLE` deletes a table of results
+  the file does not use (see "Keeping results").
 
 ## Decorators
 
@@ -709,6 +712,14 @@ For the database:
   🗑 "Clear stored results" (`plexure clear NODE`): that deletes the table of the current
   version with all its rows and files and starts a new one, so the node keeps its results
   again.
+- Old versions stay in the database. The **Database** panel (View menu; `plexure
+  database`) lists all its tables: of every version of every `persist` node, also of
+  other scripts sharing the database, of metadata and their archived copies, with rows,
+  the size of their files and whether the file uses them. It deletes tables of results
+  which are not in use, with their files (`plexure database drop TABLE`); the tables of
+  the file's nodes are cleared instead. Tables of metadata are only archived or
+  migrated; an archived copy can be deleted (after a confirmation). In the web UI only those
+  who may change the root may change the database.
 
 ### query: what the database has of a node
 

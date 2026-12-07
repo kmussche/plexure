@@ -1263,6 +1263,95 @@ async fn the_root_is_only_changed_by_whom_it_is_allowed() {
     assert_eq!(status(from("example.com")).await, StatusCode::OK);
 }
 
+/// A node which keeps its results in the database.
+const KEPT: &str = "
+import plexure
+
+@plexure.node(persist=True, version='2')
+def kept() -> int:
+    return 1
+";
+
+#[tokio::test]
+async fn the_database_is_only_changed_by_whom_may_change_the_root() {
+    use plexure_cli::results_db;
+    use plexure_cli::session::RootAccess;
+    use plexure_core::database::{self, DatabaseQuery, DatabaseReply, TableAction, TableChange};
+    let dir = tempdir();
+    let path = dir.join("a.py");
+    std::fs::write(&path, KEPT).unwrap();
+    let db = dir.join("results.sqlite3");
+    // The table of an older version of the node.
+    let mut old = plexure_core::GraphBuilder::new();
+    let kept = old.add_node("kept", None, Vec::new(), "int").unwrap();
+    old.nodes[kept.0].storage.persist = true;
+    old.nodes[kept.0].storage.version = Some("1".into());
+    let old = old.build().unwrap();
+    drop(results_db::open(&old, &path, Some(&db), None).unwrap());
+    let script = results_db::locate(&path, Some(&db), None).unwrap().script;
+    let table = database::table_name(&script, "kept", "1");
+
+    let session = Session::for_web(source(path).with_database(Some(db)).with_root(&dir));
+    session.wait_loaded();
+    let router = web::router(session.clone());
+    let query = |change: bool| {
+        UiQuery::Database(DatabaseQuery {
+            change: change.then(|| TableChange {
+                action: TableAction::Drop,
+                table: table.clone(),
+            }),
+        })
+    };
+    let from = |host: &str, change: bool| {
+        let mut request = ask(query(change));
+        request
+            .headers_mut()
+            .insert(header::HOST, host.parse().unwrap());
+        request
+    };
+    let reply = |(status, _, body): (StatusCode, Option<String>, Vec<u8>)| {
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<DatabaseReply>(&body).unwrap()
+    };
+    let listed = |reply: &DatabaseReply| {
+        let inventory = reply.inventory.as_ref().unwrap();
+        inventory.tables.iter().any(|t| t.name == table)
+    };
+    // Anybody may look.
+    let looked = reply(send(&router, from("example.com", false)).await);
+    assert!(listed(&looked) && !looked.inventory.as_ref().unwrap().may_change);
+    assert_eq!(looked.outcome, None);
+    let refused = reply(send(&router, from("localhost:8080", true)).await);
+    let why = refused.outcome.clone().unwrap().unwrap_err();
+    assert!(why.contains("root"), "{why}");
+    assert!(listed(&refused));
+
+    session.set_root_access(RootAccess::Local);
+    for host in ["example.com", "localhost.example.com"] {
+        let refused = reply(send(&router, from(host, true)).await);
+        assert!(listed(&refused), "{host}");
+        assert!(refused.outcome.unwrap().is_err(), "{host}");
+    }
+    let done = reply(send(&router, from("127.0.0.1:80", true)).await);
+    let said = done.outcome.clone().unwrap().unwrap();
+    assert!(said.contains("deleted"), "{said}");
+    assert!(!listed(&done) && done.inventory.as_ref().unwrap().may_change);
+    // What the file uses is not deleted, but cleared.
+    let current = database::table_name(&script, "kept", "2");
+    let clear = UiQuery::Database(DatabaseQuery {
+        change: Some(TableChange {
+            action: TableAction::Drop,
+            table: current,
+        }),
+    });
+    let mut request = ask(clear);
+    request
+        .headers_mut()
+        .insert(header::HOST, "127.0.0.1".parse().unwrap());
+    let refused = reply(send(&router, request).await);
+    assert!(refused.outcome.unwrap().unwrap_err().contains("clear"));
+}
+
 #[test]
 fn root_must_be_a_directory() {
     for sub in ["ui", "web"] {
