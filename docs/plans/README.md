@@ -19,7 +19,7 @@ discussed with the maintainer once 01–08 are done.
 |---|------|------|-------|--------|
 | 01 | [Edge inspection in the graph view](01-graph-edge-inspection.md) | S | – | done |
 | 02 | [Clear starts a new table after a version error](02-clear-resets-persist-table.md) | S | – | done |
-| 03 | [Float format per table tab](03-table-float-format.md) | S | – | ready |
+| 03 | [Float format per table tab](03-table-float-format.md) | S | – | done |
 | 04 | [Watching imported project modules](04-watch-imported-modules.md) | S–M | – | ready |
 | 05 | [Stable layout of zoomed plotnine plots](05-plot-zoom-layout.md) | S | – | ready |
 | 06 | [Transform bindings](06-transform-bindings.md) | M | – | ready |

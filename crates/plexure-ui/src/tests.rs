@@ -4075,6 +4075,57 @@ impl plexure_core::Results for TwoRows {
 }
 
 #[test]
+fn the_float_format_of_a_table_tab_applies_to_float_columns_only() {
+    let mut graph = sample().to_builder();
+    let node = NodeId(1);
+    graph.nodes[node.0].storage = plexure_core::Storage {
+        persist: true,
+        version: Some("1".into()),
+        ..plexure_core::Storage::default()
+    };
+    graph.nodes[1].returns = "float".into();
+    graph.nodes[1]
+        .inputs
+        .push(input("which", "int", Binding::Implicit));
+    let graph = graph.build().unwrap();
+    let table = plexure_core::database::table(&graph, node, "a.py").unwrap();
+    let mock = Mock::new(graph);
+    mock.update(|s| {
+        s.engine.set_database(Some(plexure_core::Database {
+            annotations: Default::default(),
+            disabled: Default::default(),
+            results: Box::<TwoRows>::default(),
+            tables: [(node, Ok(table))].into(),
+            mismatched: Default::default(),
+            data: None,
+        }));
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    open_details(&mut harness, "answer");
+    harness
+        .get_by_label("show stored results of answer")
+        .click();
+    steps(&mut harness);
+    steps(&mut harness);
+    let row =
+        |harness: &Harness<'static, PlexureApp>| harness.state().shown_tables()[0].rows[1].clone();
+    let before = row(&harness);
+    assert_eq!(before.last().unwrap(), "1.5");
+    harness.get_by_label("Floats").click();
+    steps(&mut harness);
+    harness.get_by_label("float format Fixed decimals").click();
+    steps(&mut harness);
+    let after = row(&harness);
+    assert_eq!(after.last().unwrap(), "1.50");
+    // The integer column (the parameter) is as it was.
+    assert_eq!(after[..after.len() - 1], before[..before.len() - 1]);
+}
+
+#[test]
 fn the_stored_results_of_db_nodes_are_shown_as_tables() {
     let mut graph = sample().to_builder();
     let storage = plexure_core::Storage {

@@ -14,7 +14,7 @@ from plexure import bind, node
 
 @node()
 def signal(samples: int = 200, frequency: float = 3.0) -> np.ndarray:
-    "One axis: a column of values"
+    "One axis: a column of values (the float format menu of its tab rounds them)"
     t = np.linspace(0, 1, samples, dtype=np.float32)
     return np.sin(2 * np.pi * frequency * t)
 

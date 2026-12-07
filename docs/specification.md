@@ -1675,6 +1675,13 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
 - Clicking a column header sorts by that column: ascending, then descending, then the
   original order again. Nulls come last. One column at a time.
 - The "Columns" menu hides and unhides columns, one by one or all at once.
+- A float menu appears when some column holds floats (Polars `Float32`/`Float64`, numpy
+  floats, stored floats). It chooses, for this tab, "Auto" (the text of the worker), a
+  fixed number of decimals or scientific notation with a number of decimals (0 to 15).
+  It is done in the UI on the text of the cells (`FloatFormat`, `plexure-core/src/table.rs`),
+  so it works the same for stored results; `nan`, `inf`, empty cells and text which is not
+  a number stay as they are. Formatted columns are right aligned; copying copies what is
+  shown. The choice is kept with the tab across restarts.
 - Cells show the value as text, cut off after 200 characters; nulls show as `null`.
 - Sort order and hidden columns are kept (by column name) when the node is recomputed or
   the file reloaded. They are per table tab, so each browser tab has its own.

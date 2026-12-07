@@ -52,3 +52,11 @@ digits. It applies to the float columns of that tab and is kept across restarts.
 
 - A default format set in code (`@node(...)` or `Parameter`), thousands separators,
   formats for structured values in the value view.
+
+## Done
+
+As planned, with these details: the dtype texts recognised are `Float32`, `Float64`
+(also what stored floats give), numpy's `float16/32/64`, `longdouble`, `float128`; the
+menu button shows "Floats" for Auto and a sample (`0.00`, `0.000e0`) otherwise, with the
+digits in a drag value inside it. `SCHEMA_VERSION` is now 27. The example is a note in
+`examples/arrays.py` (its float arrays), no new example file.

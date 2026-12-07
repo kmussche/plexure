@@ -917,7 +917,8 @@ def describe(
 Outputs can be any type, and any value is passed to downstream nodes. Besides the types
 above, these are shown:
 
-- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns;
+- `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns and a menu for the
+  number format of float columns (decimals or scientific);
 - numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
   a grid (see "Arrays as tables");
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with

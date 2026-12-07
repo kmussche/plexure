@@ -12,6 +12,7 @@ use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
+use plexure_core::table::FloatFormat;
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
 use plexure_core::{UiAction, UiQuery};
@@ -36,6 +37,8 @@ pub(crate) struct TableView {
     sort: Option<(String, bool)>,
     /// Names of the hidden columns.
     hidden: BTreeSet<String>,
+    /// How the float columns are written.
+    float_format: FloatFormat,
     /// A click on a row, or on "Unselect", to be passed on.
     #[serde(skip)]
     clicked: Option<Clicked>,
@@ -294,6 +297,9 @@ fn contents(
             info.columns.len()
         ));
         columns_menu(ui, view, &info);
+        if info.columns.iter().any(|c| c.is_float()) {
+            float_menu(ui, &mut view.float_format);
+        }
         if selectable {
             let enabled = mark.is_some() && connected;
             let button = ui.add_enabled(enabled, egui::Button::new("✖"));
@@ -401,6 +407,51 @@ struct Drawn<'a> {
     sortable: bool,
     /// The selected row.
     mark: Option<&'a Mark>,
+}
+
+/// A menu to choose how floats are written.
+fn float_menu(ui: &mut Ui, format: &mut FloatFormat) {
+    let label = match *format {
+        FloatFormat::Auto => "Floats".to_owned(),
+        FloatFormat::Fixed(0) => "0".to_owned(),
+        FloatFormat::Fixed(n) => format!("0.{}", "0".repeat(n.into())),
+        FloatFormat::Scientific(0) => "0e0".to_owned(),
+        FloatFormat::Scientific(n) => format!("0.{}e0", "0".repeat(n.into())),
+    };
+    MenuButton::new(label)
+        .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, |ui| {
+            let digits = match *format {
+                FloatFormat::Auto => 2,
+                FloatFormat::Fixed(n) | FloatFormat::Scientific(n) => n,
+            };
+            let choices = [
+                ("Auto", FloatFormat::Auto),
+                ("Fixed decimals", FloatFormat::Fixed(digits)),
+                ("Scientific", FloatFormat::Scientific(digits)),
+            ];
+            for (name, choice) in choices {
+                let same = std::mem::discriminant(format) == std::mem::discriminant(&choice);
+                let response = ui.selectable_label(same, name);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        true,
+                        same,
+                        format!("float format {name}"),
+                    )
+                });
+                if response.clicked() {
+                    *format = choice;
+                }
+            }
+            if let FloatFormat::Fixed(n) | FloatFormat::Scientific(n) = format {
+                ui.horizontal(|ui| {
+                    ui.label("Digits");
+                    ui.add(egui::DragValue::new(n).range(0..=FloatFormat::MAX_DIGITS));
+                });
+            }
+        });
 }
 
 /// A menu to hide and unhide columns.
@@ -551,6 +602,7 @@ fn grid(
         sortable,
         mark,
     } = drawn;
+    let float_format = view.float_format;
     let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
     let widths: Vec<f32> = columns
         .iter()
@@ -694,7 +746,9 @@ fn grid(
                         let cells = p.rows.as_ref().ok()?.get(usize::try_from(index).ok()?)?;
                         cells.get(column)
                     });
+                    let float = info.is_float() && float_format != FloatFormat::Auto;
                     let (text, weak) = match value {
+                        Some(Some(text)) if float => (float_format.apply(text).into_owned(), false),
                         Some(Some(text)) => (text.replace(['\n', '\r'], " "), false),
                         Some(None) => ("null".to_owned(), true),
                         None => ("…".to_owned(), true),
@@ -704,7 +758,12 @@ fn grid(
                         egui::pos2(left, row_top(i)),
                         egui::vec2(width, ROW_HEIGHT),
                     );
-                    cell(ui, rect, Layout::left_to_right(Align::Center), |ui| {
+                    let layout = if float {
+                        Layout::right_to_left(Align::Center)
+                    } else {
+                        Layout::left_to_right(Align::Center)
+                    };
+                    cell(ui, rect, layout, |ui| {
                         let mut text = RichText::new(text);
                         if weak {
                             text = text.weak();
