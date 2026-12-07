@@ -9,7 +9,7 @@ import sys
 import polars as pl
 
 import plexure
-from plexure import Parameter, bind, node
+from plexure import Parameter, bind, node, transform
 
 
 @node()
@@ -56,6 +56,13 @@ def table(rows: int = 1_000_000) -> pl.DataFrame:
         remainder=pl.col("n") % 7,
         label=pl.format("item {}", pl.col("n")),
     )
+
+
+@node()
+@bind(count=transform(table, lambda df: df.height))
+def summary(count: int) -> str:
+    "A transform takes the number of rows of the table, without a node of its own"
+    return f"{count:,} rows"
 
 
 if __name__ == "__main__":

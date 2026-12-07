@@ -223,12 +223,31 @@ def conditional(source: Any, condition: Any = None) -> Conditional:
     the second one.
     """
 
+class Transform:
+    """What a source gives, passed through a function, to bind an input to
+    (made by :func:`plexure.transform`)."""
+
+    def __init__(
+        self,
+        source: Node[..., Any] | Parameter[Any] | _Query | Conditional,
+        function: Callable[[Any], object],
+        text: str,
+    ) -> None: ...
+    @property
+    def text(self) -> str:
+        """What the graph says of the function."""
+
 def bind(
-    **bindings: Node[..., Any] | Parameter[Any] | _Query | Setter | Conditional,
+    **bindings: Node[..., Any]
+    | Parameter[Any]
+    | _Query
+    | Setter
+    | Conditional
+    | Transform,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
-    setters or one of several sources by
-    :func:`conditional`.
+    setters, one of several sources by :func:`conditional`, or what one of
+    these gives passed through a function, by :func:`plexure.transform`.
 
     Bound to a node returning a ``Parameter``, an input gets the value of that
     parameter.
@@ -328,3 +347,7 @@ def node_decisions() -> list[tuple[str, list[tuple[str, Any]] | None] | None]:
 
 def node_choices() -> list[dict[str, list[Any]]]:
     """For every node, the values of its inputs with choices (used by the worker)."""
+
+def node_transforms() -> list[dict[str, Callable[[Any], Any]]]:
+    """For every node, the functions applied to what its inputs are given, by
+    input name (used by the worker)."""

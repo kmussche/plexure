@@ -2710,3 +2710,70 @@ def test_zooming_keeps_a_constrained_layout():
     require("matplotlib")
     seen = _layouts("constrained")
     assert all(rects == seen["first"] for rects in seen["scrolled"])
+
+
+TRANSFORMS = """
+import plexure
+from plexure import Parameter, bind, conditional, node, query, transform
+
+flag = Parameter[bool]("flag")
+n = Parameter[int]("n")
+
+@node()
+def rows() -> list:
+    return [5, 6, 7]
+
+@node(persist=True, version="1")
+def experiment(x: float) -> float:
+    return x
+
+@node()
+@bind(
+    count=transform(rows, len),
+    doubled=transform(n, lambda v: v * 2),
+    runs=transform(query(experiment), lambda df: df.height),
+    first=transform(conditional(rows, flag), lambda xs: xs[0]),
+)
+def report(count: int, doubled: int, runs: int, first: int | None) -> str:
+    return f"{count} {doubled} {runs} {first}"
+
+@node()
+@bind(broken=transform(rows, lambda xs: xs["nope"]))
+def fails(broken: int) -> int:
+    return broken
+"""
+
+
+def test_transforms_apply_to_what_inputs_are_given(start):
+    require("polars")
+    worker, loaded = start(TRANSFORMS)
+    assert loaded["event"] == "loaded", loaded
+    send(worker, op="run", run=1, node=0, args=[])
+    assert receive(worker)["event"] == "done"
+
+    history = {
+        "columns": [
+            {"name": "x", "dtype": "Float64"},
+            {"name": "result", "dtype": "Float64"},
+        ],
+        "values": [[1.0, 2.0], [1.0, 2.0]],
+    }
+    args = [
+        {"kind": "result", "name": "count", "run": 1},
+        {"kind": "value", "name": "doubled", "ty": "int", "text": "4"},
+        {"kind": "history", "name": "runs", "data": history},
+        {"kind": "result", "name": "first", "run": 1},
+    ]
+    send(worker, op="run", run=2, node=2, args=args)
+    assert receive(worker)["output"]["text"] == "3 8 2 5"
+    # What is given nothing is not transformed.
+    args[3] = {"kind": "absent", "name": "first"}
+    send(worker, op="run", run=3, node=2, args=args)
+    assert receive(worker)["output"]["text"] == "3 8 2 None"
+
+    # A failing transform fails the run, and says which input it was.
+    send(worker, op="run", run=4, node=3, args=[{**args[0], "name": "broken"}])
+    failed = receive(worker)
+    assert failed["event"] == "failed"
+    assert "the transform of input `broken` failed" in failed["failure"]["message"]
+    assert "TypeError: list indices" in failed["failure"]["details"]

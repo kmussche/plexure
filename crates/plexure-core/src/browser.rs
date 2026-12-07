@@ -835,6 +835,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         };
         let mut g = GraphBuilder::new();
         let p = g.add_parameter("int", None);

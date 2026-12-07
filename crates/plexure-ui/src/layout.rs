@@ -95,6 +95,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         };
         g.add_node(
             "c",

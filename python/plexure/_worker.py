@@ -24,6 +24,7 @@ import time
 import tokenize
 import traceback
 import typing
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -44,6 +45,7 @@ from plexure._plexure import (
     node_choices,
     node_decisions,
     node_functions,
+    node_transforms,
     table_classes,
 )
 from plexure._types import Run
@@ -1031,6 +1033,23 @@ def _stored(value: Any, annotation: str) -> str | None:
     return None
 
 
+def _arguments(
+    function: Callable, values: dict[str, Any], transforms: dict[str, Callable]
+) -> tuple[list, dict[str, Any]]:
+    """What ``function`` is called with: ``values``, by name, with the transforms
+    of the inputs applied, and those which can only be passed by position apart."""
+    for name, transform in transforms.items():
+        try:
+            values[name] = transform(values[name])
+        except Exception as error:
+            raise TypeError(f"the transform of input `{name}` failed") from error
+    positional = []
+    for name, parameter in inspect.signature(function).parameters.items():
+        if parameter.kind is parameter.POSITIONAL_ONLY:
+            positional.append(values.pop(name, parameter.default))
+    return positional, values
+
+
 def _failure(error: BaseException) -> dict:
     # Leave out the worker's own frame.
     tb = error.__traceback__.tb_next if error.__traceback__ else None
@@ -1637,6 +1656,8 @@ class Worker:
         self.checks: list = []
         # The values of each node's inputs with choices.
         self.choices: list[dict[str, list]] = []
+        # What is applied to what each node's inputs are given (``transform``).
+        self.transforms: list[dict[str, Callable[[Any], Any]]] = []
         self.decisions: list[tuple[str, list[tuple[str, Any]] | None] | None] = []
         # What the annotations are which each node's inputs are bound to.
         self.annotated: list[dict[str, tuple]] = []
@@ -1824,6 +1845,7 @@ class Worker:
             annotations = [_return_annotation(f) for f in self.functions]
             self.checks = [_return_check(a) for a in annotations]
             self.choices = node_choices()
+            self.transforms = node_transforms()
             self.decisions = node_decisions()
             self.annotated = node_annotations()
             self.table_classes = table_classes()
@@ -1849,6 +1871,8 @@ class Worker:
             self.theme.apply(request.get("dark", False))
             function = self.functions[node]
             values = {}
+            # What is given nothing is not transformed.
+            absent = set()
             for arg in request["args"]:
                 if arg["kind"] == "result":
                     if arg["run"] in self.unimported:
@@ -1882,6 +1906,7 @@ class Worker:
                 elif arg["kind"] == "constant":
                     values[arg["name"]] = self.choices[node][arg["name"]][arg["index"]]
                 elif arg["kind"] == "absent":
+                    absent.add(arg["name"])
                     # Nothing given: what the function says it has.
                     if inspect.signature(function).parameters[arg["name"]].default is (
                         inspect.Parameter.empty
@@ -1894,10 +1919,12 @@ class Worker:
                     )
                 else:
                     values[arg["name"]] = CONVERT[arg["ty"]](arg["text"])
-            positional = []
-            for name, parameter in inspect.signature(function).parameters.items():
-                if parameter.kind is parameter.POSITIONAL_ONLY:
-                    positional.append(values.pop(name, parameter.default))
+            # Applied in the run, just before the function is called.
+            transforms = {
+                name: transform
+                for name, transform in self.transforms[node].items()
+                if name in values and name not in absent
+            }
         except Exception as error:
             self.send({"event": "failed", "run": run, "failure": _failure(error)})
             return
@@ -1914,8 +1941,8 @@ class Worker:
             run,
             node,
             function,
-            positional,
             values,
+            transforms,
             store,
             reporter,
             displays,
@@ -1926,8 +1953,8 @@ class Worker:
         run,
         node,
         function,
-        positional,
-        keywords,
+        values,
+        transforms,
         store=None,
         reporter=None,
         displays=None,
@@ -1948,8 +1975,8 @@ class Worker:
                         run,
                         node,
                         function,
-                        positional,
-                        keywords,
+                        values,
+                        transforms,
                         store,
                         reporter,
                         displays,
@@ -1964,7 +1991,7 @@ class Worker:
                 self.finished.notify_all()
 
     def compute(
-        self, run, node, function, positional, keywords, store, reporter, displays
+        self, run, node, function, values, transforms, store, reporter, displays
     ) -> None:
         canceller = self.cancellers.get(run)
 
@@ -1976,6 +2003,7 @@ class Worker:
 
         try:
             try:
+                positional, keywords = _arguments(function, values, transforms)
                 result = function(*positional, **keywords)
             finally:
                 if reporter is not None:

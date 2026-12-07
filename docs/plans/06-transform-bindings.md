@@ -91,3 +91,24 @@ def report(count: int) -> str: ...
 
 - Transforms which run where the source runs (to send less to browsers): only if needed
   later, as a hidden node.
+
+## Done
+
+As planned, except:
+- The worker applies the transforms in `compute`, on the run's thread just before the
+  function is called (`_arguments`, which also splits off positional-only arguments now),
+  not in `start`: so user code does not hold up the reading of requests, runs under the
+  plot lock and the node's logging like the function, and fails the run the same way.
+- `query(Table)` is refused as a source too: the engine picks the form records are read
+  into (`AnnotationForm`) from the input's annotation (`input.ty == DATAFRAME`), which
+  with a transform describes the transformed value. Allowing it would need a special case
+  in the engine, which the decision rules out.
+- Sources are checked when `transform(...)` is called (the `Transform` constructor), not
+  only at `bind`; refused values give `TypeError` there, as does a function which is not
+  callable.
+- Typing: `function: Callable[[Any], object]`, as a `TypeVar` which only appears once is a
+  basedpyright warning.
+- The text of a lambda comes from the whole file (`linecache`, `ast`), matching the
+  `Lambda` by its line and argument names: `inspect.getsource` of a lambda in a decorator
+  gives the whole decorated function.
+- Also tested: `plexure show`'s text (`command.rs`) and the graph view's label (kittest).

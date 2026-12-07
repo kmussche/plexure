@@ -7,7 +7,7 @@ use plexure_core::Query as Queried;
 use plexure_core::database::check_mode;
 use plexure_core::graph::{
     Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
-    LayerField, Metadata, MetadataId, Region, ShapeKind,
+    LayerField, Metadata, MetadataId, Region, ShapeKind, Transform as GraphTransform,
 };
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
@@ -34,6 +34,9 @@ struct Global {
     parameter_values: Vec<Option<Vec<Py<PyAny>>>>,
     /// The same of every input of every node.
     input_values: Vec<Vec<Option<Vec<Py<PyAny>>>>>,
+    /// The functions `transform` applies to what inputs are given, of every input
+    /// of every node.
+    input_transforms: Vec<Vec<Option<Py<PyAny>>>>,
     /// The classes of the tables of metadata, indexed like the graph's tables.
     tables: Vec<LayerClass>,
     /// Of every node whose result can decide a conditional binding, what it returns.
@@ -61,6 +64,7 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
     functions: Vec::new(),
     parameter_values: Vec::new(),
     input_values: Vec::new(),
+    input_transforms: Vec::new(),
     tables: Vec::new(),
     deciders: Vec::new(),
     epoch: 0,
@@ -1547,6 +1551,8 @@ impl ImageUse {
 struct BoundFunction {
     func: Py<PyAny>,
     bindings: Vec<(String, Source)>,
+    /// Of the inputs bound with `transform`, what is applied.
+    transforms: Vec<(String, Applied)>,
     select: Vec<(String, Target)>,
     image: Option<ImageUse>,
     plot: Option<PlotSettings>,
@@ -1574,6 +1580,11 @@ impl BoundFunction {
                     .iter()
                     .map(|(n, s)| (n.clone(), s.clone_ref(py)))
                     .collect(),
+                transforms: bound
+                    .transforms
+                    .iter()
+                    .map(|(n, a)| (n.clone(), a.clone_ref(py)))
+                    .collect(),
                 select: bound
                     .select
                     .iter()
@@ -1592,6 +1603,7 @@ impl BoundFunction {
         Ok(Self {
             func: target.clone().unbind(),
             bindings: Vec::new(),
+            transforms: Vec::new(),
             select: Vec::new(),
             image: None,
             plot: None,
@@ -1617,6 +1629,8 @@ impl BoundFunction {
 #[pyclass(module = "plexure", frozen)]
 struct Bind {
     bindings: Vec<(String, Source)>,
+    /// Of the inputs bound with `transform`, what is applied.
+    transforms: Vec<(String, Applied)>,
 }
 
 #[pymethods]
@@ -1630,6 +1644,11 @@ impl Bind {
                 )));
             }
             function.bindings.push((name.clone(), source.clone_ref(py)));
+        }
+        for (name, applied) in &self.transforms {
+            function
+                .transforms
+                .push((name.clone(), applied.clone_ref(py)));
         }
         Ok(function)
     }
@@ -2260,41 +2279,128 @@ fn claimed_plugin(annotation: &str) -> Option<&'static str> {
     plexure_core::plugin::claimed(annotation).map(|(plugin, _)| plugin.name())
 }
 
+/// What `value`, given for input `name`, binds it to.
+fn source_of(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Source> {
+    Ok(if let Ok(node) = value.cast::<Node>() {
+        Source::Node(node.clone().unbind())
+    } else if let Ok(param) = value.cast::<Parameter>() {
+        Source::Parameter(param.clone().unbind())
+    } else if let Ok(query) = value.cast::<Query>() {
+        let query = query.get();
+        match (&query.node, &query.table) {
+            (_, Some((class, all))) => Source::Table {
+                class: class.clone_ref(py),
+                all: *all,
+            },
+            (Some(node), None) => Source::Query {
+                node: node.clone_ref(py),
+                what: Queried::History,
+            },
+            (None, None) => unreachable!("a query is of a node or a table"),
+        }
+    } else if let Ok(conditional) = value.cast::<ConditionalSource>() {
+        Source::Conditional(conditional.clone().unbind())
+    } else if let Ok(setter) = value.cast::<Setter>() {
+        Source::Setter(setter.get().target.clone_ref(py))
+    } else {
+        return Err(PyTypeError::new_err(format!(
+            "input `{name}` can only be bound to a node, a Parameter, a query, \
+             a setter, conditional() or transform(), not {}",
+            value.get_type().qualname()?
+        )));
+    })
+}
+
+/// What a `transform` takes the value of: refuses what it cannot.
+fn transformed_source(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Source> {
+    let refused = |what: &str| {
+        Err(PyTypeError::new_err(format!(
+            "a transform cannot take {what}: its source is a node, a Parameter, \
+             query(node) or conditional()"
+        )))
+    };
+    if value.is_instance_of::<Transform>() {
+        return refused("another transform (compose them in one function)");
+    }
+    match source_of(py, "", value) {
+        Ok(Source::Setter(_)) => refused("a setter"),
+        // The annotation of the input says what the records are read into.
+        Ok(Source::Table { .. }) => refused("the records of a table of metadata"),
+        Ok(source) => Ok(source),
+        Err(_) => refused(&value.repr()?.to_string()),
+    }
+}
+
+/// A function applied to what an input is bound to, made by `plexure.transform`:
+/// the input gets what it returns.
+#[pyclass(module = "plexure", frozen)]
+struct Transform {
+    source: Py<PyAny>,
+    function: Py<PyAny>,
+    text: String,
+}
+
+#[pymethods]
+impl Transform {
+    #[new]
+    fn new(source: &Bound<'_, PyAny>, function: &Bound<'_, PyAny>, text: String) -> PyResult<Self> {
+        transformed_source(source.py(), source)?;
+        if !function.is_callable() {
+            return Err(PyTypeError::new_err(format!(
+                "a transform needs a function, not {}",
+                function.get_type().qualname()?
+            )));
+        }
+        Ok(Self {
+            source: source.clone().unbind(),
+            function: function.clone().unbind(),
+            text,
+        })
+    }
+
+    /// What the graph says of the function.
+    #[getter]
+    fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The function of a [`Transform`], kept for the worker, and what it says.
+struct Applied {
+    function: Py<PyAny>,
+    text: String,
+}
+
+impl Applied {
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        Self {
+            function: self.function.clone_ref(py),
+            text: self.text.clone(),
+        }
+    }
+}
+
 /// Binds inputs of the decorated function to other nodes or to explicit parameters:
 /// `@bind(value=some_node, x=some_parameter)`. Apply it below `@node()`.
 #[pyfunction]
 #[pyo3(signature = (**bindings))]
 fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> {
     let mut out = Vec::new();
+    let mut transforms = Vec::new();
     for (name, value) in bindings.into_iter().flat_map(|d| d.iter()) {
         let name: String = name.extract()?;
-        let source = if let Ok(node) = value.cast::<Node>() {
-            Source::Node(node.clone().unbind())
-        } else if let Ok(param) = value.cast::<Parameter>() {
-            Source::Parameter(param.clone().unbind())
-        } else if let Ok(query) = value.cast::<Query>() {
-            let query = query.get();
-            match (&query.node, &query.table) {
-                (_, Some((class, all))) => Source::Table {
-                    class: class.clone_ref(py),
-                    all: *all,
+        let source = if let Ok(transform) = value.cast::<Transform>() {
+            let transform = transform.get();
+            transforms.push((
+                name.clone(),
+                Applied {
+                    function: transform.function.clone_ref(py),
+                    text: transform.text.clone(),
                 },
-                (Some(node), None) => Source::Query {
-                    node: node.clone_ref(py),
-                    what: Queried::History,
-                },
-                (None, None) => unreachable!("a query is of a node or a table"),
-            }
-        } else if let Ok(conditional) = value.cast::<ConditionalSource>() {
-            Source::Conditional(conditional.clone().unbind())
-        } else if let Ok(setter) = value.cast::<Setter>() {
-            Source::Setter(setter.get().target.clone_ref(py))
+            ));
+            transformed_source(py, transform.source.bind(py))?
         } else {
-            return Err(PyTypeError::new_err(format!(
-                "input `{name}` can only be bound to a node, a Parameter, a query, \
-                 a setter or conditional(), not {}",
-                value.get_type().qualname()?
-            )));
+            source_of(py, &name, &value)?
         };
         out.push((name, source));
     }
@@ -2303,7 +2409,10 @@ fn bind(py: Python<'_>, bindings: Option<&Bound<'_, PyDict>>) -> PyResult<Bind> 
             "`bind` needs at least one input to bind",
         ));
     }
-    Ok(Bind { bindings: out })
+    Ok(Bind {
+        bindings: out,
+        transforms,
+    })
 }
 
 /// The decorator returned by `node()`.
@@ -2321,7 +2430,7 @@ impl NodeDecorator {
         if target.is_instance_of::<Node>() {
             return Err(PyTypeError::new_err("this function is already a node"));
         }
-        let (func, bindings, select, image, plot, plugin_view) =
+        let (func, bindings, transforms, select, image, plot, plugin_view) =
             match target.cast::<BoundFunction>() {
                 Ok(bound) => {
                     let bound = bound.get();
@@ -2333,6 +2442,11 @@ impl NodeDecorator {
                             .map(|(n, s)| (n.as_str(), s))
                             .collect::<Vec<_>>(),
                         bound
+                            .transforms
+                            .iter()
+                            .map(|(n, a)| (n.as_str(), a))
+                            .collect::<Vec<_>>(),
+                        bound
                             .select
                             .iter()
                             .map(|(n, t)| (n.as_str(), t))
@@ -2342,12 +2456,21 @@ impl NodeDecorator {
                         bound.plugin_view,
                     )
                 }
-                Err(_) => (target.clone(), Vec::new(), Vec::new(), None, None, None),
+                Err(_) => (
+                    target.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                ),
             };
         if !func.is_callable() {
             return Err(PyTypeError::new_err("`node` can only decorate a function"));
         }
         let decorations = Decorations {
+            transforms,
             select,
             image,
             plot,
@@ -2420,6 +2543,8 @@ fn view_kind(
 
 /// How the results of a node are to be shown, and what selecting in them sets.
 struct Decorations<'a> {
+    /// What is applied to what inputs are given, by input.
+    transforms: Vec<(&'a str, &'a Applied)>,
     select: Vec<(&'a str, &'a Target)>,
     image: Option<&'a ImageUse>,
     plot: Option<PlotSettings>,
@@ -2798,6 +2923,7 @@ fn register(
     };
     let mut graph_inputs = Vec::new();
     let mut input_values = Vec::new();
+    let mut input_transforms = Vec::new();
     for (iname, ty, default, choice, optional) in inputs {
         let (choices, values) = choice.map(|c| (c.choices, c.values)).unzip();
         // The constants of a conditional binding, whatever chooses.
@@ -2914,12 +3040,21 @@ fn register(
                 }
             }
         };
+        let applied = decorations
+            .transforms
+            .iter()
+            .find(|(n, _)| *n == iname)
+            .map(|(_, applied)| *applied);
+        input_transforms.push(applied.map(|a| a.function.clone_ref(py)));
         graph_inputs.push(Input {
             name: iname,
             ty,
             binding,
             default,
             choices,
+            transform: applied.map(|a| GraphTransform {
+                text: a.text.clone(),
+            }),
         });
     }
     for (input, target) in &setters {
@@ -2985,6 +3120,7 @@ fn register(
     g.functions.push(func.clone().unbind());
     g.deciders.push(decider);
     g.input_values.push(input_values);
+    g.input_transforms.push(input_transforms);
     Ok(Node {
         id,
         epoch,
@@ -3211,6 +3347,7 @@ fn clear_graph() {
             std::mem::take(&mut g.functions),
             std::mem::take(&mut g.parameter_values),
             std::mem::take(&mut g.input_values),
+            std::mem::take(&mut g.input_transforms),
             std::mem::take(&mut g.tables),
             std::mem::take(&mut g.deciders),
         )
@@ -3281,6 +3418,27 @@ fn node_choices(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
                 }
             }
             Ok(choices)
+        })
+        .collect()
+}
+
+/// For every node, the functions applied to what its inputs are given, by input
+/// name (used by the worker).
+#[pyfunction]
+fn node_transforms(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
+    let g = global();
+    g.graph
+        .nodes
+        .iter()
+        .zip(&g.input_transforms)
+        .map(|(node, functions)| {
+            let transforms = PyDict::new(py);
+            for (input, function) in node.inputs.iter().zip(functions) {
+                if let Some(function) = function {
+                    transforms.set_item(&input.name, function.clone_ref(py))?;
+                }
+            }
+            Ok(transforms)
         })
         .collect()
 }
@@ -3381,6 +3539,8 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clear_graph, m)?)?;
     m.add_function(wrap_pyfunction!(node_functions, m)?)?;
     m.add_function(wrap_pyfunction!(node_choices, m)?)?;
+    m.add_function(wrap_pyfunction!(node_transforms, m)?)?;
+    m.add_class::<Transform>()?;
     m.add_function(wrap_pyfunction!(node_annotations, m)?)?;
     m.add_function(wrap_pyfunction!(table_classes, m)?)?;
     m.add_class::<Node>()?;

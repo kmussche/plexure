@@ -603,6 +603,86 @@ def test_wrong_queries_are_errors():
         node()(bind(all=old)(f))
 
 
+def size(values: list) -> int:
+    return len(values)
+
+
+def test_transforms_are_recorded_with_their_text():
+    @node()
+    def rows() -> list:
+        return [1, 2]
+
+    @node(persist=True, version="1")
+    def experiment(a: int) -> float:
+        return a
+
+    flag = Parameter[bool]("flag")
+    n = Parameter[int]("n")
+
+    @node()
+    @bind(
+        count=plexure.transform(rows, lambda xs: len(xs)),
+        named=plexure.transform(rows, size),
+        doubled=plexure.transform(n, lambda v: v * 2),
+        runs=plexure.transform(query(experiment), lambda df: df.height),
+        first=plexure.transform(plexure.conditional(rows, flag), lambda xs: xs[0]),
+    )
+    def report(
+        count: int, named: int, doubled: int, runs: int, first: int | None
+    ) -> str:
+        return ""
+
+    report_node = by_name(plexure.graph(), "report")
+    inputs = {i["name"]: i for i in report_node["inputs"]}
+    texts = {name: i.get("transform", {}).get("text") for name, i in inputs.items()}
+    assert texts == {
+        "count": "lambda xs: len(xs)",
+        "named": "size",
+        "doubled": "lambda v: v * 2",
+        "runs": "lambda df: df.height",
+        "first": "lambda xs: xs[0]",
+    }
+    # The binding is that of the source.
+    assert inputs["count"]["binding"] == {"kind": "node", "node": 0}
+    assert inputs["doubled"]["binding"]["kind"] == "parameter"
+    assert inputs["runs"]["binding"]["kind"] == "query"
+    assert inputs["first"]["binding"]["kind"] == "conditional"
+    # Without one, the input says nothing of it.
+    assert "transform" not in by_name(plexure.graph(), "experiment")["inputs"][0]
+    # Long ones are shortened; what is not a function says what it is.
+    long = plexure.transform(
+        rows, lambda xs: [x + 1 for x in xs if x > 0 and x < 1000 and x != 7]
+    )
+    assert len(long.text) == 60 and long.text.endswith("…")
+    assert plexure.transform(rows, len).text == "len"
+
+
+def test_wrong_transforms_are_errors():
+    @node()
+    def rows() -> list:
+        return [1, 2]
+
+    n = Parameter[int]("n")
+
+    @plexure.metadata(keys=n)
+    @dataclasses.dataclass
+    class Note:
+        text: str = ""
+
+    with pytest.raises(TypeError, match="compose them in one function"):
+        plexure.transform(plexure.transform(rows, len), len)
+    with pytest.raises(TypeError, match="cannot take a setter"):
+        plexure.transform(plexure.setter(n), len)
+    with pytest.raises(TypeError, match="records of a table of metadata"):
+        plexure.transform(query(Note), len)
+    with pytest.raises(TypeError, match="cannot take 3"):
+        plexure.transform(3, len)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(TypeError, match="cannot take .*Run"):
+        plexure.transform(plexure.Run, len)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(TypeError, match="needs a function"):
+        plexure.transform(rows, 3)  # pyright: ignore[reportArgumentType]
+
+
 def test_nodes_say_what_goes_into_a_database():
     class Colour(enum.Enum):
         RED = 1

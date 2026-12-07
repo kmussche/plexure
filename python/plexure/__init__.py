@@ -1,8 +1,9 @@
 """plexure: structure Python code as a parameterized compute graph.
 
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to one
-of several sources, with :func:`conditional`, or to all
-stored results of one, with :func:`query`), set parameters by selecting rows with
+of several sources, with :func:`conditional`, to all
+stored results of one, with :func:`query`, or to what a small function makes of
+a source, with :func:`transform`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
 computations report progress and be told to stop (inputs annotated :class:`Run`,
 or :class:`SetProgress` and :class:`ShouldStop`; those of :func:`setter` are
@@ -27,6 +28,7 @@ from ._image import Image
 from ._plexure import (
     Node,
     Parameter,
+    Transform,
     add,
     bind,
     clear_graph,
@@ -43,6 +45,7 @@ from ._plexure import (
     view,
 )
 from ._shapes import Point, Polygon, Rectangle
+from ._transform import transform
 from ._types import Cancelled, Run, SetProgress, SetValue, ShouldStop
 
 __version__ = version()
@@ -58,6 +61,7 @@ __all__ = [
     "SetProgress",
     "SetValue",
     "ShouldStop",
+    "Transform",
     "__version__",
     "add",
     "bind",
@@ -73,6 +77,7 @@ __all__ = [
     "select",
     "setter",
     "show",
+    "transform",
     "version",
     "view",
 ]

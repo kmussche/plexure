@@ -617,7 +617,12 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                     )
                 })?),
             };
-            inputs.push(json!({"name": input.name, "bound": bound, "default": default}));
+            let mut entry = json!({"name": input.name, "bound": bound, "default": default});
+            // Only when there is one, so that other fingerprints stay as they were.
+            if let Some(transform) = &input.transform {
+                entry["transform"] = Json::String(transform.text.clone());
+            }
+            inputs.push(entry);
         }
         inputs.sort_by_key(|input| input["name"].to_string());
         made_of.push(json!({"node": n.name, "inputs": inputs}));
@@ -913,7 +918,7 @@ pub fn file_name(identity: &str) -> String {
 mod tests {
     use super::*;
     use crate::graph::GraphBuilder;
-    use crate::graph::{DefaultValue, Input, Storage};
+    use crate::graph::{DefaultValue, Input, Storage, Transform};
 
     fn input(name: &str, ty: &str, binding: Binding) -> Input {
         Input {
@@ -922,6 +927,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         }
     }
 
@@ -1115,6 +1121,15 @@ mod tests {
         let mut g = graph();
         g.nodes[1].inputs[2].default = None;
         assert_ne!(fingerprint(&g), old);
+        // A transform is, and what it says.
+        let mut g = graph();
+        g.nodes[1].inputs[0].transform = Some(Transform { text: "len".into() });
+        let transformed = fingerprint(&g);
+        assert_ne!(transformed, old);
+        g.nodes[1].inputs[0].transform = Some(Transform {
+            text: "lambda v: v + 1".into(),
+        });
+        assert_ne!(fingerprint(&g), transformed);
     }
 
     /// `quick(q)` and `exact(e)` with versions, `pick` taking one of them by

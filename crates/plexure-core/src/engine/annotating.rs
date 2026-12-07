@@ -834,6 +834,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         }
     }
 

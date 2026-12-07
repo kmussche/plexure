@@ -729,6 +729,7 @@ mod tests {
             binding: crate::graph::Binding::Parameter { parameter: x },
             default: None,
             choices: None,
+            transform: None,
         };
         graph.add_node("img", None, vec![input], "ndarray").unwrap();
         (graph.build().unwrap(), id)

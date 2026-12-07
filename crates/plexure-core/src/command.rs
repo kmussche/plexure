@@ -488,7 +488,7 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
         .enumerate()
         .filter_map(|(index, input)| {
             let name = &input.name;
-            Some(match input.binding {
+            let described = match input.binding {
                 Binding::Node { node } => format!("{name}={}", name_of(node)),
                 Binding::Parameter { parameter } => {
                     let key = ParamKey::Explicit { parameter };
@@ -533,6 +533,10 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                 Binding::Setter { .. } | Binding::Progress | Binding::Cancel | Binding::Run => {
                     return None;
                 }
+            };
+            Some(match &input.transform {
+                Some(transform) => format!("{described} via {}", transform.text),
+                None => described,
             })
         })
         .collect();
@@ -1301,11 +1305,16 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         }
     }
 
     /// `double(x)` and `scaled(v=double, by=scale)`.
     fn graph() -> Graph {
+        builder().build().unwrap()
+    }
+
+    fn builder() -> GraphBuilder {
         let mut graph = GraphBuilder::new();
         let scale = graph.add_parameter("float", Some("scale".into()));
         let double = graph
@@ -1327,7 +1336,7 @@ mod tests {
                 "float",
             )
             .unwrap();
-        graph.build().unwrap()
+        graph
     }
 
     fn snapshot(engine: &Engine) -> Snapshot {
@@ -1357,6 +1366,19 @@ mod tests {
         assert!(resolve_node(&graph, "x").unwrap_err().contains("double"));
         assert_eq!(required(&graph, NodeId(1)), [NodeId(0), NodeId(1)].into());
         assert_eq!(required(&graph, NodeId(0)), [NodeId(0)].into());
+    }
+
+    #[test]
+    fn the_inputs_say_what_transforms_them() {
+        let mut graph = builder();
+        graph.nodes[1].inputs[0].transform = Some(crate::graph::Transform {
+            text: "lambda v: v * 2".into(),
+        });
+        let graph = graph.build().unwrap();
+        assert_eq!(
+            inputs(&graph, NodeId(1)),
+            "v=double via lambda v: v * 2, by=scale"
+        );
     }
 
     #[test]

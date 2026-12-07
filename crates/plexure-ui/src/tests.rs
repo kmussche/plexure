@@ -182,6 +182,17 @@ fn shows_graph_structure_and_tables() {
 }
 
 #[test]
+fn the_graph_view_says_what_transforms_an_input() {
+    let mut g = GraphBuilder::new();
+    let rows = g.add_node("rows", None, vec![], "list").unwrap();
+    let mut count = input("count", "int", Binding::Node { node: rows });
+    count.transform = Some(plexure_core::graph::Transform { text: "len".into() });
+    g.add_node("summary", None, vec![count], "str").unwrap();
+    let (_, harness) = connected(g.build().unwrap());
+    harness.get_by_label("count: int  · via len");
+}
+
+#[test]
 fn values_are_committed_on_enter_and_computations_are_shown() {
     let (mock, mut harness) = connected(sample());
     let compute = mock.run_of(0);
@@ -4627,6 +4638,7 @@ fn long_runs_show_progress_and_can_be_cancelled() {
         binding,
         default: None,
         choices: None,
+        transform: None,
     };
     let inputs = vec![
         input("report", Binding::Progress),

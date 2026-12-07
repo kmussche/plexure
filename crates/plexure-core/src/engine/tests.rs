@@ -14,6 +14,7 @@ fn input(name: &str, ty: &str, binding: Binding) -> Input {
         binding,
         default: None,
         choices: None,
+        transform: None,
     }
 }
 
@@ -550,6 +551,7 @@ fn a_server_computes_browser_nodes_only_without_browsers() {
         binding: Binding::Node { node: data },
         default: None,
         choices: None,
+        transform: None,
     };
     let show = graph.add_node("show", None, vec![input], "int").unwrap();
     graph.nodes[show.0].browser = true;

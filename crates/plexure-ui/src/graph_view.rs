@@ -508,6 +508,10 @@ pub fn draw(
                     visuals.text_color(),
                 ),
             };
+            let text = match &input.transform {
+                Some(transform) => format!("{text}  · via {}", transform.text),
+                None => text,
+            };
             label(
                 ui,
                 inner(row),

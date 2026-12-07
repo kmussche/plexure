@@ -192,6 +192,18 @@ pub struct Input {
     /// Set if the annotation has a fixed set of values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choices: Option<Choices>,
+    /// A function the worker applies to what the binding gives, before the node's
+    /// function is called (`plexure.transform`); the annotation is of its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Transform>,
+}
+
+/// A function applied to what an input is given ([`Input::transform`]). The
+/// function stays in Python; the graph has what it says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transform {
+    /// The function's name, or the source of a lambda, shortened.
+    pub text: String,
 }
 
 /// A Python default value.
@@ -1003,6 +1015,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         };
         let selector = |parameter| Selector {
             column: "x".into(),
@@ -1060,6 +1073,7 @@ mod tests {
             binding,
             default: None,
             choices: None,
+            transform: None,
         }
     }
 
@@ -1702,6 +1716,7 @@ mod tests {
             binding: Binding::Node { node },
             default: None,
             choices: None,
+            transform: None,
         };
         let b = g.add_node("b", None, vec![bound(a)], "int").unwrap();
         g.nodes[b.0].browser = true;

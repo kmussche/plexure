@@ -30,6 +30,7 @@ pub fn input(name: &str, ty: &str, binding: Binding) -> Input {
         binding,
         default: None,
         choices: None,
+        transform: None,
     }
 }
 

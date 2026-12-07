@@ -523,6 +523,29 @@ the others have do not make the node compute again.
 
 Connected items are not type checked: Python gets the value and succeeds or fails.
 
+### Transforms
+`@bind(count=transform(table, lambda df: df.height))` gives the input what a small
+function makes of what its binding gives, so that no node is needed just to take a
+property.
+- **Sources.** A node, a `Parameter`, a node returning one, `query(node)` and
+  `conditional(...)`. A setter, the records of a table of metadata (whose input's
+  annotation says what they are read into), a transform (compose them in one function)
+  and anything else are refused with `TypeError` when `transform` is called. The function
+  must be callable.
+- **In the graph.** It is an attribute of the input (`Input::transform`, which has the
+  `text`: the function's `__qualname__`, or for a lambda its source, found with `ast`,
+  else `lambda`; at most 60 characters), not a binding or a node of its own: the binding
+  and its edge are those of the source, and nothing in the engine knows of it. The input's
+  annotation is of what the function returns. The graph view shows the input as
+  `name: type  · via text`, `plexure show` as `name=source via text`.
+- **Running.** The worker has the functions (`node_transforms()`, by node and input) and
+  applies them in the consumer's run, just before its function is called, on its thread,
+  to inputs which were given something (not to one a conditional binding gives nothing).
+  The result is not kept apart. An exception fails the run with "the transform of input
+  `name` failed", caused by the exception. Browser nodes do the same in Pyodide.
+- **Keys.** Like the code of the node, a transform is not part of cache keys. The
+  fingerprint of a `persist` node has its text (see "Database").
+
 An input can also be bound to all stored results of a node, with
 `@bind(all=query(experiment))`; see "Queries".
 
@@ -1387,7 +1410,9 @@ upstream of it: the names of the nodes and of their inputs, what each input is b
 (of a query only the name of the queried node; of a conditional binding the condition, whether
 the input does without, and each branch with the value which chooses it and what it is, but
 not which one is in use),
-and the Python defaults of the inputs whose parameter cannot be given a value. It does not
+the text of transforms (see "Transforms": so changing one is another fingerprint, which
+"Clear" or another `version` resolves), and the Python defaults of the inputs whose
+parameter cannot be given a value. It does not
 include code, docstrings, annotations or versions. Of constants of conditional bindings only
 their labels count: change the `version` when a constant changes.
 

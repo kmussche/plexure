@@ -262,6 +262,41 @@ were not in use are empty in its row, so results of each choice are found again,
 restart. Change the `version` when you change a constant of a `conditional`, which is not
 noticed.
 
+### transform(source, function): a property of a source
+
+`@bind(input=transform(source, function))` gives the input what `function` makes of what
+`source` gives, so that you need no node just to take a property, such as the number of
+rows of a data frame. The source is a node, a `Parameter` (or a node returning one),
+`query(node)` or `conditional(...)`; annotate the input with what the function returns.
+
+```python
+from plexure import Parameter, bind, node, transform
+
+threshold = Parameter[float]("threshold")
+
+@node()
+def readings(count: int = 5) -> list[float]:
+    return [0.5 * i for i in range(count)]
+
+@node()
+@bind(
+    count=transform(readings, len),
+    limit=transform(threshold, lambda t: round(t, 1)),
+)
+def summary(count: int, limit: float) -> str:
+    return f"{count} readings, limit {limit}"
+```
+
+The function runs in every run of the node, just before it is called, and its result is
+not cached by itself: keep it cheap, and make a node of anything that takes time. An input
+a conditional binding gives nothing (`None` or the default) is not transformed. If the
+function raises, the run fails with "the transform of input `name` failed" and the error.
+The graph view shows the input as `count: int · via len`, with the name of the function or
+the source of the lambda. A transform cannot take another transform (compose them in one
+function), a setter or the records of `query(Table)`. Changing the code of a transform of a
+`persist` node, like changing its bindings, makes its stored results no longer fit: press
+"Clear" or change the `version`.
+
 ### Parameter[type](name=None, ...): limits and choices
 
 ```python

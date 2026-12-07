@@ -523,6 +523,7 @@ mod tests {
             binding: Binding::Parameter { parameter: p },
             default: None,
             choices: None,
+            transform: None,
         };
         g.add_node("data", None, vec![x], "int").unwrap();
         g.build().unwrap()

@@ -26,9 +26,12 @@ def test_basic_example_builds_a_valid_graph():
         "bar",
         "baz",
         "table",
+        "summary",
     ]
     assert len(g["parameters"]) == 1
-    assert g["nodes"][-1]["returns"] == "polars.DataFrame"
+    assert g["nodes"][-2]["returns"] == "polars.DataFrame"
+    count = g["nodes"][-1]["inputs"][0]
+    assert count["transform"] == {"text": "lambda df: df.height"}
     plexure.clear_graph()
 
 
