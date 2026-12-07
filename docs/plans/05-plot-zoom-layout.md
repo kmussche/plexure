@@ -66,3 +66,10 @@ In `Interaction`:
 - plotnine sets fixed tick breaks when drawing, so zooming far in shows few or no
   ticks. Replacing them with matplotlib locators after drawing is a separate change.
 - Reporting the protrusion of out-of-view labels to plotnine (maintainer's call).
+
+## Done
+
+As planned. One detail: Home sets `laid_out = None` (so the next draw lays out) instead of
+passing `relayout=True`, since the draw after Home is the one the loop asks for with
+`canvas.wanted`; `draw(relayout=True)` exists too. The layout engine is switched off for
+the draw itself and the layout executed by `_layout`, for every draw.

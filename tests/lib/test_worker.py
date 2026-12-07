@@ -2632,3 +2632,81 @@ def test_loaded_lists_the_project_modules_the_script_imported(start, tmp_path):
     )
     names = {Path(path).name for path in loaded["sources"]}
     assert names == {"nodebook.py", "helper.py"}
+
+
+# Run in a child process: numpy is not to be imported here (see ``require``).
+LAYOUT_CHECK = """
+import json, sys
+from plexure import _interact
+
+def make(kind):
+    if kind == "plotnine":
+        import numpy as np
+        import pandas as pd
+        import plotnine as p9
+
+        x = np.linspace(0, 6.28, 500)
+        table = pd.DataFrame({"x": x, "sin": np.sin(x), "cos": np.cos(x)}).melt(
+            id_vars="x", var_name="wave", value_name="y"
+        )
+        return (
+            p9.ggplot(table, p9.aes("x", "y", color="wave"))
+            + p9.geom_line()
+            + p9.labs(title="waves")
+        ).draw()
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(layout="constrained")
+    axes.plot([0, 1000, 2000], [0, 0.001, 0.002])
+    return figure
+
+interaction = _interact.Interaction(make(sys.argv[1]))
+
+def rects(width, events):
+    meta, _ = interaction.handle(
+        {"width": width, "height": 500, "dpi_percent": 100, "events": events}
+    )
+    return [[round(v) for v in axes["rect"]] for axes in meta["axes"]]
+
+def scrolls(width):
+    return [
+        rects(width, [{"kind": "scroll", "x": 300 + 40 * i, "y": 200, "step": 1}])
+        for i in range(4)
+    ]
+
+print(json.dumps({
+    "first": rects(900, []),
+    "scrolled": scrolls(900),
+    "resized": rects(700, []),
+    "scrolled_resized": scrolls(700),
+}))
+"""
+
+
+def _layouts(kind):
+    """The rects of the axes of a figure (``kind``) as an interactive plot: as first
+    drawn, while scrolling, resized, and while scrolling again."""
+    env = {**os.environ, "PYTHONPATH": str(Path(plexure.__file__).parents[1])}
+    done = subprocess.run(
+        [sys.executable, "-c", LAYOUT_CHECK, kind],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+def test_zooming_a_plotnine_plot_keeps_its_layout():
+    require("plotnine")
+    require("pandas")
+    seen = _layouts("plotnine")
+    assert all(rects == seen["first"] for rects in seen["scrolled"])
+    assert seen["resized"] != seen["first"]
+    assert all(rects == seen["resized"] for rects in seen["scrolled_resized"])
+
+
+def test_zooming_keeps_a_constrained_layout():
+    require("matplotlib")
+    seen = _layouts("constrained")
+    assert all(rects == seen["first"] for rects in seen["scrolled"])

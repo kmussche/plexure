@@ -79,6 +79,8 @@ class Interaction:
         self.inches = tuple(figure.get_size_inches())
         # Width, height and percent of the dpi it was last drawn at.
         self.size: Any = None
+        # The size the layout was last made for.
+        self.laid_out: Any = None
         # Whether a mouse button is held.
         self.held = set()
         # When scrolling last happened, while nothing else was done since.
@@ -168,19 +170,48 @@ class Interaction:
             figure.dpi = original[1]
             figure.set_size_inches(original[0], forward=False)
 
-    def draw(self) -> None:
+    def draw(self, relayout: bool = False) -> None:
+        """Draws the figure. The layout is made for the size of the figure, at the
+        first draw, when ``relayout`` and when the size changed, and kept while
+        navigating: tick labels come and go, and the axes would change shape."""
         figure = self.figure
         engine = figure.get_layout_engine()
-        # While dragging, the layout stays: computing it takes long, and the axes
-        # would move under the pointer.
-        if engine is not None and self.held:
-            figure._layout_engine = None
-            try:
-                self.canvas.draw()
-            finally:
-                figure._layout_engine = engine
-        else:
+        if engine is None:
             self.canvas.draw()
+            return
+        try:
+            figure._layout_engine = None
+            if relayout or self.size != self.laid_out:
+                self.laid_out = self.size
+                self._layout(engine)
+            self.canvas.draw()
+        finally:
+            figure._layout_engine = engine
+
+    def _layout(self, engine) -> None:
+        """Executes the layout engine from the labels of ticks in view only: those
+        outside keep stale positions, and layouts such as plotnine's make room for
+        them."""
+        figure = self.figure
+        # Places the labels for the limits now.
+        self.canvas.draw()
+        hidden = []
+        for axes in figure.axes:
+            for axis in (axes.xaxis, axes.yaxis):
+                low, high = sorted(axis.get_view_interval())
+                for tick in axis.get_major_ticks() + axis.get_minor_ticks():
+                    location = tick.get_loc()
+                    if low <= location <= high:
+                        continue
+                    for label in (tick.label1, tick.label2):
+                        if label.get_visible():
+                            label.set_visible(False)
+                            hidden.append(label)
+        try:
+            engine.execute(figure)
+        finally:
+            for label in hidden:
+                label.set_visible(True)
 
     def axes(self, height: int) -> list[dict]:
         """The areas which can be navigated, in pixels from the top left."""
@@ -207,6 +238,9 @@ class Interaction:
             return
         if kind in ("home", "back", "forward", "pan", "zoom"):
             getattr(self.toolbar, kind)()
+            if kind == "home":
+                # The view the layout was made for, at the current size.
+                self.laid_out = None
             canvas.draw_idle()
             return
         if kind == "leave":

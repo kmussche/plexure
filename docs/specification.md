@@ -2140,8 +2140,10 @@ browser, without the server) as for others (in the server's Python).
 **Responsiveness.** One request is made at a time per plot; mouse motions and wheel steps
 meanwhile are merged. While panning or zooming with the wheel, the picture of the axes
 under the pointer is moved right away and replaced by the real drawing when that arrives
-(other axes sharing their limits follow then). While a button is held, constrained or tight
-layout is not computed again. Drawing speed is matplotlib's: simple plots follow the mouse
+(other axes sharing their limits follow then). Constrained, tight and plotnine's layout is
+made for the size of the tab (at the first drawing, when the size or the dpi changes, and
+on Home, from the tick labels in view only) and kept while navigating, so that zooming
+does not change the size of the panel; while a button is held it is not computed at all. Drawing speed is matplotlib's: simple plots follow the mouse
 closely, plots of very many points do not.
 
 **What it works on.** Unlike pictures, which are drawn from a copy, interaction is with the
