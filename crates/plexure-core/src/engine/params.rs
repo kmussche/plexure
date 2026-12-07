@@ -115,25 +115,13 @@ impl Params {
     /// like is not known, as it was last, without checking the limits.
     pub(super) fn resolved(&self, graph: &Graph, key: ParamKey, pending: bool) -> Option<String> {
         let state = self.values.get(&key)?;
-        if pending {
-            return self.last_resolved(graph, key);
-        }
-        if state.error.is_some() {
-            return None;
-        }
-        self.last_resolved(graph, key)
+        value_of(graph, key, state, self.limits.get(&key), pending)
     }
 
     /// What the entered text stands for by what was last known.
     pub(super) fn last_resolved(&self, graph: &Graph, key: ParamKey) -> Option<String> {
-        let text = self.values.get(&key)?.text.as_deref()?;
-        let kind = graph.parameter_kind(key)?;
-        match self.limits.get(&key) {
-            Some(limits) => limits.value(kind, text),
-            // It might be one of choices which are not known yet.
-            None if graph.parameter_source(key).is_some() => None,
-            None => kind.parse(text).ok().map(|_| text.to_owned()),
-        }
+        let state = self.values.get(&key)?;
+        last_value(graph, key, state, self.limits.get(&key))
     }
 
     /// Takes what the node defining a parameter returned for it: the state is
@@ -210,13 +198,7 @@ impl Params {
         targets: &[(String, ParamKey)],
         values: &[(String, select::CellValue)],
     ) -> Vec<(ParamKey, Option<String>)> {
-        let entry = |(column, key): &(String, ParamKey)| {
-            let (_, value) = values.iter().find(|(c, _)| c == column)?;
-            let kind = graph.parameter_kind(*key)?;
-            let text = select::entry(kind, self.limits.get(key), value);
-            Some((*key, text))
-        };
-        targets.iter().filter_map(entry).collect()
+        entries(graph, |key| self.limits.get(&key), targets, values)
     }
 
     /// What the parameters upstream of a node are.
@@ -398,6 +380,55 @@ impl Params {
             eprintln!("cannot forget a recent value of {}: {error}", identity.0);
         }
     }
+}
+
+/// What functions get for a parameter in `state`, limited by `limits`, if it
+/// has a value. While what it is like is not known (`pending`), as it was
+/// last, without checking the limits.
+pub(super) fn value_of(
+    graph: &Graph,
+    key: ParamKey,
+    state: &ParamState,
+    limits: Option<&Limits>,
+    pending: bool,
+) -> Option<String> {
+    if !pending && state.error.is_some() {
+        return None;
+    }
+    last_value(graph, key, state, limits)
+}
+
+/// What the text of `state` stands for by `limits`, what was last known.
+pub(super) fn last_value(
+    graph: &Graph,
+    key: ParamKey,
+    state: &ParamState,
+    limits: Option<&Limits>,
+) -> Option<String> {
+    let text = state.text.as_deref()?;
+    let kind = graph.parameter_kind(key)?;
+    match limits {
+        Some(limits) => limits.value(kind, text),
+        // It might be one of choices which are not known yet.
+        None if graph.parameter_source(key).is_some() => None,
+        None => kind.parse(text).ok().map(|_| text.to_owned()),
+    }
+}
+
+/// What selecting these values enters, with the limits `limits` says.
+pub(super) fn entries<'a>(
+    graph: &Graph,
+    limits: impl Fn(ParamKey) -> Option<&'a Limits>,
+    targets: &[(String, ParamKey)],
+    values: &[(String, select::CellValue)],
+) -> Vec<(ParamKey, Option<String>)> {
+    let entry = |(column, key): &(String, ParamKey)| {
+        let (_, value) = values.iter().find(|(c, _)| c == column)?;
+        let kind = graph.parameter_kind(*key)?;
+        let text = select::entry(kind, limits(*key), value);
+        Some((*key, text))
+    };
+    targets.iter().filter_map(entry).collect()
 }
 
 /// What makes a parameter "the same" across reloads.

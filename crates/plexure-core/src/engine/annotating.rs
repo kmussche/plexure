@@ -8,7 +8,7 @@
 //! the records of it. What nodes get from a table are the saved records.
 
 use super::Engine;
-use super::instances::ROOT;
+use super::instances::{ContextId, ROOT};
 use crate::annotations::{
     Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus,
 };
@@ -148,11 +148,16 @@ impl Engine {
         }
     }
 
-    /// What the records of the table are kept by for the current values; `None`
-    /// while one is missing.
-    fn annotation_values(&self, table: &Table) -> Result<Option<Vec<Cell>>, String> {
-        table.key(self.chosen.graph(ROOT), |param| {
-            self.resolved(param).filter(|_| !self.pending(param))
+    /// What the records of the table are kept by for the values of `context`;
+    /// `None` while one is missing.
+    fn annotation_values(
+        &self,
+        context: ContextId,
+        table: &Table,
+    ) -> Result<Option<Vec<Cell>>, String> {
+        table.key(self.chosen.graph(context), |param| {
+            self.resolved_in(context, param)
+                .filter(|_| !self.pending_in(context, param))
         })
     }
 
@@ -160,13 +165,14 @@ impl Engine {
     /// batch; `None` while a parameter has no value. These are saved records.
     pub(super) fn annotation_data(
         &self,
+        context: ContextId,
         table: MetadataId,
         all: bool,
     ) -> Result<Option<(QueryData, &Table)>, String> {
         let (found, records) = self.records(table)?;
         let key = match all {
             true => None,
-            false => match self.annotation_values(found)? {
+            false => match self.annotation_values(context, found)? {
                 Some(key) => Some(key),
                 None => return Ok(None),
             },
@@ -190,7 +196,7 @@ impl Engine {
                 if self.held && !table.params.is_empty() {
                     return Err("waiting for the parameters".into());
                 }
-                let key = self.annotation_values(table)?;
+                let key = self.annotation_values(ROOT, table)?;
                 key.ok_or_else(|| "editing needs values for the parameters".to_owned())
             })
             .collect();
@@ -356,12 +362,13 @@ impl Engine {
         self.schedule();
     }
 
-    /// What the nodes bound to `table` are given now, by the bindings.
-    fn consumed(&self, table: MetadataId) -> Vec<(bool, Option<String>)> {
+    /// What the nodes bound to `table` are given now in `context`, by the
+    /// bindings.
+    fn consumed(&self, context: ContextId, table: MetadataId) -> Vec<(bool, Option<String>)> {
         let mut found: Vec<bool> = Vec::new();
         for input in self
             .chosen
-            .graph(ROOT)
+            .graph(context)
             .nodes()
             .iter()
             .flat_map(|n| &n.inputs)
@@ -376,7 +383,7 @@ impl Engine {
         found
             .into_iter()
             .map(|all| {
-                let data = self.annotation_data(table, all).ok().flatten();
+                let data = self.annotation_data(context, table, all).ok().flatten();
                 (all, data.map(|(data, _)| database::digest(&data)))
             })
             .collect()
@@ -396,7 +403,8 @@ impl Engine {
     /// are computed again if what they are given changed.
     fn save_tables(&mut self, node: NodeId) {
         for table in self.tables_of(node) {
-            let before = self.consumed(table);
+            let contexts = self.contexts.ids();
+            let before: Vec<_> = contexts.iter().map(|&c| self.consumed(c, table)).collect();
             let saved = match self.records(table) {
                 Ok((found, records)) if !records.drafts.is_empty() => {
                     let found = found.clone();
@@ -418,8 +426,12 @@ impl Engine {
                     continue;
                 }
             }
-            if self.consumed(table) != before {
-                self.invalidate(self.chosen.graph(ROOT).table_dependents(table));
+            // In every context whose records changed.
+            for (context, before) in contexts.into_iter().zip(before) {
+                if self.consumed(context, table) != before {
+                    let nodes = self.chosen.graph(context).table_dependents(table);
+                    self.invalidate_in(context, nodes);
+                }
             }
         }
         self.schedule();
@@ -760,7 +772,7 @@ impl Engine {
             }
         }
         self.read_annotations();
-        self.invalidate(self.chosen.graph(ROOT).table_dependents(table.id));
+        self.invalidate_everywhere(|graph| graph.table_dependents(table.id));
         self.schedule();
     }
 }

@@ -1,12 +1,18 @@
 //! The states of what is computed. An [`Instance`] is a node with the values of
-//! exactly what its result depends on; a context (so far only the root, which the
-//! inputs panel shows) resolves each node to one ([`Resolved`]). States are kept
-//! per instance, and what a context sees of a node is the state of the instance it
-//! resolves to. A node a context cannot resolve to an instance yet (a value is
-//! missing, or a decision) has a state of the context's own.
+//! exactly what its result depends on; every context (the root, which the inputs
+//! panel shows, and the contexts below it) resolves each node to one
+//! ([`Resolved`]). States are kept per instance, and what a context sees of a
+//! node is the state of the instance it resolves to: contexts resolving a node
+//! to the same instance share its state. A node a context cannot resolve to an
+//! instance yet (a value is missing, or a decision) has a state of the
+//! context's own.
 //!
 //! The engine decides when a node is resolved again (see `Engine::resolve`): a
-//! node whose state is settled keeps its instance until that state is dropped.
+//! node whose state is settled keeps its instance until that state is dropped
+//! or the context lets go of it ([`Instances::release_in`]). There is a state
+//! only for instances some context resolves to: one which no context resolves
+//! to any more loses its state, which the engine is given to deal with (a run
+//! to stop, a result for the worker to forget).
 
 use super::NodeState;
 use crate::cache::Key;
@@ -14,11 +20,12 @@ use crate::graph::{NodeId, ParamKey};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-/// A context: values of parameters, which the root has for all of them.
-pub(super) type ContextId = u32;
+/// A context: values of parameters, which the root has for all of them and the
+/// others for those they set, taking the rest from their parent.
+pub type ContextId = u32;
 
 /// The context the inputs panel shows.
-pub(super) const ROOT: ContextId = 0;
+pub const ROOT: ContextId = 0;
 
 /// What is computed: a node, with what its result depends on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +38,9 @@ pub(super) struct Instance {
     /// Debug display is on for it: what it displays is only there if its
     /// function is called, so it is not the instance of the same values without.
     pub(super) debug: bool,
+    /// Computed by browsers, as the root of a server leaves its browser nodes to
+    /// them: not what the server computes for the same values in other contexts.
+    pub(super) browser: bool,
 }
 
 /// What a context sees of a node.
@@ -82,7 +92,8 @@ impl Resolution {
 
 #[derive(Debug)]
 pub(super) struct Instances {
-    /// The states of the instances which have one other than the default.
+    /// The states of the instances which have one other than the default, all
+    /// of which some context resolves to.
     states: HashMap<Instance, InstanceState>,
     /// What each context resolves the nodes to. There is always the root.
     contexts: BTreeMap<ContextId, Resolution>,
@@ -97,13 +108,49 @@ impl Default for Instances {
 }
 
 impl Instances {
-    /// For a graph of `nodes` nodes, none of which is resolved.
+    /// For a graph of `nodes` nodes, none of which is resolved, with the root as
+    /// the only context.
     pub(super) fn new(nodes: usize) -> Self {
         Self {
             states: HashMap::new(),
             contexts: BTreeMap::from([(ROOT, Resolution::new(nodes))]),
             view: OnceLock::new(),
         }
+    }
+
+    /// Adds a context, which resolves nothing yet; nothing if it is there.
+    pub(super) fn add_context(&mut self, context: ContextId) {
+        let nodes = self.len();
+        self.contexts
+            .entry(context)
+            .or_insert_with(|| Resolution::new(nodes));
+    }
+
+    /// Removes a context (not the root): returns the states it had which no
+    /// other context resolves to, which are gone.
+    pub(super) fn drop_context(&mut self, context: ContextId) -> Vec<NodeState> {
+        if context == ROOT {
+            return Vec::new();
+        }
+        let Some(resolution) = self.contexts.remove(&context) else {
+            return Vec::new();
+        };
+        self.view.take();
+        let mut dropped: Vec<NodeState> = resolution.own.into_values().collect();
+        for resolved in resolution.nodes {
+            if let Resolved::Is(instance) = resolved
+                && !self.resolves(&instance)
+                && let Some(state) = self.states.remove(&instance)
+            {
+                dropped.push(state.state);
+            }
+        }
+        dropped
+    }
+
+    /// The contexts, the root first.
+    pub(super) fn contexts(&self) -> Vec<ContextId> {
+        self.contexts.keys().copied().collect()
     }
 
     fn root(&self) -> &Resolution {
@@ -115,102 +162,208 @@ impl Instances {
         self.root().nodes.len()
     }
 
-    /// What the root resolves `node` to.
-    pub(super) fn resolved(&self, node: NodeId) -> Option<&Resolved> {
-        self.root().nodes.get(node.0)
+    /// What `context` resolves `node` to.
+    pub(super) fn resolved_in(&self, context: ContextId, node: NodeId) -> Option<&Resolved> {
+        self.contexts.get(&context)?.nodes.get(node.0)
     }
 
-    /// The instance `node` is, if it is one.
-    pub(super) fn instance(&self, node: NodeId) -> Option<&Instance> {
-        match self.resolved(node)? {
+    /// What the root resolves `node` to.
+    #[cfg(test)]
+    pub(super) fn resolved(&self, node: NodeId) -> Option<&Resolved> {
+        self.resolved_in(ROOT, node)
+    }
+
+    /// The instance `node` is in `context`, if it is one.
+    pub(super) fn instance_in(&self, context: ContextId, node: NodeId) -> Option<&Instance> {
+        match self.resolved_in(context, node)? {
             Resolved::Is(instance) => Some(instance),
             Resolved::Missing(_) | Resolved::Deciding(_) => None,
         }
     }
 
-    /// Makes `resolved` what `node` is. The state of what it was before goes
-    /// with it: the engine resolves a node again only while that state is not
-    /// settled (it is about to be made again, but for the call to confirm,
-    /// which keeps its ticket), or when it replaces it.
-    pub(super) fn resolve(&mut self, node: NodeId, resolved: Resolved) {
-        let root = self.contexts.get_mut(&ROOT).expect("the root context");
-        let Some(current) = root.nodes.get_mut(node.0) else {
-            return;
+    /// The instance `node` is in the root, if it is one.
+    #[cfg(test)]
+    fn instance(&self, node: NodeId) -> Option<&Instance> {
+        self.instance_in(ROOT, node)
+    }
+
+    /// Whether some context resolves its node to `instance`.
+    pub(super) fn resolves(&self, instance: &Instance) -> bool {
+        self.contexts.values().any(|resolution| {
+            matches!(resolution.nodes.get(instance.node.0),
+                Some(Resolved::Is(i)) if i == instance)
+        })
+    }
+
+    /// The contexts resolving its node to `instance`, the root first.
+    pub(super) fn resolving(&self, instance: &Instance) -> Vec<ContextId> {
+        let resolves = |(_, resolution): &(&ContextId, &Resolution)| {
+            matches!(resolution.nodes.get(instance.node.0),
+                Some(Resolved::Is(i)) if i == instance)
         };
+        self.contexts
+            .iter()
+            .filter(resolves)
+            .map(|(&context, _)| context)
+            .collect()
+    }
+
+    /// Makes `resolved` what `node` is in `context`. The engine resolves a node
+    /// again only while the state it sees is not settled (it is about to be
+    /// made again, but for the call to confirm, which keeps its ticket), or
+    /// when it replaces it. That state goes with the node to what it is now,
+    /// if no other context resolves to what it was before (which keeps it) and
+    /// what it is now has none (one another context resolves to has its own).
+    /// Returns a state which is gone, as neither kept it.
+    pub(super) fn resolve_in(
+        &mut self,
+        context: ContextId,
+        node: NodeId,
+        resolved: Resolved,
+    ) -> Option<NodeState> {
+        let resolution = self.contexts.get_mut(&context)?;
+        let current = resolution.nodes.get_mut(node.0)?;
         if *current == resolved {
-            return;
+            return None;
         }
+        self.view.take();
         let old = std::mem::replace(current, resolved.clone());
         let state = match old {
-            Resolved::Is(old) => self.states.remove(&old).map(|s| s.state),
-            Resolved::Missing(_) | Resolved::Deciding(_) => root.own.remove(&node),
-        };
-        let Some(state) = state else {
-            return;
-        };
-        match resolved {
-            Resolved::Is(instance) => {
-                self.states.insert(instance, InstanceState { state });
-            }
+            Resolved::Is(old) => match self.resolves(&old) {
+                true => None,
+                false => self.states.remove(&old).map(|s| s.state),
+            },
             Resolved::Missing(_) | Resolved::Deciding(_) => {
-                root.own.insert(node, state);
+                let resolution = self.contexts.get_mut(&context).expect("the context");
+                resolution.own.remove(&node)
+            }
+        }?;
+        match resolved {
+            Resolved::Is(instance) => match self.states.entry(instance) {
+                std::collections::hash_map::Entry::Occupied(_) => Some(state),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(InstanceState { state });
+                    None
+                }
+            },
+            Resolved::Missing(_) | Resolved::Deciding(_) => {
+                let resolution = self.contexts.get_mut(&context).expect("the context");
+                resolution.own.insert(node, state);
+                None
             }
         }
     }
 
-    /// The state of `node`, if there is such a node.
-    pub(super) fn get(&self, node: NodeId) -> Option<&NodeState> {
-        let root = self.root();
-        let state = match root.nodes.get(node.0)? {
+    /// Makes `resolved` what `node` is in the root, see [`Self::resolve_in`].
+    #[cfg(test)]
+    fn resolve(&mut self, node: NodeId, resolved: Resolved) -> Option<NodeState> {
+        self.resolve_in(ROOT, node, resolved)
+    }
+
+    /// `context` lets go of what it resolves `node` to, which is then resolved
+    /// again. Returns the state it had, if it is gone: that of the context's
+    /// own, or of an instance which no other context resolves to.
+    pub(super) fn release_in(&mut self, context: ContextId, node: NodeId) -> Option<NodeState> {
+        let resolution = self.contexts.get_mut(&context)?;
+        let current = resolution.nodes.get_mut(node.0)?;
+        let old = std::mem::replace(current, Resolved::UNRESOLVED);
+        self.view.take();
+        match old {
+            Resolved::Is(old) => match self.resolves(&old) {
+                true => None,
+                false => self.states.remove(&old).map(|s| s.state),
+            },
+            Resolved::Missing(_) | Resolved::Deciding(_) => {
+                let resolution = self.contexts.get_mut(&context).expect("the context");
+                resolution.own.remove(&node)
+            }
+        }
+    }
+
+    /// The state of `node` in `context`, if there are such a context and node.
+    pub(super) fn get_in(&self, context: ContextId, node: NodeId) -> Option<&NodeState> {
+        let resolution = self.contexts.get(&context)?;
+        let state = match resolution.nodes.get(node.0)? {
             Resolved::Is(instance) => self.states.get(instance).map(|s| &s.state),
-            Resolved::Missing(_) | Resolved::Deciding(_) => root.own.get(&node),
+            Resolved::Missing(_) | Resolved::Deciding(_) => resolution.own.get(&node),
         };
         Some(state.unwrap_or(&WAITING))
     }
 
-    /// The state of `node`.
+    /// The state of `node` in the root, if there is such a node.
+    #[cfg(test)]
+    fn get(&self, node: NodeId) -> Option<&NodeState> {
+        self.get_in(ROOT, node)
+    }
+
+    /// The state of `node` in `context`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such context or node.
+    pub(super) fn state_in(&self, context: ContextId, node: NodeId) -> &NodeState {
+        self.get_in(context, node)
+            .expect("a node of the graph, in a context")
+    }
+
+    /// The state of `node` in the root.
     ///
     /// # Panics
     ///
     /// If there is no such node.
     pub(super) fn state(&self, node: NodeId) -> &NodeState {
-        self.get(node).expect("a node of the graph")
+        self.state_in(ROOT, node)
     }
 
-    /// The state of `node`, to be changed.
-    pub(super) fn state_mut(&mut self, node: NodeId) -> &mut NodeState {
+    /// The state of `node` in `context`, to be changed: that of every context
+    /// resolving it to the same instance.
+    pub(super) fn state_mut_in(&mut self, context: ContextId, node: NodeId) -> &mut NodeState {
         self.view.take();
-        let root = self.contexts.get_mut(&ROOT).expect("the root context");
-        match &root.nodes[node.0] {
+        let resolution = self.contexts.get_mut(&context).expect("a context");
+        match &resolution.nodes[node.0] {
             Resolved::Is(instance) => {
                 let instance = instance.clone();
                 &mut self.states.entry(instance).or_default().state
             }
-            Resolved::Missing(_) | Resolved::Deciding(_) => root.own.entry(node).or_default(),
+            Resolved::Missing(_) | Resolved::Deciding(_) => resolution.own.entry(node).or_default(),
         }
     }
 
-    pub(super) fn set(&mut self, node: NodeId, state: NodeState) {
-        *self.state_mut(node) = state;
+    pub(super) fn set_in(&mut self, context: ContextId, node: NodeId, state: NodeState) {
+        *self.state_mut_in(context, node) = state;
     }
 
-    /// Gives the instance of `node` the state `state`, if `node` still is
-    /// `instance`; whether it is.
+    pub(super) fn set(&mut self, node: NodeId, state: NodeState) {
+        self.set_in(ROOT, node, state);
+    }
+
+    /// The state of `instance`, if it has one.
+    pub(super) fn state_of(&self, instance: &Instance) -> Option<&NodeState> {
+        self.states.get(instance).map(|s| &s.state)
+    }
+
+    /// Gives `instance` the state `state`, if some context still resolves to
+    /// it; whether one does.
     pub(super) fn set_of(&mut self, instance: &Instance, state: NodeState) -> bool {
-        let current = self.instance(instance.node) == Some(instance);
-        debug_assert!(current, "a run which is not stale is of what its node is");
+        let current = self.resolves(instance);
+        debug_assert!(current, "a run which is not stale is of what a node is");
         if current {
-            self.set(instance.node, state);
+            self.view.take();
+            self.states
+                .insert(instance.clone(), InstanceState { state });
         }
         current
     }
 
-    /// Takes the state of `node`, which is then the default.
-    pub(super) fn take(&mut self, node: NodeId) -> NodeState {
-        let root = self.contexts.get_mut(&ROOT).expect("the root context");
-        let taken = match root.nodes.get(node.0) {
+    /// Takes the state of `node` in `context`, which is then the default: also
+    /// for every other context resolving it to the same instance.
+    pub(super) fn take_in(&mut self, context: ContextId, node: NodeId) -> NodeState {
+        let Some(resolution) = self.contexts.get_mut(&context) else {
+            return NodeState::default();
+        };
+        let taken = match resolution.nodes.get(node.0) {
             Some(Resolved::Is(instance)) => self.states.remove(instance).map(|s| s.state),
-            Some(Resolved::Missing(_) | Resolved::Deciding(_)) => root.own.remove(&node),
+            Some(Resolved::Missing(_) | Resolved::Deciding(_)) => resolution.own.remove(&node),
             None => None,
         };
         match taken {
@@ -222,15 +375,33 @@ impl Instances {
         }
     }
 
-    /// The states of all nodes, in order.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (NodeId, &NodeState)> {
-        (0..self.len()).map(|i| {
+    /// Takes the state of `node` in the root.
+    #[cfg(test)]
+    fn take(&mut self, node: NodeId) -> NodeState {
+        self.take_in(ROOT, node)
+    }
+
+    /// The states of all nodes in `context`, in order.
+    pub(super) fn iter_in(
+        &self,
+        context: ContextId,
+    ) -> impl Iterator<Item = (NodeId, &NodeState)> + '_ {
+        let nodes = match self.contexts.contains_key(&context) {
+            true => self.len(),
+            false => 0,
+        };
+        (0..nodes).map(move |i| {
             let node = NodeId(i);
-            (node, self.state(node))
+            (node, self.state_in(context, node))
         })
     }
 
-    /// The states of all nodes, by node.
+    /// The states of all nodes in the root, in order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (NodeId, &NodeState)> {
+        self.iter_in(ROOT)
+    }
+
+    /// The states of all nodes in the root, by node.
     pub(super) fn states(&self) -> &[NodeState] {
         self.view
             .get_or_init(|| self.iter().map(|(_, s)| s.clone()).collect())
@@ -269,6 +440,7 @@ mod tests {
                 data: Vec::new(),
             },
             debug: false,
+            browser: false,
         }
     }
 

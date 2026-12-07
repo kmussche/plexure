@@ -1,16 +1,20 @@
-//! What is in view, which nodes keep what they display, and what that was.
+//! What is in view, by context, which nodes keep what they display (in the
+//! root), and what that was.
 
 use super::Display;
+use super::instances::{ContextId, ROOT};
 use crate::graph::NodeId;
 use crate::protocol::RunId;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
 pub(super) struct Demand {
-    /// The names of the nodes whose results are in view, for the lazy ones.
-    demanded: BTreeSet<String>,
-    /// Lazy nodes asked to be computed once, until their inputs change.
-    wanted: BTreeSet<NodeId>,
+    /// The names of the nodes whose results are in view, by context: in the
+    /// root for the lazy ones, in the others for all.
+    demanded: BTreeMap<ContextId, BTreeSet<String>>,
+    /// Nodes asked to be computed once in a context, until their inputs
+    /// change: in the root lazy ones.
+    wanted: BTreeSet<(ContextId, NodeId)>,
     /// The names of the nodes whose displays are kept. Their results are neither
     /// cached nor stored, as what a run displays is only there if it runs.
     debug: BTreeSet<String>,
@@ -19,34 +23,66 @@ pub(super) struct Demand {
 }
 
 impl Demand {
-    /// Takes the names of the nodes in view; whether they are others than before.
-    pub(super) fn set_demanded(&mut self, demanded: &BTreeSet<String>) -> bool {
-        if self.demanded == *demanded {
+    /// Takes the names of the nodes in view in `context`; whether they are
+    /// others than before.
+    pub(super) fn set_demanded(&mut self, context: ContextId, demanded: &BTreeSet<String>) -> bool {
+        let empty = BTreeSet::new();
+        if self.demanded.get(&context).unwrap_or(&empty) == demanded {
             return false;
         }
-        self.demanded.clone_from(demanded);
+        match demanded.is_empty() {
+            true => self.demanded.remove(&context),
+            false => self.demanded.insert(context, demanded.clone()),
+        };
         true
     }
 
-    pub(super) fn is_demanded(&self, name: &str) -> bool {
-        self.demanded.contains(name)
+    pub(super) fn is_demanded(&self, context: ContextId, name: &str) -> bool {
+        self.demanded
+            .get(&context)
+            .is_some_and(|names| names.contains(name))
     }
 
-    /// The lazy node is to be computed once.
-    pub(super) fn want(&mut self, node: NodeId) {
-        self.wanted.insert(node);
+    /// The names of the nodes in view in `context`.
+    pub(super) fn demanded(&self, context: ContextId) -> impl Iterator<Item = &String> {
+        self.demanded.get(&context).into_iter().flatten()
     }
 
-    pub(super) fn unwant(&mut self, node: NodeId) {
-        self.wanted.remove(&node);
+    /// The node is to be computed once in `context`.
+    pub(super) fn want(&mut self, context: ContextId, node: NodeId) {
+        self.wanted.insert((context, node));
     }
 
-    pub(super) fn is_wanted(&self, node: NodeId) -> bool {
-        self.wanted.contains(&node)
+    pub(super) fn unwant(&mut self, context: ContextId, node: NodeId) {
+        self.wanted.remove(&(context, node));
+    }
+
+    pub(super) fn is_wanted(&self, context: ContextId, node: NodeId) -> bool {
+        self.wanted.contains(&(context, node))
+    }
+
+    /// The nodes wanted in `context`.
+    pub(super) fn wanted(&self, context: ContextId) -> impl Iterator<Item = NodeId> + '_ {
+        let wanted = self.wanted.iter();
+        wanted
+            .filter(move |(c, _)| *c == context)
+            .map(|&(_, node)| node)
     }
 
     pub(super) fn clear_wanted(&mut self) {
         self.wanted.clear();
+    }
+
+    /// Forgets what is in view and wanted in a context which is gone.
+    pub(super) fn drop_context(&mut self, context: ContextId) {
+        self.demanded.remove(&context);
+        self.wanted.retain(|&(c, _)| c != context);
+    }
+
+    /// Forgets what is in view in the contexts below the root.
+    pub(super) fn drop_children(&mut self) {
+        self.demanded.retain(|&c, _| c == ROOT);
+        self.wanted.retain(|&(c, _)| c == ROOT);
     }
 
     /// Takes the names of the nodes which keep what they display: those which

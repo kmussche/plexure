@@ -257,3 +257,85 @@ inheriting again.
   per-node methods still mean the root. With several contexts, `Instances::resolve`
   moving an unsettled state from one instance to another must not take it from other
   contexts resolving to the old one (step 3).
+
+### Step 3
+
+- API (`engine.rs`; `ContextId`, `Priority` re-exported by the crate, `engine::ROOT`
+  is `0`): `set_context(id, parent, values: BTreeMap<ParamKey, Option<String>>,
+  priority, confirmed: BTreeSet<NodeId>) -> Result<(), String>` (create or replace;
+  refuses the root, an unknown parent and cycles), `drop_context(id)` (with what is
+  below it), `has_context`, `set_parameter_in`, `set_parameters_in`,
+  `unset_parameter(ctx, key)` (inherit again; nothing in the root), `select_row_in`,
+  `select_stored_in`, `set_by_plot_in`, `recompute_in`, `confirm_in`, `resume_in`,
+  `set_demand_in`, `node_states_in` / `params_in` / `graph_in` (`None` for an unknown
+  context), `selected_in`, `run_params_in`, `foreground_busy()`. The root-only
+  methods are wrappers of these. Demand is not part of `set_context`: a context shows
+  what `set_demand_in` says (a sweep demands its targets).
+- `engine/contexts.rs` (new part): `Context { parent, values, priority, confirmed,
+  limits, unused, selected }`. A context below the root keeps the values it sets, and
+  of parameters nodes define the limits and "unused" its own instances of those nodes
+  returned last (until then its parent's: what was last known). `Engine::param_state`
+  is the effective state: what the context sets, checked against its limits (refused:
+  an error, so the parameter is missing there, nothing else); else the parent's, and
+  for a node-defined parameter whose limits differ there, the parent's text checked
+  again, or the default of the context's limits if the parent follows its default.
+  Recent values (`keep_recent`) are remembered for the root's entries only.
+- Below the root, only what a context demands or wants (`resume_in`, `recompute_in`)
+  is computed, with what that needs, lazy or not: else every node would be computed
+  in every sweep combination. The root computes as today. A node defining a
+  parameter is needed in a context by any needed node taking the parameter, even one
+  with a result (shared with the root for the same value): the limits there come from
+  it. Nothing is looked up or loaded in a context for nodes it does not need.
+- States are per instance and shared (`instances.rs`): there is a state only for
+  instances some context resolves to. `resolve_in` moves an unsettled state to the
+  new instance only if no other context resolves to the old one, and never over the
+  state of an instance another context has. Two ways to drop results, replacing the
+  old `invalidate`:
+  - `let_go(ctx, nodes)`: the values of `ctx` changed (parameters, limits, unused,
+    debug display in the root, `set_without_browsers`): `ctx` resolves the nodes
+    again; an instance no other context resolves to loses its state (a run is stale
+    and asked to stop, a result forgotten unless `cache` keeps its run). Changes of a
+    context's values are compared in all contexts below it (`release_changed`).
+  - `invalidate_in(ctx, nodes)`: the result itself is outdated (Recompute, colors,
+    history and metadata data, a cleared table which no longer fitted): the state of
+    the instance is dropped for every context resolving to it.
+  An instance which no context resolves to is not kept for `cache`: the memory finds
+  it again (`Origin::Cache`), as in the root before. An instance a context resolves
+  to but does not need keeps its state (as a lazy node's result in the root), and a
+  run of it finishes; only one nobody resolves to is stopped.
+- `schedule`: every context's `use_branches`, then the foreground contexts (the root
+  first), then the background ones, each over its own graph and order
+  (`schedule_in`). Of an instance given a state earlier in the pass, a later context
+  keeps the state unless its own does more (`does`: idle < blocked < the rest): a
+  context which does not need it does not make it idle, one which asks to confirm it
+  does not block what another runs without asking. If a background context started a
+  run, the foreground ones are gone over again (a confirmation it made). A ready
+  instance of a background context stays `Pending` while `foreground_busy()`, which
+  is whether a run which is not stale is underway that a foreground context wants
+  (`Active::background`, set at the start by the context's priority, cleared once a
+  foreground context needs it). Kept and stored results are taken also meanwhile.
+- Confirm: a ticket is of an instance (`Engine::confirmed: Option<Instance>`); a
+  context's `confirmed` nodes are not blocked there.
+- Debug display: `Instance::debug` only in the root; a run keeps its displays by its
+  instance. Browser nodes: `Instance::browser` marks the root's instances of browser
+  nodes in a server, so they are not those which the server computes in other
+  contexts (`owns_in`).
+- Recompute: the instance `ctx` resolves the node to and what is downstream there,
+  and in every other context resolving the node to that instance, what is downstream
+  there. `Runs::discard_of` is by key now: a run of the node for other values (a
+  sweep's) is still stored. `Memory::fresh` stays one key per node.
+- Clear: per node, over the graphs of all contexts; it drops what is kept (memory,
+  database) for all values as before, and what is shown stays, as the existing test
+  `clearing_removes_what_is_kept_but_not_what_is_shown` has it; nodes whose table no
+  longer fitted are computed again in every context. "Drops every instance" is read
+  as what is kept.
+- Metadata: what a node is given is read with the values of its context
+  (`annotation_data(ctx, …)`); saving drops what depends on a table in each context
+  whose records changed, a changed table everywhere. Editing stays in the root.
+- `set_graph` and `forget_values` drop the contexts below the root: their values are
+  of the parameters of the graph which goes (the session sets them again, step 4).
+- Selections are per context (`Context::selected`); `unselect` and `check_entry`
+  are root only.
+- No existing test was changed; `engine/tests.rs` declares the new module
+  `engine/tests/contexts.rs`, and `instances.rs`'s test helper builds `Instance`
+  with the new field.

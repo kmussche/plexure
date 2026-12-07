@@ -39,6 +39,8 @@ pub struct Active {
     pub params: Vec<RunParam>,
     /// The worker it runs in is being given up.
     pub(super) ending: bool,
+    /// Only background contexts want it (see [`super::Priority`]).
+    pub background: bool,
 }
 
 /// A run which has ended, as [`super::Engine::take_ended`] tells.
@@ -116,6 +118,7 @@ impl Runs {
                 name,
                 params,
                 ending: false,
+                background: false,
             },
         );
         run
@@ -151,12 +154,25 @@ impl Runs {
         }
     }
 
-    /// The results of the runs of `node` are not to be stored, as another run
-    /// replaces them.
-    pub(super) fn discard_of(&mut self, node: NodeId) {
-        for active in self.active.values_mut().filter(|a| a.node == node) {
+    /// The results of the runs of `node` for `key` are not to be stored, as
+    /// another run replaces them.
+    pub(super) fn discard_of(&mut self, node: NodeId, key: &Key) {
+        let of = |a: &&mut Active| a.node == node && a.key.as_ref() == Some(key);
+        for active in self.active.values_mut().filter(of) {
             active.discard = true;
         }
+    }
+
+    /// Notes whether only background contexts want what a run computes.
+    pub(super) fn set_background(&mut self, run: RunId, background: bool) {
+        if let Some(active) = self.active.get_mut(&run) {
+            active.background = background;
+        }
+    }
+
+    /// Whether a run is underway of what a foreground context wants.
+    pub(super) fn foreground_busy(&self) -> bool {
+        self.active.values().any(|a| !a.stale && !a.background)
     }
 
     /// A run says how far it is, `at` seconds after it started.

@@ -44,7 +44,8 @@ pub use connection::Connection;
 pub use database::{Database, Results};
 pub use doc::{DocQuery, FileDoc};
 pub use engine::{
-    Active, Display, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState, Place,
+    Active, ContextId, Display, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState,
+    Place, Priority,
 };
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
 pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};

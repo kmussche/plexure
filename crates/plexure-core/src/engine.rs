@@ -1,8 +1,11 @@
 //! Decides what to compute. The [`Engine`] holds the graph, the values given to its
-//! parameters, the graphs in use by the branches they choose (see
-//! `engine/chosen.rs`) and the state of every instance of a node (see
-//! `engine/instances.rs`). It runs nothing itself: it emits [`Request`]s for a
-//! worker and is told the outcomes, so it needs no Python, threads or clock.
+//! parameters in a tree of contexts (the root, which the inputs panel shows, and
+//! contexts below it which set some values and take the others from their
+//! parent, see `engine/contexts.rs`), the graphs in use by the branches they
+//! choose (see `engine/chosen.rs`) and the state of every instance of a node
+//! (see `engine/instances.rs`), which contexts agreeing on what it depends on
+//! share. It runs nothing itself: it emits [`Request`]s for a worker and is told
+//! the outcomes, so it needs no Python, threads or clock.
 
 use crate::cache::DataSource;
 use crate::cache::{Entry, Key};
@@ -19,6 +22,7 @@ use crate::table::DATAFRAME;
 
 mod annotating;
 mod chosen;
+mod contexts;
 mod demand;
 mod instances;
 mod memory;
@@ -34,14 +38,17 @@ use crate::state::StoredTable;
 use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
+pub use contexts::Priority;
+use contexts::{Context, Contexts};
 use demand::Demand;
-use instances::{Instance, Instances, ROOT, Resolved};
+pub use instances::{ContextId, ROOT};
+use instances::{Instance, Instances, Resolved};
 use memory::Memory;
 use params::Params;
 use runs::Runs;
 pub use runs::{Active, Ended};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use stored::{Cleared, Stored, columns_of};
 
 /// The value of a parameter as the user sees it.
@@ -207,15 +214,18 @@ pub struct Engine {
     graph: Graph,
     /// The graph in use in each context, with the branches its values choose.
     chosen: Chosen,
+    /// The values of the root context.
     params: Params,
-    /// The states of what is computed, and what the nodes are.
+    /// The contexts below the root.
+    contexts: Contexts,
+    /// The states of what is computed, and what the nodes are in each context.
     instances: Instances,
-    /// The selected rows of data frames.
+    /// The selected rows of data frames, in the root.
     selected: Vec<Selected>,
     runs: Runs,
     demand: Demand,
-    /// The node whose call was just confirmed.
-    confirmed: Option<NodeId>,
+    /// The instance whose call was just confirmed.
+    confirmed: Option<Instance>,
     requests: Vec<Request>,
     /// Set when there is no worker to run anything: the reason.
     broken: Option<Failure>,
@@ -280,7 +290,7 @@ impl Engine {
                 if matches!(self.instances.state(node), NodeState::Done { .. }) {
                     changed.extend(self.chosen.graph(ROOT).downstream_nodes(node));
                 }
-                self.resolve(node);
+                self.resolve(ROOT, node);
                 self.instances.set(node, state.clone());
             }
         }
@@ -300,9 +310,9 @@ impl Engine {
         let mut dropped = self.drop_memory(raised(&flushes.cleared, &old.cleared));
         let again = raised(&flushes.recomputed, &old.recomputed);
         let again = again.into_iter().filter(|&n| self.owns(n)).collect();
-        dropped.extend(self.redo(&again));
+        dropped.extend(self.redo(ROOT, &again));
         changed.extend(again);
-        self.invalidate(changed);
+        self.invalidate_in(ROOT, changed);
         self.forget_unused(dropped);
         self.set_dark(dark);
         self.schedule();
@@ -322,22 +332,19 @@ impl Engine {
 
     /// Whether an unfinished run can be asked to stop.
     pub fn is_cancellable(&self, run: RunId) -> bool {
-        self.runs
-            .is_cancellable(self.chosen.graph(ROOT), self.place, run)
+        self.runs.is_cancellable(&self.graph, self.place, run)
     }
 
     /// Asks an unfinished run to stop, if it can be.
     fn ask_to_stop(&mut self, run: RunId) {
-        let request = self
-            .runs
-            .ask_to_stop(self.chosen.graph(ROOT), self.place, run);
+        let request = self.runs.ask_to_stop(&self.graph, self.place, run);
         self.requests.extend(request);
     }
 
     /// Asks every run which can be to stop, as before the worker is given up;
     /// returns whether there is any to wait for.
     pub fn cancel_all(&mut self) -> bool {
-        let requests = self.runs.cancel_all(self.chosen.graph(ROOT), self.place);
+        let requests = self.runs.cancel_all(&self.graph, self.place);
         self.requests.extend(requests);
         self.stopping()
     }
@@ -414,15 +421,21 @@ impl Engine {
     /// The user confirms the call asked about as `run`; nothing happens if the
     /// inputs have changed since.
     pub fn confirm(&mut self, run: RunId) {
+        self.confirm_in(ROOT, run);
+    }
+
+    /// The user confirms the call asked about as `run` in `context`, which is
+    /// that of every context resolving the node to the same instance.
+    pub fn confirm_in(&mut self, context: ContextId, run: RunId) {
         let asked = |(node, state): (NodeId, &NodeState)| {
             let this = NodeState::Blocked { node, run };
             (*state == this).then_some(node)
         };
-        let Some(node) = self.instances.iter().find_map(asked) else {
+        let Some(node) = self.instances.iter_in(context).find_map(asked) else {
             return;
         };
-        self.instances.set(node, NodeState::Waiting);
-        self.confirmed = Some(node);
+        self.confirmed = self.instances.instance_in(context, node).cloned();
+        self.instances.set_in(context, node, NodeState::Waiting);
         self.schedule();
         self.confirmed = None;
     }
@@ -430,22 +443,35 @@ impl Engine {
     /// Runs a node the user stopped after all, or a lazy one which nothing
     /// else would.
     pub fn resume(&mut self, node: NodeId) {
-        let Some(state) = self.instances.get(node) else {
+        self.resume_in(ROOT, node);
+    }
+
+    /// Like [`Self::resume`], in `context`, where any node may be one which
+    /// nothing else would run.
+    pub fn resume_in(&mut self, context: ContextId, node: NodeId) {
+        let Some(state) = self.instances.get_in(context, node) else {
             return;
         };
         if *state == (NodeState::Cancelled { node }) {
-            self.instances.set(node, NodeState::Waiting);
+            self.instances.set_in(context, node, NodeState::Waiting);
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
-        if self.chosen.graph(ROOT).on_demand(node) {
-            self.demand.want(node);
+        if context != ROOT || self.chosen.graph(context).on_demand(node) {
+            self.demand.want(context, node);
         }
         self.schedule();
     }
 
     /// Says which nodes have their results in view, by name.
     pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
-        if self.demand.set_demanded(demanded) {
+        self.set_demand_in(ROOT, demanded);
+    }
+
+    /// Says which nodes have their results in view in `context`, by name. In
+    /// the root that matters for lazy nodes only, in the others for all: they
+    /// compute what is in view and what that needs.
+    pub fn set_demand_in(&mut self, context: ContextId, demanded: &BTreeSet<String>) {
+        if self.contexts.contains(context) && self.demand.set_demanded(context, demanded) {
             self.schedule();
         }
     }
@@ -469,7 +495,7 @@ impl Engine {
                 continue;
             }
             if is {
-                again.extend(self.with_downstream(node));
+                again.extend(self.with_downstream(ROOT, node));
             } else {
                 dropped.extend(self.drop_display(node));
             }
@@ -477,7 +503,8 @@ impl Engine {
         if !dropped.is_empty() {
             self.requests.push(Request::Forget { runs: dropped });
         }
-        self.invalidate(again);
+        // The root has other instances of them now; others keep theirs.
+        self.let_go(ROOT, again);
         self.schedule();
     }
 
@@ -535,60 +562,61 @@ impl Engine {
         }
     }
 
-    /// Which nodes are to be computed: all but the lazy ones which nothing
-    /// shows and no node to be computed needs. `order` is a topological one.
-    fn needed(&self, order: &[NodeId]) -> Vec<bool> {
+    /// Which nodes are to be computed in `context`: in the root all but the
+    /// lazy ones which nothing shows and no node to be computed needs, in the
+    /// others what they show and what that needs. `order` is a topological one.
+    fn needed(&self, context: ContextId, order: &[NodeId]) -> Vec<bool> {
+        let graph = self.chosen.graph(context);
         let mut needed = vec![false; self.instances.len()];
+        let demanded = |id: NodeId| self.demand.is_demanded(context, &graph.nodes()[id.0].name);
         for &id in order.iter().rev() {
-            let node = &self.chosen.graph(ROOT).nodes()[id.0];
-            needed[id.0] = !self.chosen.graph(ROOT).on_demand(id)
-                || self.demand.is_demanded(&node.name)
-                || self.demand.is_wanted(id)
-                || self
-                    .chosen
-                    .graph(ROOT)
-                    .outgoing(Vertex::Node(id))
-                    .any(|edge| {
-                        edge.nodes().is_some_and(|(_, to)| match edge.kind {
-                            EdgeKind::Data | EdgeKind::Decision => {
-                                needed[to.0] && !self.settled(to)
-                            }
-                            // Drawn on something in view.
-                            EdgeKind::DisplayData => self
-                                .demand
-                                .is_demanded(&self.chosen.graph(ROOT).nodes()[to.0].name),
-                            // Neither waits for it.
-                            EdgeKind::Query(_) | EdgeKind::Table => false,
-                            // Not between nodes.
-                            EdgeKind::Argument
-                            | EdgeKind::Definition
-                            | EdgeKind::Setter
-                            | EdgeKind::Feedback
-                            | EdgeKind::Select
-                            | EdgeKind::Condition => false,
-                            // Another one is in use.
-                            EdgeKind::Branch => false,
-                        })
-                    });
+            needed[id.0] = (context == ROOT && !graph.on_demand(id))
+                || demanded(id)
+                || self.demand.is_wanted(context, id)
+                // Below the root, what defines a parameter is needed by what
+                // takes it, even if that has a result: the parameter may not
+                // allow the value there.
+                || (context != ROOT
+                    && graph.defined_parameter(id).is_some_and(|key| {
+                        graph.parameter_inputs(key).any(|(to, _)| needed[to.0])
+                    }))
+                || graph.outgoing(Vertex::Node(id)).any(|edge| {
+                    edge.nodes().is_some_and(|(_, to)| match edge.kind {
+                        EdgeKind::Data | EdgeKind::Decision => {
+                            needed[to.0] && !self.settled(context, to)
+                        }
+                        // Drawn on something in view.
+                        EdgeKind::DisplayData => demanded(to),
+                        // Neither waits for it.
+                        EdgeKind::Query(_) | EdgeKind::Table => false,
+                        // Not between nodes.
+                        EdgeKind::Argument
+                        | EdgeKind::Definition
+                        | EdgeKind::Setter
+                        | EdgeKind::Feedback
+                        | EdgeKind::Select
+                        | EdgeKind::Condition => false,
+                        // Another one is in use.
+                        EdgeKind::Branch => false,
+                    })
+                });
         }
         needed
     }
 
-    /// Whether `node` will not be computed with what it is bound to now: it has
-    /// been, is being, or a value of its own is missing.
-    fn settled(&self, node: NodeId) -> bool {
-        match *self.instances.state(node) {
+    /// Whether `node` will not be computed with what it is bound to now in
+    /// `context`: it has been, is being, or a value of its own is missing.
+    fn settled(&self, context: ContextId, node: NodeId) -> bool {
+        let graph = self.chosen.graph(context);
+        match *self.instances.state_in(context, node) {
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. } => true,
             NodeState::Cancelled { node: cancelled } if cancelled == node => true,
-            _ => (0..self.chosen.graph(ROOT).nodes()[node.0].inputs.len()).any(|i| {
-                self.chosen
-                    .graph(ROOT)
-                    .input_parameter(node, i)
-                    .is_some_and(|key| {
-                        self.chosen.graph(ROOT).parameter_kind(key).is_some()
-                            && self.chosen.graph(ROOT).parameter_source(key).is_none()
-                            && self.resolved(key).is_none()
-                    })
+            _ => (0..graph.nodes()[node.0].inputs.len()).any(|i| {
+                graph.input_parameter(node, i).is_some_and(|key| {
+                    graph.parameter_kind(key).is_some()
+                        && graph.parameter_source(key).is_none()
+                        && self.resolved_in(context, key).is_none()
+                })
             }),
         }
     }
@@ -608,13 +636,19 @@ impl Engine {
         self.runs.abandon(run);
     }
 
-    /// Whether this engine computes `node`.
+    /// Whether this engine computes `node` (in the root).
     pub fn owns(&self, node: NodeId) -> bool {
+        self.owns_in(ROOT, node)
+    }
+
+    /// Whether this engine computes `node` in `context`. Browsers compute the
+    /// browser nodes of the root only: in other contexts a server does.
+    fn owns_in(&self, context: ContextId, node: NodeId) -> bool {
         let browser = self.graph.node(node).is_some_and(|n| n.browser);
         match self.place {
             Place::All => true,
-            Place::Server => self.without_browsers || !browser,
-            Place::Browser => browser,
+            Place::Server => self.without_browsers || !browser || context != ROOT,
+            Place::Browser => browser && context == ROOT,
         }
     }
 
@@ -624,10 +658,28 @@ impl Engine {
         self.chosen.graph(ROOT)
     }
 
+    /// The graph in use in `context`, if there is such a context.
+    pub fn graph_in(&self, context: ContextId) -> Option<&Graph> {
+        self.contexts
+            .contains(context)
+            .then(|| self.chosen.graph(context))
+    }
+
     /// The state of every node, by node: that of the instance the root context
     /// resolves it to.
     pub fn node_states(&self) -> &[NodeState] {
         self.instances.states()
+    }
+
+    /// The state of every node in `context`, if there is such a context: that
+    /// of the instance it resolves the node to, which every context resolving
+    /// it to the same one has.
+    pub fn node_states_in(&self, context: ContextId) -> Option<Vec<NodeState>> {
+        if !self.contexts.contains(context) {
+            return None;
+        }
+        let states = self.instances.iter_in(context);
+        Some(states.map(|(_, state)| state.clone()).collect())
     }
 
     pub fn params(&self) -> Vec<Param> {
@@ -637,65 +689,234 @@ impl Engine {
             .into_iter()
             .map(|key| {
                 self.params
-                    .view(self.chosen.graph(ROOT), key, self.pending(key))
+                    .view(self.chosen.graph(ROOT), key, self.pending_in(ROOT, key))
             })
             .collect()
     }
 
-    /// Whether the node defining a parameter has no current result.
-    fn pending(&self, key: ParamKey) -> bool {
-        self.graph.parameter_source(key).is_some_and(|source| {
-            !matches!(self.instances.get(source), Some(NodeState::Done { .. }))
+    /// The parameters as `context` has them, if there is such a context: the
+    /// values it sets or takes from its parent, and of parameters nodes define
+    /// what their instances in it said.
+    pub fn params_in(&self, context: ContextId) -> Option<Vec<Param>> {
+        if context == ROOT {
+            return Some(self.params());
+        }
+        self.contexts.get(context)?;
+        let graph = self.chosen.graph(context);
+        let param = |key| Param {
+            key,
+            state: self.param_state(context, key).unwrap_or_default(),
+            limits: self.limits_in(context, key).cloned(),
+            pending: self.pending_in(context, key),
+            unused: self.unused_in(context, key),
+            recent: self.params.recent_of(graph, key),
+        };
+        Some(graph.parameter_keys().into_iter().map(param).collect())
+    }
+
+    /// The state of a parameter in `context`: what is entered in the root, the
+    /// value a context below it sets, else what its parent has. A value a node
+    /// defines the parameter by is checked against what that node returned in
+    /// the context, and one which follows the default follows its default.
+    fn param_state(&self, context: ContextId, key: ParamKey) -> Option<ParamState> {
+        if context == ROOT {
+            return self.params.state(key).cloned();
+        }
+        let found = self.contexts.get(context)?;
+        let kind = self.graph.parameter_kind(key)?;
+        let limits = self.limits_in(context, key);
+        if let Some(text) = found.values.get(&key) {
+            return Some(params::checked(kind, limits, text.clone()));
+        }
+        let inherited = self.param_state(found.parent, key)?;
+        if self.graph.parameter_source(key).is_none() || limits == self.limits_in(found.parent, key)
+        {
+            return Some(inherited);
+        }
+        Some(match inherited.entered {
+            true => params::checked(kind, limits, inherited.text),
+            false => params::prefill(&self.graph, key, limits),
         })
     }
 
-    /// What functions get for a parameter, if it has a value. While what it is
-    /// like is not known, as it was last, without checking the limits.
-    fn resolved(&self, key: ParamKey) -> Option<String> {
-        self.params
-            .resolved(self.chosen.graph(ROOT), key, self.pending(key))
+    /// What a parameter is limited to in `context`: of one a node defines,
+    /// what that node last returned there, else in the parent.
+    fn limits_in(&self, mut context: ContextId, key: ParamKey) -> Option<&Limits> {
+        loop {
+            if context == ROOT {
+                return self.params.limits(key);
+            }
+            let found = self.contexts.get(context)?;
+            if let Some(limits) = found.limits.get(&key) {
+                return Some(limits);
+            }
+            context = found.parent;
+        }
     }
 
-    /// What the entered text stands for by what was last known.
-    fn last_resolved(&self, key: ParamKey) -> Option<String> {
-        self.params.last_resolved(self.chosen.graph(ROOT), key)
+    /// Whether the node defining an optional parameter last returned `None`
+    /// in `context`, else in the parent.
+    fn unused_in(&self, mut context: ContextId, key: ParamKey) -> bool {
+        loop {
+            if context == ROOT {
+                return self.params.unused().contains(&key);
+            }
+            let Some(found) = self.contexts.get(context) else {
+                return false;
+            };
+            if let Some(&unused) = found.unused.get(&key) {
+                return unused;
+            }
+            context = found.parent;
+        }
+    }
+
+    /// The optional parameters which are not used in `context`.
+    fn unused_set(&self, context: ContextId) -> BTreeSet<ParamKey> {
+        if context == ROOT {
+            return self.params.unused().clone();
+        }
+        let keys = self.graph.parameter_keys().into_iter();
+        keys.filter(|&key| self.unused_in(context, key)).collect()
+    }
+
+    /// Whether the node defining a parameter has no current result in
+    /// `context`.
+    fn pending_in(&self, context: ContextId, key: ParamKey) -> bool {
+        self.graph.parameter_source(key).is_some_and(|source| {
+            !matches!(
+                self.instances.get_in(context, source),
+                Some(NodeState::Done { .. })
+            )
+        })
+    }
+
+    /// What functions get for a parameter in `context`, if it has a value.
+    /// While what it is like is not known, as it was last, without checking
+    /// the limits.
+    fn resolved_in(&self, context: ContextId, key: ParamKey) -> Option<String> {
+        let graph = self.chosen.graph(context);
+        let pending = self.pending_in(context, key);
+        if context == ROOT {
+            return self.params.resolved(graph, key, pending);
+        }
+        let state = self.param_state(context, key)?;
+        params::value_of(graph, key, &state, self.limits_in(context, key), pending)
+    }
+
+    /// What the entered text stands for in `context` by what was last known.
+    fn last_resolved_in(&self, context: ContextId, key: ParamKey) -> Option<String> {
+        let graph = self.chosen.graph(context);
+        if context == ROOT {
+            return self.params.last_resolved(graph, key);
+        }
+        let state = self.param_state(context, key)?;
+        params::last_value(graph, key, &state, self.limits_in(context, key))
     }
 
     fn resolved_all(&self) -> BTreeMap<ParamKey, Option<String>> {
         let keys = self.params.keys();
-        keys.map(|&key| (key, self.resolved(key))).collect()
+        keys.map(|&key| (key, self.resolved_in(ROOT, key)))
+            .collect()
     }
 
-    /// Takes over what the node `node` returned for the parameter it defines.
-    fn apply(&mut self, node: NodeId) {
-        let Some(key) = self.chosen.graph(ROOT).defined_parameter(node) else {
+    /// What `contexts` resolve `keys` to, by context.
+    fn values_in(&self, contexts: &[ContextId], keys: &[ParamKey]) -> Vec<Vec<Option<String>>> {
+        let values = |&context: &ContextId| {
+            let resolved = keys.iter().map(|&key| self.resolved_in(context, key));
+            resolved.collect()
+        };
+        contexts.iter().map(values).collect()
+    }
+
+    /// Has each of `contexts` let go of what depends on those of `keys` whose
+    /// values changed since they were `before` (by [`Self::values_in`]).
+    fn release_changed(
+        &mut self,
+        contexts: &[ContextId],
+        keys: &[ParamKey],
+        before: Vec<Vec<Option<String>>>,
+    ) {
+        for (&context, before) in contexts.iter().zip(before) {
+            let mut nodes = BTreeSet::new();
+            for (&key, before) in keys.iter().zip(before) {
+                if before != self.resolved_in(context, key) {
+                    nodes.extend(self.chosen.graph(context).downstream_set(key));
+                }
+            }
+            if !nodes.is_empty() {
+                self.let_go(context, nodes);
+            }
+        }
+    }
+
+    /// Takes over what the node `node` returned in `context` for the
+    /// parameter it defines, there and in the contexts which take it from
+    /// there.
+    fn apply(&mut self, context: ContextId, node: NodeId) {
+        let Some(key) = self.chosen.graph(context).defined_parameter(node) else {
             return;
         };
-        let Some(NodeState::Done { output, .. }) = self.instances.get(node) else {
+        let Some(NodeState::Done { output, .. }) = self.instances.get_in(context, node) else {
             return;
         };
         let returned = output.parameter.as_deref().cloned();
         // `None`: not used, until it returns a parameter again. What it was like
         // and the value stay.
         let optional = matches!(key, ParamKey::Explicit { parameter }
-            if self.chosen.graph(ROOT).parameter(parameter).is_some_and(|p| p.optional));
+            if self.chosen.graph(context).parameter(parameter).is_some_and(|p| p.optional));
         let unused = optional && returned.is_none();
-        if self.params.set_unused(key, unused) {
-            self.use_branches();
+        let mut below = self.contexts.with_descendants(context);
+        below.remove(0);
+        if self.set_unused(context, key, unused) {
+            self.use_branches(context);
+            for &other in &below {
+                self.use_branches(other);
+            }
         }
         if unused {
             return;
         }
         let limits = returned.unwrap_or_default();
         // What may have been computed with meanwhile.
-        let before = self.last_resolved(key);
-        if !self.params.define(self.chosen.graph(ROOT), key, limits) {
+        let before = self.last_resolved_in(context, key);
+        let others = self.values_in(&below, &[key]);
+        if !self.define(context, key, limits) {
             return;
         }
-        if before != self.resolved(key) {
-            self.invalidate(self.chosen.graph(ROOT).downstream_set(key));
+        if before != self.resolved_in(context, key) {
+            self.let_go(context, self.chosen.graph(context).downstream_set(key));
         }
-        self.prune_selections();
+        self.release_changed(&below, &[key], others);
+        self.prune_selections_in(context);
+    }
+
+    /// Notes whether the node defining `key` returned `None` in `context`;
+    /// `true` if that is news there.
+    fn set_unused(&mut self, context: ContextId, key: ParamKey, unused: bool) -> bool {
+        if context == ROOT {
+            return self.params.set_unused(key, unused);
+        }
+        let before = self.unused_in(context, key);
+        if let Some(found) = self.contexts.get_mut(context) {
+            found.unused.insert(key, unused);
+        }
+        before != unused
+    }
+
+    /// Takes what the node defining `key` returned for it in `context`.
+    /// `false` if there is no such parameter.
+    fn define(&mut self, context: ContextId, key: ParamKey, limits: Limits) -> bool {
+        if context == ROOT {
+            return self.params.define(self.chosen.graph(ROOT), key, limits);
+        }
+        match self.contexts.get_mut(context) {
+            Some(found) => {
+                found.limits.insert(key, limits);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Unfinished runs of functions, oldest first.
@@ -730,11 +951,12 @@ impl Engine {
     }
 
     /// Forgets the graph and the values of its parameters, before switching to an
-    /// unrelated graph. Run ids stay unique.
+    /// unrelated graph, and the contexts below the root. Run ids stay unique.
     pub fn forget_values(&mut self) {
         self.graph = Graph::default();
         self.chosen = Chosen::default();
         self.params.clear();
+        self.contexts.clear();
         self.selected.clear();
         self.instances = Instances::default();
         self.demand.forget();
@@ -773,13 +995,14 @@ impl Engine {
     /// that is computed again.
     fn read_queried(&mut self, node: NodeId) {
         if self.stored.read_queried(node) {
-            self.invalidate(self.chosen.graph(ROOT).history_dependents(node));
+            self.invalidate_everywhere(|graph| graph.history_dependents(node));
         }
     }
 
     /// Looks at what the database has of `node` again.
     fn refresh(&mut self, node: NodeId) {
-        if self.place != Place::Browser && self.chosen.graph(ROOT).queried().contains(&node) {
+        let queried = |context| self.chosen.graph(context).queried().contains(&node);
+        if self.place != Place::Browser && self.contexts.ids().into_iter().any(queried) {
             self.read_queried(node);
         }
         self.stored.refresh_table(node);
@@ -816,10 +1039,30 @@ impl Engine {
         if !std::mem::take(&mut self.held) {
             return;
         }
+        let (below, keys, before) = self.before_root_changes(None);
         self.params.release(self.chosen.graph(ROOT), saved);
+        self.release_changed(&below, &keys, before);
         self.schedule();
         // A default which changed may have made one outdated.
-        self.prune_selections();
+        self.prune_selections_in(ROOT);
+    }
+
+    /// The contexts below the root, the parameters (`keys`, else all) and
+    /// their values there, to see what changes there with the values of the
+    /// root (see [`Self::release_changed`]).
+    #[allow(clippy::type_complexity)]
+    fn before_root_changes(
+        &self,
+        keys: Option<Vec<ParamKey>>,
+    ) -> (Vec<ContextId>, Vec<ParamKey>, Vec<Vec<Option<String>>>) {
+        if self.contexts.is_empty() {
+            return Default::default();
+        }
+        let mut below = self.contexts.with_descendants(ROOT);
+        below.remove(0);
+        let keys = keys.unwrap_or_else(|| self.graph.parameter_keys());
+        let before = self.values_in(&below, &keys);
+        (below, keys, before)
     }
 
     /// Switches to a (re)loaded graph with a fresh worker: values are kept for
@@ -829,12 +1072,15 @@ impl Engine {
     }
 
     /// Like [`Self::set_graph`], with the values in `saved` taking precedence over
-    /// the current ones.
+    /// the current ones. The contexts below the root are dropped: their values
+    /// are of parameters of the graph which goes.
     pub fn set_graph_with(&mut self, graph: Graph, saved: &[SavedValue]) {
         // By name: the graph they are of is about to go.
         let selected = self.saved_selections();
         self.selected.clear();
         self.params.switch(self.chosen.graph(ROOT), &graph, saved);
+        self.contexts.clear();
+        self.demand.drop_children();
         self.instances = Instances::new(graph.nodes().len());
         self.chosen = Chosen::new(&graph);
         self.graph = graph;
@@ -852,18 +1098,53 @@ impl Engine {
 
     /// Gives a parameter a value (`None` unsets it) and recomputes what it affects.
     pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>) {
+        self.set_parameter_in(ROOT, key, text);
+    }
+
+    /// Gives a parameter a value in `context` (`None` is no value, which a
+    /// context below the root then has whatever its parent has) and
+    /// recomputes what it affects there and in the contexts which take it
+    /// from there.
+    pub fn set_parameter_in(&mut self, context: ContextId, key: ParamKey, text: Option<String>) {
+        if context != ROOT {
+            return self.set_parameters_in(context, vec![(key, text)]);
+        }
         let Some(new) = self.params.changed_by(self.chosen.graph(ROOT), key, text) else {
             return;
         };
-        let before = self.resolved(key);
+        let (below, keys, others) = self.before_root_changes(Some(vec![key]));
+        let before = self.resolved_in(ROOT, key);
         self.params.put(key, new);
         self.remember(key);
-        if before == self.resolved(key) {
-            self.prune_selections();
+        if before == self.resolved_in(ROOT, key) {
+            self.prune_selections_in(ROOT);
+            // What a context below which checks it otherwise may see is new.
+            if !below.is_empty() {
+                self.release_changed(&below, &keys, others);
+                self.schedule();
+            }
             return;
         }
-        self.invalidate(self.chosen.graph(ROOT).downstream_set(key));
-        self.prune_selections();
+        self.let_go(ROOT, self.chosen.graph(ROOT).downstream_set(key));
+        self.release_changed(&below, &keys, others);
+        self.prune_selections_in(ROOT);
+        self.schedule();
+    }
+
+    /// Has a context below the root take the value of a parameter from its
+    /// parent again; nothing in the root, which has all values.
+    pub fn unset_parameter(&mut self, context: ContextId, key: ParamKey) {
+        let set = self.contexts.get(context);
+        if !set.is_some_and(|c| c.values.contains_key(&key)) {
+            return;
+        }
+        let affected = self.contexts.with_descendants(context);
+        let before = self.values_in(&affected, &[key]);
+        if let Some(found) = self.contexts.get_mut(context) {
+            found.values.remove(&key);
+        }
+        self.release_changed(&affected, &[key], before);
+        self.prune_selections_in(context);
         self.schedule();
     }
 
@@ -873,7 +1154,7 @@ impl Engine {
         let Some(kind) = self.chosen.graph(ROOT).parameter_kind(key) else {
             return Err("it cannot be given a value".into());
         };
-        if self.pending(key) {
+        if self.pending_in(ROOT, key) {
             return Ok(());
         }
         self.params.check_text(kind, key, text)
@@ -882,12 +1163,26 @@ impl Engine {
     /// Gives several parameters a value at once, so that what depends on them is
     /// only computed once.
     pub fn set_parameters(&mut self, changes: Vec<(ParamKey, Option<String>)>) {
+        self.set_parameters_in(ROOT, changes);
+    }
+
+    /// Like [`Self::set_parameters`], in `context`.
+    pub fn set_parameters_in(
+        &mut self,
+        context: ContextId,
+        changes: Vec<(ParamKey, Option<String>)>,
+    ) {
+        if context != ROOT {
+            return self.set_values_below(context, changes);
+        }
+        let keys = changes.iter().map(|(key, _)| *key).collect();
+        let (below, keys, others) = self.before_root_changes(Some(keys));
         let mut changed = Vec::new();
         for (key, text) in changes {
             if self.chosen.graph(ROOT).parameter_kind(key).is_none() || !self.params.contains(key) {
                 continue;
             }
-            let before = self.resolved(key);
+            let before = self.resolved_in(ROOT, key);
             self.params.enter(self.chosen.graph(ROOT), key, text);
             self.remember(key);
             changed.push((key, before));
@@ -895,21 +1190,47 @@ impl Engine {
         // Compared once all are there: what defines one may depend on another.
         let mut nodes = BTreeSet::new();
         for (key, before) in &changed {
-            if *before != self.resolved(*key) {
+            if *before != self.resolved_in(ROOT, *key) {
                 nodes.extend(self.chosen.graph(ROOT).downstream_set(*key));
             }
         }
-        self.invalidate(nodes);
+        self.let_go(ROOT, nodes);
+        self.release_changed(&below, &keys, others);
         // What a node about to run again says is what counts.
         for (key, _) in changed {
             if self.chosen.graph(ROOT).parameter_source(key).is_some()
-                && self.pending(key)
+                && self.pending_in(ROOT, key)
                 && let Some(state) = self.params.state_mut(key)
             {
                 state.error = None;
             }
         }
-        self.prune_selections();
+        self.prune_selections_in(ROOT);
+        self.schedule();
+    }
+
+    /// Sets values in a context below the root, which are what it has from
+    /// now on whatever its parent has.
+    fn set_values_below(&mut self, context: ContextId, changes: Vec<(ParamKey, Option<String>)>) {
+        let Some(found) = self.contexts.get(context) else {
+            return;
+        };
+        let changes: Vec<_> = changes
+            .into_iter()
+            .filter(|(key, text)| {
+                self.graph.parameter_kind(*key).is_some() && found.values.get(key) != Some(text)
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        let affected = self.contexts.with_descendants(context);
+        let keys: Vec<ParamKey> = changes.iter().map(|(key, _)| *key).collect();
+        let before = self.values_in(&affected, &keys);
+        let found = self.contexts.get_mut(context).expect("the context");
+        found.values.extend(changes);
+        self.release_changed(&affected, &keys, before);
+        self.prune_selections_in(context);
         self.schedule();
     }
 
@@ -917,16 +1238,18 @@ impl Engine {
     /// default, which it follows again, or none. Nothing stays selected.
     pub fn reset_parameters(&mut self) {
         let keys = self.chosen.graph(ROOT).parameter_keys();
-        let before: Vec<_> = keys.iter().map(|&k| self.resolved(k)).collect();
+        let (below, all, others) = self.before_root_changes(Some(keys.clone()));
+        let before: Vec<_> = keys.iter().map(|&k| self.resolved_in(ROOT, k)).collect();
         self.params.reset(self.chosen.graph(ROOT), &keys);
         self.selected.clear();
         let mut nodes = BTreeSet::new();
         for (&key, before) in keys.iter().zip(before) {
-            if before != self.resolved(key) {
+            if before != self.resolved_in(ROOT, key) {
                 nodes.extend(self.chosen.graph(ROOT).downstream_set(key));
             }
         }
-        self.invalidate(nodes);
+        self.let_go(ROOT, nodes);
+        self.release_changed(&below, &all, others);
         self.schedule();
     }
 
@@ -935,27 +1258,63 @@ impl Engine {
         &self.selected
     }
 
+    /// The selected rows of data frames in `context`.
+    pub fn selected_in(&self, context: ContextId) -> &[Selected] {
+        match self.contexts.get(context) {
+            Some(found) => &found.selected,
+            None if context == ROOT => &self.selected,
+            None => &[],
+        }
+    }
+
+    fn selected_mut(&mut self, context: ContextId) -> Option<&mut Vec<Selected>> {
+        match context {
+            ROOT => Some(&mut self.selected),
+            _ => self.contexts.get_mut(context).map(|c| &mut c.selected),
+        }
+    }
+
     /// Takes what callbacks of the plot of run `run` set.
     pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
+        self.set_by_plot_in(ROOT, run, set);
+    }
+
+    /// Takes what callbacks of the plot of run `run` set, shown in `context`,
+    /// whose values they are.
+    pub fn set_by_plot_in(
+        &mut self,
+        context: ContextId,
+        run: RunId,
+        set: Vec<(ParamId, CellValue)>,
+    ) {
         // Else the plot is of a result which is gone.
-        if set.is_empty() || !self.instances.shows(run) {
+        if set.is_empty() || !self.instances.shows(run) || !self.contexts.contains(context) {
             return;
         }
+        let graph = self.chosen.graph(context);
         let changes = set.into_iter().filter_map(|(parameter, value)| {
             // Only what there is a setter of.
-            self.chosen.graph(ROOT).setting(parameter).next()?;
+            graph.setting(parameter).next()?;
             let key = ParamKey::Explicit { parameter };
-            let kind = self.chosen.graph(ROOT).parameter_kind(key)?;
-            Some((key, select::entry(kind, self.params.limits(key), &value)))
+            let kind = graph.parameter_kind(key)?;
+            Some((
+                key,
+                select::entry(kind, self.limits_in(context, key), &value),
+            ))
         });
         let changes = changes.collect();
-        self.set_parameters(changes);
+        self.set_parameters_in(context, changes);
     }
 
     /// Selects a row of the stored results of a node: gives the parameters
     /// upstream the values it was computed with, and those `select` maps its
     /// columns to.
     pub fn select_stored(&mut self, query: &RowQuery) {
+        self.select_stored_in(ROOT, query);
+    }
+
+    /// Like [`Self::select_stored`], in `context`.
+    pub fn select_stored_in(&mut self, context: ContextId, query: &RowQuery) {
         let node = query.table.node;
         // The rows may have changed meanwhile.
         let current = self
@@ -963,7 +1322,7 @@ impl Engine {
             .tables()
             .get(&node)
             .is_some_and(|t| t.revision == query.run);
-        if !current || !query.table.stored {
+        if !current || !query.table.stored || !self.contexts.contains(context) {
             return;
         }
         let sort = query.sort.map(|s| (s.column, s.descending));
@@ -977,7 +1336,7 @@ impl Engine {
                 .any(|(name, value)| name == column && !value.is_null())
         };
         let targets: Vec<_> = self
-            .targets_of(&query.table)
+            .targets_of(context, &query.table)
             .into_iter()
             .filter(|(column, _)| counts(column))
             .collect();
@@ -985,13 +1344,13 @@ impl Engine {
         if targets.is_empty() {
             return;
         }
-        let changes = self.entries(&targets, &values);
+        let changes = self.entries(context, &targets, &values);
         let mark = Mark {
             run: query.run,
             row: None,
             values,
         };
-        self.choose(query.table.clone(), mark, changes);
+        self.choose(context, query.table.clone(), mark, changes);
     }
 
     /// A stored result: what it is found by and the result, by the names of the
@@ -1005,11 +1364,12 @@ impl Engine {
         self.stored.stored_row(node, sort, position)
     }
 
-    /// What selecting in `table` sets: by column, which for stored results is
-    /// that of the database.
-    fn targets_of(&self, table: &TableRef) -> Vec<(String, ParamKey)> {
+    /// What selecting in `table` sets in `context`: by column, which for
+    /// stored results is that of the database.
+    fn targets_of(&self, context: ContextId, table: &TableRef) -> Vec<(String, ParamKey)> {
+        let graph = self.chosen.graph(context);
         if !table.stored {
-            return select::targets(self.chosen.graph(ROOT), table.node);
+            return select::targets(graph, table.node);
         }
         let Some(found) = self.stored.table(table.node) else {
             return Vec::new();
@@ -1019,8 +1379,8 @@ impl Engine {
             .map(|(column, key)| (column.to_owned(), key));
         let mut targets: Vec<_> = restored.collect();
         // Mapped by name, unless a column is missing or does not fit.
-        if select::problem(self.chosen.graph(ROOT), table.node, &columns_of(found)).is_none() {
-            let mapped = select::targets(self.chosen.graph(ROOT), table.node);
+        if select::problem(graph, table.node, &columns_of(found)).is_none() {
+            let mapped = select::targets(graph, table.node);
             targets.extend(mapped.into_iter().filter_map(|(name, key)| {
                 let field = found.fields.iter().find(|f| f.name == name)?;
                 Some((field.column.clone(), key))
@@ -1032,10 +1392,25 @@ impl Engine {
     /// Selects the row of `table`, as the worker answered for run `run`: `row`
     /// has the values of the mapped columns (see [`select::targets`]).
     pub fn select_row(&mut self, table: TableRef, run: RunId, row: PickedRow) {
-        let targets = self.targets_of(&table);
+        self.select_row_in(ROOT, table, run, row);
+    }
+
+    /// Like [`Self::select_row`], of the table shown in `context`, whose
+    /// values it sets.
+    pub fn select_row_in(
+        &mut self,
+        context: ContextId,
+        table: TableRef,
+        run: RunId,
+        row: PickedRow,
+    ) {
+        if !self.contexts.contains(context) {
+            return;
+        }
+        let targets = self.targets_of(context, &table);
         // The node may have been computed again meanwhile.
         let current = matches!(
-            self.instances.get(table.node),
+            self.instances.get_in(context, table.node),
             Some(NodeState::Done { run: done, .. }) if *done == run
         );
         if !current || table.stored || targets.is_empty() || targets.len() != row.values.len() {
@@ -1043,36 +1418,58 @@ impl Engine {
         }
         let columns = targets.iter().map(|(column, _)| column.clone());
         let values: Vec<_> = columns.zip(row.values).collect();
-        let changes = self.entries(&targets, &values);
+        let changes = self.entries(context, &targets, &values);
         let mark = Mark {
             run,
             row: Some(row.row),
             values,
         };
-        self.choose(table, mark, changes);
+        self.choose(context, table, mark, changes);
     }
 
-    /// What selecting these values enters.
+    /// What selecting these values enters in `context`.
     fn entries(
         &self,
+        context: ContextId,
         targets: &[(String, ParamKey)],
         values: &[(String, select::CellValue)],
     ) -> Vec<(ParamKey, Option<String>)> {
-        self.params
-            .entries(self.chosen.graph(ROOT), targets, values)
+        let graph = self.chosen.graph(context);
+        if context == ROOT {
+            return self.params.entries(graph, targets, values);
+        }
+        params::entries(graph, |key| self.limits_in(context, key), targets, values)
     }
 
-    /// Enters `changes` and notes that `mark` of `table` was selected.
-    fn choose(&mut self, table: TableRef, mark: Mark, changes: Vec<(ParamKey, Option<String>)>) {
+    /// Enters `changes` in `context` and notes that `mark` of `table` was
+    /// selected there.
+    fn choose(
+        &mut self,
+        context: ContextId,
+        table: TableRef,
+        mark: Mark,
+        changes: Vec<(ParamKey, Option<String>)>,
+    ) {
         let keys: Vec<ParamKey> = changes.iter().map(|(key, _)| *key).collect();
-        self.selected.retain(|s| s.table != table);
-        self.set_parameters(changes);
-        let set = self.texts(&keys);
-        self.selected.push(Selected { table, mark, set });
+        if let Some(selected) = self.selected_mut(context) {
+            selected.retain(|s| s.table != table);
+        }
+        self.set_parameters_in(context, changes);
+        let set = self.texts(context, &keys);
+        if let Some(selected) = self.selected_mut(context) {
+            selected.push(Selected { table, mark, set });
+        }
     }
 
-    fn texts(&self, keys: &[ParamKey]) -> Vec<(ParamKey, Option<String>)> {
-        self.params.texts(keys)
+    /// The texts `context` has entered or set for these parameters.
+    fn texts(&self, context: ContextId, keys: &[ParamKey]) -> Vec<(ParamKey, Option<String>)> {
+        match self.contexts.get(context) {
+            None => self.params.texts(keys),
+            Some(found) => {
+                let text = |key: &ParamKey| found.values.get(key).cloned().flatten();
+                keys.iter().map(|key| (*key, text(key))).collect()
+            }
+        }
     }
 
     /// Unsets the parameters selecting in `table` sets.
@@ -1085,15 +1482,24 @@ impl Engine {
         self.set_parameters(unset.collect());
     }
 
-    /// Drops the selections whose parameters no longer have what they set.
-    fn prune_selections(&mut self) {
-        let params = &self.params;
-        self.selected.retain(|selected| {
-            selected
-                .set
-                .iter()
-                .all(|(key, text)| params.has_text(*key, text))
-        });
+    /// Drops the selections in `context` whose parameters no longer have what
+    /// they set.
+    fn prune_selections_in(&mut self, context: ContextId) {
+        if context == ROOT {
+            let params = &self.params;
+            self.selected.retain(|selected| {
+                selected
+                    .set
+                    .iter()
+                    .all(|(key, text)| params.has_text(*key, text))
+            });
+        } else if let Some(found) = self.contexts.get_mut(context) {
+            let values = &found.values;
+            found.selected.retain(|selected| {
+                let has = |(key, text): &(ParamKey, Option<String>)| values.get(key) == Some(text);
+                selected.set.iter().all(has)
+            });
+        }
     }
 
     /// The selected rows, to be kept across restarts.
@@ -1126,11 +1532,11 @@ impl Engine {
                 path: selection.path.clone(),
                 stored: selection.stored,
             };
-            let targets = self.targets_of(&table);
+            let targets = self.targets_of(ROOT, &table);
             if targets.is_empty() || self.selected.iter().any(|s| s.table == table) {
                 continue;
             }
-            let set = self.entries(&targets, &selection.values);
+            let set = self.entries(ROOT, &targets, &selection.values);
             if set.len() != targets.len() {
                 continue;
             }
@@ -1142,7 +1548,7 @@ impl Engine {
             };
             self.selected.push(Selected { table, mark, set });
         }
-        self.prune_selections();
+        self.prune_selections_in(ROOT);
     }
 
     /// What to say about results nothing can be selected in, by node.
@@ -1172,22 +1578,33 @@ impl Engine {
         if std::mem::replace(&mut self.dark, dark) == dark || self.broken.is_some() {
             return;
         }
-        let mut nodes = BTreeSet::new();
-        for (node, state) in self.instances.iter() {
-            let displayed = self.displays().get(&node).is_some_and(|d| d.shown.figures);
-            if self.owns(node)
-                && (displayed || matches!(state, NodeState::Done { output, .. } if output.figures))
-            {
-                nodes.insert(node);
-                nodes.extend(self.chosen.graph(ROOT).downstream_nodes(node));
+        // All found before any is dropped: contexts may share them.
+        let mut found = Vec::new();
+        for context in self.contexts.ids() {
+            let graph = self.chosen.graph(context);
+            let mut nodes = BTreeSet::new();
+            for (node, state) in self.instances.iter_in(context) {
+                let displayed =
+                    context == ROOT && self.displays().get(&node).is_some_and(|d| d.shown.figures);
+                if self.owns_in(context, node)
+                    && (displayed
+                        || matches!(state, NodeState::Done { output, .. } if output.figures))
+                {
+                    nodes.insert(node);
+                    nodes.extend(graph.downstream_nodes(node));
+                }
             }
+            found.push((context, nodes));
         }
-        self.invalidate(nodes);
+        for (context, nodes) in found {
+            self.invalidate_in(context, nodes);
+        }
         self.schedule();
     }
 
     /// Has a [`Place::Server`] engine compute the browser nodes itself from now
-    /// on, or leave them to browsers (as at first).
+    /// on, or leave them to browsers (as at first). Only the root leaves them
+    /// to browsers.
     pub fn set_without_browsers(&mut self, without: bool) {
         if self.place != Place::Server || self.without_browsers == without {
             return;
@@ -1208,24 +1625,74 @@ impl Engine {
             // They are computed anew in the other place, also later again.
             let dropped = self.drop_memory(browser.clone());
             // While they are still owned: results are forgotten, runs are stale.
-            self.invalidate(browser);
+            self.let_go(ROOT, browser);
             self.forget_unused(dropped);
             self.without_browsers = false;
         }
         self.schedule();
     }
 
-    /// Drops the results of `nodes`, so that they are computed again.
-    fn invalidate(&mut self, nodes: BTreeSet<NodeId>) {
+    /// Has `context` let go of what it resolves `nodes` to, so that they are
+    /// resolved again (for other values). What no other context resolves to
+    /// any more is dropped: its runs are stale, and its results forgotten.
+    fn let_go(&mut self, context: ContextId, nodes: BTreeSet<NodeId>) {
         let mut forget = Vec::new();
         for node in nodes {
-            self.demand.unwant(node);
-            if !self.owns(node) {
+            self.demand.unwant(context, node);
+            if !self.owns_in(context, node) {
+                continue;
+            }
+            if context == ROOT {
+                self.warnings.remove(&node);
+                self.stored.forget_miss(node);
+            }
+            let state = self.instances.release_in(context, node);
+            self.discard_states(state, &mut forget);
+        }
+        self.forget_unused(forget);
+    }
+
+    /// Drops the results of what `context` resolves `nodes` to, so that they
+    /// are computed again: in every context resolving them to the same
+    /// instances.
+    fn invalidate_in(&mut self, context: ContextId, nodes: BTreeSet<NodeId>) {
+        let mut forget = Vec::new();
+        for node in nodes {
+            self.demand.unwant(context, node);
+            if !self.owns_in(context, node) {
                 continue;
             }
             self.warnings.remove(&node);
             self.stored.forget_miss(node);
-            match self.instances.take(node) {
+            let state = self.instances.take_in(context, node);
+            self.discard_states(Some(state), &mut forget);
+        }
+        self.forget_unused(forget);
+    }
+
+    /// Drops the results of what every context resolves the nodes `nodes`
+    /// says (of the graph it has in use) to.
+    fn invalidate_everywhere(&mut self, nodes: impl Fn(&Graph) -> BTreeSet<NodeId>) {
+        let found: Vec<_> = self
+            .contexts
+            .ids()
+            .into_iter()
+            .map(|context| (context, nodes(self.chosen.graph(context))))
+            .collect();
+        for (context, nodes) in found {
+            self.invalidate_in(context, nodes);
+        }
+    }
+
+    /// Deals with states which are gone: their runs are stale and asked to
+    /// stop, and their results are added to `forget`.
+    fn discard_states(
+        &mut self,
+        states: impl IntoIterator<Item = NodeState>,
+        forget: &mut Vec<RunId>,
+    ) {
+        for state in states {
+            match state {
                 NodeState::Running { run } => {
                     self.runs.make_stale(run);
                     self.ask_to_stop(run);
@@ -1234,7 +1701,6 @@ impl Engine {
                 _ => {}
             }
         }
-        self.forget_unused(forget);
     }
 
     /// Has the worker drop those of `runs` which are neither shown nor stored.
@@ -1252,38 +1718,35 @@ impl Engine {
         self.memory.drop_nodes(&nodes)
     }
 
-    /// Has `nodes` compute their current values without looking at what is
-    /// stored for them, and replace that. Returns the runs no longer stored.
-    fn redo(&mut self, nodes: &BTreeSet<NodeId>) -> Vec<RunId> {
+    /// Has `nodes` compute their current values in `context` without looking
+    /// at what is stored for them, and replace that. Returns the runs no
+    /// longer stored.
+    fn redo(&mut self, context: ContextId, nodes: &BTreeSet<NodeId>) -> Vec<RunId> {
         let mut dropped = Vec::new();
         for &node in nodes {
-            self.runs.discard_of(node);
-            let Some(key) = self.key(node) else {
+            let Some(key) = self.identify(context, node).1 else {
                 continue;
             };
+            self.runs.discard_of(node, &key);
             dropped.extend(self.memory.redo(node, key));
         }
         dropped
     }
 
-    /// What the result of `node` is stored by for the current values; `None` if
-    /// it keeps none, or a value is missing.
-    fn key(&self, node: NodeId) -> Option<Key> {
-        self.identify(node).1
-    }
-
-    /// What the root resolves `node` to for the current values, and what its
+    /// What `context` resolves `node` to for the current values, and what its
     /// result is stored by: `None` if it keeps none, or something is missing.
     ///
     /// A node waiting for a decision has a key already, of the values so far: a
     /// result kept by it is one whose choice added nothing (the key of a result
     /// has the parameter set of the branches it was computed with), which the
     /// same values chose again. So it may be found (see [`Self::found`]).
-    fn identify(&self, node: NodeId) -> (Resolved, Option<Key>) {
-        let graph = self.chosen.graph(ROOT);
-        let debug = self.is_debugged(node);
-        let Some(mut key) = Key::of(graph, node, |param| self.resolved(param)) else {
-            let missing = Key::missing(graph, node, |param| self.resolved(param));
+    fn identify(&self, context: ContextId, node: NodeId) -> (Resolved, Option<Key>) {
+        let graph = self.chosen.graph(context);
+        let debug = context == ROOT && self.is_debugged(node);
+        let browser = context == ROOT && self.place == Place::Server && !self.owns(node);
+        let value = |param| self.resolved_in(context, param);
+        let Some(mut key) = Key::of(graph, node, value) else {
+            let missing = Key::missing(graph, node, value);
             return (Resolved::Missing(missing), None);
         };
         let mut complete = true;
@@ -1299,7 +1762,7 @@ impl Engine {
                 complete = false;
                 continue;
             }
-            match self.annotation_data(of, all) {
+            match self.annotation_data(context, of, all) {
                 Ok(Some((data, _))) => {
                     let source = DataSource::Table { table: of, all };
                     key.data.push((source, database::digest(&data)));
@@ -1310,39 +1773,58 @@ impl Engine {
         // What a run displays is only there if the function is called.
         let kept = self.graph.node(node).is_some_and(|n| n.storage.any()) && !debug;
         let stored = (kept && complete).then(|| key.clone());
-        if let Some(decider) = self.deciding(node) {
+        if let Some(decider) = self.deciding(context, node) {
             return (Resolved::Deciding(decider), stored);
         }
-        let instance = Instance { node, key, debug };
+        let instance = Instance {
+            node,
+            key,
+            debug,
+            browser,
+        };
         (Resolved::Is(instance), stored)
     }
 
-    /// Resolves `node` for the current values; returns what its result is
-    /// stored by, as [`Self::key`]. Only done while its state is not settled,
-    /// or is replaced: a result stays with the instance it is of, even as the
-    /// values change, until it is dropped (see [`Self::invalidate`]).
-    fn resolve(&mut self, node: NodeId) -> Option<Key> {
-        let (resolved, key) = self.identify(node);
-        self.instances.resolve(node, resolved);
+    /// Resolves `node` in `context` for the current values; returns what its
+    /// result is stored by, as [`Self::identify`]. Only done while its state
+    /// is not settled, or is replaced: a result stays with the instance it is
+    /// of, even as the values change, until it is dropped (see
+    /// [`Self::invalidate_in`]) or the context lets go of it (see
+    /// [`Self::let_go`]).
+    fn resolve(&mut self, context: ContextId, node: NodeId) -> Option<Key> {
+        let (resolved, key) = self.identify(context, node);
+        let gone = self.instances.resolve_in(context, node, resolved);
+        if gone.is_some() {
+            let mut forget = Vec::new();
+            self.discard_states(gone, &mut forget);
+            self.forget_unused(forget);
+        }
         key
     }
 
-    /// A result of `node` kept by `key` is found: that is the instance it is,
-    /// also if it waited for a decision (see [`Self::identify`]).
-    fn found(&mut self, node: NodeId, key: &Key) {
-        if let Some(Resolved::Deciding(_)) = self.instances.resolved(node) {
+    /// A result of `node` kept by `key` is found: that is the instance it is
+    /// in `context`, also if it waited for a decision (see
+    /// [`Self::identify`]).
+    fn found(&mut self, context: ContextId, node: NodeId, key: &Key) {
+        if let Some(Resolved::Deciding(_)) = self.instances.resolved_in(context, node) {
             let instance = Instance {
                 node,
                 key: key.clone(),
                 debug: false,
+                browser: false,
             };
-            self.instances.resolve(node, Resolved::Is(instance));
+            let gone = self
+                .instances
+                .resolve_in(context, node, Resolved::Is(instance));
+            let mut forget = Vec::new();
+            self.discard_states(gone, &mut forget);
+            self.forget_unused(forget);
         }
     }
 
-    /// `node` and everything depending on it.
-    fn with_downstream(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let mut nodes = self.chosen.graph(ROOT).downstream_nodes(node);
+    /// `node` and everything depending on it in `context`.
+    fn with_downstream(&self, context: ContextId, node: NodeId) -> BTreeSet<NodeId> {
+        let mut nodes = self.chosen.graph(context).downstream_nodes(node);
         nodes.insert(node);
         nodes
     }
@@ -1350,47 +1832,77 @@ impl Engine {
     /// Computes `node` and everything downstream of it again, replacing what is
     /// stored for the current values.
     pub fn recompute(&mut self, node: NodeId) {
-        if node.0 >= self.instances.len() {
+        self.recompute_in(ROOT, node);
+    }
+
+    /// Computes what `context` resolves `node` to again, with what is
+    /// downstream of it, replacing what is stored for it. Every context
+    /// resolving the node to the same instance sees it computed again, and
+    /// what it has downstream of it.
+    pub fn recompute_in(&mut self, context: ContextId, node: NodeId) {
+        if node.0 >= self.instances.len() || !self.contexts.contains(context) {
             return;
         }
-        let nodes = self.with_downstream(node);
+        let nodes = self.with_downstream(context, node);
         // A browser keeps the counts of the server.
         if self.place != Place::Browser {
             for &node in &nodes {
                 *self.flushes.recomputed.entry(node).or_default() += 1;
             }
         }
-        let owned: BTreeSet<NodeId> = nodes.into_iter().filter(|&n| self.owns(n)).collect();
+        let owned: BTreeSet<NodeId> = nodes
+            .into_iter()
+            .filter(|&n| self.owns_in(context, n))
+            .collect();
         // Others may have written to the database meanwhile.
-        let queried = owned
-            .iter()
-            .flat_map(|&n| self.chosen.graph(ROOT).history_set(n));
+        let graph = self.chosen.graph(context);
+        let queried = owned.iter().flat_map(|&n| graph.history_set(n));
         let queried: BTreeSet<NodeId> = queried.collect();
         for &node in owned.union(&queried) {
             self.refresh(node);
         }
         // What is there of a lazy node is to be there again.
         let had = matches!(
-            self.instances.state(node),
+            self.instances.state_in(context, node),
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. }
         );
-        let dropped = self.redo(&owned);
-        self.invalidate(owned);
-        if had && self.chosen.graph(ROOT).on_demand(node) {
-            self.demand.want(node);
+        let dropped = self.redo(context, &owned);
+        // The others resolving it to the same instance, with what they have
+        // downstream of it.
+        let mut found = vec![(context, owned)];
+        if let Some(instance) = self.instances.instance_in(context, node) {
+            for other in self.instances.resolving(instance) {
+                if other == context {
+                    continue;
+                }
+                let nodes = self.with_downstream(other, node).into_iter();
+                let owned = nodes.filter(|&n| self.owns_in(other, n)).collect();
+                found.push((other, owned));
+            }
+        }
+        for (context, nodes) in found {
+            self.invalidate_in(context, nodes);
+        }
+        if had && (context != ROOT || self.chosen.graph(context).on_demand(node)) {
+            self.demand.want(context, node);
         }
         self.forget_unused(dropped);
         self.schedule();
     }
 
-    /// Removes everything stored of `node` and what is downstream of it. What is
-    /// shown stays, but for nodes whose table no longer fitted: they are computed
+    /// Removes everything stored of `node` and what is downstream of it, for
+    /// all values (whichever contexts they were computed in). What is shown
+    /// stays, but for nodes whose table no longer fitted: they are computed
     /// again, as they keep their results now.
     pub fn clear_results(&mut self, node: NodeId) {
         if node.0 >= self.instances.len() {
             return;
         }
-        let nodes = self.with_downstream(node);
+        let contexts = self.contexts.ids();
+        let mut nodes = BTreeSet::new();
+        for &context in &contexts {
+            nodes.extend(self.with_downstream(context, node));
+        }
         let mut replaced = BTreeSet::new();
         for &node in &nodes {
             *self.flushes.cleared.entry(node).or_default() += 1;
@@ -1409,25 +1921,39 @@ impl Engine {
             self.refresh(node);
         }
         let mut dropped = self.drop_memory(nodes);
-        replaced.retain(|&n| self.owns(n));
-        let wanted: Vec<NodeId> = replaced
-            .iter()
-            .copied()
-            .filter(|&n| {
-                self.chosen.graph(ROOT).on_demand(n)
-                    && matches!(
-                        self.instances.state(n),
-                        NodeState::Done { .. }
-                            | NodeState::Running { .. }
-                            | NodeState::Failed { .. }
-                    )
-            })
-            .collect();
-        dropped.extend(self.redo(&replaced));
-        self.invalidate(replaced);
+        let mut found = Vec::new();
+        for &context in &contexts {
+            let owned: BTreeSet<NodeId> = replaced
+                .iter()
+                .copied()
+                .filter(|&n| self.owns_in(context, n))
+                .collect();
+            let wanted: Vec<NodeId> = owned
+                .iter()
+                .copied()
+                .filter(|&n| {
+                    (context != ROOT || self.chosen.graph(context).on_demand(n))
+                        && matches!(
+                            self.instances.state_in(context, n),
+                            NodeState::Done { .. }
+                                | NodeState::Running { .. }
+                                | NodeState::Failed { .. }
+                        )
+                })
+                .collect();
+            found.push((context, owned, wanted));
+        }
+        for (context, owned, _) in &found {
+            dropped.extend(self.redo(*context, owned));
+        }
+        for (context, owned, _) in &found {
+            self.invalidate_in(*context, owned.clone());
+        }
         // What is there of a lazy node is to be there again.
-        for node in wanted {
-            self.demand.want(node);
+        for (context, _, wanted) in found {
+            for node in wanted {
+                self.demand.want(context, node);
+            }
         }
         self.forget_unused(dropped);
         // What queries something cleared runs again.
@@ -1477,7 +2003,10 @@ impl Engine {
                 }
             };
             self.instances.set_of(&active.instance, state);
-            self.apply(active.node);
+            // In every context which has it.
+            for context in self.instances.resolving(&active.instance) {
+                self.apply(context, active.node);
+            }
         }
         self.end(active, Outcome::Done);
         self.forget_unused(unused);
@@ -1507,7 +2036,7 @@ impl Engine {
         } else {
             self.save(active.run, node, &key, output.mismatch, value)
         };
-        let storage = &self.chosen.graph(ROOT).nodes()[node.0].storage;
+        let storage = &self.graph.nodes()[node.0].storage;
         if !storage.cache {
             return (Vec::new(), warning);
         }
@@ -1593,82 +2122,172 @@ impl Engine {
         // And with it what it kept.
         self.memory.drop_all();
         self.stored.forget_misses();
-        for i in 0..self.instances.len() {
-            let node = NodeId(i);
-            if self.owns(node) && matches!(self.instances.state(node), NodeState::Running { .. }) {
-                let failure = failure.clone();
-                self.instances.set(node, NodeState::Failed { failure });
+        for context in self.instances.contexts() {
+            for i in 0..self.instances.len() {
+                let node = NodeId(i);
+                if self.owns_in(context, node)
+                    && matches!(
+                        self.instances.state_in(context, node),
+                        NodeState::Running { .. }
+                    )
+                {
+                    let failure = failure.clone();
+                    self.instances
+                        .set_in(context, node, NodeState::Failed { failure });
+                }
             }
         }
         self.broken = Some(failure);
         self.schedule();
     }
 
-    /// Whether the state of a node stays until something changes it.
-    fn is_settled(&self, id: NodeId) -> bool {
-        let state = self.instances.state(id);
-        matches!(
-            state,
-            NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
-        ) || *state == (NodeState::Cancelled { node: id })
+    /// Whether the state of a node stays in `context` until something changes
+    /// it.
+    fn is_settled(&self, context: ContextId, id: NodeId) -> bool {
+        stays(id, self.instances.state_in(context, id))
     }
 
-    /// Brings every node that is not running or finished up to date, starting runs
-    /// for those that are ready.
+    /// Brings every node that is not running or finished up to date in every
+    /// context, starting runs for those that are ready: first for the
+    /// foreground contexts, then, while none of them has work, for the
+    /// background ones.
     fn schedule(&mut self) {
-        self.use_branches();
-        let graph = self.chosen.graph(ROOT).clone();
+        let contexts = self.contexts.ids();
+        for &context in &contexts {
+            self.use_branches(context);
+        }
+        let (background, foreground): (Vec<ContextId>, Vec<ContextId>) = contexts
+            .into_iter()
+            .partition(|&c| self.contexts.is_background(c));
+        // The instances given a state in this pass.
+        let mut given = HashSet::new();
+        for &context in &foreground {
+            self.schedule_in(context, &mut given);
+        }
+        if background.is_empty() {
+            return;
+        }
+        let started = self.runs.next_run();
+        for &context in &background {
+            self.schedule_in(context, &mut given);
+        }
+        // What a background context started may be what a foreground one
+        // waits for, or asks to confirm.
+        if self.runs.next_run() != started {
+            for &context in &foreground {
+                self.schedule_in(context, &mut given);
+            }
+        }
+    }
+
+    /// Brings every node that is not running or finished up to date in
+    /// `context`. Of an instance which another context gave a state in this
+    /// pass (in `given`), the state which does more stays: a context which does
+    /// not need it does not make it idle, nor one which asks to confirm it
+    /// blocked.
+    fn schedule_in(&mut self, context: ContextId, given: &mut HashSet<Instance>) {
+        let graph = self.chosen.graph(context).clone();
         let order = graph.topological_order();
+        let foreground = !self.contexts.is_background(context);
         // What is stored needs nothing upstream, which decides what lazy nodes
-        // are needed.
-        if self.chosen.graph(ROOT).has_lazy() {
+        // are needed (in a context below the root, all are).
+        let lookup = match context {
+            ROOT => graph.has_lazy().then(|| vec![true; self.instances.len()]),
+            _ => Some(self.wanted_upstream(context, &graph)),
+        };
+        if let Some(lookup) = lookup {
             for &id in order {
-                if !self.owns(id) || self.is_settled(id) {
+                if !lookup[id.0] || !self.owns_in(context, id) || self.is_settled(context, id) {
                     continue;
                 }
-                if let Some(key) = self.resolve(id)
-                    && let Some(state) = self.stored(id, &key)
+                if let Some(key) = self.resolve(context, id)
+                    && !self.is_settled(context, id)
+                    && let Some(state) = self.stored(context, id, &key)
                 {
-                    self.instances.set(id, state);
-                    self.apply(id);
+                    self.give(context, id, state, given);
                 }
+                self.apply(context, id);
             }
         }
-        let needed = self.needed(order);
+        let needed = self.needed(context, order);
         for &id in order {
-            if !self.owns(id) {
+            if !self.owns_in(context, id) {
                 if self.place == Place::Server {
-                    self.resolve(id);
-                    self.instances.set(id, NodeState::Browser);
+                    self.resolve(context, id);
+                    self.instances.set_in(context, id, NodeState::Browser);
                 }
                 continue;
             }
-            if self.is_settled(id) {
-                continue;
+            if !self.is_settled(context, id) {
+                let key = self.resolve(context, id);
+                // Another context may have it already.
+                if !self.is_settled(context, id) {
+                    let state = self.next_state(context, id, needed[id.0], key);
+                    self.give(context, id, state, given);
+                }
+                // A kept result of a node defining a parameter.
+                self.apply(context, id);
             }
-            let key = self.resolve(id);
-            let state = self.next_state(id, needed[id.0], key);
-            self.instances.set(id, state);
-            // A kept result of a node defining a parameter.
-            self.apply(id);
+            // What a foreground context needs is no background work.
+            if foreground
+                && needed[id.0]
+                && let NodeState::Running { run } = *self.instances.state_in(context, id)
+            {
+                self.runs.set_background(run, false);
+            }
         }
     }
 
-    /// Puts in use the branches which the values of the conditions of conditional
-    /// bindings choose. What follows from the edges comes with them: which
-    /// parameters affect a node, and what a node waits for.
+    /// The nodes whose kept results may spare computing others in a context
+    /// below the root: those it wants, and what is upstream of them.
+    fn wanted_upstream(&self, context: ContextId, graph: &Graph) -> Vec<bool> {
+        let mut found = vec![false; graph.nodes().len()];
+        let names: BTreeSet<&String> = self.demand.demanded(context).collect();
+        let named = graph.nodes().iter().filter(|n| names.contains(&n.name));
+        let wanted = named.map(|n| n.id).chain(self.demand.wanted(context));
+        for node in wanted {
+            found[node.0] = true;
+            for upstream in graph.upstream_nodes(node) {
+                found[upstream.0] = true;
+            }
+        }
+        found
+    }
+
+    /// Gives `id` the state `state` in `context`, unless another context gave
+    /// the instance it is a state which does more in this pass.
+    fn give(
+        &mut self,
+        context: ContextId,
+        id: NodeId,
+        state: NodeState,
+        given: &mut HashSet<Instance>,
+    ) {
+        if let Some(instance) = self.instances.instance_in(context, id)
+            && !given.insert(instance.clone())
+            && does(&state) < does(self.instances.state_in(context, id))
+        {
+            return;
+        }
+        self.instances.set_in(context, id, state);
+    }
+
+    /// Puts in use in `context` the branches which the values of the
+    /// conditions of conditional bindings choose. What follows from the edges
+    /// comes with them: which parameters affect a node, and what a node waits
+    /// for.
     ///
     /// So are the optional parameters whose nodes returned `None`
     /// ([`crate::graph::Parameter::unused`]): the inputs bound to one coming
     /// into use or out of it are given something else, so they are computed
     /// again.
-    fn use_branches(&mut self) {
-        let choice = self.choice();
-        let before = self.chosen.graph(ROOT).clone();
-        if !self.chosen.choose(&self.graph, ROOT, choice) {
+    fn use_branches(&mut self, context: ContextId) {
+        let choice = self.choice(context);
+        let before = self.chosen.graph(context).clone();
+        if !self.chosen.choose(&self.graph, context, choice) {
             return;
         }
-        let after = self.chosen.graph(ROOT);
+        let after = self.chosen.graph(context);
         let changed = before
             .parameters()
             .iter()
@@ -1683,29 +2302,30 @@ impl Engine {
             nodes.extend(after.downstream_set(key));
         }
         if !nodes.is_empty() {
-            self.invalidate(nodes);
+            self.let_go(context, nodes);
         }
     }
 
-    /// What the root context chooses: the branches the values of the conditions
+    /// What `context` chooses: the branches the values of the conditions
     /// choose, those which are parameters by its values and the others by the
-    /// results which decide, once they are there; and which optional parameters
-    /// are not used.
-    fn choice(&self) -> Choice {
+    /// results which decide, once they are there; and which optional
+    /// parameters are not used.
+    fn choice(&self, context: ContextId) -> Choice {
         let branch = |(node, input, conditional): (NodeId, usize, &Conditional)| {
             let value = match (conditional.condition_key(node, input), conditional.by_node) {
-                (Some(key), _) => self.resolved(key),
-                (None, Some(decider)) => self.decision(decider),
+                (Some(key), _) => self.resolved_in(context, key),
+                (None, Some(decider)) => self.decision(context, decider),
                 (None, None) => None,
             };
             value.and_then(|value| conditional.branch_for(&value))
         };
-        Choice::new(&self.graph, branch, self.params.unused())
+        Choice::new(&self.graph, branch, &self.unused_set(context))
     }
 
-    /// The node whose result decides a conditional binding of `node`, if one
-    /// is not there yet: what `node` is computed with is not known before.
-    fn deciding(&self, node: NodeId) -> Option<NodeId> {
+    /// The node whose result decides a conditional binding of `node` in
+    /// `context`, if one is not there yet: what `node` is computed with is not
+    /// known before.
+    fn deciding(&self, context: ContextId, node: NodeId) -> Option<NodeId> {
         let inputs = &self.graph.node(node)?.inputs;
         inputs
             .iter()
@@ -1715,33 +2335,54 @@ impl Engine {
                     if conditional.condition_key(node, i).is_none() =>
                 {
                     let decider = conditional.by_node?;
-                    let done = matches!(self.instances.get(decider), Some(NodeState::Done { .. }));
+                    let done = matches!(
+                        self.instances.get_in(context, decider),
+                        Some(NodeState::Done { .. })
+                    );
                     (!done).then_some(decider)
                 }
                 _ => None,
             })
     }
 
-    /// The label of the branch the result of `node` chooses, once it has one.
-    fn decision(&self, node: NodeId) -> Option<String> {
-        match self.instances.get(node)? {
+    /// The label of the branch the result of `node` in `context` chooses,
+    /// once it has one.
+    fn decision(&self, context: ContextId, node: NodeId) -> Option<String> {
+        match self.instances.get_in(context, node)? {
             NodeState::Done { output, .. } => output.decision.clone(),
             _ => None,
         }
     }
 
-    /// What is stored for the current values of `id`, which can be shown without
-    /// waiting for the nodes upstream.
-    fn stored(&mut self, id: NodeId, key: &Key) -> Option<NodeState> {
-        let held = self.held && !self.chosen.graph(ROOT).parameter_set(id).is_empty();
+    /// What is stored for the values `context` has of `id`, which can be shown
+    /// without waiting for the nodes upstream.
+    fn stored(&mut self, context: ContextId, id: NodeId, key: &Key) -> Option<NodeState> {
+        let held = self.held && !self.chosen.graph(context).parameter_set(id).is_empty();
         if held || self.broken.is_some() || self.memory.is_fresh(id, key) {
             return None;
+        }
+        // What waits for a decision may be what another context has already.
+        if let Some(Resolved::Deciding(_)) = self.instances.resolved_in(context, id) {
+            let instance = Instance {
+                node: id,
+                key: key.clone(),
+                debug: false,
+                browser: false,
+            };
+            if self
+                .instances
+                .state_of(&instance)
+                .is_some_and(|s| stays(id, s))
+            {
+                self.found(context, id, key);
+                return Some(self.instances.state_in(context, id).clone());
+            }
         }
         if let Some(entry) = self.memory.get(id, key, self.dark) {
             if let Some(warning) = entry.warning {
                 self.warnings.insert(id, warning);
             }
-            self.found(id, key);
+            self.found(context, id, key);
             return Some(NodeState::Done {
                 run: entry.run,
                 output: entry.output,
@@ -1750,11 +2391,12 @@ impl Engine {
         }
         // The worker is given it, which is not worth listing as running.
         let value = self.load(id, key)?;
-        self.found(id, key);
+        self.found(context, id, key);
         // Resolved just before, and found.
-        let instance = self.instances.instance(id).expect("an instance").clone();
+        let instance = self.instances.instance_in(context, id);
+        let instance = instance.expect("an instance").clone();
         let data = self.data();
-        let run = self.start(instance, Some(key.clone()), true);
+        let run = self.start(context, instance, Some(key.clone()), true);
         self.requests.push(Request::Load {
             run,
             node: id.0,
@@ -1774,28 +2416,135 @@ impl Engine {
         self.stored.store_to(node, key)
     }
 
-    /// Notes a run which is about to be requested.
-    fn start(&mut self, instance: Instance, key: Option<Key>, loading: bool) -> RunId {
+    /// Notes a run which is about to be requested in `context`.
+    fn start(
+        &mut self,
+        context: ContextId,
+        instance: Instance,
+        key: Option<Key>,
+        loading: bool,
+    ) -> RunId {
         let node = instance.node;
-        let debugged = !loading && self.is_debugged(node);
+        let debugged = !loading && instance.debug;
         let (name, params) = if loading {
             Default::default()
         } else {
-            let name = self.chosen.graph(ROOT).nodes()[node.0].name.clone();
-            (name, self.run_params(node))
+            let name = self.graph.nodes()[node.0].name.clone();
+            (name, self.run_params_in(context, node))
         };
+        let run = self
+            .runs
+            .start(instance, key, loading, self.dark, debugged, name, params);
+        // Until a foreground context needs it.
         self.runs
-            .start(instance, key, loading, self.dark, debugged, name, params)
+            .set_background(run, self.contexts.is_background(context));
+        run
     }
 
     /// What the parameters upstream of `node` are.
     pub fn run_params(&self, node: NodeId) -> Vec<RunParam> {
-        self.params.run_params(self.chosen.graph(ROOT), node)
+        self.run_params_in(ROOT, node)
     }
 
-    /// The result of node `from`, or what keeps a node from using it.
-    fn result_of(&self, from: NodeId) -> Result<RunId, Wait> {
-        match self.instances.state(from) {
+    /// What the parameters upstream of `node` are in `context`.
+    pub fn run_params_in(&self, context: ContextId, node: NodeId) -> Vec<RunParam> {
+        let Some(graph) = self.graph_in(context) else {
+            return Vec::new();
+        };
+        if context == ROOT {
+            return self.params.run_params(graph, node);
+        }
+        let keys = graph.parameter_set(node);
+        let param = |&key: &ParamKey| RunParam {
+            name: graph.parameter_label(key),
+            value: self.param_state(context, key).and_then(|s| s.text),
+        };
+        keys.iter().map(param).collect()
+    }
+
+    /// Creates a context below `parent` (the root or another one), or
+    /// replaces one: it has the values `values` (as text, as
+    /// [`Self::set_parameter`] takes it; `None` is no value) and takes the
+    /// others from its parent. `priority` says how urgent what it shows is, and
+    /// the `confirm` nodes of `confirmed` run in it without asking. What it
+    /// shows it is told by [`Self::set_demand_in`]. The root cannot be set,
+    /// nor a context below itself.
+    pub fn set_context(
+        &mut self,
+        id: ContextId,
+        parent: ContextId,
+        values: BTreeMap<ParamKey, Option<String>>,
+        priority: Priority,
+        confirmed: BTreeSet<NodeId>,
+    ) -> Result<(), String> {
+        if id == ROOT {
+            return Err("the root context has the values of the inputs".into());
+        }
+        if !self.contexts.contains(parent) {
+            return Err(format!("there is no context {parent}"));
+        }
+        if self.contexts.is_within(parent, id) {
+            return Err(format!("context {id} cannot be below itself"));
+        }
+        let values = values
+            .into_iter()
+            .filter(|(key, _)| self.graph.parameter_kind(*key).is_some())
+            .collect();
+        if self.contexts.get(id).is_none() {
+            let context = Context::new(parent, values, priority, confirmed);
+            self.contexts.insert(id, context);
+            self.instances.add_context(id);
+            self.chosen.add(id, parent);
+        } else {
+            let affected = self.contexts.with_descendants(id);
+            let keys = self.graph.parameter_keys();
+            let before = self.values_in(&affected, &keys);
+            let found = self.contexts.get_mut(id).expect("the context");
+            found.parent = parent;
+            found.values = values;
+            found.priority = priority;
+            found.confirmed = confirmed;
+            self.release_changed(&affected, &keys, before);
+            self.prune_selections_in(id);
+        }
+        self.schedule();
+        Ok(())
+    }
+
+    /// Drops a context and those below it (not the root). What no other
+    /// context has is dropped: runs of it are stale (and asked to stop), and
+    /// the worker forgets its results unless they are kept.
+    pub fn drop_context(&mut self, id: ContextId) {
+        let removed = self.contexts.remove(id);
+        if removed.is_empty() {
+            return;
+        }
+        let mut forget = Vec::new();
+        for context in removed {
+            let states = self.instances.drop_context(context);
+            self.discard_states(states, &mut forget);
+            self.chosen.remove(context);
+            self.demand.drop_context(context);
+        }
+        self.forget_unused(forget);
+        self.schedule();
+    }
+
+    /// Whether there is such a context (the root always is).
+    pub fn has_context(&self, id: ContextId) -> bool {
+        self.contexts.contains(id)
+    }
+
+    /// Whether a foreground context has work: a run underway of what one of
+    /// them wants. Background contexts start nothing meanwhile.
+    pub fn foreground_busy(&self) -> bool {
+        self.runs.foreground_busy()
+    }
+
+    /// The result of node `from` in `context`, or what keeps a node from using
+    /// it.
+    fn result_of(&self, context: ContextId, from: NodeId) -> Result<RunId, Wait> {
+        match self.instances.state_in(context, from) {
             NodeState::Done { run, .. } => Ok(*run),
             NodeState::Waiting => Err(Wait::Waiting),
             // An idle one is needed by now, if the node using it is.
@@ -1809,18 +2558,19 @@ impl Engine {
         }
     }
 
-    /// What a function gets for a parameter, or what keeps a node from having it.
-    fn value_of(&self, key: ParamKey) -> Result<String, Vec<Wait>> {
-        if let Some(source) = self.chosen.graph(ROOT).parameter_source(key)
-            && self.pending(key)
+    /// What a function gets for a parameter in `context`, or what keeps a node
+    /// from having it.
+    fn value_of(&self, context: ContextId, key: ParamKey) -> Result<String, Vec<Wait>> {
+        if let Some(source) = self.chosen.graph(context).parameter_source(key)
+            && self.pending_in(context, key)
         {
             let mut waits = Vec::new();
             // A value the user took away is missing whatever the node says.
             let unset = |s: &ParamState| s.entered && s.text.is_none();
-            if self.params.state(key).is_some_and(unset) {
+            if self.param_state(context, key).as_ref().is_some_and(unset) {
                 waits.push(Wait::Waiting);
             }
-            waits.push(match self.instances.state(source) {
+            waits.push(match self.instances.state_in(context, source) {
                 NodeState::Pending | NodeState::Running { .. } => Wait::Pending,
                 NodeState::Failed { .. } => Wait::Failed(source),
                 NodeState::UpstreamFailed { node } => Wait::Failed(*node),
@@ -1830,29 +2580,36 @@ impl Engine {
             });
             return Err(waits);
         }
-        self.resolved(key).ok_or_else(|| vec![Wait::Waiting])
+        self.resolved_in(context, key)
+            .ok_or_else(|| vec![Wait::Waiting])
     }
 
     /// What input `input` of `id`, bound by `conditional`, is for now.
-    fn branch(&self, id: NodeId, input: usize, conditional: &Conditional) -> Feed {
+    fn branch(
+        &self,
+        context: ContextId,
+        id: NodeId,
+        input: usize,
+        conditional: &Conditional,
+    ) -> Feed {
         let key = conditional.condition_key(id, input);
         // What says it, for telling the user.
         let (value, by) = match (key, conditional.by_node) {
             (Some(key), _) => {
-                if self.chosen.graph(ROOT).parameter_kind(key).is_none() {
+                if self.chosen.graph(context).parameter_kind(key).is_none() {
                     return Feed::Held(vec![Wait::Waiting]);
                 }
-                match self.value_of(key) {
-                    Ok(value) => (value, self.chosen.graph(ROOT).parameter_label(key)),
+                match self.value_of(context, key) {
+                    Ok(value) => (value, self.chosen.graph(context).parameter_label(key)),
                     Err(waits) => return Feed::Held(waits),
                 }
             }
             (None, Some(decider)) => {
-                if let Err(wait) = self.result_of(decider) {
+                if let Err(wait) = self.result_of(context, decider) {
                     return Feed::Held(vec![wait]);
                 }
-                let name = self.chosen.graph(ROOT).nodes()[decider.0].name.clone();
-                match self.instances.state(decider) {
+                let name = self.chosen.graph(context).nodes()[decider.0].name.clone();
+                match self.instances.state_in(context, decider) {
                     NodeState::Done { output, .. } => match &output.decision {
                         Some(label) => (label.clone(), name),
                         // What the node returned, which none of the branches is for.
@@ -1869,13 +2626,13 @@ impl Engine {
                 BranchSource::Node { node } => Feed::Binding(Binding::Node { node }),
                 // Also a parameter its node said is not used: nothing then.
                 BranchSource::Parameter { parameter } => self
-                    .unused(parameter)
+                    .unused(context, parameter)
                     .unwrap_or(Feed::Binding(Binding::Parameter { parameter })),
                 BranchSource::Constant => Feed::Constant(b),
             },
             None if conditional.optional => Feed::Absent,
             None => {
-                let node = &self.chosen.graph(ROOT).nodes()[id.0];
+                let node = &self.chosen.graph(context).nodes()[id.0];
                 let name = &node.inputs[input].name;
                 Feed::Missing(format!(
                     "`{}.{name}` has no source when `{by}` is `{value}`",
@@ -1888,24 +2645,43 @@ impl Engine {
     /// What an input bound to `parameter` is, if its node returned `None` for it
     /// ([`crate::graph::Parameter::unused`]): nothing, as an input whose
     /// conditional binding chose nothing, once the node is done.
-    fn unused(&self, parameter: ParamId) -> Option<Feed> {
+    fn unused(&self, context: ContextId, parameter: ParamId) -> Option<Feed> {
         let key = ParamKey::Explicit { parameter };
-        self.chosen.graph(ROOT).unused_parameter(key)?;
-        Some(match self.value_of(key) {
-            Err(waits) if self.pending(key) => Feed::Held(waits),
+        self.chosen.graph(context).unused_parameter(key)?;
+        Some(match self.value_of(context, key) {
+            Err(waits) if self.pending_in(context, key) => Feed::Held(waits),
             _ => Feed::Absent,
         })
     }
 
-    /// The state `id` has now, with `key` what its result is kept by (see
-    /// [`Self::resolve`]), starting its run if it is ready.
-    fn next_state(&mut self, id: NodeId, needed: bool, key: Option<Key>) -> NodeState {
+    /// Whether `id` runs in `context` without asking: it was just confirmed,
+    /// or the context confirms it.
+    fn confirms(&self, context: ContextId, id: NodeId) -> bool {
+        self.contexts.confirms(context, id)
+            || self
+                .confirmed
+                .as_ref()
+                .is_some_and(|confirmed| self.instances.instance_in(context, id) == Some(confirmed))
+    }
+
+    /// The state `id` has now in `context`, with `key` what its result is
+    /// kept by (see [`Self::resolve`]), starting its run if it is ready.
+    fn next_state(
+        &mut self,
+        context: ContextId,
+        id: NodeId,
+        needed: bool,
+        key: Option<Key>,
+    ) -> NodeState {
+        // Below the root, nothing is looked up (or loaded) for what is not
+        // needed there.
         if let Some(key) = &key
-            && let Some(state) = self.stored(id, key)
+            && (context == ROOT || needed)
+            && let Some(state) = self.stored(context, id, key)
         {
             return state;
         }
-        let node = &self.chosen.graph(ROOT).nodes()[id.0];
+        let node = &self.chosen.graph(context).nodes()[id.0];
         let mut args = Vec::new();
         let mut waiting = false;
         let mut pending = false;
@@ -1929,9 +2705,9 @@ impl Engine {
             // of its condition is known.
             let chosen;
             let resolved = match &input.binding {
-                Binding::Conditional(conditional) => Some(self.branch(id, i, conditional)),
+                Binding::Conditional(conditional) => Some(self.branch(context, id, i, conditional)),
                 // As one whose conditional chose nothing.
-                Binding::Parameter { parameter } => self.unused(*parameter),
+                Binding::Parameter { parameter } => self.unused(context, *parameter),
                 _ => None,
             };
             let binding = match resolved {
@@ -1981,7 +2757,7 @@ impl Engine {
                             Some(Err(why)) => why.as_str(),
                             _ => "there is no database",
                         };
-                        let name = &self.chosen.graph(ROOT).nodes()[from.0].name;
+                        let name = &self.chosen.graph(context).nodes()[from.0].name;
                         unavailable = Some(format!("cannot query `{name}`: {why}"));
                     }
                 }
@@ -1990,21 +2766,22 @@ impl Engine {
             if let Binding::Table { table, all } = *binding {
                 let key = match all {
                     true => Default::default(),
-                    false => self.chosen.graph(ROOT).table_key(table),
+                    false => self.chosen.graph(context).table_key(table),
                 };
                 for key in key {
-                    if self.chosen.graph(ROOT).parameter_kind(key).is_none()
-                        || (self.resolved(key).is_some() && !self.pending(key))
+                    if self.chosen.graph(context).parameter_kind(key).is_none()
+                        || (self.resolved_in(context, key).is_some()
+                            && !self.pending_in(context, key))
                     {
                         continue;
                     }
-                    let source = self.chosen.graph(ROOT).parameter_source(key);
-                    match source.map(|s| self.instances.state(s)) {
+                    let source = self.chosen.graph(context).parameter_source(key);
+                    match source.map(|s| self.instances.state_in(context, s)) {
                         Some(NodeState::Pending | NodeState::Running { .. }) => pending = true,
                         _ => waiting = true,
                     }
                 }
-                match self.annotation_data(table, all) {
+                match self.annotation_data(context, table, all) {
                     Ok(Some((data, found))) => args.push(Arg::Annotations {
                         name: input.name.clone(),
                         form: match (input.ty == DATAFRAME, found.many, found.batch) {
@@ -2020,7 +2797,7 @@ impl Engine {
                     Err(why) => {
                         let name = self
                             .chosen
-                            .graph(ROOT)
+                            .graph(context)
                             .table(table)
                             .map_or("", |t| t.name.as_str());
                         unavailable = Some(format!("cannot read the records of `{name}`: {why}"));
@@ -2029,7 +2806,7 @@ impl Engine {
                 continue;
             }
             if let Binding::Setter { parameter } = *binding {
-                if let Some(p) = self.chosen.graph(ROOT).parameter(parameter) {
+                if let Some(p) = self.chosen.graph(context).parameter(parameter) {
                     args.push(Arg::Setter {
                         name: input.name.clone(),
                         parameter,
@@ -2058,7 +2835,7 @@ impl Engine {
                 continue;
             }
             if let Binding::Node { node: from } = *binding {
-                match self.result_of(from) {
+                match self.result_of(context, from) {
                     Ok(run) => args.push(Arg::Result {
                         name: input.name.clone(),
                         run,
@@ -2072,18 +2849,18 @@ impl Engine {
                 Binding::Implicit => ParamKey::Implicit { node: id, input: i },
                 _ => continue,
             };
-            let ty = self.chosen.graph(ROOT).parameter_type(key);
-            let Some(kind) = self.chosen.graph(ROOT).parameter_kind(key) else {
+            let ty = self.chosen.graph(context).parameter_type(key);
+            let Some(kind) = self.chosen.graph(context).parameter_kind(key) else {
                 // It cannot be filled; Python's defaults may still do.
                 let all_default = self.graph.parameter_inputs(key).all(|(n, i)| {
-                    self.chosen.graph(ROOT).nodes()[n.0].inputs[i]
+                    self.chosen.graph(context).nodes()[n.0].inputs[i]
                         .default
                         .is_some()
                 });
                 waiting |= !all_default;
                 continue;
             };
-            let text = match self.value_of(key) {
+            let text = match self.value_of(context, key) {
                 Ok(text) => text,
                 Err(waits) => {
                     for wait in waits {
@@ -2133,17 +2910,20 @@ impl Engine {
                     message,
                 },
             }
-        } else if self.held && !self.chosen.graph(ROOT).parameter_set(id).is_empty() {
+        } else if self.held && !self.chosen.graph(context).parameter_set(id).is_empty() {
             NodeState::Pending
-        } else if node.confirm && self.confirmed != Some(id) {
-            let run = match *self.instances.state(id) {
+        } else if node.confirm && !self.confirms(context, id) {
+            let run = match *self.instances.state_in(context, id) {
                 NodeState::Blocked { node, run } if node == id => run,
                 _ => self.runs.reserve(),
             };
             NodeState::Blocked { node: id, run }
-        } else if let Some(instance) = self.instances.instance(id).cloned() {
+        } else if self.contexts.is_background(context) && self.foreground_busy() {
+            // Ready, but a foreground context has work.
+            NodeState::Pending
+        } else if let Some(instance) = self.instances.instance_in(context, id).cloned() {
             let store = self.store_to(id, key.as_ref());
-            let run = self.start(instance, key, false);
+            let run = self.start(context, instance, key, false);
             let debug = self.runs.get(run).and_then(|a| a.debug);
             self.requests.push(Request::Run {
                 run,
@@ -2177,8 +2957,27 @@ impl Engine {
     /// Notes the value entered for a parameter as used, if it is one which can be.
     fn remember(&mut self, key: ParamKey) {
         // What it is like may be about to change: not known to be usable.
-        let pending = self.pending(key);
+        let pending = self.pending_in(ROOT, key);
         self.params.remember(self.chosen.graph(ROOT), key, pending);
+    }
+}
+
+/// Whether `state` of `id` stays until something changes it.
+fn stays(id: NodeId, state: &NodeState) -> bool {
+    matches!(
+        state,
+        NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
+    ) || *state == (NodeState::Cancelled { node: id })
+}
+
+/// How much is done for an instance in a state which a context gives it: one
+/// which needs it does more than one which does not (which makes it idle), and
+/// one which runs it without asking more than one which asks.
+fn does(state: &NodeState) -> u8 {
+    match state {
+        NodeState::Idle => 0,
+        NodeState::Blocked { .. } => 1,
+        _ => 2,
     }
 }
 

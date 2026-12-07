@@ -97,6 +97,26 @@ impl Chosen {
         &self.graphs[choice]
     }
 
+    /// Has a new context `context` use the graph `like` uses, until it
+    /// chooses; nothing if it is there.
+    pub(super) fn add(&mut self, context: ContextId, like: ContextId) {
+        if self.contexts.contains_key(&context) {
+            return;
+        }
+        let choice = self.contexts[&like].clone();
+        self.contexts.insert(context, choice);
+    }
+
+    /// Forgets a context (not the root), and the graph only it used.
+    pub(super) fn remove(&mut self, context: ContextId) {
+        if context == ROOT || self.contexts.remove(&context).is_none() {
+            return;
+        }
+        let contexts = &self.contexts;
+        self.graphs
+            .retain(|choice, _| contexts.values().any(|c| c == choice));
+    }
+
     /// Has `context` use the graph of `choice`, made from `graph` (with all
     /// branches, as it was given) unless another context uses it already.
     /// Drops the graphs no context uses any more. Whether that is another
