@@ -193,3 +193,32 @@ inheriting again.
   of an assignment to the parameter set), which is why results are shared.
 - Architecture: contexts and instances in the engine; resolution; wanted instances.
 - Spec: contexts, instances, what is per context; guide: `plexure show --with`.
+
+## Done
+
+### Step 1
+
+- `engine/instances.rs` (new part): `Instance { node, key: Option<Key>, debug }`,
+  `InstanceState { state }` and `Instances`, which has the states by instance
+  (`HashMap`) and `resolved: Vec<Instance>`, what the root resolves each node to.
+  `node_states()` keeps its signature (a slice): `Instances` builds that view when
+  asked and drops it on every change. Runs carry their instance (`Active::instance`);
+  `done`, `failed` and `cancelled` write to it.
+- No `Resolved` enum yet: the root resolves every node to an instance. A node missing a
+  value is the instance with key `None` instead of `Resolved::Missing`, as today it has
+  states other than `Waiting` there (`Pending` while the node defining a parameter
+  runs, `Browser`, whatever the server says in a follower) and so needs a place for
+  one. Step 3 can make that `Missing` per context; `Deciding` comes with step 2.
+- The key of an instance is `Key::of` over the parameter set plus the data digests that
+  are there; `Engine::identify` returns it with the key results are kept by, which is
+  the same key when the node keeps results, is not debugged and all data is there. A
+  debugged node's instance has `debug: true`.
+- Resolution is sticky for now: a node is resolved again (in `schedule`, in topological
+  order just before its state is made; in `follow` for the server's nodes) only while
+  its state is not settled. A result stays with its instance until it is invalidated,
+  as states per node did (turning debug display off keeps the result shown). Its
+  unsettled state moves with the node to the new instance, which keeps the ticket of a
+  call to confirm. Invalidation stays explicit (`invalidate` takes the state of the
+  node's instance); step 3 replaces it by resolution and "not wanted".
+- Memory (`cache`), stored results, demand, displays, warnings and
+  `Runs::discard_of` stay by node: memory is by node and key already.

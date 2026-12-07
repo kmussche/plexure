@@ -2,6 +2,7 @@
 //! engine decides when to start and end them; this keeps the books.
 
 use super::Place;
+use super::instances::Instance;
 use crate::cache::Key;
 use crate::graph::{Graph, NodeId};
 use crate::history::{Outcome, RunParam};
@@ -14,6 +15,8 @@ use std::collections::BTreeMap;
 pub struct Active {
     pub run: RunId,
     pub node: NodeId,
+    /// What it computes, an instance of `node`.
+    pub(super) instance: Instance,
     /// Its result will be discarded.
     pub stale: bool,
     /// It draws figures in dark colors.
@@ -86,7 +89,7 @@ impl Runs {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
-        node: NodeId,
+        instance: Instance,
         key: Option<Key>,
         loading: bool,
         dark: bool,
@@ -100,7 +103,8 @@ impl Runs {
             run,
             Active {
                 run,
-                node,
+                node: instance.node,
+                instance,
                 stale: false,
                 dark,
                 key,

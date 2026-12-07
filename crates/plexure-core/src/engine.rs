@@ -1,5 +1,6 @@
 //! Decides what to compute. The [`Engine`] holds the graph, the values given to its
-//! parameters and the state of every node. It runs nothing itself: it emits
+//! parameters and the state of every instance of a node (see `engine/instances.rs`).
+//! It runs nothing itself: it emits
 //! [`Request`]s for a worker and is told the outcomes, so it needs no Python, threads
 //! or clock.
 
@@ -18,6 +19,7 @@ use crate::table::DATAFRAME;
 
 mod annotating;
 mod demand;
+mod instances;
 mod memory;
 mod params;
 mod runs;
@@ -31,6 +33,7 @@ use crate::state::StoredTable;
 use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use demand::Demand;
+use instances::{Instance, Instances};
 use memory::Memory;
 use params::Params;
 use runs::Runs;
@@ -198,7 +201,8 @@ pub struct Engine {
     place: Place,
     graph: Graph,
     params: Params,
-    nodes: Vec<NodeState>,
+    /// The states of what is computed, and what the nodes are.
+    instances: Instances,
     /// The selected rows of data frames.
     selected: Vec<Selected>,
     runs: Runs,
@@ -237,7 +241,7 @@ impl Engine {
     pub fn follower(graph: Graph, first_run: RunId) -> Self {
         Self {
             place: Place::Browser,
-            nodes: vec![NodeState::Waiting; graph.nodes().len()],
+            instances: Instances::new(graph.nodes().len()),
             graph,
             runs: Runs::numbered_from(first_run),
             ..Self::default()
@@ -255,19 +259,21 @@ impl Engine {
         dark: bool,
         flushes: &Flushes,
     ) {
-        if states.len() != self.nodes.len() {
+        if states.len() != self.instances.len() {
             return;
         }
         let before = self.resolved_all();
         self.params.replace(params);
         let mut changed = BTreeSet::new();
         for (i, state) in states.iter().enumerate() {
-            if !self.owns(NodeId(i)) && self.nodes[i] != *state {
+            let node = NodeId(i);
+            if !self.owns(node) && self.instances.state(node) != state {
                 // Only a result can have been used.
-                if matches!(self.nodes[i], NodeState::Done { .. }) {
-                    changed.extend(self.graph.downstream_nodes(NodeId(i)));
+                if matches!(self.instances.state(node), NodeState::Done { .. }) {
+                    changed.extend(self.graph.downstream_nodes(node));
                 }
-                self.nodes[i] = state.clone();
+                self.resolve(node);
+                self.instances.set(node, state.clone());
             }
         }
         for (key, value) in self.resolved_all() {
@@ -343,10 +349,12 @@ impl Engine {
             } else {
                 Outcome::Cancelled
             };
-            let (node, stale) = (active.node, active.stale);
+            let (instance, stale) = (active.instance.clone(), active.stale);
             self.end(active, outcome);
             if !stale {
-                self.nodes[node.0] = NodeState::Cancelled { node };
+                let node = instance.node;
+                self.instances
+                    .set_of(&instance, NodeState::Cancelled { node });
             }
         }
         self.schedule();
@@ -395,17 +403,14 @@ impl Engine {
     /// The user confirms the call asked about as `run`; nothing happens if the
     /// inputs have changed since.
     pub fn confirm(&mut self, run: RunId) {
-        let asked = |(i, state): (usize, &NodeState)| {
-            let this = NodeState::Blocked {
-                node: NodeId(i),
-                run,
-            };
-            (*state == this).then_some(NodeId(i))
+        let asked = |(node, state): (NodeId, &NodeState)| {
+            let this = NodeState::Blocked { node, run };
+            (*state == this).then_some(node)
         };
-        let Some(node) = self.nodes.iter().enumerate().find_map(asked) else {
+        let Some(node) = self.instances.iter().find_map(asked) else {
             return;
         };
-        self.nodes[node.0] = NodeState::Waiting;
+        self.instances.set(node, NodeState::Waiting);
         self.confirmed = Some(node);
         self.schedule();
         self.confirmed = None;
@@ -414,11 +419,11 @@ impl Engine {
     /// Runs a node the user stopped after all, or a lazy one which nothing
     /// else would.
     pub fn resume(&mut self, node: NodeId) {
-        let Some(state) = self.nodes.get(node.0) else {
+        let Some(state) = self.instances.get(node) else {
             return;
         };
         if *state == (NodeState::Cancelled { node }) {
-            self.nodes[node.0] = NodeState::Waiting;
+            self.instances.set(node, NodeState::Waiting);
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
         if self.graph.on_demand(node) {
@@ -522,7 +527,7 @@ impl Engine {
     /// Which nodes are to be computed: all but the lazy ones which nothing
     /// shows and no node to be computed needs. `order` is a topological one.
     fn needed(&self, order: &[NodeId]) -> Vec<bool> {
-        let mut needed = vec![false; self.nodes.len()];
+        let mut needed = vec![false; self.instances.len()];
         for &id in order.iter().rev() {
             let node = &self.graph.nodes()[id.0];
             needed[id.0] = !self.graph.on_demand(id)
@@ -555,7 +560,7 @@ impl Engine {
     /// Whether `node` will not be computed with what it is bound to now: it has
     /// been, is being, or a value of its own is missing.
     fn settled(&self, node: NodeId) -> bool {
-        match self.nodes[node.0] {
+        match *self.instances.state(node) {
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. } => true,
             NodeState::Cancelled { node: cancelled } if cancelled == node => true,
             _ => (0..self.graph.nodes()[node.0].inputs.len()).any(|i| {
@@ -597,8 +602,10 @@ impl Engine {
         &self.graph
     }
 
+    /// The state of every node, by node: that of the instance the root context
+    /// resolves it to.
     pub fn node_states(&self) -> &[NodeState] {
-        &self.nodes
+        self.instances.states()
     }
 
     pub fn params(&self) -> Vec<Param> {
@@ -611,9 +618,9 @@ impl Engine {
 
     /// Whether the node defining a parameter has no current result.
     fn pending(&self, key: ParamKey) -> bool {
-        self.graph
-            .parameter_source(key)
-            .is_some_and(|source| !matches!(self.nodes.get(source.0), Some(NodeState::Done { .. })))
+        self.graph.parameter_source(key).is_some_and(|source| {
+            !matches!(self.instances.get(source), Some(NodeState::Done { .. }))
+        })
     }
 
     /// What functions get for a parameter, if it has a value. While what it is
@@ -637,7 +644,7 @@ impl Engine {
         let Some(key) = self.graph.defined_parameter(node) else {
             return;
         };
-        let Some(NodeState::Done { output, .. }) = self.nodes.get(node.0) else {
+        let Some(NodeState::Done { output, .. }) = self.instances.get(node) else {
             return;
         };
         let returned = output.parameter.as_deref().cloned();
@@ -701,7 +708,7 @@ impl Engine {
         self.graph = Graph::default();
         self.params.clear();
         self.selected.clear();
-        self.nodes.clear();
+        self.instances = Instances::default();
         self.demand.forget();
         self.runs.clear();
         self.requests.clear();
@@ -800,7 +807,7 @@ impl Engine {
         let selected = self.saved_selections();
         self.selected.clear();
         self.params.switch(&self.graph, &graph, saved);
-        self.nodes = vec![NodeState::Waiting; graph.nodes().len()];
+        self.instances = Instances::new(graph.nodes().len());
         self.graph = graph;
         self.demand.clear_wanted();
         self.interrupt();
@@ -901,10 +908,8 @@ impl Engine {
 
     /// Takes what callbacks of the plot of run `run` set.
     pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
-        let shown =
-            |state: &NodeState| matches!(state, NodeState::Done { run: r, .. } if *r == run);
         // Else the plot is of a result which is gone.
-        if set.is_empty() || !self.nodes.iter().any(shown) {
+        if set.is_empty() || !self.instances.shows(run) {
             return;
         }
         let changes = set.into_iter().filter_map(|(parameter, value)| {
@@ -1001,7 +1006,7 @@ impl Engine {
         let targets = self.targets_of(&table);
         // The node may have been computed again meanwhile.
         let current = matches!(
-            self.nodes.get(table.node.0),
+            self.instances.get(table.node),
             Some(NodeState::Done { run: done, .. }) if *done == run
         );
         if !current || table.stored || targets.is_empty() || targets.len() != row.values.len() {
@@ -1116,15 +1121,15 @@ impl Engine {
             let columns = &table.info.as_ref().ok()?.columns;
             Some((node, select::stored_problem(&self.graph, node, columns)?))
         });
-        let warning = |(i, state): (usize, &NodeState)| {
+        let warning = |(node, state): (NodeId, &NodeState)| {
             let NodeState::Done { output, .. } = state else {
                 return None;
             };
             let columns = &output.table.as_ref()?.columns;
-            let problem = select::problem(&self.graph, NodeId(i), columns)?;
-            Some((NodeId(i), problem))
+            let problem = select::problem(&self.graph, node, columns)?;
+            Some((node, problem))
         };
-        let shown = self.nodes.iter().enumerate().filter_map(warning);
+        let shown = self.instances.iter().filter_map(warning);
         stored.chain(shown).collect()
     }
 
@@ -1135,16 +1140,13 @@ impl Engine {
             return;
         }
         let mut nodes = BTreeSet::new();
-        for (i, state) in self.nodes.iter().enumerate() {
-            let displayed = self
-                .displays()
-                .get(&NodeId(i))
-                .is_some_and(|d| d.shown.figures);
-            if self.owns(NodeId(i))
+        for (node, state) in self.instances.iter() {
+            let displayed = self.displays().get(&node).is_some_and(|d| d.shown.figures);
+            if self.owns(node)
                 && (displayed || matches!(state, NodeState::Done { output, .. } if output.figures))
             {
-                nodes.insert(NodeId(i));
-                nodes.extend(self.graph.downstream_nodes(NodeId(i)));
+                nodes.insert(node);
+                nodes.extend(self.graph.downstream_nodes(node));
             }
         }
         self.invalidate(nodes);
@@ -1166,8 +1168,8 @@ impl Engine {
             .collect();
         if without {
             self.without_browsers = true;
-            for node in &browser {
-                self.nodes[node.0] = NodeState::Waiting;
+            for &node in &browser {
+                self.instances.set(node, NodeState::Waiting);
             }
         } else {
             // They are computed anew in the other place, also later again.
@@ -1190,7 +1192,7 @@ impl Engine {
             }
             self.warnings.remove(&node);
             self.stored.forget_miss(node);
-            match std::mem::take(&mut self.nodes[node.0]) {
+            match self.instances.take(node) {
                 NodeState::Running { run } => {
                     self.runs.make_stale(run);
                     self.ask_to_stop(run);
@@ -1206,13 +1208,7 @@ impl Engine {
     fn forget_unused(&mut self, mut runs: Vec<RunId>) {
         runs.sort_unstable();
         runs.dedup();
-        runs.retain(|&run| {
-            let shown = self
-                .nodes
-                .iter()
-                .any(|state| matches!(state, NodeState::Done { run: done, .. } if *done == run));
-            !shown && !self.memory.holds(run)
-        });
+        runs.retain(|&run| !self.instances.shows(run) && !self.memory.holds(run));
         if !runs.is_empty() {
             self.requests.push(Request::Forget { runs });
         }
@@ -1240,25 +1236,61 @@ impl Engine {
     /// What the result of `node` is stored by for the current values; `None` if
     /// it keeps none, or a value is missing.
     fn key(&self, node: NodeId) -> Option<Key> {
-        // What a run displays is only there if the function is called.
-        if !self.graph.node(node)?.storage.any() || self.is_debugged(node) {
-            return None;
-        }
-        let mut key = Key::of(&self.graph, node, |param| self.resolved(param))?;
+        self.identify(node).1
+    }
+
+    /// The instance `node` is for the current values, and what its result is
+    /// stored by: `None` if it keeps none, or something is missing.
+    fn identify(&self, node: NodeId) -> (Instance, Option<Key>) {
+        let debug = self.is_debugged(node);
+        let Some(mut key) = Key::of(&self.graph, node, |param| self.resolved(param)) else {
+            let instance = Instance {
+                node,
+                key: None,
+                debug,
+            };
+            return (instance, None);
+        };
+        let mut complete = true;
         for queried in self.graph.history_set(node) {
-            let digest = self.stored.digest(queried)?.clone();
-            key.data.push((DataSource::Query(queried), digest));
+            match self.stored.digest(queried) {
+                Some(digest) => key.data.push((DataSource::Query(queried), digest.clone())),
+                None => complete = false,
+            }
         }
         for (of, all) in self.graph.table_set(node) {
             // A browser does not have them.
             if self.place == Place::Browser {
-                return None;
+                complete = false;
+                continue;
             }
-            let (data, _) = self.annotation_data(of, all).ok()??;
-            let source = DataSource::Table { table: of, all };
-            key.data.push((source, database::digest(&data)));
+            match self.annotation_data(of, all) {
+                Ok(Some((data, _))) => {
+                    let source = DataSource::Table { table: of, all };
+                    key.data.push((source, database::digest(&data)));
+                }
+                _ => complete = false,
+            }
         }
-        Some(key)
+        // What a run displays is only there if the function is called.
+        let kept = self.graph.node(node).is_some_and(|n| n.storage.any()) && !debug;
+        let stored = (kept && complete).then(|| key.clone());
+        let instance = Instance {
+            node,
+            key: Some(key),
+            debug,
+        };
+        (instance, stored)
+    }
+
+    /// Makes `node` the instance it is for the current values; returns what its
+    /// result is stored by, as [`Self::key`]. Only done while its state is not
+    /// settled, or is replaced: a result stays with the instance it is of, even
+    /// as the values change, until it is dropped (see [`Self::invalidate`]).
+    fn resolve(&mut self, node: NodeId) -> Option<Key> {
+        let (instance, key) = self.identify(node);
+        self.instances.resolve(instance);
+        key
     }
 
     /// `node` and everything depending on it.
@@ -1271,7 +1303,7 @@ impl Engine {
     /// Computes `node` and everything downstream of it again, replacing what is
     /// stored for the current values.
     pub fn recompute(&mut self, node: NodeId) {
-        if node.0 >= self.nodes.len() {
+        if node.0 >= self.instances.len() {
             return;
         }
         let nodes = self.with_downstream(node);
@@ -1290,7 +1322,7 @@ impl Engine {
         }
         // What is there of a lazy node is to be there again.
         let had = matches!(
-            self.nodes[node.0],
+            self.instances.state(node),
             NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. }
         );
         let dropped = self.redo(&owned);
@@ -1306,7 +1338,7 @@ impl Engine {
     /// shown stays, but for nodes whose table no longer fitted: they are computed
     /// again, as they keep their results now.
     pub fn clear_results(&mut self, node: NodeId) {
-        if node.0 >= self.nodes.len() {
+        if node.0 >= self.instances.len() {
             return;
         }
         let nodes = self.with_downstream(node);
@@ -1335,7 +1367,7 @@ impl Engine {
             .filter(|&n| {
                 self.graph.on_demand(n)
                     && matches!(
-                        self.nodes[n.0],
+                        self.instances.state(n),
                         NodeState::Done { .. }
                             | NodeState::Running { .. }
                             | NodeState::Failed { .. }
@@ -1381,7 +1413,7 @@ impl Engine {
             if let Some(warning) = warning {
                 self.warnings.insert(active.node, warning);
             }
-            self.nodes[active.node.0] = if outdated {
+            let state = if outdated {
                 NodeState::Waiting
             } else {
                 let origin = if active.loading {
@@ -1395,6 +1427,7 @@ impl Engine {
                     origin,
                 }
             };
+            self.instances.set_of(&active.instance, state);
             self.apply(active.node);
         }
         self.end(active, Outcome::Done);
@@ -1487,9 +1520,12 @@ impl Engine {
                     let warning = format!("cannot load the stored result: {}", failure.message);
                     self.warnings.insert(active.node, warning);
                     self.stored.miss(active.node, key);
-                    self.nodes[active.node.0] = NodeState::Waiting;
+                    self.instances.set_of(&active.instance, NodeState::Waiting);
                 }
-                None => self.nodes[active.node.0] = NodeState::Failed { failure },
+                None => {
+                    let failed = NodeState::Failed { failure };
+                    self.instances.set_of(&active.instance, failed);
+                }
             }
         }
         self.schedule();
@@ -1508,13 +1544,11 @@ impl Engine {
         // And with it what it kept.
         self.memory.drop_all();
         self.stored.forget_misses();
-        for i in 0..self.nodes.len() {
-            let owned = self.owns(NodeId(i));
-            let state = &mut self.nodes[i];
-            if owned && matches!(state, NodeState::Running { .. }) {
-                *state = NodeState::Failed {
-                    failure: failure.clone(),
-                };
+        for i in 0..self.instances.len() {
+            let node = NodeId(i);
+            if self.owns(node) && matches!(self.instances.state(node), NodeState::Running { .. }) {
+                let failure = failure.clone();
+                self.instances.set(node, NodeState::Failed { failure });
             }
         }
         self.broken = Some(failure);
@@ -1523,10 +1557,11 @@ impl Engine {
 
     /// Whether the state of a node stays until something changes it.
     fn is_settled(&self, id: NodeId) -> bool {
+        let state = self.instances.state(id);
         matches!(
-            self.nodes[id.0],
+            state,
             NodeState::Running { .. } | NodeState::Done { .. } | NodeState::Failed { .. }
-        ) || self.nodes[id.0] == (NodeState::Cancelled { node: id })
+        ) || *state == (NodeState::Cancelled { node: id })
     }
 
     /// Brings every node that is not running or finished up to date, starting runs
@@ -1542,10 +1577,10 @@ impl Engine {
                 if !self.owns(id) || self.is_settled(id) {
                     continue;
                 }
-                if let Some(key) = self.key(id)
+                if let Some(key) = self.resolve(id)
                     && let Some(state) = self.stored(id, &key)
                 {
-                    self.nodes[id.0] = state;
+                    self.instances.set(id, state);
                     self.apply(id);
                 }
             }
@@ -1554,14 +1589,17 @@ impl Engine {
         for &id in order {
             if !self.owns(id) {
                 if self.place == Place::Server {
-                    self.nodes[id.0] = NodeState::Browser;
+                    self.resolve(id);
+                    self.instances.set(id, NodeState::Browser);
                 }
                 continue;
             }
             if self.is_settled(id) {
                 continue;
             }
-            self.nodes[id.0] = self.next_state(id, needed[id.0]);
+            let key = self.resolve(id);
+            let state = self.next_state(id, needed[id.0], key);
+            self.instances.set(id, state);
             // A kept result of a node defining a parameter.
             self.apply(id);
         }
@@ -1615,7 +1653,7 @@ impl Engine {
 
     /// The label of the branch the result of `node` chooses, once it has one.
     fn decision(&self, node: NodeId) -> Option<String> {
-        match self.nodes.get(node.0)? {
+        match self.instances.get(node)? {
             NodeState::Done { output, .. } => output.decision.clone(),
             _ => None,
         }
@@ -1670,8 +1708,11 @@ impl Engine {
             let name = self.graph.nodes()[node.0].name.clone();
             (name, self.run_params(node))
         };
+        // Resolved just before.
+        let instance = self.instances.instance(node).expect("a node of the graph");
+        let instance = instance.clone();
         self.runs
-            .start(node, key, loading, self.dark, debugged, name, params)
+            .start(instance, key, loading, self.dark, debugged, name, params)
     }
 
     /// What the parameters upstream of `node` are.
@@ -1681,7 +1722,7 @@ impl Engine {
 
     /// The result of node `from`, or what keeps a node from using it.
     fn result_of(&self, from: NodeId) -> Result<RunId, Wait> {
-        match &self.nodes[from.0] {
+        match self.instances.state(from) {
             NodeState::Done { run, .. } => Ok(*run),
             NodeState::Waiting => Err(Wait::Waiting),
             // An idle one is needed by now, if the node using it is.
@@ -1706,7 +1747,7 @@ impl Engine {
             if self.params.state(key).is_some_and(unset) {
                 waits.push(Wait::Waiting);
             }
-            waits.push(match &self.nodes[source.0] {
+            waits.push(match self.instances.state(source) {
                 NodeState::Pending | NodeState::Running { .. } => Wait::Pending,
                 NodeState::Failed { .. } => Wait::Failed(source),
                 NodeState::UpstreamFailed { node } => Wait::Failed(*node),
@@ -1738,7 +1779,7 @@ impl Engine {
                     return Resolved::Held(vec![wait]);
                 }
                 let name = self.graph.nodes()[decider.0].name.clone();
-                match &self.nodes[decider.0] {
+                match self.instances.state(decider) {
                     NodeState::Done { output, .. } => match &output.decision {
                         Some(label) => (label.clone(), name),
                         // What the node returned, which none of the branches is for.
@@ -1783,8 +1824,9 @@ impl Engine {
         })
     }
 
-    fn next_state(&mut self, id: NodeId, needed: bool) -> NodeState {
-        let key = self.key(id);
+    /// The state `id` has now, with `key` what its result is kept by (see
+    /// [`Self::resolve`]), starting its run if it is ready.
+    fn next_state(&mut self, id: NodeId, needed: bool, key: Option<Key>) -> NodeState {
         if let Some(key) = &key
             && let Some(state) = self.stored(id, key)
         {
@@ -1884,7 +1926,7 @@ impl Engine {
                         continue;
                     }
                     let source = self.graph.parameter_source(key);
-                    match source.map(|s| &self.nodes[s.0]) {
+                    match source.map(|s| self.instances.state(s)) {
                         Some(NodeState::Pending | NodeState::Running { .. }) => pending = true,
                         _ => waiting = true,
                     }
@@ -2016,7 +2058,7 @@ impl Engine {
         } else if self.held && !self.graph.parameter_set(id).is_empty() {
             NodeState::Pending
         } else if node.confirm && self.confirmed != Some(id) {
-            let run = match self.nodes[id.0] {
+            let run = match *self.instances.state(id) {
                 NodeState::Blocked { node, run } if node == id => run,
                 _ => self.runs.reserve(),
             };
