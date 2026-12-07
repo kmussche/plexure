@@ -96,6 +96,78 @@ pub enum Passes {
 }
 
 impl EdgeKind {
+    /// Every kind.
+    pub const ALL: [Self; 12] = [
+        Self::Data,
+        Self::Query(Query::History),
+        Self::Argument,
+        Self::Table,
+        Self::DisplayData,
+        Self::Definition,
+        Self::Setter,
+        Self::Feedback,
+        Self::Select,
+        Self::Branch,
+        Self::Condition,
+        Self::Decision,
+    ];
+
+    /// What the edge is, for the user: a short name and a sentence of what it
+    /// does, with `from` and `to` for the two ends.
+    pub fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Data => (
+                "data",
+                "`to` waits for `from` and gets its result as an input.",
+            ),
+            Self::Query(Query::History) => (
+                "history query",
+                "`to` gets all results which the database has of `from`, as a data frame. \
+                 It does not wait for them to be computed again.",
+            ),
+            Self::Argument => ("argument", "`to` gets the value of the parameter `from`."),
+            Self::Table => (
+                "metadata table",
+                "`to` gets the saved records of the table which `from` edits. It orders nothing.",
+            ),
+            Self::DisplayData => (
+                "display data",
+                "What `from` computes is shown together with the result of `to`, for its view \
+                 only (shapes on an image). It is no data dependency.",
+            ),
+            Self::Definition => (
+                "definition",
+                "`from` says what the parameter `to` is like: its limits and default.",
+            ),
+            Self::Setter => (
+                "setter",
+                "`from` gets a function which sets the parameter `to` while the user interacts.",
+            ),
+            Self::Feedback => (
+                "feedback",
+                "`from` is a view which shows what it sets, so what it sets may be upstream. \
+                 It orders nothing.",
+            ),
+            Self::Select => (
+                "selection",
+                "Clicking a row in the results of `from` sets the parameter `to`.",
+            ),
+            Self::Branch => (
+                "branch not in use",
+                "`from` could feed this input, but another source is in use. It only orders.",
+            ),
+            Self::Condition => (
+                "condition",
+                "The value of the parameter `from` chooses what feeds an input of `to`.",
+            ),
+            Self::Decision => (
+                "decision",
+                "The result of `from` chooses what feeds an input of `to`; `to` waits for it \
+                 but is not given it.",
+            ),
+        }
+    }
+
     /// Whether it is a data dependency: the node it goes to waits for the result
     /// of the one it comes from, and gets it.
     pub fn carries_result(self) -> bool {
@@ -406,5 +478,18 @@ impl Graph {
     /// The edges from `vertex`.
     pub fn outgoing(&self, vertex: Vertex) -> impl Iterator<Item = Edge> + '_ {
         self.index.outgoing(vertex)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_is_described() {
+        for kind in EdgeKind::ALL {
+            let (name, what) = kind.describe();
+            assert!(!name.is_empty() && !what.is_empty(), "{kind:?}");
+        }
     }
 }

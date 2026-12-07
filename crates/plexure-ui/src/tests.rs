@@ -4972,3 +4972,39 @@ fn debug_display_comes_back_after_a_restart_and_says_what_it_does_to_stored_resu
     steps(&mut harness);
     assert!(harness.state().debug.is_empty());
 }
+
+#[test]
+fn hovering_an_edge_says_what_it_is_and_clicking_keeps_it() {
+    let (_, mut harness) = connected(sample());
+    let layout = harness.state().layout().clone();
+    let from = egui::pos2(
+        layout.nodes[0].right(),
+        layout.nodes[0].top() + layout::HEADER_HEIGHT / 2.0,
+    );
+    let row = layout.nodes[1].top() + layout::HEADER_HEIGHT + layout::ROW_HEIGHT / 2.0;
+    let to = egui::pos2(layout.nodes[1].left(), row);
+    let middle = harness.state().graph_to_screen() * from.lerp(to, 0.5);
+    harness.hover_at(middle);
+    steps(&mut harness);
+    harness.get_by_label_contains("data edge");
+    harness.get_by_label_contains("compute -> answer (input value)");
+
+    // Clicking keeps it where the pointer is not.
+    harness.drag_at(middle);
+    harness.drop_at(middle);
+    steps(&mut harness);
+    let away = harness.state().graph_to_screen() * egui::pos2(275.0, 150.0);
+    harness.hover_at(away);
+    steps(&mut harness);
+    harness.get_by_label_contains("compute -> answer (input value)");
+
+    // Clicking where nothing is takes it away.
+    harness.drag_at(away);
+    harness.drop_at(away);
+    steps(&mut harness);
+    assert!(
+        harness
+            .query_by_label_contains("compute -> answer (input value)")
+            .is_none()
+    );
+}

@@ -62,3 +62,13 @@ between what and what. Clicking it keeps that shown until something else is clic
 
 - Filtering edges by kind (the highlight bar already chooses `EdgeGroup`s).
 - Selecting several edges.
+
+## Done
+
+As planned, with these details:
+- `EdgeKind::ALL` was added for the unit test (and any later iteration over kinds).
+- The pinned edge is `PlexureApp::pinned_edge: Option<(graph_version, Edge)>`; Escape
+  also clears it. `Interaction` has `clicked_edge` and `clicked_elsewhere`.
+- The text uses `->` between the ends: the bundled font has no arrow glyph.
+- The pointer is taken as in the graph view when it is inside the visible scene
+  (`rect_contains_pointer` is false there, the scene's layer is not the one hit).

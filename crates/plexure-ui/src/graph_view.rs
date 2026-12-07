@@ -7,7 +7,7 @@ use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use plexure_core::Query;
-use plexure_core::{Binding, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
+use plexure_core::{Binding, Edge, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 
@@ -23,6 +23,105 @@ pub enum Dragged {
 pub struct Interaction {
     pub dragged: Option<Dragged>,
     pub clicked: Option<Selection>,
+    /// An edge was clicked: it is kept shown.
+    pub clicked_edge: Option<Edge>,
+    /// Something else was clicked, which ends that.
+    pub clicked_elsewhere: bool,
+}
+
+/// How near the pointer has to be to an edge, in pixels of the screen.
+const EDGE_REACH: f32 = 5.0;
+
+/// What an edge is, for the user: its title and the lines under it (the ends,
+/// what the kind does, and which branch it is).
+pub(crate) fn edge_text(graph: &Graph, edge: &Edge) -> (String, Vec<String>) {
+    let (name, what) = edge.kind.describe();
+    let vertex = |vertex: Vertex, input: Option<usize>| {
+        let (label, owner) = match vertex {
+            Vertex::Node(node) => (
+                graph.node(node).map_or("?", |n| n.name.as_str()).to_owned(),
+                Some(node),
+            ),
+            Vertex::Parameter(parameter) => (
+                graph.parameter_label(ParamKey::Explicit { parameter }),
+                None,
+            ),
+        };
+        let input = owner
+            .zip(input)
+            .and_then(|(node, i)| graph.node(node)?.inputs.get(i));
+        match input {
+            Some(input) => format!("{label} (input {})", input.name),
+            None => label,
+        }
+    };
+    // The input is that of the node it comes from for a setter, else of the one
+    // it goes to.
+    let (from_input, to_input) = if edge.kind == EdgeKind::Setter {
+        (edge.input, None)
+    } else {
+        (None, edge.input)
+    };
+    let mut lines = vec![
+        format!(
+            "{} -> {}",
+            vertex(edge.from, from_input),
+            vertex(edge.to, to_input)
+        ),
+        what.to_owned(),
+    ];
+    if edge.kind == EdgeKind::Branch
+        && let Some(label) = edge
+            .to
+            .node()
+            .zip(edge.input)
+            .and_then(|(node, i)| match &graph.node(node)?.inputs.get(i)?.binding {
+                Binding::Conditional(conditional) => conditional
+                    .branches
+                    .iter()
+                    .find(|branch| match (branch.source, edge.from) {
+                        (plexure_core::graph::BranchSource::Node { node }, Vertex::Node(from)) => {
+                            node == from
+                        }
+                        (plexure_core::graph::BranchSource::Parameter { parameter }, Vertex::Parameter(from)) => {
+                            parameter == from
+                        }
+                        _ => false,
+                    })
+                    .map(|branch| branch.label.clone()),
+                _ => None,
+            })
+    {
+        lines.push(format!("Branch for the value {label}."));
+    }
+    (format!("{name} edge"), lines)
+}
+
+/// The text of an edge, as a tooltip or in a frame.
+fn show_edge_text(ui: &mut Ui, graph: &Graph, edge: &Edge) {
+    let (title, lines) = edge_text(graph, edge);
+    ui.label(egui::RichText::new(title).strong());
+    for line in lines {
+        ui.label(line);
+    }
+}
+
+/// The distance of `point` to the polyline.
+fn distance_to(points: &[Pos2], point: Pos2) -> f32 {
+    points
+        .windows(2)
+        .map(|segment| {
+            let (a, b) = (segment[0], segment[1]);
+            let ab = b - a;
+            let length = ab.length_sq();
+            let t = if length > 0.0 {
+                ((point - a).dot(ab) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a + ab * t).distance(point)
+        })
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// The outline of a box, given how it is highlighted.
@@ -88,7 +187,13 @@ fn browser_mark(ui: &mut Ui, header: Rect, node: &Node) {
     response.on_hover_text("Browser node: the web UI computes it in the browser");
 }
 
-pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) -> Interaction {
+pub fn draw(
+    ui: &mut Ui,
+    graph: &Graph,
+    layout: &Layout,
+    highlight: &Highlight,
+    pinned: Option<Edge>,
+) -> Interaction {
     let visuals = ui.visuals().clone();
     let accent = Stroke::new(2.5, visuals.selection.stroke.color);
     let edge_stroke = Stroke::new(1.5, visuals.text_color().gamma_multiply(0.7));
@@ -132,6 +237,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         let rect = layout.nodes[node.0];
         rect.top() + HEADER_HEIGHT / 2.0
     };
+    let mut paths: Vec<(Edge, Vec<Pos2>)> = Vec::new();
     for edge in graph.edges() {
         let from = match edge.from {
             Vertex::Node(node) => out_port(layout.nodes[node.0], header(node)),
@@ -157,6 +263,7 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
                 Pos2::new(p.left(), p.center().y)
             }
         };
+        paths.push((edge, bezier(from, to, edge_stroke).flatten(Some(0.5))));
         match edge.kind {
             EdgeKind::Data | EdgeKind::DisplayData | EdgeKind::Decision => {
                 curve(ui, from, to, edge_stroke)
@@ -418,5 +525,87 @@ pub fn draw(ui: &mut Ui, graph: &Graph, layout: &Layout, highlight: &Highlight) 
         }
     }
     ui.set_opacity(1.0);
+    inspect_edges(ui, graph, layout, &paths, pinned, accent, &mut done);
     done
+}
+
+/// Draws the edge under the pointer, and the pinned one, again on top, with the
+/// text of the hovered one. Boxes win over edges.
+fn inspect_edges(
+    ui: &mut Ui,
+    graph: &Graph,
+    layout: &Layout,
+    paths: &[(Edge, Vec<Pos2>)],
+    pinned: Option<Edge>,
+    accent: Stroke,
+    done: &mut Interaction,
+) {
+    let to_local = ui.ctx().layer_transform_from_global(ui.layer_id());
+    let scale = ui
+        .ctx()
+        .layer_transform_to_global(ui.layer_id())
+        .map_or(1.0, |t| t.scaling);
+    let pointer = ui
+        .input(|input| input.pointer.hover_pos())
+        .map(|pos| to_local.map_or(pos, |t| t * pos))
+        .filter(|pos| ui.clip_rect().contains(*pos));
+    let over_box = |pos: Pos2| {
+        layout
+            .nodes
+            .iter()
+            .chain(&layout.parameters)
+            .any(|rect| rect.contains(pos))
+    };
+    let hovered = pointer.filter(|pos| !over_box(*pos)).and_then(|pos| {
+        paths
+            .iter()
+            .map(|(edge, points)| (edge, distance_to(points, pos)))
+            .filter(|(_, distance)| *distance * scale <= EDGE_REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(edge, _)| *edge)
+    });
+    if pointer.is_some() && ui.input(|input| input.pointer.primary_clicked()) {
+        match hovered {
+            Some(edge) => done.clicked_edge = Some(edge),
+            None => done.clicked_elsewhere = true,
+        }
+    }
+    let end = |vertex: Vertex| match vertex {
+        Vertex::Node(node) => layout.nodes[node.0],
+        Vertex::Parameter(parameter) => layout.parameters[parameter.0],
+    };
+    for edge in hovered.into_iter().chain(pinned) {
+        if let Some((_, points)) = paths.iter().find(|(other, _)| *other == edge) {
+            ui.painter()
+                .add(egui::Shape::line(points.clone(), Stroke::new(3.5, accent.color)));
+        }
+        for vertex in [edge.from, edge.to] {
+            ui.painter()
+                .rect_stroke(end(vertex), 6.0, accent, StrokeKind::Outside);
+        }
+    }
+    if let Some(edge) = hovered {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            Id::unique("edge-tooltip"),
+            egui::PopupAnchor::Pointer,
+        )
+        .gap(12.0)
+        .show(|ui| show_edge_text(ui, graph, &edge));
+    }
+}
+
+/// What is said of the pinned edge, in a frame at the bottom left of the view.
+pub(crate) fn show_pinned(ui: &Ui, graph: &Graph, edge: &Edge) {
+    egui::Area::new(Id::unique("pinned-edge"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0))
+        .constrain_to(ui.max_rect())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(360.0);
+                show_edge_text(ui, graph, edge);
+            });
+        });
 }

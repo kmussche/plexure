@@ -669,6 +669,13 @@ a popup saying what that includes. Both are in a bar at the bottom of the graph 
 again in one below the tables of the live output view; the two bars show and change the
 same state.
 
+Hovering an edge in the graph view draws it thicker, with both ends outlined, and shows
+a tooltip: the name of its kind, the two ends (with the input's name), a sentence of what
+it does (`EdgeKind::describe`, the only place with these texts) and, for a branch not in
+use, which value of the condition it is for. Boxes win over edges. Clicking an edge keeps
+that shown, in a frame at the bottom left of the view, until something else is clicked, Escape
+is pressed or the graph changes.
+
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
 again after panning or zooming.
 

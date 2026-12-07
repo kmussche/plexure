@@ -207,6 +207,9 @@ pub struct PlexureApp {
     moved: HashMap<BoxIdentity, egui::Pos2>,
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
+    /// The edge of the graph the user clicked, and the version of the graph it
+    /// belongs to; an edge has no identity across graphs.
+    pinned_edge: Option<(u64, plexure_core::Edge)>,
     drafts: HashMap<ParamKey, live_view::Draft>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
@@ -305,6 +308,7 @@ impl Default for PlexureApp {
             layout: Layout::default(),
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
+            pinned_edge: None,
             hide_parameter_nodes: false,
             row_items: row_items::RowItem::defaults(),
             hide_pixel_tooltip: false,
@@ -1320,6 +1324,13 @@ impl PlexureApp {
 
     fn show_graph(&mut self, ui: &mut Ui) {
         let highlight = self.current_highlight();
+        let version = self.snapshot.graph_version;
+        if self.pinned_edge.is_some_and(|(v, _)| v != version)
+            || ui.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            self.pinned_edge = None;
+        }
+        let pinned = self.pinned_edge.map(|(_, edge)| edge);
         let Self {
             snapshot,
             layout,
@@ -1334,9 +1345,17 @@ impl PlexureApp {
                     .ctx()
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or(TSTransform::IDENTITY);
-                graph_view::draw(ui, &snapshot.graph, layout, &highlight)
+                graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned)
             })
             .inner;
+        if let Some(edge) = interaction.clicked_edge {
+            self.pinned_edge = Some((version, edge));
+        } else if interaction.clicked_elsewhere || interaction.clicked.is_some() {
+            self.pinned_edge = None;
+        }
+        if let Some((_, edge)) = self.pinned_edge {
+            graph_view::show_pinned(ui, &self.snapshot.graph, &edge);
+        }
         if let Some(what) = interaction.clicked {
             self.toggle_selection(what);
             // The live view was already drawn with the old selection.
