@@ -3677,7 +3677,7 @@ fn titled(name: &str) -> String {
         "Inputs & Outputs" => icons::LIVE,
         "Runs" => icons::RUNS,
         "Statistics" => icons::STATISTICS,
-        "Sweeps" => icons::SWEEP,
+        "Jobs" => icons::JOB,
         "Logging" => icons::LOGGING,
         _ => return name.to_owned(),
     };
@@ -5720,7 +5720,7 @@ fn snapshots_bring_the_contexts_the_app_made() {
 /// `p: int` (at most 10) and `q: float`; `load(p)` to be confirmed,
 /// `fit(load, q)` with `persist`, `plain(p)` keeping nothing and `other(q)`
 /// with `cache`.
-fn sweepable() -> Graph {
+fn jobable() -> Graph {
     let mut g = GraphBuilder::new();
     let p = g.add_parameter("int", Some("p".into()));
     g.parameters[p.0].limits.max = Some("10".into());
@@ -5763,16 +5763,16 @@ fn enabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
 }
 
 #[test]
-fn the_sweep_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
-    let (mock, mut harness) = connected(sweepable());
+fn the_job_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
+    let (mock, mut harness) = connected(jobable());
     steps(&mut harness);
     harness.get_by_label("details of fit").click();
     steps(&mut harness);
     harness
-        .get_by_role_and_label(Role::Button, "sweep fit")
+        .get_by_role_and_label(Role::Button, "job fit")
         .click();
     steps(&mut harness);
-    assert!(has_tab(&harness, "Sweeps"));
+    assert!(has_tab(&harness, "Jobs"));
     // Only nodes which keep results, the one chosen ticked.
     let ticked = |harness: &Harness<'static, PlexureApp>, label: &str| {
         harness.get_by_label(label).accesskit_node().toggled()
@@ -5785,7 +5785,7 @@ fn the_sweep_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     // The parameters of `fit`, and `load` to be included.
     assert!(has(&harness, "vary p") && has(&harness, "vary q"));
     assert!(has(&harness, "include load"));
-    assert!(!enabled(&harness, "start sweep"));
+    assert!(!enabled(&harness, "start job"));
 
     harness.get_by_label("vary p").click();
     steps(&mut harness);
@@ -5809,23 +5809,23 @@ fn the_sweep_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     }
     steps(&mut harness);
     assert!(has(&harness, "9 combinations"));
-    assert!(!enabled(&harness, "start sweep"));
+    assert!(!enabled(&harness, "start job"));
 
     harness.get_by_label("include load").click();
     steps(&mut harness);
-    assert!(enabled(&harness, "start sweep"));
+    assert!(enabled(&harness, "start job"));
     // Automatic, it is saved.
     harness.get_by_label("Automatic").click();
     steps(&mut harness);
-    harness.get_by_label("save sweep").click();
+    harness.get_by_label("save job").click();
     steps(&mut harness);
     let state = mock.0.borrow();
     assert!(
-        state.calls.contains(&"set 1 sweeps".to_owned()),
+        state.calls.contains(&"set 1 jobs".to_owned()),
         "{:?}",
         state.calls
     );
-    let saved = state.sweeps.automatic();
+    let saved = state.jobs.automatic();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].targets, ["fit"]);
     assert_eq!(saved[0].confirmed, ["load"]);

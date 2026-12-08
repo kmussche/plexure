@@ -168,7 +168,7 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
     });
     ui.label(&run.started);
     duration(ui, run.elapsed_secs + since);
-    parameters(ui, &run.params, run.sweep.as_deref());
+    parameters(ui, &run.params, run.job.as_deref());
     ui.end_row();
     cancel
 }
@@ -209,7 +209,7 @@ fn ended_row(ui: &mut Ui, record: &RunRecord) {
     }
     ui.label(&record.started);
     duration(ui, record.duration_secs);
-    parameters(ui, &record.params, record.sweep.as_deref());
+    parameters(ui, &record.params, record.job.as_deref());
     ui.end_row();
 }
 
@@ -247,13 +247,13 @@ fn parameter_text(params: &[RunParam], length: usize, separator: &str) -> String
     params.iter().map(one).collect::<Vec<_>>().join(separator)
 }
 
-/// The parameters of a run, marked if it is of `sweep` (the sweep and its
+/// The parameters of a run, marked if it is of `job` (the job and its
 /// combination).
-fn parameters(ui: &mut Ui, params: &[RunParam], sweep: Option<&str>) {
+fn parameters(ui: &mut Ui, params: &[RunParam], job: Option<&str>) {
     ui.horizontal(|ui| {
-        if let Some(sweep) = sweep {
-            let label = format!("of the sweep {sweep}");
-            ui.label(icons::SWEEP)
+        if let Some(job) = job {
+            let label = format!("of the job {job}");
+            ui.label(icons::JOB)
                 .on_hover_text(&label)
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         }

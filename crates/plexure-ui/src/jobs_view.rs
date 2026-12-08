@@ -1,4 +1,4 @@
-//! The "Sweeps" panel: the sweeps of the file shown (see `plexure_core::sweep`)
+//! The "Jobs" panel: the jobs of the file shown (see `plexure_core::job`)
 //! with how far they are, and the editor which makes them: which nodes (those
 //! keeping results), which `confirm` nodes they may run, and for which of their
 //! parameters which values.
@@ -6,16 +6,16 @@
 use crate::dock::Tab;
 use crate::{PlexureApp, Request, icons};
 use egui::{RichText, Ui};
-use plexure_core::sweep::{self, CONFIRM_ABOVE, ResolvedSweep};
+use plexure_core::job::{self, CONFIRM_ABOVE, ResolvedJob};
 use plexure_core::{
-    Axis, Graph, Param, ParamKey, Sweep, SweepId, SweepStatus, SweepValues, UiAction,
+    Axis, Graph, Param, ParamKey, Job, JobId, JobStatus, JobValues, UiAction,
 };
 use std::collections::BTreeSet;
 
 /// What the panel keeps between frames.
 #[derive(Default)]
-pub(crate) struct SweepsView {
-    /// The sweep being made or changed, while it is.
+pub(crate) struct JobsView {
+    /// The job being made or changed, while it is.
     editor: Option<Editor>,
 }
 
@@ -56,22 +56,22 @@ impl AxisDraft {
     fn from_axis(axis: &Axis) -> Self {
         let mut draft = Self::new(axis.label.clone(), axis.ty.clone());
         match &axis.values {
-            SweepValues::List { values } => draft.list = values.join(", "),
-            SweepValues::Range { start, stop, step } => {
+            JobValues::List { values } => draft.list = values.join(", "),
+            JobValues::Range { start, stop, step } => {
                 draft.mode = Mode::Range;
                 draft.start = start.clone();
                 draft.stop = stop.clone();
                 draft.step = step.clone();
             }
-            SweepValues::AllChoices => draft.mode = Mode::AllChoices,
-            SweepValues::Recent => draft.mode = Mode::Recent,
+            JobValues::AllChoices => draft.mode = Mode::AllChoices,
+            JobValues::Recent => draft.mode = Mode::Recent,
         }
         draft
     }
 
     fn axis(&self) -> Axis {
         let values = match self.mode {
-            Mode::List => SweepValues::List {
+            Mode::List => JobValues::List {
                 values: self
                     .list
                     .split(',')
@@ -80,13 +80,13 @@ impl AxisDraft {
                     .map(str::to_owned)
                     .collect(),
             },
-            Mode::Range => SweepValues::Range {
+            Mode::Range => JobValues::Range {
                 start: self.start.clone(),
                 stop: self.stop.clone(),
                 step: self.step.clone(),
             },
-            Mode::AllChoices => SweepValues::AllChoices,
-            Mode::Recent => SweepValues::Recent,
+            Mode::AllChoices => JobValues::AllChoices,
+            Mode::Recent => JobValues::Recent,
         };
         Axis {
             label: self.label.clone(),
@@ -96,11 +96,11 @@ impl AxisDraft {
     }
 }
 
-/// A sweep being made or changed.
+/// A job being made or changed.
 #[derive(Clone, Debug)]
 struct Editor {
-    /// The automatic sweep it changes, if it is one.
-    editing: Option<SweepId>,
+    /// The automatic job it changes, if it is one.
+    editing: Option<JobId>,
     name: String,
     /// By name.
     targets: BTreeSet<String>,
@@ -127,21 +127,21 @@ impl Editor {
         }
     }
 
-    fn from_sweep(sweep: &Sweep) -> Self {
+    fn from_job(job: &Job) -> Self {
         Self {
-            editing: Some(sweep.id),
-            name: sweep.name.clone(),
-            targets: sweep.targets.iter().cloned().collect(),
-            confirmed: sweep.confirmed.iter().cloned().collect(),
-            axes: sweep.axes.iter().map(AxisDraft::from_axis).collect(),
-            automatic: sweep.automatic,
-            parallel: sweep.parallel.max(1),
+            editing: Some(job.id),
+            name: job.name.clone(),
+            targets: job.targets.iter().cloned().collect(),
+            confirmed: job.confirmed.iter().cloned().collect(),
+            axes: job.axes.iter().map(AxisDraft::from_axis).collect(),
+            automatic: job.automatic,
+            parallel: job.parallel.max(1),
             many: false,
         }
     }
 
-    fn sweep(&self) -> Sweep {
-        Sweep {
+    fn job(&self) -> Job {
+        Job {
             id: self.editing.unwrap_or(0),
             name: self.name.trim().to_owned(),
             targets: self.targets.iter().cloned().collect(),
@@ -153,47 +153,47 @@ impl Editor {
     }
 }
 
-/// Opens the editor for a new sweep of `node`, and the panel.
-pub(crate) fn sweep_node(app: &mut PlexureApp, node: &str) {
-    app.sweeps.editor = Some(Editor::new(Some(node.to_owned())));
-    app.requests.push(Request::new(Tab::Sweeps, false));
+/// Opens the editor for a new job of `node`, and the panel.
+pub(crate) fn job_node(app: &mut PlexureApp, node: &str) {
+    app.jobs.editor = Some(Editor::new(Some(node.to_owned())));
+    app.requests.push(Request::new(Tab::Jobs, false));
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.sweeps.editor.is_some() {
+    if app.jobs.editor.is_some() {
         editor(app, ui);
         ui.separator();
     } else {
-        let enabled = app.connected() && !sweep::candidates(&app.snapshot.graph).is_empty();
+        let enabled = app.connected() && !job::candidates(&app.snapshot.graph).is_empty();
         let button = ui.add_enabled(
             enabled,
-            egui::Button::new(format!("{} New sweep", icons::SWEEP)),
+            egui::Button::new(format!("{} New job", icons::JOB)),
         );
         let hint = "Compute nodes which keep results for many values of their parameters, \
                     in the background";
         if button.on_hover_text(hint).clicked() {
-            app.sweeps.editor = Some(Editor::new(None));
+            app.jobs.editor = Some(Editor::new(None));
         }
     }
-    let statuses = app.snapshot.sweeps.clone();
+    let statuses = app.snapshot.jobs.clone();
     if statuses.is_empty() {
-        ui.weak("no sweeps");
+        ui.weak("no jobs");
         return;
     }
     for status in &statuses {
         ui.separator();
-        sweep_row(app, ui, status);
+        job_row(app, ui, status);
     }
 }
 
-/// A sweep, how far it is and what can be done with it.
-fn sweep_row(app: &mut PlexureApp, ui: &mut Ui, status: &SweepStatus) {
-    let sweep = &status.sweep;
-    let title = sweep.title();
+/// A job, how far it is and what can be done with it.
+fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
+    let job = &status.job;
+    let title = job.title();
     let mut action = None;
     ui.horizontal(|ui| {
         ui.strong(&title);
-        let kind = if sweep.automatic { "automatic" } else { "once" };
+        let kind = if job.automatic { "automatic" } else { "once" };
         ui.weak(kind);
         let enabled = app.connected();
         if !status.broken && !status.finished() {
@@ -213,42 +213,42 @@ fn sweep_row(app: &mut PlexureApp, ui: &mut Ui, status: &SweepStatus) {
             let button = ui.add_enabled(enabled, egui::Button::new(text).small());
             if button.on_hover_text(hint).clicked() {
                 action = Some(if paused {
-                    UiAction::PauseSweep { id: sweep.id }
+                    UiAction::PauseJob { id: job.id }
                 } else {
-                    UiAction::ResumeSweep { id: sweep.id }
+                    UiAction::ResumeJob { id: job.id }
                 });
             }
         }
-        if sweep.automatic {
+        if job.automatic {
             let edit = ui.add_enabled(enabled, egui::Button::new("Edit").small());
-            if edit.on_hover_text("Change this sweep").clicked() {
-                app.sweeps.editor = Some(Editor::from_sweep(sweep));
+            if edit.on_hover_text("Change this job").clicked() {
+                app.jobs.editor = Some(Editor::from_job(job));
             }
             let delete = ui.add_enabled(
                 enabled,
                 egui::Button::new(format!("{} Delete", icons::CLEAR)).small(),
             );
             if delete
-                .on_hover_text("Forget this automatic sweep")
+                .on_hover_text("Forget this automatic job")
                 .clicked()
             {
-                let kept = automatic(app).into_iter().filter(|s| s.id != sweep.id);
-                action = Some(UiAction::SetSweeps {
-                    sweeps: kept.collect(),
+                let kept = automatic(app).into_iter().filter(|s| s.id != job.id);
+                action = Some(UiAction::SetJobs {
+                    jobs: kept.collect(),
                 });
             }
         } else {
             let (text, hint) = if status.finished() || status.broken {
-                ("Dismiss", "Forget this sweep")
+                ("Dismiss", "Forget this job")
             } else {
-                ("Cancel", "End this sweep: what is underway finishes")
+                ("Cancel", "End this job: what is underway finishes")
             };
             let button = ui.add_enabled(
                 enabled,
                 egui::Button::new(format!("{} {text}", icons::CANCEL)).small(),
             );
             if button.on_hover_text(hint).clicked() {
-                action = Some(UiAction::CancelSweep { id: sweep.id });
+                action = Some(UiAction::CancelJob { id: job.id });
             }
         }
     });
@@ -287,7 +287,7 @@ fn sweep_row(app: &mut PlexureApp, ui: &mut Ui, status: &SweepStatus) {
         ui.label(RichText::new(problem).color(warning));
     }
     if !status.failures.is_empty() {
-        let id = ui.scope_id().with(("failures", sweep.id));
+        let id = ui.scope_id().with(("failures", job.id));
         egui::CollapsingHeader::new(format!("Failures ({})", status.failed))
             .id_salt(id)
             .show(ui, |ui| {
@@ -302,11 +302,11 @@ fn sweep_row(app: &mut PlexureApp, ui: &mut Ui, status: &SweepStatus) {
     }
 }
 
-/// The automatic sweeps of the file shown.
-fn automatic(app: &PlexureApp) -> Vec<Sweep> {
-    let statuses = app.snapshot.sweeps.iter();
-    let automatic = statuses.filter(|s| s.sweep.automatic);
-    automatic.map(|s| s.sweep.clone()).collect()
+/// The automatic jobs of the file shown.
+fn automatic(app: &PlexureApp) -> Vec<Job> {
+    let statuses = app.snapshot.jobs.iter();
+    let automatic = statuses.filter(|s| s.job.automatic);
+    automatic.map(|s| s.job.clone()).collect()
 }
 
 /// The parameter of the graph a draft names.
@@ -317,16 +317,16 @@ fn key_of(graph: &Graph, keys: &[ParamKey], draft: &AxisDraft) -> Option<ParamKe
 }
 
 fn editor(app: &mut PlexureApp, ui: &mut Ui) {
-    let Some(mut editor) = app.sweeps.editor.take() else {
+    let Some(mut editor) = app.jobs.editor.take() else {
         return;
     };
     let graph = app.snapshot.graph.clone();
     let params = app.snapshot.params.clone();
     let mut close = false;
     let heading = if editor.editing.is_some() {
-        "Change the sweep"
+        "Change the job"
     } else {
-        "New sweep"
+        "New job"
     };
     ui.strong(heading);
     ui.horizontal(|ui| {
@@ -339,7 +339,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
     });
 
     ui.label("Nodes to compute:");
-    let candidates = sweep::candidates(&graph);
+    let candidates = job::candidates(&graph);
     ui.horizontal_wrapped(|ui| {
         for id in candidates {
             let name = graph.nodes()[id.0].name.clone();
@@ -368,7 +368,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         .filter_map(|name| graph.nodes().iter().find(|n| &n.name == name).map(|n| n.id))
         .collect();
 
-    let confirm = sweep::confirm_nodes(&graph, &targets);
+    let confirm = job::confirm_nodes(&graph, &targets);
     if !confirm.is_empty() {
         ui.label("Nodes to be confirmed, which it runs in every combination:");
         ui.horizontal_wrapped(|ui| {
@@ -386,7 +386,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                 });
                 let response = response.on_hover_text(
                     "It asks to be confirmed: ticking it confirms its calls for every \
-                     combination of this sweep",
+                     combination of this job",
                 );
                 if response.changed() {
                     if included {
@@ -399,11 +399,11 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         });
     }
 
-    let offered = sweep::offered_parameters(&graph, &targets);
+    let offered = job::offered_parameters(&graph, &targets);
     if !offered.is_empty() {
         ui.label("Parameters: those not given values keep the value of the inputs.");
     }
-    egui::Grid::new("sweep axes").num_columns(2).show(ui, |ui| {
+    egui::Grid::new("job axes").num_columns(2).show(ui, |ui| {
         for &key in &offered {
             axis_row(ui, &graph, &params, &mut editor, key);
             ui.end_row();
@@ -425,11 +425,11 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
             );
     });
 
-    let sweep = editor.sweep();
-    let resolved: Result<ResolvedSweep, Vec<String>> = sweep.resolve(&graph, &params);
+    let job = editor.job();
+    let resolved: Result<ResolvedJob, Vec<String>> = job.resolve(&graph, &params);
     // How many there are also before the nodes to be confirmed are included.
-    let mut probe = sweep.clone();
-    let confirm = sweep::confirm_nodes(&graph, &targets).into_iter();
+    let mut probe = job.clone();
+    let confirm = job::confirm_nodes(&graph, &targets).into_iter();
     probe.confirmed = confirm.map(|id| graph.nodes()[id.0].name.clone()).collect();
     if let (Err(_), Ok(probed)) = (&resolved, probe.resolve(&graph, &params)) {
         count_label(ui, probed.count());
@@ -460,28 +460,28 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         if editor.automatic {
             let save = ui.add_enabled(enabled, egui::Button::new("Save"));
             save.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "save sweep")
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "save job")
             });
             if save
                 .on_hover_text("Keep it with the file and run it")
                 .clicked()
             {
-                let mut sweeps = automatic(app);
-                let mut sweep = sweep.clone();
-                if let Some(i) = sweeps.iter().position(|s| Some(s.id) == editor.editing) {
-                    sweeps[i] = sweep;
+                let mut jobs = automatic(app);
+                let mut job = job.clone();
+                if let Some(i) = jobs.iter().position(|s| Some(s.id) == editor.editing) {
+                    jobs[i] = job;
                 } else {
-                    let ids = app.snapshot.sweeps.iter().map(|s| s.sweep.id);
-                    sweep.id = ids.max().unwrap_or(0) + 1;
-                    sweeps.push(sweep);
+                    let ids = app.snapshot.jobs.iter().map(|s| s.job.id);
+                    job.id = ids.max().unwrap_or(0) + 1;
+                    jobs.push(job);
                 }
-                action = Some(UiAction::SetSweeps { sweeps });
+                action = Some(UiAction::SetJobs { jobs });
                 close = true;
             }
         } else {
             let start = ui.add_enabled(enabled, egui::Button::new(format!("{} Start", icons::RUN)));
             start.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "start sweep")
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "start job")
             });
             if start.on_hover_text("Run it once").clicked() {
                 // Run once, it is no longer one of the automatic ones.
@@ -490,14 +490,14 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                     if let Some(backend) = &mut app.backend {
                         backend.send(
                             ui.ctx(),
-                            UiAction::SetSweeps {
-                                sweeps: kept.collect(),
+                            UiAction::SetJobs {
+                                jobs: kept.collect(),
                             },
                         );
                     }
                 }
-                action = Some(UiAction::StartSweep {
-                    sweep: sweep.clone(),
+                action = Some(UiAction::StartJob {
+                    job: job.clone(),
                 });
                 close = true;
             }
@@ -511,7 +511,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         ui.ctx().request_repaint();
     }
     if !close {
-        app.sweeps.editor = Some(editor);
+        app.jobs.editor = Some(editor);
     }
 }
 
@@ -553,7 +553,7 @@ fn axis_row(ui: &mut Ui, graph: &Graph, params: &[Param], editor: &mut Editor, k
             }
             None => {
                 let mut draft = AxisDraft::new(label.clone(), ty.clone());
-                if sweep::has_choices(graph, key, limits) {
+                if job::has_choices(graph, key, limits) {
                     draft.mode = Mode::AllChoices;
                 }
                 editor.axes.push(draft);
@@ -569,8 +569,8 @@ fn axis_row(ui: &mut Ui, graph: &Graph, params: &[Param], editor: &mut Editor, k
         return;
     };
     ui.horizontal(|ui| {
-        let choices = sweep::has_choices(graph, key, limits);
-        let range = sweep::has_range(graph, key, limits);
+        let choices = job::has_choices(graph, key, limits);
+        let range = job::has_range(graph, key, limits);
         let recent = param.is_some_and(|p| !p.recent.is_empty());
         let modes = [
             (Mode::List, "values", true),

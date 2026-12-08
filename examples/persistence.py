@@ -11,10 +11,10 @@ Run `python examples/persistence.py` to open it in the native UI, or
 4. Change the `version` of a node in this file and reload: its results are stored
    anew. "View" > "Database" lists the tables, also that of the old version, which
    it can delete with its files (or `plexure database drop TABLE`).
-5. "🔁 Sweep…" in the "…" menu of `measurements`: give `count` the values
+5. "🔁 Job…" in the "…" menu of `measurements`: give `count` the values
    `100, 1000, 10000` and start. They are computed in the background, and the
-   database has them when `count` is set to one of them (or `plexure sweep
-   measurements count=100,1000,10000`). Ticked "Automatic", the sweep is saved
+   database has them when `count` is set to one of them (or `plexure job
+   measurements count=100,1000,10000`). Ticked "Automatic", the job is saved
    with the file and fills the database again after a version changed.
 
 Hovering ℹ in the output table says whether a result was computed or came from

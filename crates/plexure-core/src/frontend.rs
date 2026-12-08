@@ -18,7 +18,7 @@ use crate::search::{Search, SearchQuery};
 use crate::select::{RowQuery, TableRef};
 use crate::state::PyodideMode;
 use crate::stats::Stats;
-use crate::sweep::{Sweep, SweepId};
+use crate::job::{Job, JobId};
 use crate::table::{Page, PageQuery};
 use crate::tree::{ValueData, ValueQuery};
 use serde::{Deserialize, Serialize};
@@ -129,25 +129,25 @@ pub enum UiAction {
     DropContext {
         id: ContextId,
     },
-    /// Makes these the automatic sweeps of the file shown (see
-    /// [`crate::sweep`]): saved with it, run whenever the session is idle.
-    SetSweeps {
-        sweeps: Vec<Sweep>,
+    /// Makes these the automatic jobs of the file shown (see
+    /// [`crate::job`]): saved with it, run whenever the session is idle.
+    SetJobs {
+        jobs: Vec<Job>,
     },
-    /// Runs a sweep of the file shown once, with an id the session gives it.
-    StartSweep {
-        sweep: Sweep,
+    /// Runs a job of the file shown once, with an id the session gives it.
+    StartJob {
+        job: Job,
     },
-    /// Has a sweep start no more combinations until it is resumed.
-    PauseSweep {
-        id: SweepId,
+    /// Has a job start no more combinations until it is resumed.
+    PauseJob {
+        id: JobId,
     },
-    ResumeSweep {
-        id: SweepId,
+    ResumeJob {
+        id: JobId,
     },
-    /// Ends a sweep and forgets it, also an automatic one.
-    CancelSweep {
-        id: SweepId,
+    /// Ends a job and forgets it, also an automatic one.
+    CancelJob {
+        id: JobId,
     },
     /// Chooses the dark or light theme, which figures are drawn for.
     SetTheme {
@@ -650,14 +650,14 @@ mod tests {
                 )],
             },
             UiAction::DropContext { id: 2 },
-            UiAction::SetSweeps {
-                sweeps: vec![crate::sweep::Sweep {
+            UiAction::SetJobs {
+                jobs: vec![crate::job::Job {
                     id: 3,
                     targets: vec!["f".into()],
-                    axes: vec![crate::sweep::Axis {
+                    axes: vec![crate::job::Axis {
                         label: "p".into(),
                         ty: "int".into(),
-                        values: crate::sweep::Values::Range {
+                        values: crate::job::Values::Range {
                             start: "0".into(),
                             stop: "4".into(),
                             step: "2".into(),
@@ -667,16 +667,16 @@ mod tests {
                     ..Default::default()
                 }],
             },
-            UiAction::StartSweep {
-                sweep: crate::sweep::Sweep {
+            UiAction::StartJob {
+                job: crate::job::Job {
                     confirmed: vec!["g".into()],
                     parallel: 2,
                     ..Default::default()
                 },
             },
-            UiAction::PauseSweep { id: 1 },
-            UiAction::ResumeSweep { id: 1 },
-            UiAction::CancelSweep { id: 1 },
+            UiAction::PauseJob { id: 1 },
+            UiAction::ResumeJob { id: 1 },
+            UiAction::CancelJob { id: 1 },
             UiAction::SetTheme { dark: true },
             UiAction::SetPyodide {
                 mode: PyodideMode::Two,

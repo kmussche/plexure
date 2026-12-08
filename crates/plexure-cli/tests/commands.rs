@@ -922,7 +922,7 @@ fn pipelines_are_told_in_words() {
 }
 
 #[test]
-fn sweeps_are_started_listed_and_cancelled_from_the_command_line() {
+fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     let project = Project::new();
     project.write(
         "from plexure import Parameter, bind, node\n\
@@ -935,12 +935,14 @@ fn sweeps_are_started_listed_and_cancelled_from_the_command_line() {
          def kept(value: int) -> int:\n    return value\n",
     );
     project.ok(&["start", "model.py"]);
-    assert_eq!(project.ok(&["sweep"]), "no sweeps\n");
-    let started = project.ok(&["sweep", "total", "scale=0:1:0.5", "total.count=1,2"]);
-    assert!(started.contains("sweep 1 (once"), "{started}");
+    assert_eq!(project.ok(&["job"]), "no jobs\n");
+    // The old name of the command still works.
+    assert_eq!(project.ok(&["sweep"]), "no jobs\n");
+    let started = project.ok(&["job", "total", "scale=0:1:0.5", "total.count=1,2"]);
+    assert!(started.contains("job 1 (once"), "{started}");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let listed = project.ok(&["sweep"]);
+        let listed = project.ok(&["job"]);
         if listed.contains("finished") {
             assert!(listed.contains("6/6 done, 0 failed"), "{listed}");
             break;
@@ -952,18 +954,18 @@ fn sweeps_are_started_listed_and_cancelled_from_the_command_line() {
     assert!(project.ok(&["status"]).contains("scale: float is unset"));
 
     // What refuses a value, what needs confirming, and too many.
-    let (code, _, stderr) = project.run(&["sweep", "total", "scale=5,20"]);
+    let (code, _, stderr) = project.run(&["job", "total", "scale=5,20"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("scale: `20` is not at most"), "{stderr}");
-    let (code, _, stderr) = project.run(&["sweep", "kept", "risky.x=1,2"]);
+    let (code, _, stderr) = project.run(&["job", "kept", "risky.x=1,2"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("`risky`"), "{stderr}");
-    let (code, _, stderr) = project.run(&["sweep", "total", "total.count=0:2000:1"]);
+    let (code, _, stderr) = project.run(&["job", "total", "total.count=0:2000:1"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("--yes"), "{stderr}");
 
     let confirmed = project.ok(&[
-        "sweep",
+        "job",
         "kept",
         "risky.x=1,2",
         "--confirm",
@@ -971,9 +973,9 @@ fn sweeps_are_started_listed_and_cancelled_from_the_command_line() {
         "--json",
     ]);
     assert!(confirmed.contains("\"automatic\": false"), "{confirmed}");
-    let cancelled = project.ok(&["sweep", "--cancel", "1"]);
-    assert!(!cancelled.contains("sweep 1 "), "{cancelled}");
-    let (code, _, stderr) = project.run(&["sweep", "--cancel", "7"]);
+    let cancelled = project.ok(&["job", "--cancel", "1"]);
+    assert!(!cancelled.contains("job 1 "), "{cancelled}");
+    let (code, _, stderr) = project.run(&["job", "--cancel", "7"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("no sweep 7"), "{stderr}");
+    assert!(stderr.contains("no job 7"), "{stderr}");
 }

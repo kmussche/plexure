@@ -1172,7 +1172,7 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     if !has(RowItem::Stored) {
         stored_button(app, ui, id, false);
     }
-    sweep_button(app, ui, id);
+    job_button(app, ui, id);
     if !has(RowItem::Debug) {
         ui.separator();
         debug_button(app, ui, id, false);
@@ -1293,8 +1293,8 @@ pub(crate) fn toggle_stored(app: &mut PlexureApp, id: NodeId) {
     }
 }
 
-/// "Sweep…", for nodes which keep results: opens the editor of a sweep of it.
-fn sweep_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
+/// "Job…", for nodes which keep results: opens the editor of a job of it.
+fn job_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let node = app.snapshot.graph.node(id).filter(|n| n.storage.any());
     let Some(name) = node.map(|n| n.name.clone()) else {
         return;
@@ -1302,12 +1302,12 @@ fn sweep_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
     let clicked = menu_entry(
         ui,
         app.connected(),
-        egui::Button::new(format!("{} Sweep…", icons::SWEEP)),
-        &format!("sweep {name}"),
+        egui::Button::new(format!("{} Job…", icons::JOB)),
+        &format!("job {name}"),
         "Compute it for many values of its parameters, in the background",
     );
     if clicked {
-        crate::sweeps_view::sweep_node(app, &name);
+        crate::jobs_view::job_node(app, &name);
     }
 }
 

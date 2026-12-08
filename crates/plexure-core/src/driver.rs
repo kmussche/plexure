@@ -341,12 +341,12 @@ impl<T> Driver<T> {
         self.ended_marked(now, |_| None)
     }
 
-    /// Like [`Self::ended`], with what `sweep` says the context which
+    /// Like [`Self::ended`], with what `job` says the context which
     /// started each was for.
     pub fn ended_marked(
         &mut self,
         now: f64,
-        sweep: impl Fn(ContextId) -> Option<String>,
+        job: impl Fn(ContextId) -> Option<String>,
     ) -> Vec<RunRecord> {
         let ended = self.engine.take_ended().into_iter();
         ended
@@ -359,7 +359,7 @@ impl<T> Driver<T> {
                     started: String::new(),
                     duration_secs: (now - started).max(0.0),
                     outcome: ended.outcome,
-                    sweep: sweep(ended.context),
+                    job: job(ended.context),
                 })
             })
             .collect()
@@ -371,12 +371,12 @@ impl<T> Driver<T> {
         self.running_marked(now, |_| None)
     }
 
-    /// Like [`Self::running`], with what `sweep` says the context which
+    /// Like [`Self::running`], with what `job` says the context which
     /// started each is for.
     pub fn running_marked(
         &self,
         now: f64,
-        sweep: impl Fn(ContextId) -> Option<String>,
+        job: impl Fn(ContextId) -> Option<String>,
     ) -> Vec<Run> {
         self.engine
             .active()
@@ -393,7 +393,7 @@ impl<T> Driver<T> {
                     progress: a.progress.map(|p| p.progress(elapsed_secs)),
                     params: a.params.clone(),
                     started: String::new(),
-                    sweep: sweep(a.context),
+                    job: job(a.context),
                 }
             })
             .collect()

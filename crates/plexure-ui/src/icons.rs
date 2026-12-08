@@ -7,8 +7,8 @@ pub(crate) const LIVE: &str = "☰";
 pub(crate) const RUNS: &str = "⏳";
 /// What the runs took.
 pub(crate) const STATISTICS: &str = "📊";
-/// Parameter sweeps.
-pub(crate) const SWEEP: &str = "🔁";
+/// Parameter jobs.
+pub(crate) const JOB: &str = "🔁";
 pub(crate) const LOGGING: &str = "📜";
 
 pub(crate) const HIGHLIGHT: &str = "💡";
@@ -75,7 +75,7 @@ pub(crate) const ALL: &[&str] = &[
     LIVE,
     RUNS,
     STATISTICS,
-    SWEEP,
+    JOB,
     LOGGING,
     HIGHLIGHT,
     SETTINGS,

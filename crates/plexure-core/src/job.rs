@@ -1,14 +1,14 @@
-//! Parameter sweeps: nodes computed for many values of their parameters, in the
+//! Parameter jobs: nodes computed for many values of their parameters, in the
 //! background and without changing the values shown, to fill the cache and the
-//! database. A [`Sweep`] says which nodes (only those which keep results) and,
+//! database. A [`Job`] says which nodes (only those which keep results) and,
 //! for some of the parameters they depend on, which values; the Cartesian
 //! product of those is computed, one combination after the other, each in a
 //! context of its own below the root (see `engine.rs`) with
 //! [`Priority::Background`], so that it gives way to what the user does.
 //!
-//! A sweep names nodes and parameters as they are across reloads (by name, and
-//! by label and type), so that it can be saved with the file. [`Sweep::resolve`]
-//! finds them in a graph, [`Sweeps`] runs those of a file in its engine.
+//! A job names nodes and parameters as they are across reloads (by name, and
+//! by label and type), so that it can be saved with the file. [`Job::resolve`]
+//! finds them in a graph, [`Jobs`] runs those of a file in its engine.
 
 use crate::contexts::FIRST_SESSION_CONTEXT;
 use crate::engine::{ContextId, Engine, Flushes, NodeState, Param, Priority, ROOT};
@@ -17,10 +17,10 @@ use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Tells sweeps apart.
-pub type SweepId = u64;
+/// Tells jobs apart.
+pub type JobId = u64;
 
-/// Above this many combinations, a sweep is only started when the user says so
+/// Above this many combinations, a job is only started when the user says so
 /// again (the UI asks, the command line wants `--yes`).
 pub const CONFIRM_ABOVE: usize = 1000;
 
@@ -28,14 +28,14 @@ pub const CONFIRM_ABOVE: usize = 1000;
 /// not take all memory.
 const MAX_VALUES: usize = 100_000;
 
-/// The most failures a sweep keeps to tell, of the latest.
+/// The most failures a job keeps to tell, of the latest.
 const MAX_FAILURES: usize = 20;
 
 /// How many labels of the combinations runs were of are kept, for the runs
 /// which end after their combination was done with.
 const MAX_LABELS: usize = 1024;
 
-/// The values one parameter takes in a sweep.
+/// The values one parameter takes in a job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Values {
@@ -54,7 +54,7 @@ pub enum Values {
     Recent,
 }
 
-/// A parameter of a sweep and its values. The parameter is named as saved values
+/// A parameter of a job and its values. The parameter is named as saved values
 /// name it: by label and type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Axis {
@@ -63,10 +63,10 @@ pub struct Axis {
     pub values: Values,
 }
 
-/// What a sweep computes; see the module.
+/// What a job computes; see the module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sweep {
-    pub id: SweepId,
+pub struct Job {
+    pub id: JobId,
     /// What the user calls it; empty for the names of the targets.
     #[serde(default)]
     pub name: String,
@@ -92,7 +92,7 @@ fn one() -> u32 {
     1
 }
 
-impl Default for Sweep {
+impl Default for Job {
     fn default() -> Self {
         Self {
             id: 0,
@@ -108,16 +108,16 @@ impl Default for Sweep {
 
 /// A combination which did not give the targets a result, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SweepFailure {
+pub struct JobFailure {
     /// The values, as `label=value, …`.
     pub values: String,
     pub message: String,
 }
 
-/// How a sweep of the file shown stands, for [`crate::Snapshot::sweeps`].
+/// How a job of the file shown stands, for [`crate::Snapshot::jobs`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SweepStatus {
-    pub sweep: Sweep,
+pub struct JobStatus {
+    pub job: Job,
     /// How many combinations there are; 0 if it cannot run.
     pub total: usize,
     /// How many were gone over in this pass, failed ones included.
@@ -126,7 +126,7 @@ pub struct SweepStatus {
     pub failed: usize,
     /// The latest failures.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failures: Vec<SweepFailure>,
+    pub failures: Vec<JobFailure>,
     pub paused: bool,
     /// The combinations underway, as `label=value, …`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -140,14 +140,14 @@ pub struct SweepStatus {
     pub broken: bool,
 }
 
-impl SweepStatus {
+impl JobStatus {
     /// Whether every combination was gone over and nothing is underway.
     pub fn finished(&self) -> bool {
         !self.broken && self.done >= self.total && self.current.is_empty()
     }
 }
 
-impl Sweep {
+impl Job {
     /// What it is called: its name, else the names of its targets.
     pub fn title(&self) -> String {
         if self.name.trim().is_empty() {
@@ -176,7 +176,7 @@ impl Sweep {
     /// combinations. Targets and parameters which are gone are left out, with
     /// a warning; it fails if nothing is left to compute, a value is refused, a
     /// node to be confirmed is not included, and so on.
-    pub fn resolve(&self, graph: &Graph, params: &[Param]) -> Result<ResolvedSweep, Vec<String>> {
+    pub fn resolve(&self, graph: &Graph, params: &[Param]) -> Result<ResolvedJob, Vec<String>> {
         let wide = graph.all_branches();
         let mut warnings = Vec::new();
         let mut errors = Vec::new();
@@ -236,7 +236,7 @@ impl Sweep {
             return Err(errors);
         }
         let labels = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
-        Ok(ResolvedSweep {
+        Ok(ResolvedJob {
             targets,
             confirmed,
             axes,
@@ -246,13 +246,13 @@ impl Sweep {
     }
 }
 
-/// A [`Sweep`] as a graph has it.
+/// A [`Job`] as a graph has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedSweep {
+pub struct ResolvedJob {
     pub targets: Vec<NodeId>,
     /// The `confirm` nodes which run without asking.
     pub confirmed: BTreeSet<NodeId>,
-    /// The parameters given values, with them, in the order of the sweep.
+    /// The parameters given values, with them, in the order of the job.
     pub axes: Vec<(ParamKey, Vec<String>)>,
     /// Of the parameters of `axes`.
     labels: Vec<String>,
@@ -260,7 +260,7 @@ pub struct ResolvedSweep {
     pub warnings: Vec<String>,
 }
 
-impl ResolvedSweep {
+impl ResolvedJob {
     /// How many combinations there are; one without axes.
     pub fn count(&self) -> usize {
         self.axes
@@ -306,7 +306,7 @@ fn node_named(graph: &Graph, name: &str) -> Option<NodeId> {
     graph.nodes().iter().find(|n| n.name == name).map(|n| n.id)
 }
 
-/// The nodes a sweep may compute: those which keep results.
+/// The nodes a job may compute: those which keep results.
 pub fn candidates(graph: &Graph) -> Vec<NodeId> {
     let nodes = graph.nodes().iter();
     nodes.filter(|n| n.storage.any()).map(|n| n.id).collect()
@@ -337,7 +337,7 @@ pub fn confirm_nodes(graph: &Graph, targets: &[NodeId]) -> Vec<NodeId> {
     needed.iter().filter(confirm).copied().collect()
 }
 
-/// The parameters a sweep of `targets` can give values: those they depend on,
+/// The parameters a job of `targets` can give values: those they depend on,
 /// on any branch, in the order of the graph.
 pub fn offered_parameters(graph: &Graph, targets: &[NodeId]) -> Vec<ParamKey> {
     let wide = graph.all_branches();
@@ -512,11 +512,11 @@ struct Underway {
     pass: u64,
 }
 
-/// A sweep and how far it is.
+/// A job and how far it is.
 #[derive(Debug)]
 struct Running {
-    sweep: Sweep,
-    resolved: Result<ResolvedSweep, Vec<String>>,
+    job: Job,
+    resolved: Result<ResolvedJob, Vec<String>>,
     /// Counts the times it went over the combinations from the start.
     pass: u64,
     /// The next combination to start.
@@ -525,16 +525,16 @@ struct Running {
     retry: Vec<usize>,
     done: usize,
     failed: usize,
-    failures: Vec<SweepFailure>,
+    failures: Vec<JobFailure>,
     paused: bool,
     underway: Vec<Underway>,
 }
 
 impl Running {
-    fn new(sweep: Sweep, engine: &Engine) -> Self {
-        let resolved = sweep.resolve(engine.graph(), &engine.params());
+    fn new(job: Job, engine: &Engine) -> Self {
+        let resolved = job.resolve(engine.graph(), &engine.params());
         Self {
-            sweep,
+            job,
             resolved,
             pass: 0,
             next: 0,
@@ -559,7 +559,7 @@ impl Running {
     }
 
     fn total(&self) -> usize {
-        self.resolved.as_ref().map_or(0, ResolvedSweep::count)
+        self.resolved.as_ref().map_or(0, ResolvedJob::count)
     }
 
     /// The next combination to start, if there is one.
@@ -584,7 +584,7 @@ impl Running {
                 Ok(resolved) => resolved.describe(underway.index),
                 Err(_) => String::new(),
             };
-            self.failures.push(SweepFailure { values, message });
+            self.failures.push(JobFailure { values, message });
             if self.failures.len() > MAX_FAILURES {
                 self.failures.remove(0);
             }
@@ -646,55 +646,55 @@ fn flushed(before: &Flushes, now: &Flushes) -> BTreeSet<NodeId> {
     changed
 }
 
-/// The sweeps of a file, run in its engine: each combination is a context of
+/// The jobs of a file, run in its engine: each combination is a context of
 /// its own, from [`FIRST_SESSION_CONTEXT`] on.
 #[derive(Debug, Default)]
-pub struct Sweeps {
+pub struct Jobs {
     list: Vec<Running>,
     /// The last context made; none yet if below [`FIRST_SESSION_CONTEXT`].
     last_context: ContextId,
     /// As of the last look: when they change, results were recomputed or
-    /// cleared, and automatic sweeps go over their combinations again.
+    /// cleared, and automatic jobs go over their combinations again.
     flushes: Flushes,
     /// What the runs of each context were for, as the runs tab says it, of the
     /// latest contexts.
     labels: BTreeMap<ContextId, String>,
 }
 
-impl Sweeps {
-    /// Runs `sweep` once (whatever its `automatic` says), with an id of its
+impl Jobs {
+    /// Runs `job` once (whatever its `automatic` says), with an id of its
     /// own, which is returned; or why it cannot.
-    pub fn start(&mut self, engine: &Engine, mut sweep: Sweep) -> Result<SweepId, Vec<String>> {
-        sweep.automatic = false;
-        sweep.parallel = sweep.parallel.max(1);
-        sweep.id = self.list.iter().map(|r| r.sweep.id).max().unwrap_or(0) + 1;
-        let running = Running::new(sweep, engine);
+    pub fn start(&mut self, engine: &Engine, mut job: Job) -> Result<JobId, Vec<String>> {
+        job.automatic = false;
+        job.parallel = job.parallel.max(1);
+        job.id = self.list.iter().map(|r| r.job.id).max().unwrap_or(0) + 1;
+        let running = Running::new(job, engine);
         if let Err(problems) = &running.resolved {
             return Err(problems.clone());
         }
-        let id = running.sweep.id;
+        let id = running.job.id;
         self.list.push(running);
         Ok(id)
     }
 
-    /// Makes `sweeps` the automatic ones. One which is there already as it is
+    /// Makes `jobs` the automatic ones. One which is there already as it is
     /// goes on where it is; one which changed starts over.
-    pub fn set_automatic(&mut self, engine: &mut Engine, sweeps: Vec<Sweep>) {
+    pub fn set_automatic(&mut self, engine: &mut Engine, jobs: Vec<Job>) {
         let mut kept = Vec::new();
-        for mut sweep in sweeps {
-            sweep.automatic = true;
-            sweep.parallel = sweep.parallel.max(1);
-            let same = self.list.iter().position(|r| r.sweep == sweep);
+        for mut job in jobs {
+            job.automatic = true;
+            job.parallel = job.parallel.max(1);
+            let same = self.list.iter().position(|r| r.job == job);
             match same {
                 Some(i) => kept.push(self.list.remove(i)),
-                None => kept.push(Running::new(sweep, engine)),
+                None => kept.push(Running::new(job, engine)),
             }
         }
         // Those which go, and the old versions of those which changed.
-        let ids: BTreeSet<SweepId> = kept.iter().map(|r| r.sweep.id).collect();
+        let ids: BTreeSet<JobId> = kept.iter().map(|r| r.job.id).collect();
         let (gone, mut list): (Vec<Running>, Vec<Running>) = std::mem::take(&mut self.list)
             .into_iter()
-            .partition(|r| r.sweep.automatic || ids.contains(&r.sweep.id));
+            .partition(|r| r.job.automatic || ids.contains(&r.job.id));
         for mut running in gone {
             running.drop_contexts(engine);
         }
@@ -702,21 +702,21 @@ impl Sweeps {
         self.list = list;
     }
 
-    /// The automatic sweeps, to be saved.
-    pub fn automatic(&self) -> Vec<Sweep> {
-        let automatic = self.list.iter().filter(|r| r.sweep.automatic);
-        automatic.map(|r| r.sweep.clone()).collect()
+    /// The automatic jobs, to be saved.
+    pub fn automatic(&self) -> Vec<Job> {
+        let automatic = self.list.iter().filter(|r| r.job.automatic);
+        automatic.map(|r| r.job.clone()).collect()
     }
 
-    /// Pauses a sweep or has it go on; whether there is such a sweep.
-    pub fn pause(&mut self, id: SweepId, paused: bool) -> bool {
-        let found = self.list.iter_mut().find(|r| r.sweep.id == id);
+    /// Pauses a job or has it go on; whether there is such a job.
+    pub fn pause(&mut self, id: JobId, paused: bool) -> bool {
+        let found = self.list.iter_mut().find(|r| r.job.id == id);
         found.map(|r| r.paused = paused).is_some()
     }
 
-    /// Ends a sweep and forgets it; whether there was one.
-    pub fn cancel(&mut self, engine: &mut Engine, id: SweepId) -> bool {
-        let Some(i) = self.list.iter().position(|r| r.sweep.id == id) else {
+    /// Ends a job and forgets it; whether there was one.
+    pub fn cancel(&mut self, engine: &mut Engine, id: JobId) -> bool {
+        let Some(i) = self.list.iter().position(|r| r.job.id == id) else {
             return false;
         };
         self.list.remove(i).drop_contexts(engine);
@@ -724,14 +724,14 @@ impl Sweeps {
     }
 
     /// After the engine was given another graph, which dropped the contexts:
-    /// finds what the sweeps name in it. Automatic sweeps start over, others
+    /// finds what the jobs name in it. Automatic jobs start over, others
     /// go on with what was underway.
     pub fn set_graph(&mut self, engine: &Engine) {
         self.flushes = engine.flushes().clone();
         for running in &mut self.list {
-            running.resolved = running.sweep.resolve(engine.graph(), &engine.params());
+            running.resolved = running.job.resolve(engine.graph(), &engine.params());
             let underway = std::mem::take(&mut running.underway);
-            if running.sweep.automatic {
+            if running.job.automatic {
                 running.restart();
             } else {
                 let again = underway.iter().filter(|u| u.pass == running.pass);
@@ -751,7 +751,7 @@ impl Sweeps {
             let changed = flushed(&self.flushes, engine.flushes());
             self.flushes = engine.flushes().clone();
             let wide = engine.graph().all_branches();
-            for running in self.list.iter_mut().filter(|r| r.sweep.automatic) {
+            for running in self.list.iter_mut().filter(|r| r.job.automatic) {
                 // Only what was dropped of its targets, or upstream of them.
                 let Ok(resolved) = &running.resolved else {
                     continue;
@@ -788,7 +788,7 @@ impl Sweeps {
     fn start_next(&mut self, engine: &mut Engine) -> bool {
         let mut started = false;
         for running in &mut self.list {
-            let parallel = running.sweep.parallel.max(1) as usize;
+            let parallel = running.job.parallel.max(1) as usize;
             while !running.paused && running.underway.len() < parallel {
                 // Not in the middle of what the user does.
                 if engine.foreground_busy() {
@@ -819,7 +819,7 @@ impl Sweeps {
                         engine.set_demand_in(context, &names.collect());
                         running.underway.push(underway);
                         let label =
-                            format!("{}: {}", running.sweep.title(), resolved.describe(index));
+                            format!("{}: {}", running.job.title(), resolved.describe(index));
                         self.labels.insert(context, label);
                         while self.labels.len() > MAX_LABELS {
                             self.labels.pop_first();
@@ -833,14 +833,14 @@ impl Sweeps {
         started
     }
 
-    /// What the runs started in `context` were for: the sweep and its
-    /// combination, if it is one of a sweep.
+    /// What the runs started in `context` were for: the job and its
+    /// combination, if it is one of a job.
     pub fn label(&self, context: ContextId) -> Option<&str> {
         self.labels.get(&context).map(String::as_str)
     }
 
-    /// How the sweeps stand.
-    pub fn statuses(&self) -> Vec<SweepStatus> {
+    /// How the jobs stand.
+    pub fn statuses(&self) -> Vec<JobStatus> {
         self.list
             .iter()
             .map(|running| {
@@ -857,8 +857,8 @@ impl Sweeps {
                         .collect(),
                     Err(_) => Vec::new(),
                 };
-                SweepStatus {
-                    sweep: running.sweep.clone(),
+                JobStatus {
+                    job: running.job.clone(),
                     total: running.total(),
                     done: running.done,
                     failed: running.failed,
@@ -872,7 +872,7 @@ impl Sweeps {
             .collect()
     }
 
-    /// Whether there are sweeps.
+    /// Whether there are jobs.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }

@@ -16,7 +16,7 @@ use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, tab_values,
     table_view, value_view,
 };
-use crate::{database_view, runs_view, statistics_view, sweeps_view};
+use crate::{database_view, runs_view, statistics_view, jobs_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
@@ -35,8 +35,8 @@ pub(crate) enum Tab {
     Runs,
     /// What the runs which ended took, per node.
     Statistics,
-    /// The sweeps of the file.
-    Sweeps,
+    /// The jobs of the file.
+    Jobs,
     /// What the database of results has.
     Database,
     /// A panel of a plugin, such as the list of all pipelines.
@@ -88,7 +88,7 @@ impl Tab {
         self.is_document()
             || matches!(
                 self,
-                Self::Graph | Self::Docs | Self::Database | Self::Sweeps
+                Self::Graph | Self::Docs | Self::Database | Self::Jobs
             )
     }
 }
@@ -99,7 +99,7 @@ pub(crate) const PANELS: [(Tab, &str); 7] = [
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Runs, "Runs"),
     (Tab::Statistics, "Statistics"),
-    (Tab::Sweeps, "Sweeps"),
+    (Tab::Jobs, "Jobs"),
     (Tab::Logging, "Logging"),
     (Tab::Database, "Database"),
 ];
@@ -290,7 +290,7 @@ impl Docking {
             return;
         }
         match tab {
-            Tab::Graph | Tab::Database | Tab::Sweeps => self.add_to_main(tab),
+            Tab::Graph | Tab::Database | Tab::Jobs => self.add_to_main(tab),
             Tab::Runs | Tab::Statistics | Tab::Logging | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
                 let other = self
@@ -566,7 +566,7 @@ impl Viewer<'_> {
             Tab::Live => live_view::show(app, ui),
             Tab::Runs => runs_view::show(app, ui),
             Tab::Statistics => statistics_view::show(app, ui),
-            Tab::Sweeps => sweeps_view::show(app, ui),
+            Tab::Jobs => jobs_view::show(app, ui),
             Tab::Database => database_view::show(app, ui),
             Tab::Logging => log_view::show(app, ui),
             Tab::Docs => docs_view::show(ui, &mut app.docs),
@@ -645,7 +645,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
             Tab::Statistics => format!("{} Statistics", icons::STATISTICS).into(),
-            Tab::Sweeps => format!("{} Sweeps", icons::SWEEP).into(),
+            Tab::Jobs => format!("{} Jobs", icons::JOB).into(),
             Tab::Database => format!("{} Database", icons::DATABASE).into(),
             Tab::Panel { plugin, id } => self
                 .app
@@ -730,7 +730,7 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs | Tab::Statistics | Tab::Sweeps | Tab::Database | Tab::Panel { .. } => {
+            Tab::Runs | Tab::Statistics | Tab::Jobs | Tab::Database | Tab::Panel { .. } => {
                 [true, true]
             }
             // Its text wraps.

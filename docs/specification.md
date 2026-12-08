@@ -160,7 +160,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `database [drop TABLE]` | Lists the tables of the database of results of the file, as the Database panel does (see "Database explorer"); `drop` deletes one, where the panel may. |
-| `sweep [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--cancel ID]` | Runs a sweep once (see "Sweeps"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the sweeps of the file; `--cancel` ends one. Prints the sweeps. |
+| `job [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--cancel ID]` | Runs a job once (see "Jobs"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the jobs of the file; `--cancel` ends one. Prints the jobs. `sweep` is an alias of `job` (the old name). |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
@@ -922,7 +922,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs, Runs, Statistics, Logging, Sweeps and Database (which return to where they are by default; the file
+Graph, Inputs & Outputs, Runs, Statistics, Logging, Jobs and Database (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -1021,8 +1021,8 @@ top), so that "tuning" can try another `method` and "fine", below it, also anoth
   by the name and type of the parameter; one whose parameter is gone is dropped, with a
   warning (⚠) beside the path. They belong to the UI, not the session: the command line
   sets values in the root or with `show --with`, and each browser tab of the web UI has
-  the scopes of its own. Sweeps vary values around the root's, whatever scope the inputs
-  show (see "Sweeps").
+  the scopes of its own. Jobs vary values around the root's, whatever scope the inputs
+  show (see "Jobs").
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
@@ -1040,7 +1040,7 @@ A run which ended is
 - **discarded**: an input changed, or it was computed again, while it ran;
 - **interrupted**: the file was reloaded before it was over.
 
-The runs of sweeps (see "Sweeps") are marked with 🔁; hovering names the sweep and the
+The runs of jobs (see "Jobs") are marked with 🔁; hovering names the job and the
 combination. Only calls of functions are runs: a result found in memory or in the database adds no row.
 Results are not kept for the rows. "🗑 Clear" forgets the runs which ended, for all browser
 tabs. They are kept across reloads, but not across restarts; at most the latest 300. Each
@@ -1052,7 +1052,7 @@ The Statistics view (📊, in the "View" menu, not shown at first) has a row per
 has had runs, counting what the Runs view receives: how many ended **Done**, **Failed**
 and **Cancelled** (and **Discarded**, a column only while there are some), and, of the
 runs which were done or discarded (those which took the time of a result), the **Last**,
-mean, **Median**, **Min**, **Max** and **Total** time. Runs of sweeps and of browser nodes
+mean, **Median**, **Min**, **Max** and **Total** time. Runs of jobs and of browser nodes
 count. A click on a header sorts by that column, again reverses (by node name at first). A
 click on the name of a node selects it, as in the outputs and the graph, with the same
 tints for what is upstream and downstream; selecting a node elsewhere scrolls to its row.
@@ -1898,7 +1898,7 @@ keeps its size until SQLite reuses the space.
 The values of the inputs panel are one set of values, the **root context**. A session can
 also compute nodes under other values at the same time, without changing what the inputs
 panel shows: in **contexts** below the root. `plexure show NODE --with NAME=VALUE`
-makes one (see "Command line"), sweeps make one per combination (see "Sweeps"), and
+makes one (see "Command line"), jobs make one per combination (see "Jobs"), and
 frontends can through the actions below: the UI for scopes and tabs with values of their
 own (see "Scopes" and "Values per tab").
 
@@ -1907,7 +1907,7 @@ own (see "Scopes" and "Values per tab").
 | Scope | the UI, while the inputs show it or a tab opened from it is open | the scope above it, else the root | of that UI |
 | Tab with values | the UI, while the tab is open | the scope it was opened from, else the root | of that UI |
 | `show --with` | the command line, for one command | the root | no |
-| Sweep combination | the session, until its targets settled | the root | no (the sweep's status is) |
+| Job combination | the session, until its targets settled | the root | no (the job's status is) |
 | Hidden, for overrides | the engine, while a node needs it | the context of the node taking the input | no |
 
 They nest as the table says: an override in a node shown in a tab of a scope is computed
@@ -1949,7 +1949,7 @@ share one computation, whatever else they differ in:
   cannot see change;
 - a call waiting for confirmation is of the computation: confirming it in one context
   confirms it in every context sharing it. A context may also run some `confirm` nodes
-  without asking (those a sweep includes);
+  without asking (those a job includes);
 - **Clear** is per node, as stored results are: it removes what is kept of the node and
   of what depends on it for all values, so for all contexts (see "Origin, recomputing and
   clearing"); nodes whose table was made again are computed again in every context.
@@ -1983,9 +1983,9 @@ what is done in a context is done in its hidden ones too where it concerns them 
 a call or resuming a node they wait for), runs in them count as runs of the context above
 (see "Runs"), and what drops or computes again a result of one also does so for what the
 context above took from it. Their ids, from `3 << 30` (`FIRST_HIDDEN_CONTEXT`) on, are never
-given to a context of a client (from 1 up) or of the session (sweeps, from `1 << 31` on).
+given to a context of a client (from 1 up) or of the session (jobs, from `1 << 31` on).
 
-**Priority.** A context is a foreground one or a background one; those of sweeps are
+**Priority.** A context is a foreground one or a background one; those of jobs are
 background ones, all others foreground ones. A background context starts a computation only while nothing a
 foreground context (the root among them) wants is running; one which it started goes on
 when foreground work comes. Results found in memory or in the database are taken
@@ -2029,8 +2029,8 @@ and ids of different UIs do not clash: the session maps them.
   acting in them) one after the other, so that the server gets a context before what is
   done in it.
 
-## Sweeps
-A **sweep** computes nodes for many values of their parameters, to fill the memory cache
+## Jobs
+A **job** computes nodes for many values of their parameters, to fill the memory cache
 and the database, in the background and without changing the values of the inputs.
 
 - **Targets**: one or more nodes, only among those with `cache` or `persist` (others would
@@ -2040,49 +2040,49 @@ and the database, in the background and without changing the values of the input
   list, a range of numbers (`start + i * step` up to `stop`, which is included if hit,
   rounded to the digits they are written with), every choice (of a `bool`, an enum, a
   `Literal`, or `choices`), or the recent values (`keep_recent`). Values are checked
-  against the limits of the parameter before starting; the sweep does not start if one
+  against the limits of the parameter before starting; the job does not start if one
   is refused. Parameters not given values keep the value of the inputs, and follow it
-  while the sweep runs. The Cartesian product of the values is computed, in the order
+  while the job runs. The Cartesian product of the values is computed, in the order
   the parameters were added, the last changing fastest. More than 1000 combinations
   need confirming (the editor asks, the command line wants `--yes`).
-- **Nodes to be confirmed**: every `confirm=True` node a sweep would run (a target, or
+- **Nodes to be confirmed**: every `confirm=True` node a job would run (a target, or
   upstream of one on any branch the combinations can choose), whether or not it keeps
-  results, has to be included explicitly. A sweep cannot start or be saved while one is
-  not; including one confirms its calls in every combination of the sweep.
+  results, has to be included explicitly. A job cannot start or be saved while one is
+  not; including one confirms its calls in every combination of the job.
 - **Running**: each combination is a background context below the root (see "Contexts"),
   not below a scope the inputs may show, with the combination's values, the included
   nodes confirmed and the targets in view, dropped when every target is done, failed or
   cannot be computed. At most `parallel` combinations (set in the editor, 1 by default)
   are underway at a time. A combination already kept costs nothing; one equal to the
   values of the inputs shares their results. A failed combination is counted and told
-  (its values and why), the sweep goes on.
-- **Low priority**: a sweep starts combinations only while nothing a foreground context
+  (its values and why), the job goes on.
+- **Low priority**: a job starts combinations only while nothing a foreground context
   wants is running. When such work comes, it starts no new combinations, and none of
   their computations, until it is done; what was started finishes and is not cancelled.
-- **Once or automatic**: a sweep is run once (started from the panel or the command line;
+- **Once or automatic**: a job is run once (started from the panel or the command line;
   it stays listed, finished, until dismissed) or automatic: saved with the file in the
-  UI's state, sent to the session with the values to restore (`Restore::sweeps`) and
+  UI's state, sent to the session with the values to restore (`Restore::jobs`) and
   run whenever the session is idle. After a reload (nodes and parameters are found by
   name, and by label and type; what is gone is left out with a warning in the panel),
   after a Recompute or a Clear of a target or of a node upstream of one, and after a
-  restart, an automatic sweep goes over its
+  restart, an automatic job goes over its
   combinations again, which computes only what is missing. A `confirm` node which
   becomes reachable after a reload stops it, with a problem shown, until it is included.
-- Sweeps are per file. Those of a file which is not shown do not start combinations.
-- **Sweeps panel** (View menu, and "🔁 Sweep…" in the "…" menu of a node which keeps
-  results, which opens the editor with that node): each sweep with its progress (done
+- Jobs are per file. Those of a file which is not shown do not start combinations.
+- **Jobs panel** (View menu, and "🔁 Job…" in the "…" menu of a node which keeps
+  results, which opens the editor with that node): each job with its progress (done
   of total, failed), what is underway, its failures and problems; Pause/Resume,
   Cancel (once) or Dismiss (finished), Edit and Delete (automatic). The editor has the
   targets, the nodes to be confirmed, the parameters the targets offer with their
   values, the number of combinations, "At once", "Automatic", and Start or Save.
-- The **Runs** view marks the runs of sweeps with 🔁, whose hover names the sweep and
-  the combination; `plexure runs` adds `[sweep NAME: VALUES]`.
-- Actions: `set_sweeps {sweeps}` (the automatic sweeps of the file shown),
-  `start_sweep {sweep}` (once, with an id the session gives), `pause_sweep {id}`,
-  `resume_sweep {id}`, `cancel_sweep {id}`. A sweep is `{id, name, targets, confirmed,
+- The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
+  the combination; `plexure runs` adds `[job NAME: VALUES]`.
+- Actions: `set_jobs {jobs}` (the automatic jobs of the file shown),
+  `start_job {job}` (once, with an id the session gives), `pause_job {id}`,
+  `resume_job {id}`, `cancel_job {id}`. A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
-  parallel}`. Snapshots have `sweeps`, the status of each sweep of the file shown:
-  the sweep, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
+  parallel}`. Snapshots have `jobs`, the status of each job of the file shown:
+  the job, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
   combinations underway), `problems` and `broken` (it cannot run).
 
 ## Supported data types

@@ -4,7 +4,7 @@ use plexure_cli::session::{RootAccess, Session};
 use plexure_cli::source::Source;
 use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use plexure_core::agent;
-use plexure_core::command::{self, Assignment, ContentQuery, NodeCommand, SweepAction};
+use plexure_core::command::{self, Assignment, ContentQuery, NodeCommand, JobAction};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -30,7 +30,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
-        | Command::Sweep { .. }
+        | Command::Job { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -91,7 +91,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
-        | Command::Sweep { .. }
+        | Command::Job { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -278,7 +278,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             target,
             output,
         } => client::runs(&target, tail, output.json),
-        Command::Sweep {
+        Command::Job {
             nodes,
             values,
             confirm,
@@ -289,8 +289,8 @@ fn on_session(command: Command) -> Result<u8, String> {
             output,
         } => {
             let action = match (nodes, cancel) {
-                (_, Some(id)) => SweepAction::Cancel { id },
-                (None, None) => SweepAction::List,
+                (_, Some(id)) => JobAction::Cancel { id },
+                (None, None) => JobAction::List,
                 (Some(nodes), None) => {
                     let axes = values
                         .iter()
@@ -298,10 +298,10 @@ fn on_session(command: Command) -> Result<u8, String> {
                             let (name, values) = text
                                 .split_once('=')
                                 .ok_or_else(|| format!("`{text}` is not NAME=VALUES"))?;
-                            Ok((name.to_owned(), command::sweep_values(values)))
+                            Ok((name.to_owned(), command::job_values(values)))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
-                    SweepAction::Start {
+                    JobAction::Start {
                         targets: nodes.split(',').map(|n| n.trim().to_owned()).collect(),
                         axes,
                         confirmed: confirm,
@@ -310,7 +310,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                     }
                 }
             };
-            client::sweep(&target, action, output.json)
+            client::job(&target, action, output.json)
         }
         Command::Wait {
             node,

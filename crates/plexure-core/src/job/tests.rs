@@ -99,23 +99,23 @@ fn texts(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| v.to_string()).collect()
 }
 
-fn sweep(targets: &[&str], confirmed: &[&str], axes: Vec<Axis>) -> Sweep {
-    Sweep {
+fn job(targets: &[&str], confirmed: &[&str], axes: Vec<Axis>) -> Job {
+    Job {
         id: 1,
         targets: texts(targets),
         confirmed: texts(confirmed),
         axes,
-        ..Sweep::default()
+        ..Job::default()
     }
 }
 
-fn resolve(sweep: &Sweep) -> Result<ResolvedSweep, Vec<String>> {
-    sweep.resolve(&graph(), &[])
+fn resolve(job: &Job) -> Result<ResolvedJob, Vec<String>> {
+    job.resolve(&graph(), &[])
 }
 
 #[test]
 fn the_last_axis_changes_fastest() {
-    let sweep = sweep(
+    let job = job(
         &["fit"],
         &["load"],
         vec![
@@ -123,7 +123,7 @@ fn the_last_axis_changes_fastest() {
             axis("q", "float", list(&["0.5", "1"])),
         ],
     );
-    let resolved = resolve(&sweep).unwrap();
+    let resolved = resolve(&job).unwrap();
     assert_eq!(resolved.count(), 6);
     let all: Vec<Vec<(ParamKey, String)>> = resolved.combinations().collect();
     let pair = |p: &str, q: &str| vec![(P, p.to_owned()), (Q, q.to_owned())];
@@ -140,7 +140,7 @@ fn the_last_axis_changes_fastest() {
     );
     assert_eq!(resolved.describe(3), "p=2, q=1");
     // Without axes there is one: the values of the inputs.
-    let resolved = resolve(&self::sweep(&["fit"], &["load"], Vec::new())).unwrap();
+    let resolved = resolve(&self::job(&["fit"], &["load"], Vec::new())).unwrap();
     assert_eq!(resolved.count(), 1);
     assert!(resolved.combination(0).is_empty());
 }
@@ -178,7 +178,7 @@ fn ranges_do_not_drift_and_include_the_end_if_hit() {
 
 #[test]
 fn values_the_limits_refuse_are_reported() {
-    let refused = sweep(
+    let refused = job(
         &["fit"],
         &["load"],
         vec![axis("p", "int", list(&["1", "11", "x"]))],
@@ -189,7 +189,7 @@ fn values_the_limits_refuse_are_reported() {
     assert!(problems[0].contains("11"), "{problems:?}");
     assert!(problems[0].contains("`x`"), "{problems:?}");
     // A range of something else than numbers.
-    let not_numbers = sweep(
+    let not_numbers = job(
         &["pick"],
         &["load", "slow"],
         vec![axis(
@@ -204,7 +204,7 @@ fn values_the_limits_refuse_are_reported() {
     );
     assert!(resolve(&not_numbers).is_err());
     // Values are taken once.
-    let twice = sweep(
+    let twice = job(
         &["fit"],
         &["load"],
         vec![axis("p", "int", list(&["1", "01", "1"]))],
@@ -254,7 +254,7 @@ fn all_choices_are_those_of_a_bool_an_enum_or_the_limits() {
         axis("color", "Color", Values::AllChoices),
         axis("size", "int", Values::AllChoices),
     ];
-    let resolved = sweep(&["f"], &[], all)
+    let resolved = job(&["f"], &[], all)
         .resolve(&graph, &engine.params())
         .unwrap();
     let values: Vec<&Vec<String>> = resolved.axes.iter().map(|(_, v)| v).collect();
@@ -267,7 +267,7 @@ fn all_choices_are_those_of_a_bool_an_enum_or_the_limits() {
         ]
     );
     // Numbers have none.
-    let none = sweep(
+    let none = job(
         &["fit"],
         &["load"],
         vec![axis("p", "int", Values::AllChoices)],
@@ -277,7 +277,7 @@ fn all_choices_are_those_of_a_bool_an_enum_or_the_limits() {
 
 #[test]
 fn what_is_gone_is_dropped_with_a_warning() {
-    let old = sweep(
+    let old = job(
         &["fit", "gone", "plain"],
         &["load"],
         vec![
@@ -292,23 +292,23 @@ fn what_is_gone_is_dropped_with_a_warning() {
     assert_eq!(resolved.count(), 2);
     assert_eq!(resolved.warnings.len(), 4, "{:?}", resolved.warnings);
     // With no node left, nothing can run.
-    assert!(resolve(&sweep(&["gone"], &[], Vec::new())).is_err());
+    assert!(resolve(&job(&["gone"], &[], Vec::new())).is_err());
 }
 
 #[test]
 fn confirm_nodes_on_any_branch_need_to_be_included() {
     let graph = graph();
     // `mode` is not set: no branch is in use, and `slow` still counts.
-    let all = sweep(&["pick"], &[], Vec::new());
+    let all = job(&["pick"], &[], Vec::new());
     assert_eq!(all.needs_confirming(&graph), [LOAD, SLOW]);
     assert_eq!(
-        sweep(&["fit"], &[], Vec::new()).needs_confirming(&graph),
+        job(&["fit"], &[], Vec::new()).needs_confirming(&graph),
         [LOAD]
     );
-    let problems = resolve(&sweep(&["pick"], &["load"], Vec::new())).unwrap_err();
+    let problems = resolve(&job(&["pick"], &["load"], Vec::new())).unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("`slow`"), "{problems:?}");
-    let resolved = resolve(&sweep(&["pick"], &["load", "slow"], Vec::new())).unwrap();
+    let resolved = resolve(&job(&["pick"], &["load", "slow"], Vec::new())).unwrap();
     assert_eq!(resolved.confirmed, [LOAD, SLOW].into());
     // The parameters of every branch are offered.
     assert_eq!(offered_parameters(&graph, &[PICK]), [P, Q, MODE]);
@@ -345,10 +345,10 @@ fn output(text: &str) -> Output {
 }
 
 /// Confirms what the root waits for and finishes every run, then advances.
-fn settle(e: &mut Engine, sweeps: &mut Sweeps) -> usize {
+fn settle(e: &mut Engine, jobs: &mut Jobs) -> usize {
     let mut count = 0;
     loop {
-        sweeps.advance(e, true);
+        jobs.advance(e, true);
         for state in e.node_states().to_vec() {
             if let NodeState::Blocked { run, .. } = state {
                 e.confirm(run);
@@ -356,7 +356,7 @@ fn settle(e: &mut Engine, sweeps: &mut Sweeps) -> usize {
         }
         let new = runs(e);
         if new.is_empty() {
-            sweeps.advance(e, true);
+            jobs.advance(e, true);
             return count;
         }
         for (run, _) in new {
@@ -366,18 +366,18 @@ fn settle(e: &mut Engine, sweeps: &mut Sweeps) -> usize {
     }
 }
 
-fn status(sweeps: &Sweeps) -> SweepStatus {
-    sweeps.statuses().remove(0)
+fn status(jobs: &Jobs) -> JobStatus {
+    jobs.statuses().remove(0)
 }
 
 #[test]
-fn a_sweep_computes_every_combination_without_asking_and_drops_its_contexts() {
+fn a_job_computes_every_combination_without_asking_and_drops_its_contexts() {
     let mut e = engine();
-    let mut sweeps = Sweeps::default();
-    settle(&mut e, &mut sweeps);
-    let started = sweeps.start(
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let started = jobs.start(
         &e,
-        sweep(
+        job(
             &["fit"],
             &["load"],
             vec![
@@ -390,33 +390,33 @@ fn a_sweep_computes_every_combination_without_asking_and_drops_its_contexts() {
     // `fit` for the 5 combinations the root has not, and `load` for each
     // of those with another `p`: it keeps nothing, so it goes with the
     // combination.
-    assert_eq!(settle(&mut e, &mut sweeps), 9);
-    let status = status(&sweeps);
+    assert_eq!(settle(&mut e, &mut jobs), 9);
+    let status = status(&jobs);
     assert_eq!((status.total, status.done, status.failed), (6, 6, 0));
     assert!(status.finished() && status.current.is_empty());
     assert!(!e.has_context(FIRST_SESSION_CONTEXT));
     // The root is as it was.
     assert_eq!(e.params()[0].state.text.as_deref(), Some("1"));
-    // A sweep which cannot run is not started.
-    assert!(sweeps.start(&e, sweep(&["fit"], &[], Vec::new())).is_err());
+    // A job which cannot run is not started.
+    assert!(jobs.start(&e, job(&["fit"], &[], Vec::new())).is_err());
 }
 
 #[test]
 fn at_most_parallel_combinations_run_at_once_and_none_start_while_the_root_computes() {
     let mut e = engine();
-    let mut sweeps = Sweeps::default();
-    settle(&mut e, &mut sweeps);
-    let mut many = sweep(
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut many = job(
         &["fit"],
         &["load"],
         vec![axis("p", "int", list(&["2", "3", "4", "5"]))],
     );
     many.parallel = 2;
-    sweeps.start(&e, many).unwrap();
-    sweeps.advance(&mut e, true);
+    jobs.start(&e, many).unwrap();
+    jobs.advance(&mut e, true);
     let first = runs(&mut e);
     assert_eq!(first.len(), 2, "{first:?}");
-    assert_eq!(status(&sweeps).current, ["p=2", "p=3"]);
+    assert_eq!(status(&jobs).current, ["p=2", "p=3"]);
     // The user changes a value: the root computes first.
     e.set_parameter(Q, Some("5".into()));
     let root = runs(&mut e);
@@ -426,105 +426,105 @@ fn at_most_parallel_combinations_run_at_once_and_none_start_while_the_root_compu
     for (run, _) in &first {
         e.done(*run, output("loaded"));
     }
-    sweeps.advance(&mut e, true);
+    jobs.advance(&mut e, true);
     assert!(runs(&mut e).is_empty());
-    assert_eq!(status(&sweeps).done, 0);
-    // Once the root is done, the sweep goes on.
+    assert_eq!(status(&jobs).done, 0);
+    // Once the root is done, the job goes on.
     e.done(root[0].0, output("fit"));
     let pick = runs(&mut e);
     assert_eq!(pick.iter().map(|r| r.1).collect::<Vec<_>>(), [PICK.0]);
-    sweeps.advance(&mut e, true);
+    jobs.advance(&mut e, true);
     assert!(runs(&mut e).is_empty());
     e.done(pick[0].0, output("pick"));
-    sweeps.advance(&mut e, true);
+    jobs.advance(&mut e, true);
     let fits = runs(&mut e);
     assert_eq!(fits.len(), 2, "{fits:?}");
     for (run, _) in fits {
         e.done(run, output("fit"));
     }
-    sweeps.advance(&mut e, true);
-    assert_eq!(status(&sweeps).done, 2);
+    jobs.advance(&mut e, true);
+    assert_eq!(status(&jobs).done, 2);
     assert_eq!(runs(&mut e).len(), 2);
 }
 
 #[test]
 fn failures_are_counted_and_told() {
     let mut e = engine();
-    let mut sweeps = Sweeps::default();
-    settle(&mut e, &mut sweeps);
-    sweeps
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    jobs
         .start(
             &e,
-            sweep(&["fit"], &["load"], vec![axis("p", "int", list(&["2"]))]),
+            job(&["fit"], &["load"], vec![axis("p", "int", list(&["2"]))]),
         )
         .unwrap();
-    sweeps.advance(&mut e, true);
+    jobs.advance(&mut e, true);
     let (run, _) = runs(&mut e)[0];
     let failure = crate::protocol::Failure {
         message: "ValueError: no".into(),
         details: String::new(),
     };
     e.failed(run, failure);
-    sweeps.advance(&mut e, true);
-    let status = status(&sweeps);
+    jobs.advance(&mut e, true);
+    let status = status(&jobs);
     assert_eq!((status.done, status.failed), (1, 1));
     assert_eq!(status.failures[0].values, "p=2");
     assert_eq!(status.failures[0].message, "fit: `load` failed");
 }
 
 #[test]
-fn automatic_sweeps_go_over_their_combinations_again_after_a_change() {
+fn automatic_jobs_go_over_their_combinations_again_after_a_change() {
     let mut e = engine();
-    let mut sweeps = Sweeps::default();
-    settle(&mut e, &mut sweeps);
-    let mut automatic = sweep(
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut automatic = job(
         &["fit"],
         &["load"],
         vec![axis("q", "float", list(&["2", "3"]))],
     );
     automatic.automatic = true;
-    sweeps.set_automatic(&mut e, vec![automatic.clone()]);
-    assert_eq!(settle(&mut e, &mut sweeps), 2);
-    assert!(status(&sweeps).finished());
+    jobs.set_automatic(&mut e, vec![automatic.clone()]);
+    assert_eq!(settle(&mut e, &mut jobs), 2);
+    assert!(status(&jobs).finished());
     // The same again changes nothing.
-    sweeps.set_automatic(&mut e, vec![automatic.clone()]);
-    assert_eq!(settle(&mut e, &mut sweeps), 0);
-    assert_eq!(status(&sweeps).done, 2);
+    jobs.set_automatic(&mut e, vec![automatic.clone()]);
+    assert_eq!(settle(&mut e, &mut jobs), 0);
+    assert_eq!(status(&jobs).done, 2);
     // A Clear of a node it does not need changes nothing.
     e.clear_results(PICK);
-    assert_eq!(settle(&mut e, &mut sweeps), 0);
-    assert_eq!(status(&sweeps).done, 2);
+    assert_eq!(settle(&mut e, &mut jobs), 0);
+    assert_eq!(status(&jobs).done, 2);
     // A Clear drops what was stored: it is computed again.
     e.clear_results(FIT);
-    assert_eq!(settle(&mut e, &mut sweeps), 2);
-    assert!(status(&sweeps).finished());
+    assert_eq!(settle(&mut e, &mut jobs), 2);
+    assert!(status(&jobs).finished());
     // As after a reload of the same graph, with nothing kept in the engine.
     e.set_graph(graph());
-    sweeps.set_graph(&e);
-    assert_eq!(status(&sweeps).done, 0);
-    settle(&mut e, &mut sweeps);
-    assert!(status(&sweeps).finished());
-    assert_eq!(sweeps.automatic(), [automatic]);
+    jobs.set_graph(&e);
+    assert_eq!(status(&jobs).done, 0);
+    settle(&mut e, &mut jobs);
+    assert!(status(&jobs).finished());
+    assert_eq!(jobs.automatic(), [automatic]);
     // Paused, it starts nothing; dropped, it is gone.
     e.clear_results(FIT);
-    sweeps.pause(1, true);
-    assert_eq!(settle(&mut e, &mut sweeps), 0);
-    assert!(status(&sweeps).paused);
-    sweeps.set_automatic(&mut e, Vec::new());
-    assert!(sweeps.is_empty());
+    jobs.pause(1, true);
+    assert_eq!(settle(&mut e, &mut jobs), 0);
+    assert!(status(&jobs).paused);
+    jobs.set_automatic(&mut e, Vec::new());
+    assert!(jobs.is_empty());
 }
 
 #[test]
-fn runs_are_labelled_with_their_sweep_and_combination() {
+fn runs_are_labelled_with_their_job_and_combination() {
     let mut e = engine();
-    let mut sweeps = Sweeps::default();
-    settle(&mut e, &mut sweeps);
-    let mut named = sweep(&["fit"], &["load"], vec![axis("p", "int", list(&["2"]))]);
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut named = job(&["fit"], &["load"], vec![axis("p", "int", list(&["2"]))]);
     named.name = "grid".into();
     e.take_ended();
-    sweeps.start(&e, named).unwrap();
-    settle(&mut e, &mut sweeps);
+    jobs.start(&e, named).unwrap();
+    settle(&mut e, &mut jobs);
     let ended = e.take_ended();
-    let of_sweep: Vec<Option<&str>> = ended.iter().map(|r| sweeps.label(r.context)).collect();
-    assert_eq!(of_sweep, [Some("grid: p=2"), Some("grid: p=2")]);
+    let of_job: Vec<Option<&str>> = ended.iter().map(|r| jobs.label(r.context)).collect();
+    assert_eq!(of_job, [Some("grid: p=2"), Some("grid: p=2")]);
 }

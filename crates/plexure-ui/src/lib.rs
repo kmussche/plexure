@@ -39,7 +39,7 @@ mod scopes;
 mod spinner;
 mod statistics_view;
 mod status;
-mod sweeps_view;
+mod jobs_view;
 mod tab_values;
 mod table_view;
 mod value_view;
@@ -326,8 +326,8 @@ pub struct PlexureApp {
     confirm_clear: Option<NodeId>,
     /// The "Database" panel.
     database: database_view::DatabaseView,
-    /// The "Sweeps" panel.
-    sweeps: sweeps_view::SweepsView,
+    /// The "Jobs" panel.
+    jobs: jobs_view::JobsView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The contexts of tabs with values of their own and of scopes, as the
@@ -402,7 +402,7 @@ impl Default for PlexureApp {
             setting_rects: Vec::new(),
             confirm_clear: None,
             database: database_view::DatabaseView::default(),
-            sweeps: sweeps_view::SweepsView::default(),
+            jobs: jobs_view::JobsView::default(),
             requests: Vec::new(),
             contexts: tab_values::Contexts::default(),
             scopes: scopes::Scopes::default(),
@@ -542,8 +542,8 @@ impl PlexureApp {
             self.selection = None;
             self.highlighted = None;
             if new_file {
-                // The sweep being made is of another file.
-                self.sweeps = sweeps_view::SweepsView::default();
+                // The job being made is of another file.
+                self.jobs = jobs_view::JobsView::default();
                 self.load_file();
             }
             self.relayout();
@@ -1217,7 +1217,7 @@ impl PlexureApp {
             | Tab::Live
             | Tab::Runs
             | Tab::Statistics
-            | Tab::Sweeps
+            | Tab::Jobs
             | Tab::Database
             | Tab::Panel { .. }
             | Tab::Logging
@@ -1253,7 +1253,7 @@ impl PlexureApp {
                     (&mut view.open, &mut view.fixed)
                 }
                 // A panel, which stays.
-                Tab::Sweeps => {
+                Tab::Jobs => {
                     self.docking.add_panel(tab.clone());
                     self.docking.focus(&tab);
                     continue;

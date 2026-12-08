@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Contexts with this id and above are the hidden ones the engine makes for
 /// overrides: neither clients (below [`crate::FIRST_SESSION_CONTEXT`]) nor
-/// the session (sweeps, from there on) are given one of them.
+/// the session (jobs, from there on) are given one of them.
 pub const FIRST_HIDDEN_CONTEXT: ContextId = 3 << 30;
 
 /// The values an input overrides, as text.
@@ -33,7 +33,7 @@ pub enum Priority {
     #[default]
     Foreground,
     /// Started only while nothing a foreground context wants is ready or
-    /// running (sweeps). A run started is not stopped when that changes.
+    /// running (jobs). A run started is not stopped when that changes.
     Background,
 }
 
