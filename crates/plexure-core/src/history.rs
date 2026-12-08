@@ -56,3 +56,160 @@ pub struct RunRecord {
 
 pub type RunBatch = Batch<RunRecord>;
 pub type RunBuffer = Buffer<RunRecord, MAX_RUN_ENTRIES>;
+
+/// What the runs of one node took, as the "Statistics" tab lists it. Times are
+/// of the runs which were `Done` or `Discarded` (a discarded run took the time
+/// of a result); failed, cancelled and interrupted runs are only counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeStatistics {
+    pub node: String,
+    pub done: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub discarded: usize,
+    pub interrupted: usize,
+    /// The time of the latest run which has one.
+    pub last: Option<f64>,
+    pub mean: Option<f64>,
+    pub median: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub total: f64,
+}
+
+/// The times of one node, in the order the runs ended.
+#[derive(Clone, Debug, Default)]
+struct Counts {
+    done: usize,
+    failed: usize,
+    cancelled: usize,
+    discarded: usize,
+    interrupted: usize,
+    times: Vec<f64>,
+}
+
+/// Statistics of the runs which ended, by node name.
+#[derive(Clone, Debug, Default)]
+pub struct RunStatistics {
+    nodes: std::collections::BTreeMap<String, Counts>,
+}
+
+impl RunStatistics {
+    pub fn add(&mut self, record: &RunRecord) {
+        let counts = self.nodes.entry(record.node.clone()).or_default();
+        match record.outcome {
+            Outcome::Done => counts.done += 1,
+            Outcome::Failed { .. } => counts.failed += 1,
+            Outcome::Cancelled => counts.cancelled += 1,
+            Outcome::Discarded => counts.discarded += 1,
+            Outcome::Interrupted => counts.interrupted += 1,
+        }
+        if matches!(record.outcome, Outcome::Done | Outcome::Discarded) {
+            counts.times.push(record.duration_secs);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+    }
+
+    /// One entry per node, by name.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeStatistics> + '_ {
+        self.nodes.iter().map(|(node, counts)| {
+            let mut sorted = counts.times.clone();
+            sorted.sort_by(f64::total_cmp);
+            let total: f64 = sorted.iter().sum();
+            let n = sorted.len();
+            let median = match n {
+                0 => None,
+                _ if n % 2 == 1 => Some(sorted[n / 2]),
+                _ => Some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0),
+            };
+            NodeStatistics {
+                node: node.clone(),
+                done: counts.done,
+                failed: counts.failed,
+                cancelled: counts.cancelled,
+                discarded: counts.discarded,
+                interrupted: counts.interrupted,
+                last: counts.times.last().copied(),
+                mean: (n > 0).then(|| total / n as f64),
+                median,
+                min: sorted.first().copied(),
+                max: sorted.last().copied(),
+                total,
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(node: &str, secs: f64, outcome: Outcome) -> RunRecord {
+        RunRecord {
+            node: node.into(),
+            duration_secs: secs,
+            outcome,
+            ..RunRecord::default()
+        }
+    }
+
+    #[test]
+    fn statistics_count_outcomes_and_time_only_what_has_a_result() {
+        let mut stats = RunStatistics::default();
+        assert!(stats.is_empty());
+        let failed = Outcome::Failed {
+            message: "m".into(),
+            details: String::new(),
+        };
+        for (secs, outcome) in [
+            (3.0, Outcome::Done),
+            (1.0, Outcome::Done),
+            (9.0, failed),
+            (8.0, Outcome::Cancelled),
+            (2.0, Outcome::Discarded),
+            (7.0, Outcome::Interrupted),
+        ] {
+            stats.add(&record("a", secs, outcome));
+        }
+        stats.add(&record("b", 4.0, Outcome::Done));
+        let all: Vec<_> = stats.nodes().collect();
+        assert_eq!(all.len(), 2);
+        let a = &all[0];
+        assert_eq!(a.node, "a");
+        assert_eq!(
+            (a.done, a.failed, a.cancelled, a.discarded, a.interrupted),
+            (2, 1, 1, 1, 1)
+        );
+        // 3, 1 and 2: the discarded one counts as time.
+        assert_eq!(a.last, Some(2.0));
+        assert_eq!(a.mean, Some(2.0));
+        assert_eq!(a.median, Some(2.0));
+        assert_eq!((a.min, a.max, a.total), (Some(1.0), Some(3.0), 6.0));
+        // Even counts: the middle two.
+        stats.add(&record("a", 10.0, Outcome::Done));
+        let a = stats.nodes().next().unwrap();
+        assert_eq!(a.median, Some(2.5));
+        assert_eq!(a.last, Some(10.0));
+        stats.clear();
+        assert!(stats.nodes().next().is_none());
+    }
+
+    #[test]
+    fn a_node_without_times_has_none() {
+        let mut stats = RunStatistics::default();
+        stats.add(&record("a", 5.0, Outcome::Cancelled));
+        let a = stats.nodes().next().unwrap();
+        assert_eq!(
+            (a.last, a.mean, a.median, a.min, a.max, a.total),
+            (None, None, None, None, None, 0.0)
+        );
+        assert_eq!(a.cancelled, 1);
+    }
+}

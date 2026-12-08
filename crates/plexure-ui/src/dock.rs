@@ -16,7 +16,7 @@ use crate::{
     PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, tab_values,
     table_view, value_view,
 };
-use crate::{database_view, runs_view, sweeps_view};
+use crate::{database_view, runs_view, statistics_view, sweeps_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
@@ -33,6 +33,8 @@ pub(crate) enum Tab {
     /// The tables of parameters and of outputs.
     Live,
     Runs,
+    /// What the runs which ended took, per node.
+    Statistics,
     /// The sweeps of the file.
     Sweeps,
     /// What the database of results has.
@@ -76,7 +78,10 @@ impl Tab {
 
     /// Whether it is one of the panels of the area below the graph.
     fn is_bottom_panel(&self) -> bool {
-        matches!(self, Self::Runs | Self::Logging | Self::Panel { .. })
+        matches!(
+            self,
+            Self::Runs | Self::Statistics | Self::Logging | Self::Panel { .. }
+        )
     }
 
     fn belongs_in_main(&self) -> bool {
@@ -89,10 +94,11 @@ impl Tab {
 }
 
 /// The panels which the "View" menu shows and hides, besides the file browser.
-pub(crate) const PANELS: [(Tab, &str); 6] = [
+pub(crate) const PANELS: [(Tab, &str); 7] = [
     (Tab::Graph, "Graph"),
     (Tab::Live, "Inputs & Outputs"),
     (Tab::Runs, "Runs"),
+    (Tab::Statistics, "Statistics"),
     (Tab::Sweeps, "Sweeps"),
     (Tab::Logging, "Logging"),
     (Tab::Database, "Database"),
@@ -285,7 +291,7 @@ impl Docking {
         }
         match tab {
             Tab::Graph | Tab::Database | Tab::Sweeps => self.add_to_main(tab),
-            Tab::Runs | Tab::Logging | Tab::Panel { .. } => {
+            Tab::Runs | Tab::Statistics | Tab::Logging | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
                 let other = self
                     .state
@@ -559,6 +565,7 @@ impl Viewer<'_> {
             Tab::Files => file_view::show(app, ui),
             Tab::Live => live_view::show(app, ui),
             Tab::Runs => runs_view::show(app, ui),
+            Tab::Statistics => statistics_view::show(app, ui),
             Tab::Sweeps => sweeps_view::show(app, ui),
             Tab::Database => database_view::show(app, ui),
             Tab::Logging => log_view::show(app, ui),
@@ -593,6 +600,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Files => format!("{} Files", icons::FILES).into(),
             Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
+            Tab::Statistics => format!("{} Statistics", icons::STATISTICS).into(),
             Tab::Sweeps => format!("{} Sweeps", icons::SWEEP).into(),
             Tab::Database => format!("{} Database", icons::DATABASE).into(),
             Tab::Panel { plugin, id } => self
@@ -673,7 +681,9 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs | Tab::Sweeps | Tab::Database | Tab::Panel { .. } => [true, true],
+            Tab::Runs | Tab::Statistics | Tab::Sweeps | Tab::Database | Tab::Panel { .. } => {
+                [true, true]
+            }
             // Its text wraps.
             Tab::Docs => [false, true],
             // The others scroll themselves.

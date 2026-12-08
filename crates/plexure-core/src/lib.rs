@@ -57,11 +57,14 @@ pub use graph::{
     GraphError, Input, Metadata, MetadataId, Node, NodeId, ParamId, ParamKey, ParamOrNode,
     Parameter, Passes, PersistMode, Query, Region, ResultKind, Selector, Storage, Vertex, ViewKind,
 };
-pub use history::{MAX_RUN_ENTRIES, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord};
+pub use history::{
+    MAX_RUN_ENTRIES, NodeStatistics, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord,
+    RunStatistics,
+};
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,
-    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, PLOTNINE_COMPOSE, Pixels, PlotBackend, PlotRender, PlotResolution,
-    PlotSettings, RenderSize,
+    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, PLOTNINE_COMPOSE, Pixels, PlotBackend, PlotRender,
+    PlotResolution, PlotSettings, RenderSize,
 };
 pub use interact::{
     AxesArea, Drawn, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,

@@ -743,6 +743,8 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   "Input table"), and below it an output table (see "Output table").
 - The **Runs** view lists what is waiting to be confirmed, what is running and what has
   run (see "Runs").
+- The **Statistics** view lists what the runs which ended took, per node (see
+  "Statistics").
 - The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value (a "document"). Every
@@ -754,7 +756,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   the page, so the web UI fills the page. It is not remembered, and ends when the tab closes. Tabs which scroll keep their scroll bars.
 
 The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
-Runs (⏳) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
+Runs (⏳), Statistics (📊) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
 titled with the icon of the button which opens them (see "Layout") and the name, such as
 "📋 frame".
 
@@ -873,7 +875,7 @@ displayed something. There is no separate section.
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
 Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
-front), and the file browser, when open, in the
+front; Statistics, when shown, is a third), and the file browser, when open, in the
 **left** area. The Database panel, when shown, is a tab of the main area.
 
 As in other docking interfaces, tabs can be dragged to reorder them, to move them into
@@ -886,7 +888,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs, Runs, Logging and Database (which return to where they are by default; the file
+Graph, Inputs & Outputs, Runs, Statistics, Logging, Sweeps and Database (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -996,6 +998,22 @@ Results are not kept for the rows. "🗑 Clear" forgets the runs which ended, fo
 tabs. They are kept across reloads, but not across restarts; at most the latest 300. Each
 file has its own, and the view shows those of the chosen file. In the web UI the runs of
 browser nodes in the browser are listed too, only in the tab that computes them.
+
+### Statistics
+The Statistics view (📊, in the "View" menu, not shown at first) has a row per node which
+has had runs, counting what the Runs view receives: how many ended **Done**, **Failed**
+and **Cancelled** (and **Discarded**, a column only while there are some), and, of the
+runs which were done or discarded (those which took the time of a result), the **Last**,
+mean, **Median**, **Min**, **Max** and **Total** time. Runs of sweeps and of browser nodes
+count. A click on a header sorts by that column, again reverses (by node name at first). A
+click on the name of a node selects it, as in the outputs and the graph, with the same
+tints for what is upstream and downstream; selecting a node elsewhere scrolls to its row.
+Nodes which are no longer in the graph stay, greyed, and cannot be selected.
+
+The numbers are kept per file by the UI since it started: they continue when "Clear" in
+Runs or its limit of 300 drops records, are not counted twice when a record is told again
+(a reconnection, or showing a file again), and are not saved. "Reset" in the view starts
+counting again.
 
 ### Logging
 The Logging view shows the records of Python's `logging`, one line each with the time of

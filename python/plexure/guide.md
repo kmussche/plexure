@@ -1521,7 +1521,10 @@ def answer(question: float) -> float:
   The choice is kept.
 - Runs lists what waits for confirmation, what is running and what has run, each with the
   parameter values, the time it started and how long it took. Results found in the cache
-  or database are no runs. It is not kept across restarts.
+  or database are no runs. It is not kept across restarts. The Statistics tab (📊, in the
+  View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
+  mean, median, minimum, maximum and total time of those which finished. Click a header to
+  sort, a name to select the node; "Reset" starts counting again.
 - The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
   table show what it depends on and what depends on it, with 🔗 also through the nodes

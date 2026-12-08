@@ -214,7 +214,7 @@ fn ended_row(ui: &mut Ui, record: &RunRecord) {
 }
 
 /// How long something took.
-fn duration_text(secs: f64) -> String {
+pub(crate) fn duration_text(secs: f64) -> String {
     if secs < 60.0 {
         return format!("{secs:.1} s");
     }

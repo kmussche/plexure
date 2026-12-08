@@ -32,7 +32,7 @@ While a set is underway, this file has its table (between sets, its one example 
 | 01 | [Table columns: resize, fit, hide the row numbers](01-table-columns.md) | S | – | done |
 | 02 | [Marks on the nodes of the graph](02-graph-node-marks.md) | S | – | done |
 | 03 | [plotnine compositions](03-plotnine-compositions.md) | S | – | done |
-| 04 | [Statistics of compute times per node](04-statistics-tab.md) | M | – | ready |
+| 04 | [Statistics of compute times per node](04-statistics-tab.md) | M | – | done |
 | 05 | [Short tab titles, custom titles and coloured tabs](05-tab-titles.md) | M | – | ready |
 | 06 | [Dates, times and durations in tables](06-dates-and-times.md) | M | – | ready |
 | 07 | [Layout and aspect of interactive plots](07-plot-layout-options.md) | M | – | ready |

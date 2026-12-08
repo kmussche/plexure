@@ -36,6 +36,7 @@ mod row_items;
 mod runs_view;
 mod scopes;
 mod spinner;
+mod statistics_view;
 mod status;
 mod sweeps_view;
 mod tab_values;
@@ -278,6 +279,8 @@ pub struct PlexureApp {
     log: log_view::Log,
     /// The runs which ended.
     runs: records::Records<RunRecord, MAX_RUN_ENTRIES>,
+    /// What the runs which ended took, which the Runs panel forgets.
+    statistics: statistics_view::Statistics,
     /// How structured results are viewed, by node name and instance.
     trees: BTreeMap<value_view::TreeKey, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
@@ -368,6 +371,7 @@ impl Default for PlexureApp {
             recent_roots: Vec::new(),
             log: log_view::Log::default(),
             runs: Default::default(),
+            statistics: Default::default(),
             trees: BTreeMap::new(),
             value_buttons: Vec::new(),
             values: value_view::Values::default(),
@@ -677,6 +681,12 @@ impl PlexureApp {
         }
     }
 
+    /// What the statistics of the file shown are kept by.
+    fn statistics_file(&self) -> String {
+        let file = self.snapshot.graph_file.as_deref().unwrap_or_default();
+        file_key(self.snapshot.root.as_deref(), file)
+    }
+
     /// Selects something, or clears the selection if it is already selected.
     fn toggle_selection(&mut self, what: Selection) {
         self.selection = (self.selection != Some(what)).then_some(what);
@@ -895,9 +905,7 @@ impl PlexureApp {
         for update in backend.poll_logs(ctx) {
             self.log.records.receive(update);
         }
-        for update in backend.poll_runs(ctx) {
-            self.runs.receive(update);
-        }
+        let run_updates = backend.poll_runs(ctx);
         let new_snapshot = snapshot.is_some();
         if offline != self.offline {
             self.offline = offline;
@@ -916,6 +924,12 @@ impl PlexureApp {
             if self.theme.is_some() && self.theme != self.dark {
                 ctx.request_repaint();
             }
+        }
+        // Of the file shown now, which the snapshot may have changed.
+        let file = self.statistics_file();
+        for update in run_updates {
+            self.statistics.count(&file, &update);
+            self.runs.receive(update);
         }
         for page in pages {
             for table in self.tables.values_mut() {
@@ -1172,6 +1186,7 @@ impl PlexureApp {
             Tab::Graph
             | Tab::Live
             | Tab::Runs
+            | Tab::Statistics
             | Tab::Sweeps
             | Tab::Database
             | Tab::Panel { .. }

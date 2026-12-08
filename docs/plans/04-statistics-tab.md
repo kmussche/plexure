@@ -80,3 +80,20 @@ downstream.
 ## Later
 
 - Statistics per instance (parameter values), and kept across restarts.
+
+## Done
+
+Differences from the plan:
+
+- The statistics are fed by `statistics_view::Statistics::count`, called with each
+  update just before `Records::receive`, instead of `Records::receive` returning what
+  was new: counting is by the source and number of each entry (`seen` per source), so a
+  buffer told again after a reconnection or after showing the file again counts
+  nothing, which `Records`, which starts over when its source changes, cannot tell. The
+  records of the browser's worker, which replace what it told before, are counted beyond
+  how many were counted of that file.
+- The file is counted after the snapshot of the frame is applied, keyed by `file_key`.
+- The sort arrows are `⬆`/`⬇`, the only arrows in egui's fonts. "Reset" shows only
+  where there is something to reset; the tab says "no runs yet" otherwise.
+- The interrupted count is kept in `NodeStatistics` but has no column.
+- Not added to the guide or spec beyond one paragraph each; no example (no Python change).

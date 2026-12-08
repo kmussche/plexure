@@ -12,6 +12,7 @@ use plexure_core::{Binding, Column, Input, NodeId, ParamId, TableInfo};
 use plexure_core::{EdgeGroup, GraphBuilder};
 use plexure_core::{ImageInfo, ImageSpec, Shape};
 use plexure_core::{Limits, ValueChoice};
+use plexure_core::{Outcome, RunRecord};
 use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{PlotEvent, ToolMode};
 use std::cell::RefCell;
@@ -473,6 +474,81 @@ fn runs_which_ended_stay_listed_until_cleared() {
     steps(&mut harness);
     assert!(!has(&harness, "compute: done"));
     assert_eq!(mock.calls(), ["clear runs"]);
+}
+
+/// The height of the row of a node in the Statistics tab.
+fn statistics_row(harness: &Harness<'static, PlexureApp>, node: &str) -> f32 {
+    harness.get_by_label(&format!("select {node}")).rect().top()
+}
+
+#[test]
+fn statistics_list_what_runs_took_per_node() {
+    let (mock, mut harness) = connected(sample());
+    toggle_view(&mut harness, "Statistics");
+    harness.get_by_label("no runs yet");
+    let run = |node: &str, secs: f64| RunRecord {
+        node: node.into(),
+        duration_secs: secs,
+        outcome: Outcome::Done,
+        ..RunRecord::default()
+    };
+    mock.update(|s| {
+        s.runs.extend([
+            run("compute", 1.0),
+            run("compute", 3.0),
+            run("answer", 1.0),
+            run("gone", 5.0),
+            RunRecord {
+                node: "answer".into(),
+                outcome: Outcome::Cancelled,
+                ..RunRecord::default()
+            },
+        ])
+    });
+    steps(&mut harness);
+    // Compute: two runs, 1 and 3 s.
+    assert!(has(&harness, "2.0 s"));
+    assert!(has(&harness, "4.0 s"));
+    assert!(has(&harness, "5.0 s"));
+    assert!(!has(&harness, "Discarded"));
+    // By name, then by the mean, the largest first, then the least.
+    assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "compute"));
+    harness.get_by_label("sort by Mean").click();
+    steps(&mut harness);
+    assert!(statistics_row(&harness, "gone") < statistics_row(&harness, "compute"));
+    assert!(statistics_row(&harness, "compute") < statistics_row(&harness, "answer"));
+    harness.get_by_label("sort by Mean").click();
+    steps(&mut harness);
+    assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "gone"));
+
+    // A row selects the node, and a node in the outputs its row.
+    harness.get_by_label("select compute").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(0))));
+    harness
+        .get_by_role_and_label(Role::Button, "answer")
+        .click();
+    steps(&mut harness);
+    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
+    // Not one which is no longer in the graph.
+    harness.get_by_label("select gone").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
+
+    // Forgetting the runs listed does not change them.
+    let tab = |harness: &mut Harness<'static, PlexureApp>, title: &str| {
+        let title = titled(title);
+        harness.get_by_role_and_label(Role::Tab, &title).click();
+        steps(harness);
+    };
+    tab(&mut harness, "Runs");
+    harness.get_by_label("Clear the runs").click();
+    steps(&mut harness);
+    tab(&mut harness, "Statistics");
+    assert!(has(&harness, "select compute"));
+    harness.get_by_label("Reset statistics").click();
+    steps(&mut harness);
+    harness.get_by_label("no runs yet");
 }
 
 #[test]
@@ -3567,6 +3643,7 @@ fn titled(name: &str) -> String {
         "Files" => icons::FILES,
         "Inputs & Outputs" => icons::LIVE,
         "Runs" => icons::RUNS,
+        "Statistics" => icons::STATISTICS,
         "Sweeps" => icons::SWEEP,
         "Logging" => icons::LOGGING,
         _ => return name.to_owned(),

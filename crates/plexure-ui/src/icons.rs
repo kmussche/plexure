@@ -5,6 +5,8 @@ pub(crate) const FILES: &str = "📁";
 pub(crate) const GRAPH: &str = "🔀";
 pub(crate) const LIVE: &str = "☰";
 pub(crate) const RUNS: &str = "⏳";
+/// What the runs took.
+pub(crate) const STATISTICS: &str = "📊";
 /// Parameter sweeps.
 pub(crate) const SWEEP: &str = "🔁";
 pub(crate) const LOGGING: &str = "📜";
@@ -70,6 +72,7 @@ pub(crate) const ALL: &[&str] = &[
     GRAPH,
     LIVE,
     RUNS,
+    STATISTICS,
     SWEEP,
     LOGGING,
     HIGHLIGHT,
