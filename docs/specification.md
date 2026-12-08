@@ -8,6 +8,9 @@ Plexure works on Python files: the graph is determined by importing them
 (`plexure ui|web [FILE.py]`, or `plexure.show()` in the script itself, which does not work
 from a REPL or notebook). There is no other graph input format.
 
+This document says what Plexure does. Why it does it that way, where that was a choice,
+is in the decision records of `docs/decisions/`.
+
 ## Choosing files
 `plexure ui` and `plexure web` take an optional Python file and `--root DIRECTORY`
 (default: the current directory). With a file, it is loaded. Without one, nothing is
@@ -930,8 +933,9 @@ top), so that "tuning" can try another `method` and "fine", below it, also anoth
 - "📑 Scopes", beside "↺ Reset", is a menu: the root and the scopes as a tree, to show
   one; "+ New scope below" the one shown, which asks for its name first (left empty,
   `scope N`; not one another scope has) and makes and shows it with "Create" or Enter, or
-  nothing with "Cancel"; and for a scope its name, to be changed, and "Delete scope". Deleting a scope moves what was below it, scopes
-  and tabs opened from it, up to the scope above it, with their own values unchanged.
+  nothing with "Cancel"; and for a scope its name, to be changed, and "Delete scope".
+  Deleting a scope moves what was below it, scopes and tabs opened from it, up to the
+  scope above it, with their own values unchanged.
 - While there are scopes, a path above the parameters says which is shown:
   `root › tuning › fine`, each part a button showing it.
 - In a scope, each parameter has its field with the value in effect there. One the scope
@@ -957,7 +961,8 @@ top), so that "tuning" can try another `method` and "fine", below it, also anoth
   by the name and type of the parameter; one whose parameter is gone is dropped, with a
   warning (⚠) beside the path. They belong to the UI, not the session: the command line
   sets values in the root or with `show --with`, and each browser tab of the web UI has
-  the scopes of its own.
+  the scopes of its own. Sweeps vary values around the root's, whatever scope the inputs
+  show (see "Sweeps").
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
@@ -1820,6 +1825,18 @@ makes one (see "Command line"), sweeps make one per combination (see "Sweeps"), 
 frontends can through the actions below: the UI for scopes and tabs with values of their
 own (see "Scopes" and "Values per tab").
 
+| Context | Made by | Below | Seen in snapshots |
+| --- | --- | --- | --- |
+| Scope | the UI, while the inputs show it or a tab opened from it is open | the scope above it, else the root | of that UI |
+| Tab with values | the UI, while the tab is open | the scope it was opened from, else the root | of that UI |
+| `show --with` | the command line, for one command | the root | no |
+| Sweep combination | the session, until its targets settled | the root | no (the sweep's status is) |
+| Hidden, for overrides | the engine, while a node needs it | the context of the node taking the input | no |
+
+They nest as the table says: an override in a node shown in a tab of a scope is computed
+with the scope's values, the tab's and the overridden ones. Whatever made them, contexts
+agreeing on the values a node depends on share its result (see "Shared results").
+
 Contexts form a tree. A context **sets** values of some parameters, "no value" among
 them, and **inherits** every other from its parent; the root has them all. Changing a
 value in the root, or in any context above, so reaches every context below which does
@@ -1955,12 +1972,13 @@ and the database, in the background and without changing the values of the input
   upstream of one on any branch the combinations can choose), whether or not it keeps
   results, has to be included explicitly. A sweep cannot start or be saved while one is
   not; including one confirms its calls in every combination of the sweep.
-- **Running**: each combination is a background context below the root (see "Contexts")
-  with the combination's values, the included nodes confirmed and the targets in view,
-  dropped when every target is done, failed or cannot be computed. At most `parallel`
-  combinations (set in the editor, 1 by default) are underway at a time. A combination
-  already kept costs nothing; one equal to the values of the inputs shares their results.
-  A failed combination is counted and told (its values and why), the sweep goes on.
+- **Running**: each combination is a background context below the root (see "Contexts"),
+  not below a scope the inputs may show, with the combination's values, the included
+  nodes confirmed and the targets in view, dropped when every target is done, failed or
+  cannot be computed. At most `parallel` combinations (set in the editor, 1 by default)
+  are underway at a time. A combination already kept costs nothing; one equal to the
+  values of the inputs shares their results. A failed combination is counted and told
+  (its values and why), the sweep goes on.
 - **Low priority**: a sweep starts combinations only while nothing a foreground context
   wants is running. When such work comes, it starts no new combinations, and none of
   their computations, until it is done; what was started finishes and is not cancelled.

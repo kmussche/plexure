@@ -1,0 +1,57 @@
+# Decisions
+
+Records of decisions about Plexure's design which are worth knowing before changing it:
+what was decided, why, what else was considered and what follows from it. What Plexure
+does is in `docs/specification.md`, how the code is cut in `docs/architecture.typ`; this
+directory has the reasons.
+
+A record is written once and not kept up to date: it says what was decided then. When a
+decision changes, write a new record which says which one it replaces, and set the old
+one's status to `replaced by NNNN`, changing nothing else in it. Where a record and the
+code differ, the code is right.
+
+## Writing one
+
+A file `NNNN-short-title.md`, numbered on from the last, with:
+
+```markdown
+# NNNN Title: the decision in a few words
+
+- Status: accepted | replaced by NNNN
+- Date: YYYY-MM-DD
+- Commit: the subject of the commit which built it
+
+## Context
+What had to be decided, and what constrained it.
+
+## Decision
+What was decided, as built.
+
+## Alternatives
+What else was considered, and why not (leave out if there was nothing).
+
+## Consequences
+What follows from it: rules others must keep, limits accepted, what was left for later.
+```
+
+Plans (`docs/plans/`) end in records: when a set of plans is finished, its decisions,
+with what changed while building them, are recorded here.
+
+## Records
+
+| # | Decision |
+|---|----------|
+| [0001](0001-edge-kinds-describe-themselves.md) | What an edge kind means to the user is said by `EdgeKind` |
+| [0002](0002-clear-replaces-a-table-that-no-longer-fits.md) | Clear replaces a `persist` table that no longer fits |
+| [0003](0003-float-formats-in-rust.md) | Float formats are applied in Rust, to the cell text |
+| [0004](0004-watched-files-are-the-imported-project-modules.md) | Reloading watches the project modules the import loaded |
+| [0005](0005-plot-layout-is-kept-while-navigating.md) | Interactive plots keep their layout while navigating |
+| [0006](0006-transforms-are-attributes-of-inputs.md) | Transforms are an attribute of an input |
+| [0007](0007-an-unused-parameter-is-a-branch-not-chosen.md) | An unused optional parameter is a branch not chosen |
+| [0008](0008-the-database-explorer-decides-from-names.md) | The database explorer decides from names and bookkeeping only |
+| [0009](0009-contexts-with-results-shared-by-instance.md) | Contexts: one engine, results shared by instance |
+| [0010](0010-sweeps-are-background-contexts.md) | Sweeps are background contexts of the session |
+| [0011](0011-the-ui-derives-its-contexts-every-frame.md) | The UI derives its contexts every frame |
+| [0012](0012-overrides-are-hidden-contexts.md) | Overrides in bindings are hidden contexts |
+| [0013](0013-scopes-are-contexts-of-the-ui.md) | Scopes are named contexts of the UI, not of the session |
+| [0014](0014-the-name-is-plexure-in-text.md) | The name is written Plexure in text |
