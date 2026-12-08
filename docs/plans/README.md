@@ -3,7 +3,7 @@
 How features are planned and built in sets: the maintainer and an agent agree on a
 number of plans, agents implement them one after another on one branch, and when the set
 is merged the plans are turned into decision records (`docs/decisions/`) and removed.
-There is no set underway now; the next one starts at `01`.
+A set is underway: see the table below.
 
 ## A plan
 
@@ -25,11 +25,22 @@ documentation follows. It is not a substitute for reading the code it names. Sec
 
 ## The set
 
-While a set is underway, this file has its table (here its one example row):
+While a set is underway, this file has its table (between sets, its one example row):
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Title](01-short-name.md) | S, M or L | – | ready |
+| 01 | [Table columns: resize, fit, hide the row numbers](01-table-columns.md) | S | – | ready |
+| 02 | [Marks on the nodes of the graph](02-graph-node-marks.md) | S | – | ready |
+| 03 | [plotnine compositions](03-plotnine-compositions.md) | S | – | ready |
+| 04 | [Statistics of compute times per node](04-statistics-tab.md) | M | – | ready |
+| 05 | [Short tab titles, custom titles and coloured tabs](05-tab-titles.md) | M | – | ready |
+| 06 | [Dates, times and durations in tables](06-dates-and-times.md) | M | – | ready |
+| 07 | [Layout and aspect of interactive plots](07-plot-layout-options.md) | M | – | ready |
+| 08 | [Previews of results in the graph](08-graph-result-previews.md) | M | 02 | ready |
+| 09 | [Database tables in the graph](09-database-tables-in-graph.md) | L | 02 | ready |
+| 10 | [Jobs and exports](10-jobs-and-exports.md) | L | – | ready |
+
+The set is built on `feat/plans-feedback`.
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The
