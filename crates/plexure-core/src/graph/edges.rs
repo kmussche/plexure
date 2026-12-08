@@ -15,7 +15,7 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
-use super::{Binding, BranchSource, Graph, Node, NodeId, ParamId, Parameter};
+use super::{Binding, BranchSource, Graph, Input, Node, NodeId, ParamId, Parameter};
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,12 @@ impl Vertex {
 pub enum EdgeKind {
     /// An input gets the result of a node ([`Binding::Node`]).
     Data,
+    /// An input gets the result of a node computed with some parameters set
+    /// otherwise ([`Input::overrides`]): as [`EdgeKind::Data`], but the
+    /// overridden parameters do not affect the node it goes to through it.
+    ///
+    /// [`Input::overrides`]: super::Input::overrides
+    Override,
     /// An input gets what the database has of a node ([`Binding::Query`]).
     Query(Query),
     /// An input gets the value of a parameter ([`Binding::Parameter`]).
@@ -93,6 +99,9 @@ pub enum EdgeKind {
 pub enum Passes {
     /// All which affect the node it comes from.
     All,
+    /// All which affect the node it comes from when the parameters the input
+    /// overrides have the values it gives them, but those.
+    Overridden,
     /// The parameter it comes from.
     Itself,
     Nothing,
@@ -100,8 +109,9 @@ pub enum Passes {
 
 impl EdgeKind {
     /// Every kind.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Data,
+        Self::Override,
         Self::Query(Query::History),
         Self::Argument,
         Self::Table,
@@ -122,6 +132,12 @@ impl EdgeKind {
             Self::Data => (
                 "data",
                 "`to` waits for `from` and gets its result as an input.",
+            ),
+            Self::Override => (
+                "override",
+                "`to` waits for `from`, computed with some parameters set as the input says, \
+                 and gets its result as an input. Those parameters do not affect `to` \
+                 through it.",
             ),
             Self::Query(Query::History) => (
                 "history query",
@@ -176,7 +192,7 @@ impl EdgeKind {
     /// of the one it comes from, and gets it.
     pub fn carries_result(self) -> bool {
         match self {
-            Self::Data | Self::Decision => true,
+            Self::Data | Self::Override | Self::Decision => true,
             Self::Query(_)
             | Self::Table
             | Self::Argument
@@ -195,6 +211,7 @@ impl EdgeKind {
     pub fn orders(self) -> bool {
         match self {
             Self::Data
+            | Self::Override
             | Self::Query(_)
             | Self::Argument
             | Self::DisplayData
@@ -211,7 +228,7 @@ impl EdgeKind {
     /// Which type of edge it is to the user choosing what to highlight.
     pub fn group(self) -> EdgeGroup {
         match self {
-            Self::Data | Self::Decision => EdgeGroup::Data,
+            Self::Data | Self::Override | Self::Decision => EdgeGroup::Data,
             Self::Argument => EdgeGroup::Parameter,
             Self::Definition => EdgeGroup::Definition,
             Self::Query(Query::History) => EdgeGroup::History,
@@ -227,6 +244,7 @@ impl EdgeKind {
     pub fn highlighted(self) -> Followed {
         match self {
             Self::Data
+            | Self::Override
             | Self::Query(_)
             | Self::Table
             | Self::Argument
@@ -244,6 +262,7 @@ impl EdgeKind {
     pub fn passes(self) -> Passes {
         match self {
             Self::Data | Self::Decision => Passes::All,
+            Self::Override => Passes::Overridden,
             Self::Argument | Self::Condition => Passes::Itself,
             // The keys of a table are found from the binding, not the edge.
             Self::Query(Query::History)
@@ -388,6 +407,23 @@ impl Binding {
     }
 }
 
+impl Input {
+    /// The edges it is as input `input` of `node`: those of its binding (see
+    /// [`Binding::edges_in`]), where one carrying a result is an
+    /// [`EdgeKind::Override`] edge if it overrides parameters.
+    pub(super) fn edges_in(&self, node: NodeId, input: usize, wide: bool) -> Vec<Edge> {
+        let mut edges = self.binding.edges_in(node, input, wide);
+        if !self.overrides.is_empty() {
+            for edge in &mut edges {
+                if edge.kind == EdgeKind::Data {
+                    edge.kind = EdgeKind::Override;
+                }
+            }
+        }
+        edges
+    }
+}
+
 impl Node {
     /// The edges it declares.
     pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
@@ -405,7 +441,7 @@ impl Node {
         let inputs = self.inputs.iter().enumerate();
         let feedback = crate::plugin::feedback(&self.returns);
         let bound = inputs
-            .flat_map(move |(i, input)| input.binding.edges_in(self.id, i, wide))
+            .flat_map(move |(i, input)| input.edges_in(self.id, i, wide))
             .map(move |mut edge| {
                 if feedback && edge.kind == EdgeKind::Setter {
                     edge.kind = EdgeKind::Feedback;

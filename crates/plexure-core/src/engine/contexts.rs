@@ -3,6 +3,12 @@
 //! in `params.rs`) has them all. What a context sees of the nodes is in
 //! `instances.rs`, the graph it has in use in `chosen.rs`, what it has in view
 //! in `demand.rs`.
+//!
+//! The engine makes contexts of its own, which nobody sees, for inputs which
+//! override parameters ([`crate::graph::Input::overrides`]): such an input
+//! takes the result of its node in a *hidden* context below the consumer's,
+//! which sets the overridden values. There is one for every context and set of
+//! overrides some node in it needs, numbered from [`FIRST_HIDDEN_CONTEXT`] on.
 
 use super::instances::{ContextId, ROOT};
 use crate::graph::{NodeId, ParamKey};
@@ -10,6 +16,14 @@ use crate::select::Selected;
 use crate::value::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Contexts with this id and above are the hidden ones the engine makes for
+/// overrides: neither clients (below [`crate::FIRST_SESSION_CONTEXT`]) nor
+/// the session (sweeps, from there on) are given one of them.
+pub const FIRST_HIDDEN_CONTEXT: ContextId = 3 << 30;
+
+/// The values an input overrides, as text.
+pub(super) type Overrides = BTreeMap<ParamKey, String>;
 
 /// How urgent what a context wants is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +55,9 @@ pub(super) struct Context {
     pub(super) unused: BTreeMap<ParamKey, bool>,
     /// The rows selected in this context.
     pub(super) selected: Vec<Selected>,
+    /// Set for a hidden context the engine made for inputs with these
+    /// overrides, which are its values.
+    pub(super) overrides: Option<Overrides>,
 }
 
 impl Context {
@@ -58,6 +75,7 @@ impl Context {
             limits: BTreeMap::new(),
             unused: BTreeMap::new(),
             selected: Vec::new(),
+            overrides: None,
         }
     }
 }
@@ -66,6 +84,8 @@ impl Context {
 pub(super) struct Contexts {
     /// By id; the root is not there.
     children: BTreeMap<ContextId, Context>,
+    /// How many hidden contexts were made: the next one is numbered after.
+    made: ContextId,
 }
 
 impl Contexts {
@@ -154,6 +174,44 @@ impl Contexts {
 
     pub(super) fn clear(&mut self) {
         self.children.clear();
+    }
+
+    /// The id of a hidden context about to be made: one which no context
+    /// had before.
+    pub(super) fn next_hidden(&mut self) -> ContextId {
+        let id = FIRST_HIDDEN_CONTEXT.saturating_add(self.made);
+        self.made = self.made.saturating_add(1);
+        id
+    }
+
+    /// Whether `context` is a hidden one, see [`FIRST_HIDDEN_CONTEXT`].
+    pub(super) fn is_hidden(&self, context: ContextId) -> bool {
+        self.get(context).is_some_and(|c| c.overrides.is_some())
+    }
+
+    /// The hidden context below `parent` for `overrides`, if there is one.
+    pub(super) fn hidden(&self, parent: ContextId, overrides: &Overrides) -> Option<ContextId> {
+        let below = self.children.iter();
+        let mut found = below.filter(|(_, c)| c.parent == parent);
+        found
+            .find(|(_, c)| c.overrides.as_ref() == Some(overrides))
+            .map(|(&id, _)| id)
+    }
+
+    /// The hidden contexts right below `parent`, with their overrides.
+    pub(super) fn hidden_below(&self, parent: ContextId) -> Vec<(ContextId, Overrides)> {
+        let below = self.children.iter().filter(|(_, c)| c.parent == parent);
+        let hidden = below.filter_map(|(&id, c)| Some((id, c.overrides.clone()?)));
+        hidden.collect()
+    }
+
+    /// `context` if it is not hidden, else the first context above it which
+    /// is not: whose work it is.
+    pub(super) fn visible(&self, mut context: ContextId) -> ContextId {
+        while let Some(found) = self.get(context).filter(|c| c.overrides.is_some()) {
+            context = found.parent;
+        }
+        context
     }
 }
 

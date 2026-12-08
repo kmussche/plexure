@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Contexts with this id and above are those a session makes itself, such as
 /// the combinations of a sweep: no context of a client is given one of them.
+/// Those from [`crate::engine::FIRST_HIDDEN_CONTEXT`] on are the engine's own.
 pub const FIRST_SESSION_CONTEXT: ContextId = 1 << 31;
 
 /// What a parameter is across reloads: its label and type.
@@ -256,6 +257,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         }
     }
 

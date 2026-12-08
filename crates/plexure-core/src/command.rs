@@ -604,7 +604,7 @@ pub fn required(graph: &Graph, node: NodeId) -> BTreeSet<NodeId> {
     let upstream = graph.reach([start], Direction::Upstream, |kind| {
         matches!(
             kind,
-            EdgeKind::Data | EdgeKind::Argument | EdgeKind::Definition
+            EdgeKind::Data | EdgeKind::Override | EdgeKind::Argument | EdgeKind::Definition
         )
     });
     upstream
@@ -671,6 +671,10 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     return None;
                 }
             };
+            let described = match overrides(graph, input) {
+                Some(overrides) => format!("{described} with {overrides}"),
+                None => described,
+            };
             Some(match &input.transform {
                 Some(transform) => format!("{described} via {}", transform.text),
                 None => described,
@@ -678,6 +682,16 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
         })
         .collect();
     described.join(", ")
+}
+
+/// What an input overrides ([`crate::graph::Input::overrides`]), as
+/// `name=value` separated by commas, if anything.
+pub fn overrides(graph: &Graph, input: &crate::graph::Input) -> Option<String> {
+    let set = input.overrides.iter();
+    let set: Vec<String> = set
+        .map(|o| format!("{}={}", graph.parameter_label(o.key), o.value))
+        .collect();
+    (!set.is_empty()).then(|| set.join(", "))
 }
 
 /// What `snapshot` says about `only` (see [`required`]), or about everything.
@@ -1537,6 +1551,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         }
     }
 
@@ -1609,6 +1624,25 @@ mod tests {
         assert_eq!(
             inputs(&graph, NodeId(1)),
             "v=double via lambda v: v * 2, by=scale"
+        );
+    }
+
+    #[test]
+    fn the_inputs_say_what_they_override() {
+        let mut graph = builder();
+        let x = ParamKey::Implicit {
+            node: NodeId(0),
+            input: 0,
+        };
+        graph.nodes[1].inputs[0].overrides = vec![crate::graph::Override {
+            key: x,
+            value: "3".into(),
+        }];
+        graph.nodes[1].inputs[0].transform = Some(crate::graph::Transform { text: "abs".into() });
+        let graph = graph.build().unwrap();
+        assert_eq!(
+            inputs(&graph, NodeId(1)),
+            "v=double with double.x=3 via abs, by=scale"
         );
     }
 

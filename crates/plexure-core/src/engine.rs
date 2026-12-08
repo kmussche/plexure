@@ -12,7 +12,8 @@ use crate::cache::{Entry, Key};
 use crate::database::{self, Database};
 use crate::graph::Query;
 use crate::graph::{
-    Binding, BranchSource, Conditional, EdgeKind, Graph, NodeId, ParamId, ParamKey, Vertex,
+    Binding, BranchSource, Conditional, Direction, EdgeKind, Graph, Input, NodeId, ParamId,
+    ParamKey, Vertex,
 };
 use crate::history::{Outcome, RunParam};
 use crate::protocol::{
@@ -38,8 +39,8 @@ use crate::state::StoredTable;
 use crate::table::{Page, PageQuery};
 use crate::value::{Kind, Limits};
 use chosen::{Choice, Chosen};
-pub use contexts::Priority;
-use contexts::{Context, Contexts};
+use contexts::{Context, Contexts, Overrides};
+pub use contexts::{FIRST_HIDDEN_CONTEXT, Priority};
 use demand::Demand;
 pub use instances::{ContextId, ROOT};
 use instances::{Instance, Instances, Resolved};
@@ -431,7 +432,12 @@ impl Engine {
             let this = NodeState::Blocked { node, run };
             (*state == this).then_some(node)
         };
-        let Some(node) = self.instances.iter_in(context).find_map(asked) else {
+        // Also what an input overriding parameters waits for.
+        let found = self.with_hidden(context).into_iter().find_map(|context| {
+            let node = self.instances.iter_in(context).find_map(asked)?;
+            Some((context, node))
+        });
+        let Some((context, node)) = found else {
             return;
         };
         self.confirmed = self.instances.instance_in(context, node).cloned();
@@ -449,11 +455,14 @@ impl Engine {
     /// Like [`Self::resume`], in `context`, where any node may be one which
     /// nothing else would run.
     pub fn resume_in(&mut self, context: ContextId, node: NodeId) {
-        let Some(state) = self.instances.get_in(context, node) else {
+        if self.instances.get_in(context, node).is_none() {
             return;
-        };
-        if *state == (NodeState::Cancelled { node }) {
-            self.instances.set_in(context, node, NodeState::Waiting);
+        }
+        // Also where an input overriding parameters takes it from.
+        for context in self.with_hidden(context) {
+            if self.instances.get_in(context, node) == Some(&NodeState::Cancelled { node }) {
+                self.instances.set_in(context, node, NodeState::Waiting);
+            }
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
         if context != ROOT || self.chosen.graph(context).on_demand(node) {
@@ -585,6 +594,8 @@ impl Engine {
                         EdgeKind::Data | EdgeKind::Decision => {
                             needed[to.0] && !self.settled(context, to)
                         }
+                        // What it takes is computed in a hidden context.
+                        EdgeKind::Override => false,
                         // Drawn on something in view.
                         EdgeKind::DisplayData => demanded(to),
                         // Neither waits for it.
@@ -1636,6 +1647,7 @@ impl Engine {
     /// resolved again (for other values). What no other context resolves to
     /// any more is dropped: its runs are stale, and its results forgotten.
     fn let_go(&mut self, context: ContextId, nodes: BTreeSet<NodeId>) {
+        let above = self.overriding_above(context, &nodes);
         let mut forget = Vec::new();
         for node in nodes {
             self.demand.unwant(context, node);
@@ -1650,12 +1662,16 @@ impl Engine {
             self.discard_states(state, &mut forget);
         }
         self.forget_unused(forget);
+        if let Some((parent, nodes)) = above {
+            self.let_go(parent, nodes);
+        }
     }
 
     /// Drops the results of what `context` resolves `nodes` to, so that they
     /// are computed again: in every context resolving them to the same
     /// instances.
     fn invalidate_in(&mut self, context: ContextId, nodes: BTreeSet<NodeId>) {
+        let above = self.overriding_above(context, &nodes);
         let mut forget = Vec::new();
         for node in nodes {
             self.demand.unwant(context, node);
@@ -1668,6 +1684,117 @@ impl Engine {
             self.discard_states(Some(state), &mut forget);
         }
         self.forget_unused(forget);
+        if let Some((parent, nodes)) = above {
+            self.invalidate_in(parent, nodes);
+        }
+    }
+
+    /// Of a hidden context (see `engine/contexts.rs`), the context above it
+    /// and the nodes there which take what it computes of `nodes`, with what
+    /// is downstream of them there: what they took from it goes with it.
+    fn overriding_above(
+        &self,
+        hidden: ContextId,
+        nodes: &BTreeSet<NodeId>,
+    ) -> Option<(ContextId, BTreeSet<NodeId>)> {
+        let found = self.contexts.get(hidden)?;
+        let overrides = found.overrides.as_ref()?;
+        let parent = found.parent;
+        let graph = self.chosen.graph(parent);
+        let mut taking = BTreeSet::new();
+        for node in graph.nodes() {
+            let takes = node.inputs.iter().any(|input| {
+                matches!(input.binding, Binding::Node { node: from } if nodes.contains(&from))
+                    && overrides_of(input).as_ref() == Some(overrides)
+            });
+            if takes {
+                taking.extend(self.with_downstream(parent, node.id));
+            }
+        }
+        (!taking.is_empty()).then_some((parent, taking))
+    }
+
+    /// `context` and the hidden contexts below it, which compute for it what
+    /// inputs overriding parameters take.
+    fn with_hidden(&self, context: ContextId) -> Vec<ContextId> {
+        let below = self.contexts.with_descendants(context).into_iter();
+        below
+            .filter(|&c| self.contexts.visible(c) == context)
+            .collect()
+    }
+
+    /// Makes the hidden contexts which nodes of `context` take inputs
+    /// overriding parameters from (see `engine/contexts.rs`): one for each set
+    /// of overrides of a node it needs or has computed, which shows the
+    /// sources of those of them still to be computed. Drops those no node
+    /// takes from any more. Returns the hidden contexts below `context`.
+    fn overriding(&mut self, context: ContextId, graph: &Graph, needed: &[bool]) -> Vec<ContextId> {
+        let mut kept: BTreeMap<Overrides, BTreeSet<String>> = BTreeMap::new();
+        for node in graph.nodes() {
+            if !self.owns_in(context, node.id) {
+                continue;
+            }
+            let has = matches!(
+                self.instances.state_in(context, node.id),
+                NodeState::Done { .. } | NodeState::Running { .. } | NodeState::Failed { .. }
+            );
+            let needed = needed[node.id.0];
+            // A hidden context keeps nothing for what it does not need: what
+            // it has of a node is that of the context above it.
+            if !needed && (!has || self.contexts.is_hidden(context)) {
+                continue;
+            }
+            let computing = needed && !self.settled(context, node.id);
+            for input in &node.inputs {
+                let (Binding::Node { node: from }, Some(overrides)) =
+                    (&input.binding, overrides_of(input))
+                else {
+                    continue;
+                };
+                let shown = kept.entry(overrides).or_default();
+                if computing {
+                    shown.insert(graph.nodes()[from.0].name.clone());
+                }
+            }
+        }
+        let mut forget = Vec::new();
+        for (id, overrides) in self.contexts.hidden_below(context) {
+            if !kept.contains_key(&overrides) {
+                forget.extend(self.remove_context(id));
+            }
+        }
+        self.forget_unused(forget);
+        let (priority, confirmed) = match self.contexts.get(context) {
+            Some(found) => (found.priority, found.confirmed.clone()),
+            None => Default::default(),
+        };
+        let mut hidden = Vec::new();
+        for (overrides, shown) in kept {
+            let id = match self.contexts.hidden(context, &overrides) {
+                Some(id) => {
+                    // As urgent as what it computes for.
+                    let found = self.contexts.get_mut(id).expect("the context");
+                    found.priority = priority;
+                    found.confirmed.clone_from(&confirmed);
+                    id
+                }
+                None => {
+                    let id = self.contexts.next_hidden();
+                    let values = overrides.iter().map(|(&k, v)| (k, Some(v.clone())));
+                    let mut made =
+                        Context::new(context, values.collect(), priority, confirmed.clone());
+                    made.overrides = Some(overrides);
+                    self.contexts.insert(id, made);
+                    self.instances.add_context(id);
+                    self.chosen.add(id, context);
+                    self.use_branches(id);
+                    id
+                }
+            };
+            self.demand.set_demanded(id, &shown);
+            hidden.push(id);
+        }
+        hidden
     }
 
     /// Drops the results of what every context resolves the nodes `nodes`
@@ -2156,8 +2283,10 @@ impl Engine {
         for &context in &contexts {
             self.use_branches(context);
         }
+        // Hidden ones are scheduled with the context they compute for.
         let (background, foreground): (Vec<ContextId>, Vec<ContextId>) = contexts
             .into_iter()
+            .filter(|&c| !self.contexts.is_hidden(c))
             .partition(|&c| self.contexts.is_background(c));
         // The instances given a state in this pass.
         let mut given = HashSet::new();
@@ -2210,6 +2339,10 @@ impl Engine {
             }
         }
         let needed = self.needed(context, order);
+        // What inputs overriding parameters take is computed first.
+        for hidden in self.overriding(context, &graph, &needed) {
+            self.schedule_in(hidden, given);
+        }
         for &id in order {
             if !self.owns_in(context, id) {
                 if self.place == Place::Server {
@@ -2245,9 +2378,13 @@ impl Engine {
         let names: BTreeSet<&String> = self.demand.demanded(context).collect();
         let named = graph.nodes().iter().filter(|n| names.contains(&n.name));
         let wanted = named.map(|n| n.id).chain(self.demand.wanted(context));
+        // Not what inputs overriding parameters take: that is computed in a
+        // hidden context.
+        let taken = |kind: EdgeKind| kind.carries_result() && kind != EdgeKind::Override;
         for node in wanted {
             found[node.0] = true;
-            for upstream in graph.upstream_nodes(node) {
+            let upstream = graph.reach([Vertex::Node(node)], Direction::Upstream, taken);
+            for upstream in upstream.into_iter().filter_map(Vertex::node) {
                 found[upstream.0] = true;
             }
         }
@@ -2438,7 +2575,8 @@ impl Engine {
         // Until a foreground context needs it.
         self.runs
             .set_background(run, self.contexts.is_background(context));
-        self.runs.started_in(run, context);
+        // That of a hidden context is the work of the one it computes for.
+        self.runs.started_in(run, self.contexts.visible(context));
         run
     }
 
@@ -2480,6 +2618,9 @@ impl Engine {
     ) -> Result<(), String> {
         if id == ROOT {
             return Err("the root context has the values of the inputs".into());
+        }
+        if id >= FIRST_HIDDEN_CONTEXT || self.contexts.is_hidden(parent) {
+            return Err(format!("context {id} would be one of the engine's own"));
         }
         if !self.contexts.contains(parent) {
             return Err(format!("there is no context {parent}"));
@@ -2529,6 +2670,19 @@ impl Engine {
         }
         self.forget_unused(forget);
         self.schedule();
+    }
+
+    /// Removes a context and those below it, as [`Self::drop_context`] does,
+    /// but schedules nothing; returns the runs for the worker to forget.
+    fn remove_context(&mut self, id: ContextId) -> Vec<RunId> {
+        let mut forget = Vec::new();
+        for context in self.contexts.remove(id) {
+            let states = self.instances.drop_context(context);
+            self.discard_states(states, &mut forget);
+            self.chosen.remove(context);
+            self.demand.drop_context(context);
+        }
+        forget
     }
 
     /// Whether there is such a context (the root always is).
@@ -2848,12 +3002,19 @@ impl Engine {
                 continue;
             }
             if let Binding::Node { node: from } = *binding {
-                match self.result_of(context, from) {
-                    Ok(run) => args.push(Arg::Result {
+                // An input overriding parameters takes it from a hidden context.
+                let source = match overrides_of(input) {
+                    None => Some(context),
+                    Some(overrides) => self.contexts.hidden(context, &overrides),
+                };
+                match source.map(|source| self.result_of(source, from)) {
+                    Some(Ok(run)) => args.push(Arg::Result {
                         name: input.name.clone(),
                         run,
                     }),
-                    Err(wait) => hold!(wait),
+                    Some(Err(wait)) => hold!(wait),
+                    // Made once the node is needed.
+                    None => pending = true,
                 }
                 continue;
             }
@@ -2973,6 +3134,13 @@ impl Engine {
         let pending = self.pending_in(ROOT, key);
         self.params.remember(self.chosen.graph(ROOT), key, pending);
     }
+}
+
+/// The values `input` overrides, if it does any.
+fn overrides_of(input: &Input) -> Option<Overrides> {
+    let overrides = input.overrides.iter();
+    let overrides: Overrides = overrides.map(|o| (o.key, o.value.clone())).collect();
+    (!overrides.is_empty()).then_some(overrides)
 }
 
 /// Whether `state` of `id` stays until something changes it.

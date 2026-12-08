@@ -2280,6 +2280,53 @@ fn queries_give_the_stored_results_as_a_data_frame() {
 }
 
 #[test]
+fn what_an_override_computed_is_stored_for_the_root_too() {
+    let path = script(
+        "import itertools\n\
+         from plexure import Parameter, bind, node, override\n\
+         calls = itertools.count()\n\
+         method = Parameter[str]('method')\n\
+         @node(persist=True, version='1')\n@bind(method=method)\n\
+         def solve(method: str, n: int) -> str:\n    return f'{method} {n} {next(calls)}'\n\
+         @node()\n@bind(exact=override(solve, method='exact'), fast=solve)\n\
+         def compare(exact: str, fast: str) -> str:\n    return f'{exact} | {fast}'\n",
+    );
+    let database = path.with_file_name("results.sqlite3");
+    let start = || {
+        let source = source(path.clone()).with_database(Some(database.clone()));
+        let session = Session::new(source);
+        session.wait_loaded();
+        session
+    };
+    let origin = |session: &Session, name: &str| {
+        let snapshot = wait_until(session, |s| finished(s, name));
+        match node(&snapshot, name) {
+            NodeState::Done { output, origin, .. } => (output.text.clone(), *origin),
+            other => panic!("{other:?}"),
+        }
+    };
+    let first = start();
+    set(&first, "method", "fast");
+    set(&first, "solve.n", "1");
+    let (compared, _) = origin(&first, "compare");
+    let (exact, fast) = compared.split_once(" | ").unwrap();
+    assert!(
+        exact.starts_with("exact 1 ") && fast.starts_with("fast 1 "),
+        "{compared}"
+    );
+    drop(first);
+
+    // What the override computed is the root's for the same values.
+    let second = start();
+    set(&second, "method", "exact");
+    set(&second, "solve.n", "1");
+    assert_eq!(
+        origin(&second, "solve"),
+        (exact.to_owned(), Origin::Database)
+    );
+}
+
+#[test]
 fn results_of_db_nodes_survive_the_session() {
     let path = script(
         "import itertools\n\

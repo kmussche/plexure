@@ -636,6 +636,14 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
             if let Some(transform) = &input.transform {
                 entry["transform"] = Json::String(transform.text.clone());
             }
+            // What the node it takes is computed with, which no column says.
+            if !input.overrides.is_empty() {
+                let overrides = input.overrides.iter().map(|o| {
+                    let name = graph.parameter_label(o.key);
+                    (name, Json::String(o.value.clone()))
+                });
+                entry["overrides"] = Json::Object(overrides.collect());
+            }
             inputs.push(entry);
         }
         inputs.sort_by_key(|input| input["name"].to_string());
@@ -977,6 +985,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         }
     }
 
@@ -1179,6 +1188,34 @@ mod tests {
             text: "lambda v: v + 1".into(),
         });
         assert_ne!(fingerprint(&g), transformed);
+    }
+
+    #[test]
+    fn what_an_input_overrides_is_in_the_fingerprint_and_no_column() {
+        use crate::graph::Override;
+        let of = |g: &GraphBuilder| table(&g.clone().build().unwrap(), TOTAL, "a.py").unwrap();
+        let plain = of(&graph());
+        let columns = |t: &Table| t.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert!(columns(&plain).contains(&"p:%53cale".to_owned()));
+        let scale = ParamKey::Explicit {
+            parameter: ParamId(0),
+        };
+        let mut g = graph();
+        g.nodes[1].inputs[0].overrides = vec![Override {
+            key: scale,
+            value: "2".into(),
+        }];
+        let overridden = of(&g);
+        assert_ne!(overridden.fingerprint, plain.fingerprint);
+        assert!(
+            overridden
+                .fingerprint
+                .contains(r#""overrides":{"Scale":"2"}"#)
+        );
+        // `total` takes `Scale` through the override only.
+        assert!(!columns(&overridden).contains(&"p:%53cale".to_owned()));
+        g.nodes[1].inputs[0].overrides[0].value = "3".into();
+        assert_ne!(of(&g).fingerprint, overridden.fingerprint);
     }
 
     /// `quick(q)` and `exact(e)` with versions, `pick` taking one of them by

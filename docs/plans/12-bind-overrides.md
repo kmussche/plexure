@@ -76,3 +76,44 @@ whether the override, a tab or the root asks for it.
   through such an edge); the typed graph gets the new edge kind.
 - Spec: binding and edge kinds; guide: `override`.
 - Example: an example comparing two settings of the same node.
+
+## Done
+
+As planned in the decision (hidden contexts, results shared by instance), with these
+differences:
+
+- **No fixed parts in the consumers' keys.** The override values are constants of the
+  graph, like the code of a node: memory is cleared on every reload, and the `persist`
+  fingerprint has them (`"overrides": {label: value}` in the input's entry), so a
+  changed override is another fingerprint. Adding them to `Key` would have changed the
+  key of nothing in a given graph. `Input::overrides` is `Vec<Override { key, value }>`,
+  ordered by parameter.
+- **Parameter sets through the edge** are the source's computed with the overridden
+  values fixed, less those parameters (`Index::parameters_under`): a conditional
+  upstream whose condition is overridden takes the branch the value chooses, so its
+  other branches' parameters do not count. For the sets to stay exact, the builder
+  (`check_overrides`, `GraphError::BadOverride`) also refuses an override of a parameter
+  which a deciding node (`conditional(..., node)`), a node defining a parameter or the
+  key of a table of metadata upstream depends on (what those decide is not known from
+  the graph), overrides in browser nodes, of inputs not bound to a node (conditional
+  ones too: the v2 of the plan), and duplicates. A name not in the source's parameter
+  set (under any branch) says which it depends on. `override` of a node returning a
+  `Parameter` is a `TypeError`.
+- **No `engine/resolve.rs`**: plan 09 put resolution into `engine.rs`/`instances.rs`.
+  `Engine::overriding` (called by `schedule_in` after `needed`) makes, keeps or drops
+  the hidden contexts (`Context::overrides`, ids from `FIRST_HIDDEN_CONTEXT` = `3 << 30`,
+  between client ids and `FIRST_SESSION_CONTEXT`), one per (context, overrides), with the
+  names of the sources in view, and schedules each right away so that `next_state` of
+  the consumer finds the source's state. A hidden context is kept while a node of its
+  parent needs it, or (in a visible parent) has a result from it, so that nothing is
+  recomputed when the consumer settles; hidden ones below hidden ones only while needed,
+  which keeps them from multiplying. They also go with their parent and on `set_graph`.
+- Things the plan did not say: runs in a hidden context count as runs of the nearest
+  visible context (Runs view); `confirm_in`/`resume_in` reach the hidden contexts below
+  (a `Blocked` ticket the consumer shows is of the hidden context); `let_go` and
+  `invalidate_in` of an instance in a hidden context release what took it in the
+  context above (`overriding_above`), so Recompute of `solve` in any context sharing it
+  reaches `compare`. Priority and confirmed nodes are copied from the parent every pass.
+- `plexure show` prints the input as `exact=solve with method=exact`; the edge is
+  "override" in its tooltip and among "Data" for highlighting. `Graph::same_shape`
+  compares overrides (browsers' followers).

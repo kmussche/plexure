@@ -15,6 +15,7 @@ fn input(name: &str, ty: &str, binding: Binding) -> Input {
         default: None,
         choices: None,
         transform: None,
+        overrides: Vec::new(),
     }
 }
 
@@ -552,6 +553,7 @@ fn a_server_computes_browser_nodes_only_without_browsers() {
         default: None,
         choices: None,
         transform: None,
+        overrides: Vec::new(),
     };
     let show = graph.add_node("show", None, vec![input], "int").unwrap();
     graph.nodes[show.0].browser = true;
@@ -3222,3 +3224,4 @@ fn a_branch_of_an_unused_parameter_gives_nothing_too() {
 }
 
 mod contexts;
+mod overrides;

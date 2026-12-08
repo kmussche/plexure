@@ -559,6 +559,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         g.add_node("data", None, vec![x], "int").unwrap();
         g.build().unwrap()
@@ -1035,6 +1036,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         g.add_node("plot", None, vec![setter], "int").unwrap();
         let mut engine = Engine::new(Place::All);

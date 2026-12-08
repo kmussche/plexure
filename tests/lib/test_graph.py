@@ -657,6 +657,84 @@ def test_transforms_are_recorded_with_their_text():
     assert plexure.transform(rows, len).text == "len"
 
 
+class Method(enum.Enum):
+    EXACT = "exact"
+    FAST = "fast"
+
+
+def test_overrides_are_recorded_by_parameter_with_the_text_of_their_values():
+    method = Parameter[Method]("method")
+    tolerance = Parameter[float]("tolerance", min=0.0)
+
+    @node()
+    @bind(method=method, tolerance=tolerance)
+    def solve(method: Method, tolerance: float, steps: int) -> float:
+        return 0.0
+
+    @node()
+    @bind(
+        exact=plexure.override(solve, method=Method.EXACT, **{"solve.steps": 10}),
+        named=plexure.override(solve, method="FAST", tolerance=0.5),
+        fast=solve,
+        rounded=plexure.transform(plexure.override(solve, tolerance=1), round),
+    )
+    def compare(exact: float, named: float, fast: float, rounded: int) -> float:
+        return exact - fast
+
+    graph = plexure.graph()
+    inputs = {i["name"]: i for i in by_name(graph, "compare")["inputs"]}
+
+    def explicit(parameter: int) -> dict[str, object]:
+        return {"kind": "explicit", "parameter": parameter}
+
+    assert inputs["exact"]["binding"] == {"kind": "node", "node": 0}
+    assert inputs["exact"]["overrides"] == [
+        {"key": explicit(0), "value": "EXACT"},
+        {"key": {"kind": "implicit", "node": 0, "input": 2}, "value": "10"},
+    ]
+    assert inputs["named"]["overrides"] == [
+        {"key": explicit(0), "value": "FAST"},
+        {"key": explicit(1), "value": "0.5"},
+    ]
+    assert "overrides" not in inputs["fast"]
+    assert inputs["rounded"]["overrides"] == [{"key": explicit(1), "value": "1"}]
+    assert inputs["rounded"]["transform"] == {"text": "round"}
+    assert "override(solve, tolerance=1)" == repr(plexure.override(solve, tolerance=1))
+
+
+def test_wrong_overrides_are_errors():
+    tolerance = Parameter[float]("tolerance", min=0.0)
+
+    @node()
+    @bind(tolerance=tolerance)
+    def solve(tolerance: float) -> float:
+        return tolerance
+
+    @node()
+    def limit() -> Parameter[int]:
+        return Parameter[int](min=0)
+
+    def bound(**values: object) -> None:
+        @node()
+        @bind(x=plexure.override(solve, **values))
+        def taking(x: float) -> float:
+            return x
+
+    with pytest.raises(ValueError, match="does not depend on: it depends on tolerance"):
+        bound(steps=1)
+    with pytest.raises(ValueError, match="cannot set `tolerance` to 'x'"):
+        bound(tolerance="x")
+    with pytest.raises(ValueError, match="cannot set `tolerance` to `-1`"):
+        bound(tolerance=-1)
+    with pytest.raises(TypeError, match="at least one"):
+        plexure.override(solve)
+    with pytest.raises(TypeError, match="takes a node, not"):
+        plexure.override(plexure.transform(solve, abs), tolerance=1)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(TypeError, match="defines a parameter"):
+        plexure.override(limit, x=1)
+    assert [n["name"] for n in plexure.graph()["nodes"]] == ["solve", "limit"]
+
+
 def test_wrong_transforms_are_errors():
     @node()
     def rows() -> list:

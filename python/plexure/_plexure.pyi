@@ -225,13 +225,32 @@ def conditional(source: Any, condition: Any = None) -> Conditional:
     the second one.
     """
 
+class Override:
+    """A node computed with some parameters set otherwise, to bind an input to
+    (made by :func:`override`)."""
+
+    def __init__(self, node: Node[..., Any], values: Mapping[str, object]) -> None: ...
+
+def override(node: Node[..., Any], /, **values: object) -> Override:
+    """``node`` computed as if the parameters named here had these values,
+    whatever the user set, to bind an input to:
+    ``@bind(exact=override(solve, method="exact"), fast=solve)``.
+
+    A name is that of an explicit parameter, or ``node.input`` for an implicit
+    one; it has to be one ``node`` depends on, and the value one it may have
+    (of an enum or ``Literal`` the member, value or name). The overridden
+    parameters do not affect the node taking the input through it. The result
+    is shared with every other place computing ``node`` for the same values:
+    results kept with ``cache`` or ``persist`` are found by both.
+    """
+
 class Transform:
     """What a source gives, passed through a function, to bind an input to
     (made by :func:`plexure.transform`)."""
 
     def __init__(
         self,
-        source: Node[..., Any] | Parameter[Any] | _Query | Conditional,
+        source: Node[..., Any] | Parameter[Any] | _Query | Conditional | Override,
         function: Callable[[Any], object],
         text: str,
     ) -> None: ...
@@ -245,10 +264,12 @@ def bind(
     | _Query
     | Setter
     | Conditional
+    | Override
     | Transform,
 ) -> _Bind:
     """Bind inputs of a function to other nodes, explicit parameters, queries,
-    setters, one of several sources by :func:`conditional`, or what one of
+    setters, one of several sources by :func:`conditional`, a node computed
+    with some parameters set otherwise by :func:`override`, or what one of
     these gives passed through a function, by :func:`plexure.transform`.
 
     Bound to a node returning a ``Parameter``, an input gets the value of that

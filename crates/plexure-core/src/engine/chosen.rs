@@ -151,6 +151,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let p = g.add_parameter("int", Some("p".into()));
         let q = g.add_parameter("int", Some("q".into()));

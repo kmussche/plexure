@@ -325,7 +325,141 @@ impl Graph {
         // Setting a parameter upstream of a node would be a cycle too.
         index.sort(self)?;
         self.check_editors(&index)?;
+        self.check_overrides()?;
         Ok(index)
+    }
+
+    /// That inputs override only what they can ([`Input::overrides`]): of an
+    /// input bound to a node (not of a browser node), parameters the node
+    /// depends on with some choice of branches, each once, with values they
+    /// may have; and none which would decide otherwise than where the input's
+    /// node is computed what the node takes or what a parameter is like (those
+    /// a node deciding a conditional binding or defining a parameter depends
+    /// on, or a table of metadata is kept by). Then what a node depends on
+    /// through an override is known from the graph.
+    fn check_overrides(&self) -> Result<(), GraphError> {
+        let overriding = self.nodes.iter().flat_map(|n| &n.inputs);
+        if overriding.clone().all(|i| i.overrides.is_empty()) {
+            return Ok(());
+        }
+        // What any choice of branches makes a node depend on.
+        let mut wide = Index::new(&self.nodes, &self.parameters, true);
+        wide.sort(self)?;
+        for node in self.nodes.iter() {
+            for input in node.inputs.iter().filter(|i| !i.overrides.is_empty()) {
+                let bad = |why: String| {
+                    Err(GraphError::BadOverride(format!(
+                        "`{}.{}` {why}",
+                        node.name, input.name
+                    )))
+                };
+                let Binding::Node { node: from } = input.binding else {
+                    return bad(
+                        "overrides parameters, which only an input bound to a node can".into(),
+                    );
+                };
+                if node.browser {
+                    return bad("overrides parameters, which a browser node cannot".into());
+                }
+                let Some(source) = self.node(from) else {
+                    return Err(GraphError::UnknownNode(from));
+                };
+                for (j, o) in input.overrides.iter().enumerate() {
+                    let name = self.parameter_label(o.key);
+                    if input.overrides[..j].iter().any(|p| p.key == o.key) {
+                        return bad(format!("overrides `{name}` more than once"));
+                    }
+                    if !wide.parameter_sets[from.0].contains(&o.key) {
+                        let known: Vec<String> = wide.parameter_sets[from.0]
+                            .iter()
+                            .map(|&k| self.parameter_label(k))
+                            .collect();
+                        let known = match known.is_empty() {
+                            true => "it depends on none".to_owned(),
+                            false => format!("it depends on {}", known.join(", ")),
+                        };
+                        return bad(format!(
+                            "overrides `{name}`, which `{}` does not depend on: {known}",
+                            source.name
+                        ));
+                    }
+                    let Some(kind) = self.parameter_kind(o.key) else {
+                        return bad(format!("overrides `{name}`, which cannot be given a value"));
+                    };
+                    let limits = match o.key {
+                        ParamKey::Explicit { parameter } => self
+                            .parameter(parameter)
+                            .map(|p| &p.limits)
+                            .filter(|l| !l.is_empty()),
+                        ParamKey::Implicit { .. } => None,
+                    };
+                    let checked = match limits {
+                        Some(limits) => limits.parse(kind, &o.value),
+                        None => kind.parse(&o.value),
+                    };
+                    if let Err(why) = checked {
+                        return bad(format!("cannot set `{name}` to `{}`: {why}", o.value));
+                    }
+                    if let Some(why) = self.decided_with(&wide, from, o.key) {
+                        return bad(format!("cannot override `{name}`: {why}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What `key` decides of what `node` is computed from, besides its own
+    /// value, if anything (see [`Self::check_overrides`]).
+    fn decided_with(&self, wide: &Index, node: NodeId, key: ParamKey) -> Option<String> {
+        let mut nodes = reach(
+            [Vertex::Node(node)],
+            Direction::Upstream,
+            |vertex| wide.incoming(vertex),
+            EdgeKind::carries_result,
+        );
+        nodes.insert(Vertex::Node(node));
+        let name = |id: NodeId| self.node(id).map_or("", |n| n.name.as_str());
+        let depends = |id: NodeId| wide.parameter_sets[id.0].contains(&key);
+        for n in nodes
+            .iter()
+            .filter_map(|v| v.node())
+            .filter_map(|id| self.node(id))
+        {
+            for input in &n.inputs {
+                match input.binding {
+                    Binding::Conditional(ref c) if c.by_node.is_some_and(depends) => {
+                        return Some(format!(
+                            "`{}`, which decides what `{}.{}` takes, depends on it",
+                            name(c.by_node.unwrap_or(node)),
+                            n.name,
+                            input.name
+                        ));
+                    }
+                    Binding::Table { table, all: false }
+                        if self.table_key(table).contains(&key) =>
+                    {
+                        return Some(format!(
+                            "the records of `{}`, which `{}` takes, are kept by it",
+                            self.table(table).map_or("", |t| t.name.as_str()),
+                            n.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let defined = wide.parameter_sets[node.0].iter().filter_map(|&q| {
+            let source = self.parameter_source(q)?;
+            depends(source).then_some((q, source))
+        });
+        defined.into_iter().next().map(|(q, source)| {
+            format!(
+                "`{}`, which says what `{}` is like, depends on it",
+                name(source),
+                self.parameter_label(q)
+            )
+        })
     }
 
     /// That the tables of metadata are valid by themselves.
@@ -542,7 +676,11 @@ impl Graph {
                 let (from, _) = edge.nodes()?;
                 let needed = matches!(
                     edge.kind,
-                    EdgeKind::Data | EdgeKind::Branch | EdgeKind::DisplayData | EdgeKind::Decision
+                    EdgeKind::Data
+                        | EdgeKind::Override
+                        | EdgeKind::Branch
+                        | EdgeKind::DisplayData
+                        | EdgeKind::Decision
                 );
                 self.node(from).filter(|from| needed && from.browser)
             });

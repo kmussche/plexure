@@ -569,6 +569,45 @@ property.
 - **Keys.** Like the code of the node, a transform is not part of cache keys. The
   fingerprint of a `persist` node has its text (see "Database").
 
+### Overrides
+`@bind(exact=override(solve, method="exact"), fast=solve)` gives `exact` the result of
+`solve` as if `method` were `"exact"`, whatever the user set, and `fast` that of `solve`
+with the user's values: the same node, under other values, not a copy.
+- **Names and values.** `override(node, **values)` (`Override` in the binding) names
+  parameters as `plexure show` and `set` do: an explicit parameter by its name, an
+  implicit one as `node.input` (passed as `**{"solve.steps": 10}`). Each has to be one the
+  node depends on with some choice of branches; the error of one which is not lists those
+  it depends on. A value is a Python value of the parameter's type, stored as the text it
+  would be entered as (of choices the label; an enum member or its name, a
+  `Literal` value); one of another type, or which the limits of an explicit parameter
+  refuse, is an error when the node is made. `override(node)` without values, of
+  something else than a node (a transform: write `transform(override(...), f)` instead),
+  or of a node returning a `Parameter` is a `TypeError`.
+- **Not allowed** (`GraphError::BadOverride`, a `ValueError` when the node is made): of an
+  input not bound to a node (also conditional ones), in a browser node, and of a parameter
+  which a node deciding a conditional binding, a node defining a parameter or the key of a
+  table of metadata upstream depends on: what those decide could not be known from the
+  graph. A parameter which is the condition of a conditional binding upstream may be
+  overridden: the branch its value chooses is known.
+- **In the graph.** The overrides are an attribute of the input (`Input::overrides`:
+  parameter and text, ordered by parameter), and its edge is an `EdgeKind::Override`
+  edge: like a data edge it orders, the node waits for its source and gets its result,
+  and it is upstream, but it does not pass the overridden parameters (`Passes::Overridden`):
+  the parameter set of the node through it is that of the source with the overridden
+  values (whose branches are chosen by them), less the overridden parameters. So a node
+  taking `solve` through `exact` only does not depend on `method`; one also taking it as
+  `fast` does. The graph view shows the input as `exact: float  · method=exact` (before a
+  transform's `· via`), `plexure show` as `exact=solve with method=exact`, and the edge's
+  kind is "override", among "Data" for highlighting.
+- **Computing.** The engine computes the source in a **hidden context** below the context
+  of the node taking it, which sets the overridden values (see "Contexts"). So results are
+  shared: `solve` for `method="exact"` is computed once whether an override, a tab with
+  fixed values or the root asks for it, and what `cache` or `persist` keep of it is found
+  by each of them.
+- **Keys.** The overridden values are not columns of the node taking the input; the
+  fingerprint of a `persist` node has them (see "Database"), so changing one is another
+  fingerprint.
+
 An input can also be bound to all stored results of a node, with
 `@bind(all=query(experiment))`; see "Queries".
 
@@ -730,7 +769,8 @@ The settings are:
   indirectly; "Downstream" (violet), everything that depends on it; or "Both" (the
   default). Each has its color, more subtle than that of the selection.
 - **Edges followed**, each type on or off by itself:
-  - "Data" (on at first): from a node to those bound to its result.
+  - "Data" (on at first): from a node to those bound to its result, also through an
+    override (see "Overrides").
   - "Parameters" (on at first): from a parameter to the nodes it is an input of. An
     implicit parameter is related to its node in this way; nothing is upstream of it.
   - "Parameter definitions": from a node to the parameter it defines (see "Parameters
@@ -1471,7 +1511,8 @@ upstream of it: the names of the nodes and of their inputs, what each input is b
 the input does without, and each branch with the value which chooses it and what it is, but
 not which one is in use),
 the text of transforms (see "Transforms": so changing one is another fingerprint, which
-"Clear" or another `version` resolves), and the Python defaults of the inputs whose
+"Clear" or another `version` resolves), what inputs override with which values (see
+"Overrides"), and the Python defaults of the inputs whose
 parameter cannot be given a value. It does not
 include code, docstrings, annotations or versions. Of constants of conditional bindings only
 their labels count: change the `version` when a constant changes.
@@ -1793,6 +1834,19 @@ that of a stale run.
   context the plot is shown in (see "Values per tab").
 - **Browser nodes** are computed by browsers for the root only. In other contexts the
   server computes them itself (see "Nodes in the browser").
+
+**Hidden contexts.** For an input which overrides parameters (see "Overrides") the engine
+makes a context of its own below the context of the node taking it, which sets the
+overridden values: one per context and set of overrides which some node there needs (or
+has computed), shared by all such inputs, and dropped with that context, when nothing
+there needs it any more, or when the graph changes. It computes the sources those inputs
+take, with what they need, and has the priority of the context above it and the `confirm`
+nodes it runs without asking. Hidden contexts are in no snapshot and take no actions:
+what is done in a context is done in its hidden ones too where it concerns them (confirming
+a call or resuming a node they wait for), runs in them count as runs of the context above
+(see "Runs"), and what drops or computes again a result of one also does so for what the
+context above took from it. Their ids, from `3 << 30` (`FIRST_HIDDEN_CONTEXT`) on, are never
+given to a context of a client (from 1 up) or of the session (sweeps, from `1 << 31` on).
 
 **Priority.** A context is a foreground one or a background one; those of sweeps are
 background ones, all others foreground ones. A background context starts a computation only while nothing a

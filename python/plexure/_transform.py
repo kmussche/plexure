@@ -11,21 +11,21 @@ from typing import TYPE_CHECKING, Any
 from ._plexure import Transform
 
 if TYPE_CHECKING:
-    from ._plexure import Conditional, Node, Parameter, _Query
+    from ._plexure import Conditional, Node, Override, Parameter, _Query
 
 # What the graph says of a function, at most.
 MAX_TEXT = 60
 
 
 def transform(
-    source: Node[..., Any] | Parameter[Any] | _Query | Conditional,
+    source: Node[..., Any] | Parameter[Any] | _Query | Conditional | Override,
     function: Callable[[Any], object],
 ) -> Transform:
     """What ``source`` gives, passed through ``function``, to bind an input to:
     ``@bind(count=transform(table, lambda df: df.height))``.
 
-    ``source`` is a node, a Parameter, a node returning one, ``query(node)`` or
-    :func:`conditional`. The function runs in every run of the node, just before
+    ``source`` is a node, a Parameter, a node returning one, ``query(node)``,
+    :func:`conditional` or :func:`override`. The function runs in every run of the node, just before
     it is called, and only when the input is given something; the input's
     annotation is of what it returns. Keep it cheap: its result is not cached.
     """

@@ -4,7 +4,11 @@
 use super::{
     Binding, Edge, EdgeKind, Graph, GraphError, Node, NodeId, ParamKey, Parameter, Passes, Vertex,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+/// Parameters with values given in the graph, by [`super::Input::overrides`].
+type Fixed = BTreeMap<ParamKey, String>;
 
 /// The edges by their ends, and what follows from them.
 #[derive(Debug, Default)]
@@ -148,7 +152,7 @@ impl Index {
                         branch = true;
                         used |= !self.inactive[to.0];
                     }
-                    EdgeKind::Data if self.branch_fed[to.0] => {
+                    EdgeKind::Data | EdgeKind::Override if self.branch_fed[to.0] => {
                         branch = true;
                         used |= !self.inactive[to.0];
                     }
@@ -167,13 +171,41 @@ impl Index {
     /// The parameters which affect the result of `node`, given those of what it
     /// takes from.
     fn parameters_of(&self, graph: &Graph, node: &Node) -> BTreeSet<ParamKey> {
-        let mut found = BTreeSet::new();
+        self.parameters_under(graph, node, &Fixed::new(), &mut HashMap::new())
+    }
+
+    /// The parameters which affect the result of `node` where those of `fixed`
+    /// have the values it says (those of overrides downstream): a conditional
+    /// binding decided by one of them takes the branch its value chooses.
+    /// Without any, those of the nodes it takes from are known; else they are
+    /// found again, and kept in `found` (by node, for `fixed`).
+    fn parameters_under(
+        &self,
+        graph: &Graph,
+        node: &Node,
+        fixed: &Fixed,
+        found: &mut HashMap<NodeId, Arc<BTreeSet<ParamKey>>>,
+    ) -> BTreeSet<ParamKey> {
+        let mut set = BTreeSet::new();
         for (i, input) in node.inputs.iter().enumerate() {
             if let Binding::Table { table, all: false } = input.binding {
-                found.extend(graph.table_key(table));
+                set.extend(graph.table_key(table));
                 continue;
             }
-            let edges = input.binding.edges_in(node.id, i, self.wide);
+            // A branch chosen by a value the graph gives, whatever the choice.
+            let mut input = std::borrow::Cow::Borrowed(input);
+            if let Binding::Conditional(conditional) = &input.binding
+                && !self.wide
+                && let Some(value) = conditional
+                    .condition_key(node.id, i)
+                    .and_then(|key| fixed.get(&key))
+            {
+                let chosen = conditional.branch_for(value);
+                if let Binding::Conditional(c) = &mut input.to_mut().binding {
+                    c.chosen = chosen;
+                }
+            }
+            let edges = input.edges_in(node.id, i, self.wide);
             let parameters = &graph.parameters;
             let edges: Vec<Edge> = edges
                 .into_iter()
@@ -181,13 +213,13 @@ impl Index {
                 .collect();
             if edges.is_empty() {
                 // An implicit one, if it is a parameter at all.
-                found.extend(graph.input_parameter(node.id, i));
+                set.extend(graph.input_parameter(node.id, i));
             }
             // The one which decides, by itself.
             if let Binding::Conditional(conditional) = &input.binding
                 && conditional.selects_itself()
             {
-                found.insert(ParamKey::Implicit {
+                set.insert(ParamKey::Implicit {
                     node: node.id,
                     input: i,
                 });
@@ -195,15 +227,51 @@ impl Index {
             for edge in edges {
                 match (edge.kind.passes(), edge.from) {
                     (Passes::All, Vertex::Node(from)) => {
-                        found.extend(self.parameter_sets[from.0].iter().copied());
+                        set.extend(self.under(graph, from, fixed, found).iter().copied());
+                    }
+                    (Passes::Overridden, Vertex::Node(from)) => {
+                        let overridden = input.overrides.iter();
+                        let mut inner = fixed.clone();
+                        inner.extend(overridden.map(|o| (o.key, o.value.clone())));
+                        let upstream = self.under(graph, from, &inner, &mut HashMap::new());
+                        let kept = upstream
+                            .iter()
+                            .filter(|key| !input.overrides.iter().any(|o| o.key == **key));
+                        set.extend(kept.copied());
                     }
                     (Passes::Itself, Vertex::Parameter(parameter)) => {
-                        found.insert(ParamKey::Explicit { parameter });
+                        set.insert(ParamKey::Explicit { parameter });
                     }
                     _ => {}
                 }
             }
         }
-        found
+        set
+    }
+
+    /// The parameters which affect the result of `node` where those of `fixed`
+    /// have the values it says, see [`Self::parameters_under`].
+    fn under(
+        &self,
+        graph: &Graph,
+        node: NodeId,
+        fixed: &Fixed,
+        found: &mut HashMap<NodeId, Arc<BTreeSet<ParamKey>>>,
+    ) -> Arc<BTreeSet<ParamKey>> {
+        // What decides no branch is as without.
+        let decides = |key: &ParamKey| {
+            graph
+                .conditionals()
+                .any(|(n, i, c)| c.condition_key(n, i) == Some(*key))
+        };
+        if !fixed.keys().any(decides) {
+            return Arc::new(self.parameter_sets[node.0].clone());
+        }
+        if let Some(set) = found.get(&node) {
+            return set.clone();
+        }
+        let set = Arc::new(self.parameters_under(graph, &graph.nodes[node.0], fixed, found));
+        found.insert(node, set.clone());
+        set
     }
 }

@@ -1894,6 +1894,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let f = g.add_node("F", None, vec![x], returns).unwrap();
         g.nodes[f.0].storage = Storage {
@@ -1948,6 +1949,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let one = |p| vec![input("n", Binding::Parameter { parameter: p })];
         let quick = g.add_node("quick", None, one(q), "int").unwrap();
@@ -2212,6 +2214,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         other.nodes[0].inputs.push(unfillable);
         let fingerprint = prepare(&mut results, &other.clone().build().unwrap()).unwrap_err();
@@ -2237,6 +2240,7 @@ mod tests {
                 default: None,
                 choices: None,
                 transform: None,
+                overrides: Vec::new(),
             });
         }
         g.build().unwrap()
@@ -2488,6 +2492,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         });
         let after = after.build().unwrap();
         let mut database = opened(&after);

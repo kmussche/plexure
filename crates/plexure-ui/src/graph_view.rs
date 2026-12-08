@@ -264,7 +264,7 @@ pub fn draw(
         };
         paths.push((edge, bezier(from, to, edge_stroke).flatten(Some(0.5))));
         match edge.kind {
-            EdgeKind::Data | EdgeKind::DisplayData | EdgeKind::Decision => {
+            EdgeKind::Data | EdgeKind::Override | EdgeKind::DisplayData | EdgeKind::Decision => {
                 curve(ui, from, to, edge_stroke)
             }
             // Dashed: not the result of the node, but all that is stored.
@@ -507,6 +507,10 @@ pub fn draw(
                     format!("{}: {}", input.name, input.ty),
                     visuals.text_color(),
                 ),
+            };
+            let text = match plexure_core::command::overrides(graph, input) {
+                Some(overrides) => format!("{text}  · {overrides}"),
+                None => text,
             };
             let text = match &input.transform {
                 Some(transform) => format!("{text}  · via {}", transform.text),

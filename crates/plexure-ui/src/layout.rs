@@ -96,6 +96,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         g.add_node(
             "c",

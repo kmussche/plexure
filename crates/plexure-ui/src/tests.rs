@@ -193,6 +193,25 @@ fn the_graph_view_says_what_transforms_an_input() {
 }
 
 #[test]
+fn the_graph_view_says_what_an_input_overrides() {
+    let mut g = GraphBuilder::new();
+    let method = g.add_parameter("str", Some("method".into()));
+    let by = input("method", "str", Binding::Parameter { parameter: method });
+    let solve = g.add_node("solve", None, vec![by], "float").unwrap();
+    let mut exact = input("exact", "float", Binding::Node { node: solve });
+    exact.overrides = vec![plexure_core::graph::Override {
+        key: ParamKey::Explicit { parameter: method },
+        value: "exact".into(),
+    }];
+    let fast = input("fast", "float", Binding::Node { node: solve });
+    g.add_node("compare", None, vec![exact, fast], "float")
+        .unwrap();
+    let (_, harness) = connected(g.build().unwrap());
+    harness.get_by_label("exact: float  · method=exact");
+    harness.get_by_label("fast: float");
+}
+
+#[test]
 fn values_are_committed_on_enter_and_computations_are_shown() {
     let (mock, mut harness) = connected(sample());
     let compute = mock.run_of(0);
@@ -4687,6 +4706,7 @@ fn long_runs_show_progress_and_can_be_cancelled() {
         default: None,
         choices: None,
         transform: None,
+        overrides: Vec::new(),
     };
     let inputs = vec![
         input("report", Binding::Progress),

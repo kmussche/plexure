@@ -196,6 +196,20 @@ pub struct Input {
     /// function is called (`plexure.transform`); the annotation is of its result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform>,
+    /// Of an input bound to a node, parameters which the node is computed
+    /// with in other values than the consumer's (`plexure.override`): the
+    /// input takes the result of the node in a context below the consumer's
+    /// which sets them. Ordered by parameter, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<Override>,
+}
+
+/// A parameter an input overrides ([`Input::overrides`]) and its value there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Override {
+    pub key: ParamKey,
+    /// As it would be entered: of choices, the label.
+    pub value: String,
 }
 
 /// A function applied to what an input is given ([`Input::transform`]). The
@@ -608,6 +622,8 @@ pub enum GraphError {
     Cycle,
     /// A browser node has to do with annotations.
     BrowserAnnotations(String),
+    /// An input overrides parameters which it cannot: why.
+    BadOverride(String),
     Json(String),
 }
 
@@ -631,7 +647,9 @@ impl fmt::Display for GraphError {
                     "node `{node}` uses a table of metadata which does not exist"
                 )
             }
-            Self::BadMetadata(why) | Self::BadConditional(why) => write!(f, "{why}"),
+            Self::BadMetadata(why) | Self::BadConditional(why) | Self::BadOverride(why) => {
+                write!(f, "{why}")
+            }
             Self::BadSource(node) => write!(f, "node `{node}` cannot define a parameter"),
             Self::BadOptional(parameter) => write!(
                 f,
@@ -848,7 +866,10 @@ impl Graph {
                     && a.browser == b.browser
                     && a.inputs.len() == b.inputs.len()
                     && a.inputs.iter().zip(&b.inputs).all(|(a, b)| {
-                        a.name == b.name && a.binding.same_as(&b.binding) && a.choices == b.choices
+                        a.name == b.name
+                            && a.binding.same_as(&b.binding)
+                            && a.choices == b.choices
+                            && a.overrides == b.overrides
                     })
             })
     }
@@ -1053,6 +1074,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let selector = |parameter| Selector {
             column: "x".into(),
@@ -1111,6 +1133,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         }
     }
 
@@ -1754,6 +1777,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let b = g.add_node("b", None, vec![bound(a)], "int").unwrap();
         g.nodes[b.0].browser = true;
@@ -2184,5 +2208,113 @@ mod tests {
             change(&|b| b.nodes[pick.0].inputs[1].binding = decided.clone()),
             Err(GraphError::BadConditional(_))
         ));
+    }
+
+    /// `node` taking `from` as `x` with `overrides`, added to `g`.
+    fn overriding(
+        g: &mut GraphBuilder,
+        from: NodeId,
+        overrides: &[(ParamKey, &str)],
+    ) -> Result<NodeId, GraphError> {
+        let mut x = input("x", Binding::Node { node: from });
+        x.overrides = overrides
+            .iter()
+            .map(|&(key, value)| Override {
+                key,
+                value: value.into(),
+            })
+            .collect();
+        g.try_add(Vec::new(), Vec::new(), Node::new("over", vec![x], "int"))
+    }
+
+    #[test]
+    fn what_an_input_overrides_does_not_affect_its_node() {
+        let (g, [a, b, pick], [p, q, which]) = picking(Some(1));
+        let key = |parameter| ParamKey::Explicit { parameter };
+        let mut g = g.to_builder();
+        // Choosing the branch: whatever the choice, `over` takes `a`'s.
+        let over = overriding(&mut g, pick, &[(key(which), "a")]).unwrap();
+        let g = g.build().unwrap();
+        assert_eq!(g.parameter_set(over), &[key(p)].into());
+        let chosen = g.choose(&[(pick, 0, Some(0))]);
+        assert_eq!(chosen.parameter_set(over), &[key(p)].into());
+        // Another input taking it as it is depends on it, and the branch.
+        let mut g = g.to_builder();
+        let mut x = input("x", Binding::Node { node: pick });
+        x.overrides = vec![Override {
+            key: key(q),
+            value: "3".into(),
+        }];
+        let y = input("y", Binding::Node { node: pick });
+        let both = g
+            .try_add(Vec::new(), Vec::new(), Node::new("both", vec![x, y], "int"))
+            .unwrap();
+        let g = g.build().unwrap();
+        assert_eq!(g.parameter_set(both), &[key(q), key(which)].into());
+        let edges: Vec<EdgeKind> = g.incoming(Vertex::Node(both)).map(|e| e.kind).collect();
+        assert_eq!(edges, [EdgeKind::Override, EdgeKind::Data]);
+        assert!(g.downstream_nodes(b).contains(&both));
+        assert!(!g.downstream_set(key(q)).contains(&over));
+        let _ = a;
+    }
+
+    #[test]
+    fn an_input_overrides_only_what_it_can() {
+        let (g, [_, _, pick], [p, _, which]) = picking(None);
+        let key = |parameter| ParamKey::Explicit { parameter };
+        let refused = |overrides: &[(ParamKey, &str)], why: &str| {
+            let mut g = g.to_builder();
+            let error = overriding(&mut g, pick, overrides).unwrap_err();
+            assert!(matches!(error, GraphError::BadOverride(_)), "{error}");
+            assert!(error.to_string().contains(why), "{error}");
+            assert_eq!(g.nodes.len(), 3);
+        };
+        // What it does not depend on, saying what it does.
+        let mut other = g.to_builder();
+        let r = other.add_parameter("int", Some("r".into()));
+        let mut g2 = other.clone();
+        let error = overriding(&mut g2, pick, &[(key(r), "1")]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`over.x` overrides `r`, which `pick` does not depend on: it depends on p, q, which"
+        );
+        refused(&[(key(which), "c")], "cannot set `which` to `c`");
+        refused(&[(key(p), "x")], "cannot set `p` to `x`");
+        refused(&[(key(p), "1"), (key(p), "2")], "more than once");
+        // What its limits refuse.
+        let mut limited = g.to_builder();
+        limited.parameters[p.0].limits.min = Some("0".into());
+        let error = overriding(&mut limited, pick, &[(key(p), "-1")]).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot set `p` to `-1`"),
+            "{error}"
+        );
+        assert!(overriding(&mut limited, pick, &[(key(p), "1")]).is_ok());
+        // Only of an input bound to a node.
+        let mut g3 = g.to_builder();
+        let mut x = input("x", Binding::Parameter { parameter: p });
+        x.overrides = vec![Override {
+            key: key(p),
+            value: "1".into(),
+        }];
+        let node = Node::new("over", vec![x], "int");
+        assert!(matches!(
+            g3.try_add(Vec::new(), Vec::new(), node),
+            Err(GraphError::BadOverride(_))
+        ));
+
+        // Not what decides otherwise than where it is taken.
+        let (g, [decide, _, _, pick], [r, ..]) = deciding(None);
+        let mut g = g.to_builder();
+        let error = overriding(&mut g, pick, &[(key(r), "1")]).unwrap_err();
+        assert!(
+            error.to_string().contains("`decide`, which decides"),
+            "{error}"
+        );
+        let _ = decide;
+        let (g, p, gain, pick) = optional_parameter();
+        let mut g = g.to_builder();
+        assert!(overriding(&mut g, pick, &[(key(gain), "1")]).is_ok());
+        assert!(overriding(&mut g, pick, &[(key(p), "2")]).is_ok());
     }
 }

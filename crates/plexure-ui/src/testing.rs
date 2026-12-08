@@ -31,6 +31,7 @@ pub fn input(name: &str, ty: &str, binding: Binding) -> Input {
         default: None,
         choices: None,
         transform: None,
+        overrides: Vec::new(),
     }
 }
 

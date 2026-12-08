@@ -133,12 +133,13 @@ Plexure answers all three from one structure. The answer to the first two is a _
 
 - $"ord"(k)$: the edge _orders_: its source comes before its target, in scheduling and in the drawing.
 - $"res"(k)$: the edge _carries a result_: the target waits until the source has been computed.
-- $"pass"(k) ∈ {"all", "self", "none"}$: which parameters of the source affect the target (§4).
+- $"pass"(k) ∈ {"all", "self", "none", "subst"}$: which parameters of the source affect the target (§4).
 
 #figure(
   table(columns: (auto, auto, auto, auto, auto, auto, 1fr), stroke: 0.4pt + luma(160), inset: 3.5pt, align: (left, left, left, center, center, center, left),
     table.header([*Kind*], [*Declared by*], [*From → to*], [*ord*], [*res*], [*pass*], [*Meaning*]),
     [Data], [`@bind(x=node)`], [node → node], yes, yes, [all], [`x` is given the node's result.],
+    [Override], [`override(node, p=v)`], [node → node], yes, yes, [subst], [`x` is given the node's result as if `p` were `v` (§4, §6.1).],
     [Decision], [`conditional(…, node)`], [node → node], yes, yes, [all], [The node's result chooses a source for `x` (§5); it is waited for but not given.],
     [Argument], [`@bind(x=param)`], [param → node], yes, no, [self], [`x` is given the parameter's value.],
     [Condition], [`conditional(…, param)`], [param → node], yes, no, [self], [The parameter's value chooses a source for `x` (§5).],
@@ -154,7 +155,7 @@ Plexure answers all three from one structure. The answer to the first two is a _
   caption: [Edge kinds. #super[†]What these read is data in the database rather than parameter values; it enters the key as a digest (§4).],
 ) <kinds>
 
-*Computational and presentational kinds.* The kinds fall in two classes. The _computational_ kinds (Data, Decision, Argument, Condition, Query, Table, Definition) decide what a result is: they are the ones with $"pass" ≠ "none"$, together with the stored data that enters the key as a digest. The _presentational_ kinds (DisplayData, Select, Setter, Feedback, and Branch while a source is not chosen) decide how a result is shown or what the user can do with it, and never change a key: DisplayData adds a second result to the target's view, and Select, Setter and Feedback let the view write back to parameters. They exist for ordering, layout and the UI, which is why they pass nothing. Keeping them apart means a new way of showing results needs a new payload for DisplayData, not a new rule for keys.
+*Computational and presentational kinds.* The kinds fall in two classes. The _computational_ kinds (Data, Override, Decision, Argument, Condition, Query, Table, Definition) decide what a result is: they are the ones with $"pass" ≠ "none"$, together with the stored data that enters the key as a digest. The _presentational_ kinds (DisplayData, Select, Setter, Feedback, and Branch while a source is not chosen) decide how a result is shown or what the user can do with it, and never change a key: DisplayData adds a second result to the target's view, and Select, Setter and Feedback let the view write back to parameters. They exist for ordering, layout and the UI, which is why they pass nothing. Keeping them apart means a new way of showing results needs a new payload for DisplayData, not a new rule for keys.
 
 *Acyclicity.* Let $G_"ord"$ be $G$ restricted to the edges whose kind orders. The central invariant is that _$G_"ord"$ is a DAG_. For most edges this holds by construction: a node can only be bound to nodes and parameters that already exist, so the edge points from an older vertex to a newer one. The exceptions are the edges from a node to a parameter (Definition, Setter, Select): the parameter may be older than the node, even upstream of it, and a node that sets a parameter it depends on is a cycle. So every addition is checked in full. A node is added with its new parameters all or nothing, and only if the graph still builds: the builder refuses a node that sets a parameter upstream of itself, and it sorts $G_"ord"$ topologically. The built graph is immutable and carries an index: the edges by either end, the topological order, and the parameter sets $Θ$ of §4. A graph received from a worker process is checked in the same way.
 
@@ -168,7 +169,7 @@ Each $π ∈ Π$ has a type $τ(π)$, limits $λ(π)$ (a range, a length or a se
 
 *Parameter sets.* For each vertex $v$, the set $Θ(v) ⊆ Π$ holds the parameters that its result depends on:
 $ Θ(v) = "own"(v) ∪ ⋃_((u, k, v) ∈ E) "pass"_k (u), quad "pass"_k (u) = cases(Θ(u) &"if pass"(k) = "all", {u} &"if pass"(k) = "self", ∅ &"if pass"(k) = "none") $
-Here $"own"(π) = {π}$, and $"own"(n)$ holds the implicit parameters of $n$ plus two that no edge shows: the key parameters of an annotation table that $n$ reads, and an input that chooses its own source (§5), which is itself a parameter. The recursion is well founded because every kind with $"pass" ≠ "none"$ orders, so $Θ$ is computed once, in topological order, and kept in the index. In the example:
+(the case $"pass"(k) = "subst"$ follows below). Here $"own"(π) = {π}$, and $"own"(n)$ holds the implicit parameters of $n$ plus two that no edge shows: the key parameters of an annotation table that $n$ reads, and an input that chooses its own source (§5), which is itself a parameter. The recursion is well founded because every kind with $"pass" ≠ "none"$ orders, so $Θ$ is computed once, in topological order, and kept in the index. In the example:
 $ Θ("load") &= {"load.path"}, & Θ("clean") &= Θ("load") ∪ {"threshold"}, \
   Θ("quick") &= Θ("clean") ∪ {"quick.order"}, quad & Θ("report") &= Θ("quick") ∪ {"method"}. $
 
@@ -180,6 +181,10 @@ with $h$ a digest. Most of plexure's behaviour follows from this one definition:
 + *Caching is lookup by key.* `cache=True` keeps results in memory under their keys. `persist=True` stores them in SQLite as rows of a relation with one column per element of $Θ(n)$, a column per digest in $D(n)$, and the result. Such a table is the function $r_n$, sampled at the points the user has visited.
 + *Stored rows can be inverted.* The columns of a stored row are exactly $Θ(n)$, so clicking a row restores $σ$ on $Θ(n)$: it returns to the point where that result was computed. A live data frame has no such columns. There, `@select(col=param)` declares a mapping from columns to parameters (Select edges), and clicking a row sets the parameters through it.
 + *The UI shows the symbols.* A parameter widget is a free symbol, an output not yet computed is a term not yet evaluated, and a greyed widget is a symbol that no term in use contains (§5).
+
+*Overrides as substitution on one edge.* An Override edge $(u, "Override", n)$ carries a partial assignment $ρ : Π ⇀ "Val"$ written in the code, as in `@bind(exact=override(solve, method="exact"))`. In the symbolic reading it gives $n$ not the term $r_u$ but $r_u [ρ]$, the term with the symbols of $"dom" ρ$ replaced by constants, so through it
+$ "pass"_"Override" (u) = Θ^ρ (u) ∖ "dom" ρ, $
+where $Θ^ρ$ is the parameter set computed with the values of $ρ$ fixed: a conditional upstream of $u$ whose condition $ρ$ sets takes the branch that value chooses, whatever $σ$ says, so $Θ^ρ (u)$ may contain parameters of a branch not chosen under $σ$. Substitutions compose along a path, the one nearer to $u$ winning. Since $ρ$ is fixed by the graph, it is part of $n$'s definition, like its code, and enters the fingerprint but not the key. The parameter set stays exact only if $ρ$ cannot change anything $Θ$ does not see, so the builder refuses $ρ(π)$ where $π$ affects a deciding node, a node defining a parameter or the key of a table upstream of $u$, and values outside $λ(π)$. A node may take $u$ both ways: in `compare`, $Θ$ has `method` through the Data edge of `fast` and not through `exact`.
 
 The key depends on $σ$ only through $σ|_(Θ(n))$. This is what lets the engine evaluate the graph under several assignments at once and compute each result only once (§6.1).
 
@@ -251,6 +256,8 @@ the key of §4 taken in the context's own effective graph, with $D_c (n)$ the st
 
 *Wanted instances.* In the root a node is wanted as described above. Below the root, a node is wanted in $c$ only if a view in $c$ shows it, a node wanted in $c$ takes from it, or it defines a parameter such a node takes (its limits in $c$ come from it), lazy or not; otherwise a sweep would compute the whole graph at every point. The instances to compute are the closure of $\{"inst"(n, c) : n "wanted in" c\}$ under taking inputs. The cost of evaluating the whole tree is the number of distinct wanted instances, not $|C| dot |N|$, and a context differing from the root only in parameters near the sinks of the graph costs only those sinks.
 
+*Overrides as hidden contexts.* An Override edge $(u, "Override", n)$ with substitution $ρ$ is evaluated in this tree: the input of $n$ in context $c$ takes $"inst"(u, c')$, where $c'$ is a _hidden_ child of $c$ with $δ_(c') = ρ$, made when $n$ is wanted in $c$ and shared by all inputs of $c$ with the same $ρ$. Then $σ_(c') = σ_c ⊕ ρ$, and $"inst"(u, c')$ is the instance of $u$ under that assignment, which any other context agreeing on $σ|_(Θ(u))$ shares, the root among them: setting `method` to `"exact"` in the root finds `solve` done. Overrides thus need no copies of nodes, and results kept by key are found from either side. A change that drops $"inst"(u, c')$, as Recompute in a third context sharing it, also drops what $n$ computed from it in $c$.
+
 *Priority.* A context is either foreground (the user is looking) or background (a sweep). The scheduler starts instances wanted by foreground contexts first, and one wanted only by background contexts only while no run of a foreground instance is underway; a background run is not preempted. Priority decides when an instance is computed, never what its result is, since that depends on the instance alone: a background context that later turns out to share an instance with the root simply finds it done. Some things stay with the root: debug display (a debugged node's root instance is marked and shared with no other context, as its function must actually run), the editing of annotations, and the browser, which computes browser nodes for the root only; in other contexts the server computes them.
 
 = Related work
@@ -276,6 +283,7 @@ the key of §4 taken in the context's own effective graph, with $D_c (n)$ the st
   [Instantiated], [$G^* ⟹ G_σ$ by relabelling unchosen sources to Branch; the shape is invariant and $Θ_σ ⊆ Θ^*$.], [`Graph::choose`, `all_branches`, `no_branches`, `on_demand`, `inactive`],
   [Evaluated], [The wanted part of $G_σ$, in topological order; all feedback crosses a step boundary.], [`engine.rs`: `NodeState`, `Engine::needed`; `select.rs`],
   [Contextual], [A tree of assignments $σ_c$ by inheritance; $(n, c)$ resolves to the instance $(n, σ_c|_(Θ_c (n)), h(D_c (n)))$, shared by all contexts agreeing on it.], [`engine/contexts.rs`, `engine/chosen.rs`, `engine/instances.rs`: `Instance`, `Resolved`],
+  [Substituted], [An Override edge passes $Θ^ρ (u) ∖ "dom" ρ$ and is evaluated in a hidden child context setting $ρ$.], [`graph/index.rs`: `parameters_under`; `Engine::overriding`],
 )
 
 #set text(size: 8pt)

@@ -63,6 +63,7 @@ mod tests {
             default: None,
             choices: None,
             transform: None,
+            overrides: Vec::new(),
         };
         let mut graph = GraphBuilder::new();
         let parameter = graph.add_parameter("int", None);

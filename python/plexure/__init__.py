@@ -3,7 +3,8 @@
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to one
 of several sources, with :func:`conditional`, to all
 stored results of one, with :func:`query`, or to what a small function makes of
-a source, with :func:`transform`), set parameters by selecting rows with
+a source, with :func:`transform`, or to a node computed with some parameters
+set otherwise, with :func:`override`), set parameters by selecting rows with
 :func:`select` or from callbacks of plots with :func:`setter`, let long
 computations report progress and be told to stop (inputs annotated :class:`Run`,
 or :class:`SetProgress` and :class:`ShouldStop`; those of :func:`setter` are
@@ -27,6 +28,7 @@ from ._display import display
 from ._image import Image
 from ._plexure import (
     Node,
+    Override,
     Parameter,
     Transform,
     add,
@@ -37,6 +39,7 @@ from ._plexure import (
     image,
     metadata,
     node,
+    override,
     plot,
     query,
     select,
@@ -53,6 +56,7 @@ __all__ = [
     "Cancelled",
     "Image",
     "Node",
+    "Override",
     "Parameter",
     "Point",
     "Polygon",
@@ -72,6 +76,7 @@ __all__ = [
     "image",
     "metadata",
     "node",
+    "override",
     "plot",
     "query",
     "select",

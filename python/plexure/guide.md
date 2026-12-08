@@ -307,6 +307,46 @@ function), a setter or the records of `query(Table)`. Changing the code of a tra
 `persist` node, like changing its bindings, makes its stored results no longer fit: press
 "Clear" or change the `version`.
 
+### override(node, **values): a node computed with other values
+
+`@bind(input=override(node, name=value, ...))` gives the input the result of `node` as if
+those parameters had these values, whatever the user set: to compare two settings of the
+same node, say, without copying it.
+
+```python
+from plexure import Parameter, bind, node, override
+
+method = Parameter[str]("method", choices=["fast", "exact"], default="fast")
+
+@node(cache=True)
+@bind(method=method)
+def series(method: str, terms: int = 100) -> float:
+    count = terms * 100 if method == "exact" else terms
+    return sum(1 / k**2 for k in range(1, count + 1))
+
+@node()
+@bind(exact=override(series, method="exact"), approximate=series)
+def error(exact: float, approximate: float) -> float:
+    return abs(exact - approximate)
+```
+
+A name is that of an explicit parameter, or `node.input` for an implicit one (as in
+`override(series, **{"series.terms": 1000})`), and it has to be one the node depends on;
+the value is one the parameter may have (of an enum or a `Literal` the member or its
+name; within its limits), else binding fails and says why. Through such an input the overridden parameters
+do not affect the node: above, `method` matters to `error` through `approximate` only, and
+`series.terms` through both. An override may choose the branch of a `conditional`
+upstream (its condition is a parameter like any other), but not set a parameter which a
+node deciding a branch, or defining a parameter, depends on.
+
+It is the same node with other values, not a copy: what is computed for them is shared.
+Set `method` to `"exact"` above and `series` is not computed again, and results kept with
+`cache` or `persist` are found by both ways. The graph view shows the input as
+`exact: float · method=exact` and `plexure show` as `exact=series with method=exact`.
+Changing what an input of a `persist` node overrides makes its stored results no longer
+fit, like changing its bindings. `override` combines with `transform`:
+`transform(override(series, method="exact"), round)`. Browser nodes cannot override.
+
 ### Parameter[type](name=None, ...): limits and choices
 
 ```python

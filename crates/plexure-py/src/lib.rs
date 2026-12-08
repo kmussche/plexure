@@ -7,7 +7,8 @@ use plexure_core::Query as Queried;
 use plexure_core::database::check_mode;
 use plexure_core::graph::{
     Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
-    LayerField, Metadata, MetadataId, Region, ShapeKind, Transform as GraphTransform,
+    LayerField, Metadata, MetadataId, Override as GraphOverride, ParamKey, Region, ShapeKind,
+    Transform as GraphTransform,
 };
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
@@ -1376,6 +1377,8 @@ enum Source {
     Run,
     Setter(Target),
     Node(Py<Node>),
+    /// A node computed with some parameters set otherwise.
+    Override(Py<Override>),
     Query {
         node: Py<Node>,
         what: Queried,
@@ -1398,6 +1401,7 @@ impl Source {
             Self::Run => Self::Run,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
+            Self::Override(o) => Self::Override(o.clone_ref(py)),
             Self::Query { node, what } => Self::Query {
                 node: node.clone_ref(py),
                 what: *what,
@@ -2303,10 +2307,12 @@ fn source_of(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<S
         Source::Conditional(conditional.clone().unbind())
     } else if let Ok(setter) = value.cast::<Setter>() {
         Source::Setter(setter.get().target.clone_ref(py))
+    } else if let Ok(overridden) = value.cast::<Override>() {
+        Source::Override(overridden.clone().unbind())
     } else {
         return Err(PyTypeError::new_err(format!(
             "input `{name}` can only be bound to a node, a Parameter, a query, \
-             a setter, conditional() or transform(), not {}",
+             a setter, conditional(), override() or transform(), not {}",
             value.get_type().qualname()?
         )));
     })
@@ -2316,7 +2322,7 @@ fn source_of(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<S
 fn transformed_source(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Source> {
     let refused = |what: &str| {
         Err(PyTypeError::new_err(format!(
-            "a transform cannot take {what}: its source is a node, a Parameter, \
+            "a transform cannot take {what}: its source is a node, a Parameter, override(), \
              query(node) or conditional()"
         )))
     };
@@ -2364,6 +2370,145 @@ impl Transform {
     fn text(&self) -> &str {
         &self.text
     }
+}
+
+/// A node computed with some parameters set otherwise, made by
+/// `plexure.override`: the input gets its result as if those parameters had
+/// the values given, whatever the user set.
+#[pyclass(module = "plexure", frozen)]
+struct Override {
+    node: Py<Node>,
+    /// By name, as `bind` takes them: of an explicit parameter its name, of an
+    /// implicit one `node.input`.
+    values: Vec<(String, Py<PyAny>)>,
+}
+
+#[pymethods]
+impl Override {
+    #[new]
+    fn new(node: &Bound<'_, PyAny>, values: &Bound<'_, PyDict>) -> PyResult<Self> {
+        let Ok(node) = node.cast::<Node>() else {
+            return Err(PyTypeError::new_err(format!(
+                "override() takes a node, not {}",
+                node.get_type().qualname()?
+            )));
+        };
+        if node.get().parameter.is_some() {
+            return Err(PyTypeError::new_err(format!(
+                "override() takes a node computing a result: `{}` defines a parameter",
+                node.get().name
+            )));
+        }
+        let mut found = Vec::new();
+        for (name, value) in values.iter() {
+            found.push((name.extract::<String>()?, value.unbind()));
+        }
+        if found.is_empty() {
+            return Err(PyTypeError::new_err(
+                "override() needs at least one parameter to set",
+            ));
+        }
+        Ok(Self {
+            node: node.clone().unbind(),
+            values: found,
+        })
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let mut parts = vec![self.node.get().name.clone()];
+        for (name, value) in &self.values {
+            parts.push(format!("{name}={}", value.bind(py).repr()?));
+        }
+        Ok(format!("override({})", parts.join(", ")))
+    }
+}
+
+/// `node`, computed as if the parameters named in `values` had those values,
+/// to bind an input to: `@bind(exact=override(solve, method="exact"))`.
+#[pyfunction(name = "override")]
+#[pyo3(signature = (node, /, **values))]
+fn override_values(
+    node: &Bound<'_, PyAny>,
+    values: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Override> {
+    let empty = PyDict::new(node.py());
+    Override::new(node, values.unwrap_or(&empty))
+}
+
+/// What an input bound with `override(source, ...)` overrides: the
+/// parameters named in `values` (resolved among those `source` depends on,
+/// with any choice of branches), with the text of each value.
+fn resolve_overrides(
+    py: Python<'_>,
+    g: &Global,
+    input: &str,
+    source: NodeId,
+    values: &[(String, Py<PyAny>)],
+) -> PyResult<Vec<GraphOverride>> {
+    let graph = g.graph.clone().build().map_err(graph_error)?.all_branches();
+    let source_name = graph
+        .node(source)
+        .map_or("", |n| n.name.as_str())
+        .to_owned();
+    let depends = graph.parameter_set(source);
+    let mut found = Vec::new();
+    for (name, value) in values {
+        let Some(&key) = depends.iter().find(|&&k| graph.parameter_label(k) == *name) else {
+            let known: Vec<String> = depends.iter().map(|&k| graph.parameter_label(k)).collect();
+            let known = match known.is_empty() {
+                true => "it depends on none".to_owned(),
+                false => format!("it depends on {}", known.join(", ")),
+            };
+            return Err(PyValueError::new_err(format!(
+                "input `{input}` overrides `{name}`, which `{source_name}` does not depend on: \
+                 {known}"
+            )));
+        };
+        let value = value.bind(py);
+        let choices = match key {
+            ParamKey::Explicit { parameter } => graph
+                .parameter(parameter)
+                .and_then(|p| p.choices.clone())
+                .zip(g.parameter_values.get(parameter.0).and_then(Option::as_ref)),
+            ParamKey::Implicit { node, input } => graph
+                .node(node)
+                .and_then(|n| n.inputs.get(input))
+                .and_then(|i| i.choices.clone())
+                .zip(
+                    g.input_values
+                        .get(node.0)
+                        .and_then(|v| v.get(input))
+                        .and_then(Option::as_ref),
+                ),
+        };
+        let text = match choices {
+            Some((choices, values)) => {
+                let choice = Choice {
+                    choices,
+                    values: values.iter().map(|v| v.clone_ref(py)).collect(),
+                };
+                match choice.default_text(value)? {
+                    Some(text) => Some(text),
+                    // Its label will do.
+                    None => value
+                        .extract::<String>()
+                        .ok()
+                        .filter(|label| choice.choices.options.contains(label)),
+                }
+            }
+            None => default_text(graph.parameter_type(key), value),
+        };
+        let Some(text) = text else {
+            return Err(PyValueError::new_err(format!(
+                "input `{input}` cannot set `{name}` to {}: it is of type `{}`",
+                value.repr()?,
+                graph.parameter_type(key)
+            )));
+        };
+        found.push(GraphOverride { key, value: text });
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// The function of a [`Transform`], kept for the worker, and what it says.
@@ -2744,6 +2889,7 @@ fn register(
                 bound,
                 Some(
                     Source::Node(_)
+                        | Source::Override(_)
                         | Source::Query { .. }
                         | Source::Table { .. }
                         | Source::Setter(_)
@@ -2998,6 +3144,7 @@ fn register(
             _ => values,
         };
         input_values.push(values);
+        let mut overrides = Vec::new();
         let binding = match bindings.iter().find(|(n, _)| *n == iname) {
             None => Binding::Implicit,
             Some((_, Source::Node(n))) => {
@@ -3009,6 +3156,14 @@ fn register(
                     Some(parameter) => Binding::Parameter { parameter },
                     None => Binding::Node { node: n.id },
                 }
+            }
+            Some((_, Source::Override(o))) => {
+                let n = o.get().node.get();
+                if n.epoch != epoch {
+                    return Err(stale(&iname));
+                }
+                overrides = resolve_overrides(py, &g, &iname, n.id, &o.get().values)?;
+                Binding::Node { node: n.id }
             }
             Some((_, Source::Query { node, what })) => {
                 let n = node.get();
@@ -3114,6 +3269,7 @@ fn register(
             transform: applied.map(|a| GraphTransform {
                 text: a.text.clone(),
             }),
+            overrides,
         });
     }
     for (input, target) in &setters {
@@ -3614,6 +3770,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metadata, m)?)?;
     m.add_class::<MetadataDecorator>()?;
     m.add_function(wrap_pyfunction!(bind, m)?)?;
+    m.add_function(wrap_pyfunction!(override_values, m)?)?;
     m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(setter, m)?)?;
     m.add_class::<Setter>()?;
@@ -3631,6 +3788,7 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_choices, m)?)?;
     m.add_function(wrap_pyfunction!(node_transforms, m)?)?;
     m.add_class::<Transform>()?;
+    m.add_class::<Override>()?;
     m.add_function(wrap_pyfunction!(node_annotations, m)?)?;
     m.add_function(wrap_pyfunction!(table_classes, m)?)?;
     m.add_class::<Node>()?;
