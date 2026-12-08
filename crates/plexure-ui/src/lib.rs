@@ -34,6 +34,7 @@ mod records;
 mod reload_settings;
 mod row_items;
 mod runs_view;
+mod scopes;
 mod spinner;
 mod status;
 mod sweeps_view;
@@ -314,8 +315,11 @@ pub struct PlexureApp {
     sweeps: sweeps_view::SweepsView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
-    /// The contexts of tabs with values of their own, as the session knows them.
+    /// The contexts of tabs with values of their own and of scopes, as the
+    /// session knows them.
     contexts: tab_values::Contexts,
+    /// The scopes of the file, and the one the inputs show.
+    scopes: scopes::Scopes,
     /// The tab "Duplicate tab" was chosen for, while drawing.
     duplicating: Option<Tab>,
     /// The latest snapshot awaits being told what to restore.
@@ -384,6 +388,7 @@ impl Default for PlexureApp {
             sweeps: sweeps_view::SweepsView::default(),
             requests: Vec::new(),
             contexts: tab_values::Contexts::default(),
+            scopes: scopes::Scopes::default(),
             duplicating: None,
             restore_due: false,
             persistence: Persistence::default(),
@@ -454,6 +459,7 @@ impl PlexureApp {
             self.images.clear();
             self.trees.clear();
             self.debug.clear();
+            self.scopes = scopes::Scopes::default();
             self.plugins.iter_mut().for_each(|p| p.clear());
             self.values.clear();
         }

@@ -6,7 +6,10 @@ of a plot's tab shows a picture instead, with a choice of backend and resolution
 
 To compare plots for two values of ``frequency``, use "Duplicate tab" (🗐 in the bar of a
 plot's tab, or right-click the tab): the copy fixes ``frequency`` and the other values
-for itself ("📌 Values"), whatever the inputs say.
+for itself ("📌 Values"), whatever the inputs say. For a set of values to keep, with a
+name, make a scope ("📑 Scopes" beside "Reset" in the inputs): say "fast" with
+``frequency`` 5 and ``points`` 50, which the outputs and tabs opened from there show,
+while the root keeps its values.
 
 Run `python examples/plots.py` to open it in the native UI, or
 `python examples/plots.py --web` to serve it in the web UI.

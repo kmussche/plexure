@@ -47,6 +47,8 @@ pub(crate) const RECENT: &str = "🕘";
 /// Parameter values a tab fixes.
 pub(crate) const PIN: &str = "📌";
 pub(crate) const DUPLICATE: &str = "🗐";
+/// Named sets of parameter values.
+pub(crate) const SCOPE: &str = "📑";
 
 // The navigation of interactive plots.
 pub(crate) const HOME: &str = "🏠";
@@ -105,4 +107,5 @@ pub(crate) const ALL: &[&str] = &[
     RECENT,
     PIN,
     DUPLICATE,
+    SCOPE,
 ];

@@ -5,6 +5,7 @@ use crate::help;
 use crate::highlight::tint;
 use crate::icons;
 use crate::row_items::RowItem;
+use crate::scopes::ScopeId;
 use crate::spinner::spinner;
 use crate::tab_values::Dest;
 use crate::value_view::{NotThere, Target};
@@ -74,6 +75,17 @@ pub(crate) fn output_text_in(app: &PlexureApp, id: NodeId, context: Option<Conte
     }
 }
 
+/// The state of a node as the outputs show it: in the context of the scope
+/// the inputs show.
+fn shown_state(app: &PlexureApp, id: NodeId) -> Option<&NodeState> {
+    app.state_in(id, app.panel_context())
+}
+
+/// The context of what is done in the outputs.
+fn panel_context(app: &PlexureApp) -> ContextId {
+    app.panel_context().unwrap_or(ROOT_CONTEXT)
+}
+
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     // Below the tables, which scroll above it.
     crate::highlight_bar::show(app, ui, "outputs");
@@ -82,7 +94,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
         // Of what is in view, whatever the width of the inputs.
         let width = ui.available_width();
-        heading(ui, width, "Inputs", |ui| reset_button(app, ui));
+        heading(ui, width, "Inputs", |ui| {
+            reset_button(app, ui);
+            crate::scopes::menu(app, ui);
+        });
+        crate::scopes::breadcrumb(app, ui);
         inputs(app, ui, &highlight);
         ui.separator();
         heading(ui, width, "Outputs", |ui| {
@@ -102,9 +118,33 @@ fn heading(ui: &mut Ui, width: f32, title: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Gives all parameters their defaults again.
+/// Gives all parameters their defaults again; in a scope, has it set none.
 fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
     if app.snapshot.params.is_empty() {
+        return;
+    }
+    if let Some(id) = app.scopes.current {
+        let sets = app.scopes.get(id).is_some_and(|s| !s.values.is_empty());
+        let enabled = sets && !app.offline;
+        let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
+        let button = ui.add_enabled(enabled, button);
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Reset parameters")
+        });
+        let button = button.on_disabled_hover_text("Nothing to reset");
+        if button
+            .on_hover_text("Reset: set nothing in this scope, take every value from above")
+            .clicked()
+        {
+            app.drafts.clear();
+            let identities: Vec<_> = (app.scopes.get(id).into_iter())
+                .flat_map(|s| s.values.keys().cloned())
+                .collect();
+            for identity in identities {
+                app.scopes.set(id, identity, None);
+            }
+            ui.ctx().request_repaint();
+        }
         return;
     }
     let changed =
@@ -191,7 +231,7 @@ fn listed(app: &PlexureApp, id: NodeId) -> bool {
     if !app.hide_parameter_nodes || parameters.iter().all(|p| p.source != Some(id)) {
         return true;
     }
-    match app.snapshot.nodes.get(id.0) {
+    match shown_state(app, id) {
         Some(NodeState::Failed { .. }) => true,
         Some(NodeState::Blocked { node, .. } | NodeState::Cancelled { node }) => *node == id,
         _ => false,
@@ -292,11 +332,16 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
                 let enabled = waiting.is_none() && unused_by.is_none() && !app.offline;
-                let response = ui.add_enabled_ui(enabled, |ui| {
-                    if let Some(rect) = editor(app, ui, &Dest::Root, &param, &label) {
-                        app.input_rects.push((label.clone(), rect));
-                    }
-                });
+                let response = match app.scopes.current {
+                    None => ui.add_enabled_ui(enabled, |ui| {
+                        if let Some(rect) = editor(app, ui, &Dest::Root, &param, &label) {
+                            app.input_rects.push((label.clone(), rect));
+                        }
+                    }),
+                    Some(scope) => ui.add_enabled_ui(enabled, |ui| {
+                        scoped_editor(app, ui, scope, &param, &label);
+                    }),
+                };
                 if let Some(why) = waiting.or(unused_by) {
                     response.response.on_hover_text(why);
                 }
@@ -304,6 +349,57 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 ui.end_row();
             }
         });
+}
+
+/// The field of a parameter in a scope: set there, with a button to inherit it
+/// again, or inherited, weak and saying from where, to be set there by
+/// entering a value.
+fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, scope: ScopeId, root: &Param, label: &str) {
+    let (param, from) = app.param_in_scope(scope, root);
+    let dest = Dest::Scope(scope);
+    ui.horizontal(|ui| {
+        match &from {
+            Some(_) => {
+                ui.scope(|ui| {
+                    let weak = ui.visuals().weak_text_color();
+                    ui.visuals_mut().override_text_color = Some(weak);
+                    if let Some(rect) = editor(app, ui, &dest, &param, label) {
+                        app.input_rects.push((label.to_owned(), rect));
+                    }
+                });
+            }
+            None => {
+                if let Some(rect) = editor(app, ui, &dest, &param, label) {
+                    app.input_rects.push((label.to_owned(), rect));
+                }
+            }
+        }
+        match from {
+            Some(from) => {
+                let text = format!("from {from}");
+                let note = ui.weak(&text);
+                note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                note.on_hover_text(format!(
+                    "Inherited from {from}: entering a value sets it in this scope"
+                ));
+            }
+            None => {
+                let inherit = ui.add(egui::Button::new(icons::RESET_VIEW).small());
+                inherit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("inherit {label}"))
+                });
+                if inherit
+                    .on_hover_text("Set in this scope: take it from the scope above again")
+                    .clicked()
+                {
+                    let identity = crate::tab_values::identity(&app.snapshot.graph, root.key);
+                    app.drafts.remove(&(dest.clone(), root.key));
+                    app.scopes.set(scope, identity, None);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    });
 }
 
 /// The field of a parameter, as its type and limits have it, which writes to
@@ -913,7 +1009,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
             });
         }
         cell(ui, (id.0, "more"), more, |ui| details_button(app, ui, id));
-        if let Some(NodeState::Done { run, output, .. }) = app.snapshot.nodes.get(id.0) {
+        if let Some(NodeState::Done { run, output, .. }) = shown_state(app, id) {
             let run = *run;
             let entries: Vec<_> = output.plugin.clone().into_iter().collect();
             for (plugin, entry) in entries {
@@ -923,7 +1019,8 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
                 });
             }
         }
-        if app.debug.contains(&label) {
+        // Of the root only.
+        if app.debug.contains(&label) && app.scopes.current.is_none() {
             debug_entry(app, ui, id, width);
         }
     }
@@ -1052,7 +1149,7 @@ fn details(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
         ui.add(egui::Label::new(format!("Type: {returns}")).wrap());
         // The row has only the button which shows more of such a result.
         if shows_more(app, id) {
-            let text = first_line(&output_text(app, id));
+            let text = first_line(&output_text_in(app, id, app.panel_context()));
             ui.add(egui::Label::new(format!("Result: {text}")).wrap());
         }
         if let Some(info) = results_info(app, id) {
@@ -1090,7 +1187,7 @@ fn shows_more(app: &PlexureApp, id: NodeId) -> bool {
         .node(id)
         .is_some_and(|n| n.has_supported_output());
     matches!(
-        app.snapshot.nodes.get(id.0),
+        shown_state(app, id),
         Some(NodeState::Done { output, .. })
             if supported && (output.table.is_some() || output.image.is_some() || output.tree)
     )
@@ -1110,7 +1207,7 @@ pub(crate) fn first_line(text: &str) -> String {
 /// Where the shown result of a node which keeps results came from.
 pub(crate) fn origin_text(app: &PlexureApp, id: NodeId) -> Option<&'static str> {
     let node = app.snapshot.graph.node(id)?;
-    let Some(NodeState::Done { origin, .. }) = app.snapshot.nodes.get(id.0) else {
+    let Some(NodeState::Done { origin, .. }) = shown_state(app, id) else {
         return None;
     };
     node.storage.any().then_some(match origin {
@@ -1149,7 +1246,7 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool
     let label = format!("recompute {}", node.name);
     // Without values, or for what is computed elsewhere, there is nothing to do.
     let computable = !matches!(
-        app.snapshot.nodes.get(id.0),
+        shown_state(app, id),
         None | Some(NodeState::Waiting | NodeState::Browser | NodeState::Idle)
     );
     let clicked = menu_entry(
@@ -1159,14 +1256,9 @@ fn recompute_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool
         &label,
         "Recompute: this node and what depends on it, without using stored results",
     );
+    let context = panel_context(app);
     if clicked && let Some(backend) = &mut app.backend {
-        backend.send(
-            ui.ctx(),
-            UiAction::Recompute {
-                node: id,
-                context: ROOT_CONTEXT,
-            },
-        );
+        backend.send(ui.ctx(), UiAction::Recompute { node: id, context });
         ui.ctx().request_repaint();
     }
 }
@@ -1301,7 +1393,7 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if let Some(NodeState::Done { output, .. }) = app.snapshot.nodes.get(id.0)
+    if let Some(NodeState::Done { output, .. }) = shown_state(app, id)
         && node.has_supported_output()
     {
         if output.mismatch {
@@ -1341,7 +1433,7 @@ fn literal(app: &mut PlexureApp, ui: &mut Ui, id: NodeId) {
 
 fn computed(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
     if matches!(
-        app.snapshot.nodes.get(id.0),
+        shown_state(app, id),
         Some(NodeState::Pending | NodeState::Running { .. })
     ) {
         spinner(ui);
@@ -1357,7 +1449,7 @@ fn computed(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
 
 /// The run computing the current result of a node, if one is.
 fn current_run(app: &PlexureApp, id: NodeId) -> Option<&Run> {
-    let Some(NodeState::Running { run }) = app.snapshot.nodes.get(id.0) else {
+    let Some(NodeState::Running { run }) = shown_state(app, id) else {
         return None;
     };
     app.snapshot.running.iter().find(|r| r.id == *run)
@@ -1408,12 +1500,13 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
     if stoppable(app, id) && !has_tab_button(app, id) {
         return cancel_button(app, ui, id);
     }
-    if matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Cancelled { node }) if *node == id) {
+    if matches!(shown_state(app, id), Some(NodeState::Cancelled { node }) if *node == id) {
         return run_again_button(app, ui, id, &name);
     }
-    if let Some(&NodeState::Blocked { node, run }) = app.snapshot.nodes.get(id.0)
+    if let Some(&NodeState::Blocked { node, run }) = shown_state(app, id)
         && node == id
     {
+        let context = panel_context(app);
         let button = ui.add_enabled(app.reaches(run), egui::Button::new(icons::CONFIRM));
         button.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("confirm {name}"))
@@ -1421,19 +1514,33 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         if button.on_hover_text("Confirm: run this node").clicked()
             && let Some(backend) = &mut app.backend
         {
-            backend.send(
-                ui.ctx(),
-                UiAction::Confirm {
-                    run,
-                    context: ROOT_CONTEXT,
-                },
-            );
+            backend.send(ui.ctx(), UiAction::Confirm { run, context });
             ui.ctx().request_repaint();
         }
         return;
     }
-    let output = match app.snapshot.nodes.get(id.0) {
-        Some(NodeState::Done { output, .. }) if supported => output,
+    /// What is shown of a result.
+    enum Shown {
+        Plugin(String, serde_json::Value),
+        Table,
+        Image(bool),
+        Tree,
+        Text,
+    }
+    let shown = match shown_state(app, id) {
+        Some(NodeState::Done { output, .. }) if supported => {
+            if let Some((plugin, entry)) = output.plugin.iter().next() {
+                Shown::Plugin(plugin.clone(), entry.clone())
+            } else if output.table.is_some() {
+                Shown::Table
+            } else if let Some(image) = &output.image {
+                Shown::Image(image.figure)
+            } else if output.tree {
+                Shown::Tree
+            } else {
+                Shown::Text
+            }
+        }
         // What is to be computed once asked for.
         Some(NodeState::Idle | NodeState::Pending | NodeState::Running { .. })
             if app.snapshot.graph.node(id).is_some_and(|n| n.lazy) =>
@@ -1442,35 +1549,58 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
         }
         _ => return,
     };
-    // With an error too: the tab says what is wrong with the description.
-    if let Some((plugin, entry)) = output.plugin.iter().next() {
-        let (plugin, entry) = (plugin.clone(), entry.clone());
-        app.with_plugin(&plugin, |host, p| p.button(host, ui, &name, Some(&entry)));
-    } else if output.table.is_some() {
-        let target = Target::result(&name);
-        let open = app.tables.get(&target).is_some_and(|t| t.open);
-        table_button(ui, open, &mut app.requests, &mut app.table_buttons, target);
-    } else if let Some(image) = &output.image {
-        let figure = image.figure;
-        let target = Target::result(&name);
-        let open = app.images.get(&target).is_some_and(|i| i.open);
-        let buttons = &mut app.image_buttons;
-        image_button(ui, open, &mut app.requests, buttons, target, figure);
-    } else if output.tree {
-        value_button(app, ui, name, "value");
-    } else {
-        let text = output_text(app, id);
-        let short = first_line(&text);
-        let cut = short != text || {
-            let font = TextStyle::Body.resolve(ui.style());
-            let galley = ui
-                .painter()
-                .layout_no_wrap(short, font, Color32::PLACEHOLDER);
-            galley.size().x > width
-        };
-        if cut {
-            value_button(app, ui, name, "text");
+    match shown {
+        // With an error too: the tab says what is wrong with the description.
+        Shown::Plugin(plugin, entry) => {
+            app.with_plugin(&plugin, |host, p| p.button(host, ui, &name, Some(&entry)));
         }
+        Shown::Table => scoped_table_button(app, ui, &name),
+        Shown::Image(figure) => scoped_image_button(app, ui, &name, figure),
+        Shown::Tree => value_button(app, ui, name, "value"),
+        Shown::Text => {
+            let text = output_text_in(app, id, app.panel_context());
+            let short = first_line(&text);
+            let cut = short != text || {
+                let font = TextStyle::Body.resolve(ui.style());
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(short, font, Color32::PLACEHOLDER);
+                galley.size().x > width
+            };
+            if cut {
+                value_button(app, ui, name, "text");
+            }
+        }
+    }
+}
+
+/// The button showing the data frame of node `name` in a tab of the inputs'
+/// scope.
+fn scoped_table_button(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
+    let (tab, fixed) = app.in_scope(Tab::Table(Target::result(name)));
+    let Tab::Table(target) = tab else {
+        return;
+    };
+    let open = app.tables.get(&target).is_some_and(|t| t.open);
+    if table_button(ui, open, &mut app.requests, &mut app.table_buttons, target)
+        && let Some(request) = app.requests.last_mut()
+    {
+        request.fixed = fixed;
+    }
+}
+
+/// Likewise for images and plots.
+fn scoped_image_button(app: &mut PlexureApp, ui: &mut Ui, name: &str, figure: bool) {
+    let (tab, fixed) = app.in_scope(Tab::Image(Target::result(name)));
+    let Tab::Image(target) = tab else {
+        return;
+    };
+    let open = app.images.get(&target).is_some_and(|i| i.open);
+    let buttons = &mut app.image_buttons;
+    if image_button(ui, open, &mut app.requests, buttons, target, figure)
+        && let Some(request) = app.requests.last_mut()
+    {
+        request.fixed = fixed;
     }
 }
 
@@ -1480,26 +1610,20 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
-    let target = Target::result(name);
     match node.view {
-        Some(ViewKind::Table) => {
-            let open = app.tables.get(&target).is_some_and(|t| t.open);
-            table_button(ui, open, &mut app.requests, &mut app.table_buttons, target);
-        }
+        Some(ViewKind::Table) => scoped_table_button(app, ui, name),
         Some(view @ (ViewKind::Image | ViewKind::Plot)) => {
-            let open = app.images.get(&target).is_some_and(|i| i.open);
-            let figure = view == ViewKind::Plot;
-            let buttons = &mut app.image_buttons;
-            image_button(ui, open, &mut app.requests, buttons, target, figure);
+            scoped_image_button(app, ui, name, view == ViewKind::Plot);
         }
         Some(ViewKind::Value) => value_button(app, ui, name.to_owned(), "value"),
         Some(ViewKind::Plugin(plugin)) => {
             app.with_plugin(plugin.as_str(), |host, p| p.button(host, ui, name, None));
         }
         None => {
-            if !matches!(app.snapshot.nodes.get(id.0), Some(NodeState::Idle)) {
+            if !matches!(shown_state(app, id), Some(NodeState::Idle)) {
                 return;
             }
+            let context = panel_context(app);
             let button = ui.add_enabled(app.can_compute(id), egui::Button::new(icons::RUN));
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, format!("compute {name}"))
@@ -1507,13 +1631,7 @@ fn lazy_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
             if button.on_hover_text("Compute").clicked()
                 && let Some(backend) = &mut app.backend
             {
-                backend.send(
-                    ui.ctx(),
-                    UiAction::Resume {
-                        node: id,
-                        context: ROOT_CONTEXT,
-                    },
-                );
+                backend.send(ui.ctx(), UiAction::Resume { node: id, context });
                 ui.ctx().request_repaint();
             }
         }
@@ -1526,16 +1644,11 @@ fn run_again_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, name: &str) {
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("run {name} again"))
     });
+    let context = panel_context(app);
     if button.on_hover_text("Run again").clicked()
         && let Some(backend) = &mut app.backend
     {
-        backend.send(
-            ui.ctx(),
-            UiAction::Resume {
-                node: id,
-                context: ROOT_CONTEXT,
-            },
-        );
+        backend.send(ui.ctx(), UiAction::Resume { node: id, context });
         ui.ctx().request_repaint();
     }
 }
@@ -1562,7 +1675,7 @@ pub(crate) fn progress_bar(ui: &mut Ui, progress: &Progress, since: f64, width: 
 
 /// The value of a node, or why there is none.
 fn value(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
-    let text = output_text(app, id);
+    let text = output_text_in(app, id, app.panel_context());
     let short = first_line(&text);
     let error_color = ui.visuals().error_fg_color;
     let supported = app
@@ -1570,7 +1683,7 @@ fn value(app: &PlexureApp, ui: &mut Ui, id: NodeId) {
         .graph
         .node(id)
         .is_some_and(|n| n.has_supported_output());
-    match app.snapshot.nodes.get(id.0) {
+    match shown_state(app, id) {
         Some(NodeState::Failed { failure }) => {
             // Without egui's own tooltip for cut off text, which would be a second one.
             let label = egui::Label::new(RichText::new(short).color(error_color))
@@ -1664,10 +1777,16 @@ pub(crate) fn image_button(
 /// Asks for the tab showing a node's structured result, or all of its text;
 /// `what` says which.
 fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
-    let key = (node, 0);
+    let (tab, fixed) = app.in_scope(Tab::Value((node, 0)));
+    let Tab::Value(key) = tab else {
+        return;
+    };
     let open = app.trees.get(&key).is_some_and(|t| t.open);
     if show_button(ui, &mut app.value_buttons, open, what, &key.0) {
-        app.requests.push(Request::new(Tab::Value(key), false));
+        app.requests.push(Request {
+            fixed,
+            ..Request::new(Tab::Value(key), false)
+        });
     }
 }
 
@@ -1679,6 +1798,14 @@ fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let (name, on) = (node.name.clone(), app.debug.contains(&node.name));
     let label = format!("debug display of {name}");
     let button = entry_button(compact, icons::DEBUG, "Debug display").selected(on);
+    if app.scopes.current.is_some() {
+        let response = ui.add_enabled(false, button);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &label));
+        response.on_disabled_hover_text(
+            "Debug display is of the values of the root only: switch the inputs to the root",
+        );
+        return;
+    }
     let hint = "Keep what this node shows with plexure.display() and show it under \
                 the node in Outputs. The node runs again, and while this is on its results are \
                 neither cached nor stored";

@@ -11,6 +11,7 @@
 
 use crate::live_view::{first_line, image_button, table_button, warning_symbol};
 use crate::persist::pairs;
+use crate::scopes::ScopeId;
 use crate::spinner::spinner;
 use crate::tab_values::{Fixed, FixedValues};
 use crate::{PlexureApp, Request, image_view, table_view, updating_overlay};
@@ -431,6 +432,8 @@ struct Tree<'a> {
     /// instance show the same values.
     instance: u32,
     fixed: &'a FixedValues,
+    /// The scope of the tab, likewise.
+    scope: Option<ScopeId>,
     run: u64,
     /// The result is that of an earlier run: nothing more can be asked of it.
     stale: bool,
@@ -544,6 +547,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, tree_key: &TreeKey) {
                 node: name,
                 instance: tree_key.1,
                 fixed: &values,
+                scope: view.fixed.scope,
                 run,
                 stale,
                 values: &mut app.values,
@@ -756,7 +760,7 @@ fn details(tree: &mut Tree<'_>, ui: &mut Ui, item: &Item, path: Path, label: &st
         instance: tree.instance,
     };
     // Shown with the values of the tab.
-    let values = Some(Fixed::with(tree.fixed.clone()));
+    let values = Some(Fixed::with(tree.fixed.clone(), tree.scope));
     if item.table.is_some() {
         let target = target();
         let open = tree.tables.get(&target).is_some_and(|t| t.open);

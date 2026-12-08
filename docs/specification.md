@@ -904,7 +904,8 @@ cannot.
   without values has: `curves (2)`. Closing a duplicate forgets it; the first tab keeps
   its values while closed and has them again when opened.
 - A tab with fixed values is shown from a context of its own (see "Contexts"), below the
-  root, which sets them and takes every other value from the inputs: changing an input
+  root (or the scope it was opened from, see "Scopes"), which sets them and takes every
+  other value from there: changing an input
   it does not fix reaches it. What does not depend on the values it fixes is shared
   with the inputs, not computed again. A value its context refuses (see "Limits,
   choices and defaults") leaves the parameter without a value there, said in its field.
@@ -918,6 +919,45 @@ cannot.
 - Values are kept per file across restarts and reloads, by the name and type of the
   parameter (see "Keeping state"). One whose parameter is gone is dropped, with a
   warning (⚠) in the bar.
+
+### Scopes
+The inputs panel can show **scopes**: named sets of parameter values in a tree below the
+root, the values of the inputs as they are without scopes. A scope **sets** some
+parameters itself and **inherits** the others from the scope above it (the root at the
+top), so that "tuning" can try another `method` and "fine", below it, also another
+`step`. Without scopes the panel is as described above, with one more button.
+
+- "📑 Scopes", beside "↺ Reset", is a menu: the root and the scopes as a tree, to show
+  one; "+ New scope below" the one shown, which asks for its name first (left empty,
+  `scope N`; not one another scope has) and makes and shows it with "Create" or Enter, or
+  nothing with "Cancel"; and for a scope its name, to be changed, and "Delete scope". Deleting a scope moves what was below it, scopes
+  and tabs opened from it, up to the scope above it, with their own values unchanged.
+- While there are scopes, a path above the parameters says which is shown:
+  `root › tuning › fine`, each part a button showing it.
+- In a scope, each parameter has its field with the value in effect there. One the scope
+  sets is shown as usual, with "↺" to inherit it again; an inherited one is weak and says
+  where it comes from ("from tuning", "from root"). Entering a value, also in the field of
+  an inherited one, sets it in the scope; the root and other scopes keep theirs. "↺ Reset"
+  has the scope set nothing. Inherited is not grayed: gray means "not in use" (see
+  "Conditional bindings").
+- The outputs show the nodes as computed with the scope's values, and what is done there
+  (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
+  shows the scope's values (its title says which: `curves · tuning`); a tab of the same
+  node opened from the root or another scope is another one. Its own fixed values (see
+  "Values per tab") are set below the scope's.
+- Of the root only, as for tabs with values: debug display (disabled in the outputs of a
+  scope, saying why) and editing metadata.
+- Each scope is a context (see "Contexts") setting only its own values, below the context
+  of the scope above it: the tree of scopes is that of contexts. A scope has a context
+  only while the inputs show it or a tab opened from it is open, and so do the scopes
+  above it; the others are only kept. The scope shown has in view what the root computes
+  (every node but lazy ones and those only branches take, see "Lazy nodes") and the
+  nodes of its open tabs; others only those of their tabs.
+- Scopes are kept per file across restarts and reloads (see "Keeping state"), their values
+  by the name and type of the parameter; one whose parameter is gone is dropped, with a
+  warning (⚠) beside the path. They belong to the UI, not the session: the command line
+  sets values in the root or with `show --with`, and each browser tab of the web UI has
+  the scopes of its own.
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
@@ -1111,7 +1151,9 @@ Kept per file (by its full path), also while another file is shown:
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open, including those of what nodes displayed,
-  and the parameter values each fixes (see "Values per tab");
+  and the parameter values each fixes (see "Values per tab") and the scope it was opened
+  from;
+- the scopes, with what each sets, and which one the inputs show (see "Scopes");
 - for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
@@ -1775,7 +1817,8 @@ The values of the inputs panel are one set of values, the **root context**. A se
 also compute nodes under other values at the same time, without changing what the inputs
 panel shows: in **contexts** below the root. `plexure show NODE --with NAME=VALUE`
 makes one (see "Command line"), sweeps make one per combination (see "Sweeps"), and
-frontends can through the actions below.
+frontends can through the actions below: the UI for scopes and tabs with values of their
+own (see "Scopes" and "Values per tab").
 
 Contexts form a tree. A context **sets** values of some parameters, "no value" among
 them, and **inherits** every other from its parent; the root has them all. Changing a
@@ -1886,7 +1929,8 @@ and ids of different UIs do not clash: the session maps them.
   had in view. A context setting a parameter which is gone is dropped, with those below
   it; the UI learns it from the snapshot.
 - Contexts are not saved: after a restart there are none, until the UI makes those of its
-  tabs with fixed values again (see "Values per tab").
+  scopes and tabs with fixed values again, parents first (see "Scopes" and "Values per
+  tab").
 - The web page posts what concerns contexts other than the root (making, dropping and
   acting in them) one after the other, so that the server gets a context before what is
   done in it.

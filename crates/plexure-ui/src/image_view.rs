@@ -637,8 +637,9 @@ fn contents(
         if elsewhere {
             ui.add_enabled(false, egui::Checkbox::new(&mut false, "Annotations"))
                 .on_disabled_hover_text(
-                    "Metadata is edited in tabs without values of their own only: \
-                     records are kept by the values of the inputs",
+                    "Metadata is edited with the values of the inputs only, not in tabs \
+                     with values of their own or opened from a scope: records are kept by \
+                     the values of the inputs",
                 );
         }
         // For all images, and kept: it is a setting of the app.

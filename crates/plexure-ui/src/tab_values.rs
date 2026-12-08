@@ -8,9 +8,9 @@
 //! The app works out which contexts it needs from the open tabs every frame
 //! ([`PlexureApp::sync_contexts`]) and tells the session what differs from what it
 //! told before, so that closing a tab, a reload, a restart or a new connection need
-//! nothing of their own. The parent is the root for now; with scopes it is the
-//! scope a tab was opened from, which [`Wanted::parent`] and the order parents
-//! first are ready for.
+//! nothing of their own. The parent is the context of the scope the tab was
+//! opened from ([`crate::scopes`]), or the root; scopes are contexts too, made
+//! here with those of tabs, parents first.
 //!
 //! What the user does in such a tab acts in its context: Recompute, Confirm,
 //! Resume, selecting a row (which fixes what it sets). Metadata editing and debug
@@ -19,6 +19,7 @@
 use crate::dock::Tab;
 use crate::live_view::warning_symbol;
 use crate::persist::pairs;
+use crate::scopes::ScopeId;
 use crate::value_view::{Target, split_key};
 use crate::{PlexureApp, Request, icons, live_view};
 use egui::{Context, Ui};
@@ -52,6 +53,12 @@ const LATELY: usize = 8;
 pub(crate) struct Fixed {
     #[serde(with = "pairs")]
     pub values: FixedValues,
+    /// The scope the tab was opened from, `None` for the root: the values it
+    /// does not fix are those of the scope.
+    pub scope: Option<ScopeId>,
+    /// The context of that scope while it has one, set with the contexts.
+    #[serde(skip)]
+    parent: Option<ContextId>,
     /// The app's id of the context of the tab, given while it is open with
     /// values, and kept while it is.
     #[serde(skip)]
@@ -65,24 +72,26 @@ pub(crate) struct Fixed {
 }
 
 impl Fixed {
-    /// The context of the app the tab is shown from; `None` is the root, as
-    /// without values.
+    /// The context of the app the tab is shown from: its own with values,
+    /// else that of its scope; `None` is the root.
     pub fn context(&self) -> Option<ContextId> {
-        self.id.filter(|_| !self.values.is_empty())
+        let own = self.id.filter(|_| !self.values.is_empty());
+        own.or(self.parent)
     }
 
-    pub fn with(values: FixedValues) -> Self {
+    pub fn with(values: FixedValues, scope: Option<ScopeId>) -> Self {
         Self {
             values,
+            scope,
             ..Self::default()
         }
     }
 
     /// With `values`, shown to be changed.
-    fn to_change(values: FixedValues) -> Self {
+    fn to_change(values: FixedValues, scope: Option<ScopeId>) -> Self {
         Self {
             editing: true,
-            ..Self::with(values)
+            ..Self::with(values, scope)
         }
     }
 }
@@ -93,6 +102,8 @@ impl Fixed {
 pub(crate) enum Dest {
     Root,
     Tab(Tab),
+    /// What a scope sets itself.
+    Scope(ScopeId),
 }
 
 /// A context the app needs.
@@ -209,24 +220,67 @@ pub(crate) fn tab_name(tab: &Tab) -> String {
     }
 }
 
-/// What the title of a tab adds for its values: `[frequency=2, method=fft]`,
-/// or the instance of a duplicate without any.
-pub(crate) fn title_suffix(fixed: Option<&Fixed>, instance: u32) -> String {
+/// What the title of a tab adds for its scope and values:
+/// ` · tuning [frequency=2, method=fft]`, or the instance of a duplicate
+/// without either.
+pub(crate) fn title_suffix(app: &PlexureApp, fixed: Option<&Fixed>, instance: u32) -> String {
+    let scope = fixed.and_then(|f| f.scope);
+    let scope = scope.map(|s| format!(" · {}", app.scopes.name(Some(s))));
     let values = fixed.map(|f| &f.values).filter(|v| !v.is_empty());
-    match values {
-        Some(values) => format!(" [{}]", summary(values, ", ")),
-        None if instance > 0 => format!(" ({})", instance + 1),
-        None => String::new(),
+    let values = values.map(|values| format!(" [{}]", summary(values, ", ")));
+    match (scope, values) {
+        (None, None) if instance > 0 => format!(" ({})", instance + 1),
+        (scope, values) => scope.unwrap_or_default() + &values.unwrap_or_default(),
     }
 }
 
 /// `label=value` for each, joined by `separator`.
-fn summary(values: &FixedValues, separator: &str) -> String {
+pub(crate) fn summary(values: &FixedValues, separator: &str) -> String {
     let each = values.iter().map(|((label, _), text)| match text {
         Some(text) => format!("{label}={text}"),
         None => format!("{label} unset"),
     });
     each.collect::<Vec<_>>().join(separator)
+}
+
+/// Drops the values of parameters not in `keys`, saying why.
+fn drop_gone(values: &mut FixedValues, keys: &HashMap<Identity, ParamKey>) -> Vec<String> {
+    let gone: Vec<Identity> = (values.keys())
+        .filter(|identity| !keys.contains_key(*identity))
+        .cloned()
+        .collect();
+    let said = gone.into_iter().map(|identity| {
+        values.remove(&identity);
+        let (label, ty) = identity;
+        format!(
+            "There is no parameter `{label}` of type `{ty}` any more: its value is no longer \
+             fixed"
+        )
+    });
+    said.collect()
+}
+
+/// The values as the session has them.
+fn values_of(values: &FixedValues, keys: &HashMap<Identity, ParamKey>) -> Values {
+    let mut values: Values = (values.iter())
+        .filter_map(|(identity, text)| Some((*keys.get(identity)?, text.clone())))
+        .collect();
+    values.sort();
+    values
+}
+
+/// The contexts told below `id`, at any depth.
+fn below(told: &BTreeMap<ContextId, Told>, id: ContextId) -> Vec<ContextId> {
+    let mut found = vec![id];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        let children = told.iter().filter(|(_, t)| t.parent == parent);
+        found.extend(children.map(|(&child, _)| child));
+        i += 1;
+    }
+    found.remove(0);
+    found
 }
 
 /// Ids of contexts, each after its parent.
@@ -258,7 +312,7 @@ impl PlexureApp {
 
     /// The parameters as a context of the app has them, `None` for the root;
     /// those of the root until the session made it.
-    fn params_in(&self, context: Option<ContextId>) -> &[Param] {
+    pub(crate) fn params_in(&self, context: Option<ContextId>) -> &[Param] {
         let found = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
         found.map_or(&self.snapshot.params, |c| &c.params)
     }
@@ -289,16 +343,19 @@ impl PlexureApp {
         key: ParamKey,
         text: Option<String>,
     ) {
-        let tab = match dest {
-            Dest::Root => return self.set_parameter(ctx, key, text),
-            Dest::Tab(tab) => tab,
-        };
+        if let Dest::Root = dest {
+            return self.set_parameter(ctx, key, text);
+        }
         // Such as of a field left because it was disabled.
         if self.offline {
             return;
         }
         let identity = identity(&self.snapshot.graph, key);
-        self.fix(tab, identity, Some(text));
+        match dest {
+            Dest::Root => {}
+            Dest::Tab(tab) => self.fix(tab, identity, Some(text)),
+            Dest::Scope(scope) => self.scopes.set(*scope, identity, Some(text)),
+        }
         ctx.request_repaint();
     }
 
@@ -318,10 +375,12 @@ impl PlexureApp {
         };
     }
 
-    /// Tells the session about the contexts the open tabs need, if that changed:
-    /// makes those which are new or have other values, parents first, says what
-    /// they have in view and drops those no tab needs any more. Values of
-    /// parameters which are gone are dropped, with a warning in the tab.
+    /// Tells the session about the contexts the open tabs and scopes need, if
+    /// that changed: makes those which are new or have other values, parents
+    /// first, says what they have in view and drops those nothing needs any
+    /// more. A scope needs a context while the inputs show it or a tab opened
+    /// from it is open, and so do the scopes above it. Values of parameters
+    /// which are gone are dropped, with a warning in the tab or scope.
     pub(crate) fn sync_contexts(&mut self, ctx: &Context) {
         let Self {
             snapshot,
@@ -329,43 +388,55 @@ impl PlexureApp {
             images,
             trees,
             contexts,
+            scopes,
             ..
         } = self;
         let graph = &snapshot.graph;
         // While loading, nothing is known of the parameters.
         let keys = (!graph.is_empty()).then(|| keys_by_identity(graph));
+        if let Some(keys) = &keys {
+            for scope in &mut scopes.list {
+                let gone = drop_gone(&mut scope.values, keys);
+                scope.dropped.extend(gone);
+            }
+        }
+        // The scopes with something open, and those above them.
+        let open = (tables.values().filter(|v| v.open).map(|v| v.fixed.scope))
+            .chain(images.values().filter(|v| v.open).map(|v| v.fixed.scope))
+            .chain(trees.values().filter(|v| v.open).map(|v| v.fixed.scope))
+            .chain(std::iter::once(scopes.current));
+        let needed: BTreeSet<ScopeId> = open
+            .flatten()
+            .flat_map(|scope| scopes.ancestors(scope))
+            .collect();
+        for scope in &mut scopes.list {
+            scope.context = match needed.contains(&scope.id) {
+                true => Some(*scope.context.get_or_insert_with(|| contexts.allocate())),
+                false => None,
+            };
+        }
+        let of_scope: BTreeMap<ScopeId, ContextId> = (scopes.list.iter())
+            .filter_map(|s| Some((s.id, s.context?)))
+            .collect();
         let mut wanted = BTreeMap::new();
+        // What the tabs shown from a scope's context have in view.
+        let mut in_view: BTreeMap<ContextId, BTreeSet<String>> = BTreeMap::new();
         let mut visit = |tab: Tab, open: bool, fixed: &mut Fixed| {
             let Some(node) = tab_node(&tab) else {
                 fixed.id = None;
+                fixed.parent = None;
                 return;
             };
             if let Some(keys) = &keys {
-                let gone: Vec<Identity> = (fixed.values.keys())
-                    .filter(|identity| !keys.contains_key(*identity))
-                    .cloned()
-                    .collect();
-                for identity in gone {
-                    fixed.values.remove(&identity);
-                    let (label, ty) = identity;
-                    fixed.dropped.push(format!(
-                        "There is no parameter `{label}` of type `{ty}` any more: \
-                         its value is no longer fixed"
-                    ));
-                }
+                let gone = drop_gone(&mut fixed.values, keys);
+                fixed.dropped.extend(gone);
             }
-            if !open || fixed.values.is_empty() {
+            let parent = fixed.scope.and_then(|s| of_scope.get(&s).copied());
+            fixed.parent = parent.filter(|_| open);
+            if !open {
                 fixed.id = None;
                 return;
             }
-            let id = *fixed.id.get_or_insert_with(|| contexts.allocate());
-            let Some(keys) = &keys else {
-                return;
-            };
-            let mut values: Values = (fixed.values.iter())
-                .filter_map(|(identity, text)| Some((*keys.get(identity)?, text.clone())))
-                .collect();
-            values.sort();
             // What is drawn on an image is computed there too.
             let overlays = match &tab {
                 Tab::Image(_) => graph.nodes().iter().find(|n| n.name == node),
@@ -373,10 +444,22 @@ impl PlexureApp {
             };
             let overlays = overlays.into_iter().flat_map(|n| &n.overlays);
             let overlays = overlays.filter_map(|&o| Some(graph.node(o)?.name.clone()));
-            let demand = std::iter::once(node.to_owned()).chain(overlays).collect();
+            let demand: BTreeSet<String> =
+                std::iter::once(node.to_owned()).chain(overlays).collect();
+            if fixed.values.is_empty() {
+                fixed.id = None;
+                if let Some(parent) = parent {
+                    in_view.entry(parent).or_default().extend(demand);
+                }
+                return;
+            }
+            let id = *fixed.id.get_or_insert_with(|| contexts.allocate());
+            let Some(keys) = &keys else {
+                return;
+            };
             let context = Wanted {
-                parent: ROOT_CONTEXT,
-                values,
+                parent: parent.unwrap_or(ROOT_CONTEXT),
+                values: values_of(&fixed.values, keys),
                 demand,
             };
             wanted.insert(id, context);
@@ -389,6 +472,30 @@ impl PlexureApp {
         }
         for (key, view) in trees.iter_mut() {
             visit(Tab::Value(key.clone()), view.open, &mut view.fixed);
+        }
+        if let Some(keys) = &keys {
+            // The inputs show the outputs of their scope: what the root computes
+            // is computed there.
+            let everything: BTreeSet<String> = (graph.nodes().iter())
+                .filter(|n| !graph.on_demand(n.id))
+                .map(|n| n.name.clone())
+                .collect();
+            for scope in &scopes.list {
+                let Some(id) = scope.context else {
+                    continue;
+                };
+                let mut demand = in_view.remove(&id).unwrap_or_default();
+                if scopes.current == Some(scope.id) {
+                    demand.extend(everything.iter().cloned());
+                }
+                let parent = scope.parent.and_then(|p| of_scope.get(&p).copied());
+                let context = Wanted {
+                    parent: parent.unwrap_or(ROOT_CONTEXT),
+                    values: values_of(&scope.values, keys),
+                    demand,
+                };
+                wanted.insert(id, context);
+            }
         }
         let ready = !(self.snapshot.graph.is_empty() || self.snapshot.awaiting_restore);
         if !ready || !self.connected() {
@@ -404,8 +511,17 @@ impl PlexureApp {
             .copied()
             .collect();
         for id in gone {
-            told.remove(&id);
+            // Gone with one above it.
+            if told.remove(&id).is_none() {
+                continue;
+            }
             self.contexts.seen.remove(&id);
+            // The session drops what is below it too: what is still needed, as
+            // what a deleted scope had below it, is made again.
+            for below in below(told, id) {
+                told.remove(&below);
+                self.contexts.seen.remove(&below);
+            }
             backend.send(ctx, UiAction::DropContext { id });
         }
         for id in parents_first(&wanted) {
@@ -457,7 +573,7 @@ impl PlexureApp {
     }
 
     /// Takes what the session set in a context itself (a row selected in its
-    /// tab) as values the tab fixes. Called with a new snapshot of the same graph.
+    /// tab) as values the tab, or the scope, fixes. Called with a new snapshot of the same graph.
     pub(crate) fn adopt_context_values(&mut self) {
         let graph = &self.snapshot.graph;
         let mut adopted = Vec::new();
@@ -486,6 +602,9 @@ impl PlexureApp {
             let mut all = tables.chain(images).chain(trees);
             if let Some(fixed) = all.find(|f| f.id == Some(id)) {
                 fixed.values = values;
+            } else if let Some(scope) = self.scopes.list.iter_mut().find(|s| s.context == Some(id))
+            {
+                scope.values = values;
             }
         }
     }
@@ -502,6 +621,7 @@ impl PlexureApp {
         };
         let context = self.fixed(tab).and_then(Fixed::context);
         let params = self.params_in(context);
+        let scope = self.fixed(tab).and_then(|f| f.scope);
         let fixed = self
             .fixed(tab)
             .map(|f| f.values.clone())
@@ -546,7 +666,7 @@ impl PlexureApp {
             _ => return,
         };
         self.requests.push(Request {
-            fixed: Some(Fixed::to_change(values)),
+            fixed: Some(Fixed::to_change(values, scope)),
             ..Request::new(new, figure)
         });
     }
@@ -596,6 +716,7 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
         return;
     }
     let context = fixed.context();
+    let scope = fixed.scope;
     let editing = fixed.editing;
     let values = fixed.values.clone();
     let dropped = fixed.dropped.clone();
@@ -613,7 +734,10 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
                     whatever the inputs say";
         toggle = button.on_hover_text(hint).clicked();
         if values.is_empty() {
-            ui.weak("as in the inputs");
+            ui.weak(match scope {
+                Some(scope) => format!("as in {}", app.scopes.name(Some(scope))),
+                None => "as in the inputs".to_owned(),
+            });
         } else {
             let text = summary(&values, " · ");
             ui.add(egui::Label::new(egui::RichText::new(text).strong()).truncate());

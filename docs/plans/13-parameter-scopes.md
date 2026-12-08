@@ -67,3 +67,45 @@ tabs, and nested.
 
 - Scopes in the CLI and the session (see above); comparing scopes side by side in one
   view.
+
+## Done
+
+Built in `crates/plexure-ui/src/scopes.rs` (`Scopes`, `Scope`, the menu and the
+breadcrumb), with `tab_values.rs` making the contexts. What differs:
+
+- **Ids and model**: a scope is `{ id, name, parent, values }` with `values` by parameter
+  identity (label, type) like fixed values of tabs, and a context id given while it needs
+  one (not saved; contexts are made again from the values). The tab's scope is
+  `Fixed::scope` (saved), not a field of the views; `Fixed::context()` is the tab's own
+  context, else its scope's. `SCHEMA_VERSION` 31.
+- **No `UnsetParameter`**: "↺" and setting a value change the scope's values, and
+  `sync_contexts` sends `SetContext` with the new values (which replaces them), as tab
+  values do since plan 11. "↺ Reset" in a scope has it set nothing.
+- **What a scope computes**: the scope shown demands what the root computes (every node
+  but lazy ones and those only branches take, `Graph::on_demand` of the root's graph)
+  plus its tabs' nodes, so that its outputs have values; a scope with open tabs only
+  demands their nodes. Lazy nodes are computed there by their tab or "▶".
+- **Deleting** moves child scopes and the tabs opened from the scope up to its parent
+  (tabs are unnamed children, so they move like the scopes; their own values stay).
+  As the session drops the contexts below a dropped one, `sync_contexts` forgets what
+  it told about them and makes those still needed again (`below`).
+- **Menu**: "📑 Scopes" beside "↺ Reset" (switch, "+ New scope below …", name, delete);
+  "+ New scope" asks for the name first (a field with the focus, `scope N` if left
+  empty, no name taken twice) and makes the scope with "Create" or Enter;
+  the breadcrumb `root › …` is only shown while there are scopes, so the root looks as
+  before but for that button. Tab titles: `curves · tuning [frequency=2]`.
+- **Tabs per scope**: the outputs' buttons open the lowest-numbered tab of the node
+  opened from the scope shown, else a new instance (`PlexureApp::in_scope`). Plugin
+  tabs (GStreamer, ImGui) stay of the root.
+- Debug display: the outputs of a scope disable the 🐞 button with a hover text and do
+  not show the displays under the rows. Metadata editing is disabled in tabs of a scope
+  by the existing check of plan 11 (its hover text now names scopes too).
+- Tests: unit tests of the tree in `scopes.rs`; kittests
+  `a_scope_sets_values_of_its_own_and_takes_the_others_from_above`,
+  `a_new_scope_is_named_before_it_is_made`,
+  `a_tab_opened_from_a_scope_shows_its_values`,
+  `deleting_a_scope_moves_what_was_below_it_up`,
+  `scopes_are_kept_and_made_again_parents_first_after_a_restart`,
+  `debug_display_is_of_the_root_only`.
+- Docs: spec "Scopes" (user interface), "Keeping state", "Contexts"; guide "Scopes";
+  architecture; `AGENTS.md`; the docstring of `examples/plots.py`.

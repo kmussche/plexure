@@ -11,6 +11,7 @@ use crate::dock::Tab;
 use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
 use crate::row_items::RowItem;
+use crate::scopes::Scopes;
 use crate::table_view::TableView;
 use crate::value_view::{Target, TreeKey, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
@@ -119,6 +120,8 @@ struct File<T, I, V> {
     layout: Option<DockState<Tab>>,
     /// The automatic sweeps.
     sweeps: Vec<Sweep>,
+    /// The scopes, and the one the inputs show.
+    scopes: Scopes,
 }
 
 impl<T, I, V> Default for File<T, I, V> {
@@ -136,6 +139,7 @@ impl<T, I, V> Default for File<T, I, V> {
             plugins: BTreeMap::new(),
             layout: None,
             sweeps: Vec::new(),
+            scopes: Scopes::default(),
         }
     }
 }
@@ -307,6 +311,18 @@ impl PlexureApp {
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
         self.debug = stored.debug.into_iter().collect();
+        self.scopes = stored.scopes;
+        // What is not there any more is the root.
+        let ids: Vec<_> = self.scopes.list.iter().map(|s| s.id).collect();
+        let gone = |id: &Option<_>| id.is_some_and(|id| !ids.contains(&id));
+        for scope in &mut self.scopes.list {
+            if gone(&scope.parent) {
+                scope.parent = None;
+            }
+        }
+        if gone(&self.scopes.current) {
+            self.scopes.current = None;
+        }
         let mut kept = stored.plugins;
         for plugin in &mut self.plugins {
             plugin.restore(kept.remove(plugin.name()).unwrap_or_default());
@@ -423,6 +439,7 @@ impl PlexureApp {
                     .collect(),
                 layout: Some(self.docking.stored(true)),
                 sweeps,
+                scopes: self.scopes.clone(),
             };
             entries.push((key, serde_json::to_string(&file)));
         }

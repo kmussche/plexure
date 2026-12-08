@@ -1515,6 +1515,24 @@ def answer(question: float) -> float:
 - Tables, images, plots and values have a ⛶ button (while the pointer is over them) and the
   F key to fill the whole window; 🗕, F or Escape go back.
 
+### Scopes
+
+Scopes are named sets of parameter values, in a tree below the root (the values of the
+inputs as they are without scopes): each sets some parameters and takes the others from
+the scope above it.
+
+- "📑 Scopes" beside "↺ Reset" shows the root or a scope, makes a new scope below the one
+  shown (named first, then "Create"), renames it or deletes it (what was below it moves
+  up). Above the parameters, `root › tuning › fine` says which scope is shown; click a
+  part to show it.
+- In a scope, an inherited value is weak and says where it comes from ("from root");
+  entering a value sets it in the scope, "↺" beside it inherits it again. The outputs, and
+  tabs opened from there (`curves · tuning`), show the nodes with the scope's values;
+  Recompute, Confirm and Run act there. Debug display and editing metadata are of the
+  root only.
+- Only what a scope shown or with open tabs needs is computed; results which do not
+  depend on what it sets are shared with the root. Scopes are kept per file.
+
 ### Values per tab
 
 A table, image, plot or value tab can fix parameter values for itself, to see a node with
@@ -1522,7 +1540,8 @@ other values next to the inputs' (the same plot for two `method`s, say):
 
 - "📌 Values" in the bar at the top of the tab lists the parameters the result depends
   on. Tick one to fix it in this tab, then change it there; the title says what is fixed,
-  as `curves [frequency=2]`. What is not fixed follows the inputs.
+  as `curves [frequency=2]`. What is not fixed follows the inputs, or the scope the tab
+  was opened from.
 - "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
   node with the values in effect fixed, ready to be changed: one node, several tabs.
 - Recompute, Confirm and Run in the bar, selecting a row (it fixes what the row selects)

@@ -5765,3 +5765,259 @@ fn metadata_and_debug_display_are_not_of_tabs_with_values() {
         Some("curves")
     );
 }
+
+// --- Scopes -----------------------------------------------------------------------
+
+/// Makes a scope below the one the inputs show, with the name proposed, and
+/// shows it.
+fn new_scope(harness: &mut Harness<'static, PlexureApp>) {
+    harness.get_by_label("scopes").click();
+    steps(harness);
+    harness.get_by_label("new scope").click();
+    steps(harness);
+    harness.get_by_label("create scope").click();
+    steps(harness);
+}
+
+fn calls_starting(mock: &Mock, start: &str) -> Vec<String> {
+    let calls = mock.calls().into_iter();
+    calls.filter(|c| c.starts_with(start)).collect()
+}
+
+#[test]
+fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
+    let (mock, mut harness) = tab_values_graph();
+    // Without scopes, the inputs are as they were.
+    assert!(!has(&harness, "go to root"));
+    assert!(!has(&harness, "from root"));
+    new_scope(&mut harness);
+    harness.get_by_label("go to scope 1");
+    // Everything comes from the root, and is computed there as in the root.
+    assert_eq!(harness.query_all_by_label("from root").count(), 2);
+    assert_eq!(
+        mock.calls(),
+        ["set context 1 below 0", "demand curves in 1"]
+    );
+    assert_eq!(contexts(&harness), [(1, vec![])]);
+
+    type_into(&mut harness, "frequency", "2");
+    assert_eq!(mock.calls().last().unwrap(), "set context 1 below 0");
+    assert_eq!(contexts(&harness), [(1, vec![Some("12".into())])]);
+    assert_eq!(harness.query_all_by_label("from root").count(), 1);
+    harness.get_by_label("inherit frequency");
+    // The inputs of the root are as they were.
+    assert_eq!(
+        harness.state().snapshot().params[0].state.text.as_deref(),
+        Some("1")
+    );
+    // The outputs are those of the scope: computing, while the root is done.
+    assert!(has(&harness, "computing…"));
+
+    // A scope below it takes the value from there.
+    new_scope(&mut harness);
+    assert!(calls_starting(&mock, "set context 2").contains(&"set context 2 below 1".into()));
+    harness.get_by_label("from scope 1");
+    harness.get_by_label("go to scope 2");
+    type_into(&mut harness, "sample a", "5");
+    // Each has only what it sets itself.
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("12".into())]), (2, vec![Some("5".into())])]
+    );
+    let snapshot = harness.state().snapshot();
+    let below = snapshot.contexts.iter().find(|c| c.id == 2).unwrap();
+    assert_eq!(below.params[0].state.text.as_deref(), Some("12"));
+
+    // "↺" takes it from above again.
+    harness.get_by_label("inherit sample a").click();
+    steps(&mut harness);
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("12".into())]), (2, vec![])]
+    );
+
+    // Back in the root, the scopes are only kept: their contexts go, the one
+    // below with the one above.
+    harness.get_by_label("go to root").click();
+    steps(&mut harness);
+    assert!(contexts(&harness).is_empty());
+    assert_eq!(calls_starting(&mock, "drop"), ["drop context 1"]);
+    assert!(!has(&harness, "computing…"));
+    assert!(has(&harness, "go to root"));
+    assert_eq!(harness.state().scopes.list.len(), 2);
+}
+
+#[test]
+fn a_new_scope_is_named_before_it_is_made() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("new scope").click();
+    steps(&mut harness);
+    // Nothing is made while the name is asked for.
+    assert!(harness.state().scopes.list.is_empty());
+    assert!(calls_starting(&mock, "set context").is_empty());
+    harness.get_by_label("cancel new scope").click();
+    steps(&mut harness);
+    assert!(harness.state().scopes.list.is_empty());
+    assert!(!has(&harness, "name of new scope"));
+
+    // The field has the focus: Enter makes the scope with the name typed.
+    harness.get_by_label("new scope").click();
+    steps(&mut harness);
+    harness.get_by_label("name of new scope").type_text("tuning");
+    steps(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    let scopes = &harness.state().scopes;
+    assert_eq!(scopes.list.len(), 1);
+    assert_eq!(scopes.name(scopes.current), "tuning");
+    harness.get_by_label("go to tuning");
+    assert_eq!(calls_starting(&mock, "set context"), ["set context 1 below 0"]);
+
+    // A name taken makes nothing.
+    harness.get_by_label("scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("new scope").click();
+    steps(&mut harness);
+    harness.get_by_label("name of new scope").type_text("tuning");
+    steps(&mut harness);
+    assert!(harness.get_by_label("create scope").accesskit_node().is_disabled());
+    harness.get_by_label("name of new scope").type_text(" fine");
+    steps(&mut harness);
+    harness.get_by_label("create scope").click();
+    steps(&mut harness);
+    harness.get_by_label("go to tuning fine");
+    let scopes = &harness.state().scopes;
+    assert_eq!(scopes.list[1].parent, Some(1));
+}
+
+#[test]
+fn a_tab_opened_from_a_scope_shows_its_values() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    new_scope(&mut harness);
+    type_into(&mut harness, "frequency", "2");
+    let run = mock.run_of(0);
+    finish_table(&mock, run, 5);
+    steps(&mut harness);
+    // Another tab than that of the root.
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    assert!(has_tab(&harness, "📋 curves"));
+    assert!(has_tab(&harness, "📋 curves · scope 1"));
+    harness.get_by_label("5 rows × 1 columns");
+    harness.get_by_label("as in scope 1");
+    let target = Target {
+        instance: 1,
+        ..Target::result("curves")
+    };
+    assert_eq!(harness.state().tables[&target].fixed.scope, Some(1));
+    assert_eq!(harness.state().tables[&target].fixed.context(), Some(1));
+    // Shown from the scope's context, which has it in view.
+    assert!(mock.calls().contains(&"demand curves in 1".to_owned()));
+
+    // Values fixed in the tab make a context below the scope.
+    fix_frequency(&mut harness, "curves (2)", "3");
+    assert!(has_tab(&harness, "📋 curves · scope 1 [frequency=123]"));
+    assert_eq!(mock.calls().last().unwrap(), "set context 2 below 1");
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("12".into())]), (2, vec![Some("123".into())])]
+    );
+
+    // In the root, the scope stays for the tab.
+    harness.get_by_label("go to root").click();
+    steps(&mut harness);
+    assert_eq!(contexts(&harness).len(), 2);
+}
+
+#[test]
+fn deleting_a_scope_moves_what_was_below_it_up() {
+    let (mock, mut harness) = tab_values_graph();
+    new_scope(&mut harness);
+    type_into(&mut harness, "frequency", "2");
+    // A tab of the first scope.
+    let state = harness.state_mut();
+    let (tab, fixed) = state.in_scope(Tab::Table(Target::result("curves")));
+    state.requests.push(crate::Request {
+        fixed,
+        ..crate::Request::new(tab, false)
+    });
+    steps(&mut harness);
+    assert!(has_tab(&harness, "📋 curves · scope 1"));
+    new_scope(&mut harness);
+    type_into(&mut harness, "sample a", "5");
+    harness.get_by_label("go to scope 1").click();
+    steps(&mut harness);
+
+    harness.get_by_label("scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("delete scope").click();
+    steps(&mut harness);
+    // The inputs show the root, the tab is one of the root, and the scope
+    // below is at the top, with what it set.
+    assert!(has_tab(&harness, "📋 curves"));
+    let scopes = &harness.state().scopes;
+    assert_eq!(scopes.current, None);
+    assert_eq!(scopes.list.len(), 1);
+    assert_eq!((scopes.list[0].id, scopes.list[0].parent), (2, None));
+    assert_eq!(scopes.list[0].values.len(), 1);
+    assert!(contexts(&harness).is_empty());
+    assert!(mock.calls().contains(&"drop context 1".to_owned()));
+
+    harness.get_by_label("scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("switch to scope 2").click();
+    steps(&mut harness);
+    assert_eq!(
+        mock.calls()[mock.calls().len() - 2],
+        "set context 3 below 0"
+    );
+    assert_eq!(contexts(&harness), [(3, vec![Some("5".into())])]);
+    harness.get_by_label("from root");
+}
+
+#[test]
+fn scopes_are_kept_and_made_again_parents_first_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(tab_values_graph_only());
+    let mut harness = started(&mock, &memory);
+    new_scope(&mut harness);
+    type_into(&mut harness, "frequency", "2");
+    new_scope(&mut harness);
+    type_into(&mut harness, "sample a", "5");
+    harness.get_by_label("scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("name of scope").focus();
+    steps(&mut harness);
+    harness.get_by_label("name of scope").type_text("!");
+    steps(&mut harness);
+    drop(harness);
+
+    let mock = of_file(tab_values_graph_only());
+    let harness = started(&mock, &memory);
+    harness.get_by_label("go to scope 2!");
+    assert_eq!(
+        calls_starting(&mock, "set context"),
+        ["set context 1 below 0", "set context 2 below 1"]
+    );
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("2".into())]), (2, vec![Some("5".into())])]
+    );
+}
+
+#[test]
+fn debug_display_is_of_the_root_only() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness
+        .state_mut()
+        .row_items
+        .insert(crate::row_items::RowItem::Debug);
+    steps(&mut harness);
+    assert!(enabled(&harness, "debug display of curves"));
+    new_scope(&mut harness);
+    assert!(!enabled(&harness, "debug display of curves"));
+}

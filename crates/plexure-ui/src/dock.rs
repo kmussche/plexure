@@ -612,14 +612,15 @@ impl TabViewer for Viewer<'_> {
             // The icon of the button which opens it, and the values it fixes.
             Tab::Table(target) => {
                 let fixed = self.app.tables.get(target).map(|v| &v.fixed);
-                let values = tab_values::title_suffix(fixed, target.instance);
+                let values = tab_values::title_suffix(self.app, fixed, target.instance);
                 format!("{} {}{values}", icons::TABLE, target.label).into()
             }
             Tab::Image(target) => {
                 let view = self.app.images.get(target);
                 let figure = view.is_some_and(|i| i.figure);
                 let icon = if figure { icons::PLOT } else { icons::IMAGE };
-                let values = tab_values::title_suffix(view.map(|v| &v.fixed), target.instance);
+                let fixed = view.map(|v| &v.fixed);
+                let values = tab_values::title_suffix(self.app, fixed, target.instance);
                 format!("{icon} {}{values}", target.label).into()
             }
             Tab::Plugin { plugin, key } => self
@@ -631,7 +632,7 @@ impl TabViewer for Viewer<'_> {
                 .into(),
             Tab::Value(key) => {
                 let fixed = self.app.trees.get(key).map(|v| &v.fixed);
-                let values = tab_values::title_suffix(fixed, key.1);
+                let values = tab_values::title_suffix(self.app, fixed, key.1);
                 format!("{}{values}", value_view::title(self.app, key)).into()
             }
         }
