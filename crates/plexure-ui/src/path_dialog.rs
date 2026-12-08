@@ -2,6 +2,7 @@
 //! directories where the node functions run.
 
 use crate::spinner::spinner;
+use crate::tab_values::Dest;
 use crate::{PlexureApp, pick_list};
 use egui::{Context, Key};
 use plexure_core::UiQuery;
@@ -9,6 +10,8 @@ use plexure_core::{Limits, ParamKey, PathListing, PathQuery, PathType};
 
 #[derive(Debug)]
 pub(crate) struct PathDialog {
+    /// Where the value goes: the inputs or a tab.
+    dest: Dest,
     key: ParamKey,
     /// The graph the parameter is of.
     graph_version: u64,
@@ -47,6 +50,7 @@ fn folder_value(prefix: &str) -> String {
 
 impl PathDialog {
     pub fn new(
+        dest: Dest,
         key: ParamKey,
         graph_version: u64,
         label: String,
@@ -55,6 +59,7 @@ impl PathDialog {
     ) -> Self {
         let dir = folder_of(value.unwrap_or_default()).to_owned();
         Self {
+            dest,
             key,
             graph_version,
             label,
@@ -252,10 +257,10 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 }
             }
         });
-    let key = dialog.key;
+    let (dest, key) = (dialog.dest.clone(), dialog.key);
     if let Some(value) = chosen {
-        app.drafts.remove(&key);
-        app.set_parameter(ctx, key, Some(value));
+        app.drafts.remove(&(dest.clone(), key));
+        app.enter(ctx, &dest, key, Some(value));
         open = false;
     }
     if !open {

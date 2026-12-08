@@ -4,6 +4,10 @@ Plots are interactive (see ``interactive.py``). Unchecking "Interactive" in the 
 of a plot's tab shows a picture instead, with a choice of backend and resolution.
 ``@plot`` says how the plots of a node are shown until chosen there.
 
+To compare plots for two values of ``frequency``, use "Duplicate tab" (🗐 in the bar of a
+plot's tab, or right-click the tab): the copy fixes ``frequency`` and the other values
+for itself ("📌 Values"), whatever the inputs say.
+
 Run `python examples/plots.py` to open it in the native UI, or
 `python examples/plots.py --web` to serve it in the web UI.
 """

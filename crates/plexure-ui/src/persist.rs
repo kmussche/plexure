@@ -12,7 +12,7 @@ use crate::image_view::ImageView;
 use crate::log_view::LogFilter;
 use crate::row_items::RowItem;
 use crate::table_view::TableView;
-use crate::value_view::{Target, ValueView};
+use crate::value_view::{Target, TreeKey, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
@@ -110,7 +110,7 @@ struct File<T, I, V> {
     selection: Option<(bool, String)>,
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
-    trees: Vec<(String, V)>,
+    trees: Vec<(TreeKey, V)>,
     /// The nodes debug display is on for.
     debug: Vec<String>,
     /// What plugins keep of their open tabs: entries by key, by plugin.

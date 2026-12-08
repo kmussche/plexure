@@ -846,6 +846,39 @@ button is pressed while its tab is open. Clicking it
 again closes the tab if it is in view, and brings it to the front if it is hidden behind
 another one. A tab whose node is gone after a reload stays, saying so.
 
+### Values per tab
+A table, image, plot or value tab can **fix parameter values** for itself instead of
+following the inputs, so that one node can be seen with other values side by side (the
+same plot for two `method`s, say). Tabs of stored results and of what a node displayed
+cannot.
+
+- The bar at the top of such a tab says what it fixes (or "as in the inputs") and has
+  "📌 Values", which lists the parameters the node's result may depend on (whichever
+  branches are chosen) with a checkbox "fixed" each. A fixed one has a field like that of
+  the inputs (dropdown, checkboxes, text with arrows, path picker, recent values), with
+  what it is fixed to; the others show the value of the inputs. Ticking one fixes the
+  value it has. The title of the tab gets the values: `curves [frequency=2]`.
+- "Duplicate tab" (🗐 in the bar, or in the context menu of the tab) opens another tab
+  of the same thing, with the values in effect in the first fixed and shown to be
+  changed. Tabs of one thing are told apart by a number, which the title of a duplicate
+  without values has: `curves (2)`. Closing a duplicate forgets it; the first tab keeps
+  its values while closed and has them again when opened.
+- A tab with fixed values is shown from a context of its own (see "Contexts"), below the
+  root, which sets them and takes every other value from the inputs: changing an input
+  it does not fix reaches it. What does not depend on the values it fixes is shared
+  with the inputs, not computed again. A value its context refuses (see "Limits,
+  choices and defaults") leaves the parameter without a value there, said in its field.
+- What is done in the tab acts in its context: the bar has Recompute, Confirm when the
+  node waits for that there, and Run when it was cancelled there; selecting a row (see
+  "Selecting from results") sets what the row selects there, which so becomes values the
+  tab fixes; what callbacks of an interactive plot set (`setter`) is set there.
+- Of the inputs only: editing metadata (the "Annotations" checkbox of such a tab is
+  disabled, saying why), debug display (🐞 in the bar says that what the node displays
+  with the values of the tab is not kept) and which row is shown as selected.
+- Values are kept per file across restarts and reloads, by the name and type of the
+  parameter (see "Keeping state"). One whose parameter is gone is dropped, with a
+  warning (⚠) in the bar.
+
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
 started, how long it took and the parameters upstream of the node, as `name=value` with
@@ -1037,7 +1070,8 @@ Kept per file (by its full path), also while another file is shown:
 - where boxes were moved to, the visible part of the graph and the selection;
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
-- which table, image, plot and value tabs are open, including those of what nodes displayed;
+- which table, image, plot and value tabs are open, including those of what nodes displayed,
+  and the parameter values each fixes (see "Values per tab");
 - for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns and first row of a table; index,
@@ -1754,8 +1788,9 @@ that of a stale run.
 - Of the root only: **debug display** (a node with it on in the root shares its
   computation with no other context), **editing metadata** (changes, drafts, Save and
   Revert; what a node querying a table is given is read with the values of its own
-  context), recent values (what is entered in a context is not remembered), setters of
-  interactive plots, and unselecting.
+  context), recent values (what is entered in a context is not remembered), and
+  unselecting. What the callbacks of an interactive plot set (`setter`) is set in the
+  context the plot is shown in (see "Values per tab").
 - **Browser nodes** are computed by browsers for the root only. In other contexts the
   server computes them itself (see "Nodes in the browser").
 
@@ -1776,6 +1811,9 @@ web):
 | `unset_parameter {key, context}` | Has the context inherit the parameter again; nothing in the root. |
 | `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the root if left out, so a client which knows nothing of contexts acts on the root. Of a context, `demand` says what it has in view, by name; its `debug` does not count. |
 
+The query of a frame of an interactive plot (`POST /query?client=ID` on the web) also
+takes a `context`: what the callbacks of the plot set is set there.
+
 Snapshots have `contexts`: those the UI they are for made, parents first, each with its
 `id` and `parent` (as the UI calls them), the `values` it sets, its effective parameters
 (`params`, with their values, limits and use there) and the state of every node there
@@ -1793,7 +1831,11 @@ and ids of different UIs do not clash: the session maps them.
   are still there (by label and type, as values are kept, see "Keeping state") and what it
   had in view. A context setting a parameter which is gone is dropped, with those below
   it; the UI learns it from the snapshot.
-- Contexts are not saved: after a restart there are none.
+- Contexts are not saved: after a restart there are none, until the UI makes those of its
+  tabs with fixed values again (see "Values per tab").
+- The web page posts what concerns contexts other than the root (making, dropping and
+  acting in them) one after the other, so that the server gets a context before what is
+  done in it.
 
 ## Sweeps
 A **sweep** computes nodes for many values of their parameters, to fill the memory cache

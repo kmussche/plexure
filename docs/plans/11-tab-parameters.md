@@ -67,3 +67,37 @@ different values side by side (for example the same plot for two `method`s).
 
 - Named, shared sets of values (plan 13).
 - Metadata editing and debug display in tabs with fixed values.
+
+## Done
+
+Mostly as planned (`crates/plexure-ui/src/tab_values.rs`). What differs:
+- Contexts are not sent on events (fixing, closing, restoring) but worked out every
+  frame: `PlexureApp::sync_contexts` compares what the open tabs need with what it told
+  the session and sends only the differences (`DropContext`, `SetContext` parents first,
+  `Demand` there). Closing, reloads, restarts and reconnections so need no code of their
+  own; ids are not kept across restarts (the session has none then), only the values.
+- The web page posts actions about contexts other than the root one after the other
+  (`UiAction::in_context`, `InOrder` in `plexure-web`), as posts are concurrent and the
+  server needs a context before what is done in it.
+- Fixed values are keyed by parameter identity, label and type (`(String, String)`),
+  not `SavedKey`. Value tabs are `Tab::Value((node, instance))`; tables and images use
+  `Target::instance`.
+- The editor is not a popover: "📌 Values" toggles a grid under the tab's bar, which
+  stays open while values are changed and is simple to test. It lists the parameters of the node over
+  all branches (`Graph::all_branches`), plus those fixed already, so that a branch not
+  chosen yet can be fixed too. Recompute, Confirm and Run are in that bar, not only in
+  the menu, as the outputs list acts on the root.
+- "Duplicate tab" is also a button (🗐) in the bar. The duplicate opens with the editor
+  shown.
+- A row selected in a tab becomes fixed values through the context's snapshot
+  (`adopt_context_values`: values the session changed, other than those the UI told).
+- Setters of interactive plots act in the tab's context: `InteractQuery::context`
+  (left out of the JSON for the root), mapped by `Session::query_for(client, …)`
+  (`POST /query?client=`), applied with `Engine::set_by_plot_in`.
+- Not in a tab with values: the mark of the selected row (`ContextSnapshot` has no
+  selection) and the progress/confirm text over a plot being updated, which still reads
+  the root. Debug display is shown as a disabled 🐞 with a hover text in the bar.
+- Closing a duplicate (instance > 0) forgets it; the first tab keeps its values.
+
+For plan 13: `Wanted::parent` is always the root here; a scope only has to give the
+tab its parent context id (and `parents_first` already orders nested ones).

@@ -1,0 +1,776 @@
+//! Parameter values fixed per tab. A table, image, plot or value tab can show its
+//! node with values of its own instead of those of the inputs: it is shown from a
+//! context of its own (see "Contexts" in the specification), a child of the root
+//! which sets the values fixed and takes all others from there. Tabs are told
+//! apart by [`Target::instance`], so that one node can be open in several, each
+//! with other values.
+//!
+//! The app works out which contexts it needs from the open tabs every frame
+//! ([`PlexureApp::sync_contexts`]) and tells the session what differs from what it
+//! told before, so that closing a tab, a reload, a restart or a new connection need
+//! nothing of their own. The parent is the root for now; with scopes it is the
+//! scope a tab was opened from, which [`Wanted::parent`] and the order parents
+//! first are ready for.
+//!
+//! What the user does in such a tab acts in its context: Recompute, Confirm,
+//! Resume, selecting a row (which fixes what it sets). Metadata editing and debug
+//! display are of the root only.
+
+use crate::dock::Tab;
+use crate::live_view::warning_symbol;
+use crate::persist::pairs;
+use crate::value_view::{Target, split_key};
+use crate::{PlexureApp, Request, icons, live_view};
+use egui::{Context, Ui};
+use plexure_core::{
+    ContextId, Graph, NodeId, NodeState, Param, ParamKey, ParamState, ROOT_CONTEXT, Snapshot,
+    UiAction,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// What a parameter is across reloads and restarts: its label and type, as
+/// saved values ([`plexure_core::SavedValue`]) are found again.
+pub(crate) type Identity = (String, String);
+
+/// The values a tab fixes, as text (`None` is no value), by parameter.
+pub(crate) type FixedValues = BTreeMap<Identity, Option<String>>;
+
+/// Values as the session has them, ordered by parameter.
+type Values = Vec<(ParamKey, Option<String>)>;
+
+/// What a tab shows of a node whose context the session has not made yet.
+static PENDING: NodeState = NodeState::Pending;
+
+/// How many of the values told a context are remembered, to tell what the
+/// session changed itself from what it was told.
+const LATELY: usize = 8;
+
+/// The parameter values a tab fixes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Fixed {
+    #[serde(with = "pairs")]
+    pub values: FixedValues,
+    /// The app's id of the context of the tab, given while it is open with
+    /// values, and kept while it is.
+    #[serde(skip)]
+    id: Option<ContextId>,
+    /// Why values were dropped, said in the tab.
+    #[serde(skip)]
+    dropped: Vec<String>,
+    /// Whether the values are shown to be changed.
+    #[serde(skip)]
+    editing: bool,
+}
+
+impl Fixed {
+    /// The context of the app the tab is shown from; `None` is the root, as
+    /// without values.
+    pub fn context(&self) -> Option<ContextId> {
+        self.id.filter(|_| !self.values.is_empty())
+    }
+
+    pub fn with(values: FixedValues) -> Self {
+        Self {
+            values,
+            ..Self::default()
+        }
+    }
+
+    /// With `values`, shown to be changed.
+    fn to_change(values: FixedValues) -> Self {
+        Self {
+            editing: true,
+            ..Self::with(values)
+        }
+    }
+}
+
+/// Where an editor of a parameter writes: the inputs (the root), or the values
+/// a tab fixes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Dest {
+    Root,
+    Tab(Tab),
+}
+
+/// A context the app needs.
+#[derive(Clone, Debug, PartialEq)]
+struct Wanted {
+    parent: ContextId,
+    values: Values,
+    /// What it has in view, by node name.
+    demand: BTreeSet<String>,
+}
+
+/// What the session was told of a context.
+#[derive(Clone, Debug)]
+struct Told {
+    parent: ContextId,
+    values: Values,
+    /// The values told lately, the latest last: a snapshot with one of them
+    /// says nothing new.
+    lately: Vec<Values>,
+    /// What it was told is in view, with the graph version.
+    demand: Option<(u64, BTreeSet<String>)>,
+}
+
+/// The contexts of the app, as far as the session is concerned.
+#[derive(Debug, Default)]
+pub(crate) struct Contexts {
+    /// The last id given; ids are not given again.
+    last: ContextId,
+    told: BTreeMap<ContextId, Told>,
+    /// The values snapshots said each context sets, as of the last one.
+    seen: BTreeMap<ContextId, Values>,
+}
+
+impl Contexts {
+    fn allocate(&mut self) -> ContextId {
+        self.last += 1;
+        self.last
+    }
+
+    /// Takes the contexts a snapshot has as what the session was told: after
+    /// another file was shown, whose session may have kept contexts of the app,
+    /// or another graph, for which it made them again.
+    pub fn resync(&mut self, snapshot: &Snapshot) {
+        let told = snapshot.contexts.iter().map(|c| {
+            let told = Told {
+                parent: c.parent,
+                values: c.values.clone(),
+                lately: vec![c.values.clone()],
+                demand: None,
+            };
+            (c.id, told)
+        });
+        self.told = told.collect();
+        self.seen = (snapshot.contexts.iter())
+            .map(|c| (c.id, c.values.clone()))
+            .collect();
+        let made = snapshot.contexts.iter().map(|c| c.id).max();
+        self.last = self.last.max(made.unwrap_or(ROOT_CONTEXT));
+    }
+
+    /// Forgets what the session was told: it may be another one, so it is told
+    /// everything again.
+    pub fn forget(&mut self) {
+        self.told.clear();
+        self.seen.clear();
+    }
+}
+
+/// What parameter `key` is across reloads.
+pub(crate) fn identity(graph: &Graph, key: ParamKey) -> Identity {
+    (
+        graph.parameter_label(key),
+        graph.parameter_type(key).to_owned(),
+    )
+}
+
+fn keys_by_identity(graph: &Graph) -> HashMap<Identity, ParamKey> {
+    let keys = graph.parameter_keys().into_iter();
+    keys.map(|key| (identity(graph, key), key)).collect()
+}
+
+/// The node a tab can fix values for, by name: that of a result or of what is
+/// inside it, not of stored results or what a node displayed.
+pub(crate) fn tab_node(tab: &Tab) -> Option<&str> {
+    let key = match tab {
+        Tab::Table(target) | Tab::Image(target) if !target.stored => &target.node,
+        Tab::Value((key, _)) => key,
+        _ => return None,
+    };
+    let (node, debug) = split_key(key);
+    (!debug).then_some(node)
+}
+
+/// What tells tabs of one thing apart.
+fn instance(tab: &Tab) -> u32 {
+    match tab {
+        Tab::Table(target) | Tab::Image(target) => target.instance,
+        Tab::Value((_, instance)) => *instance,
+        _ => 0,
+    }
+}
+
+/// How a tab is called in the names of its widgets: by what it shows and, but
+/// for the first, its instance.
+pub(crate) fn tab_name(tab: &Tab) -> String {
+    let label = match tab {
+        Tab::Table(target) | Tab::Image(target) => target.label.clone(),
+        Tab::Value((key, _)) => key.clone(),
+        _ => String::new(),
+    };
+    match instance(tab) {
+        0 => label,
+        n => format!("{label} ({})", n + 1),
+    }
+}
+
+/// What the title of a tab adds for its values: `[frequency=2, method=fft]`,
+/// or the instance of a duplicate without any.
+pub(crate) fn title_suffix(fixed: Option<&Fixed>, instance: u32) -> String {
+    let values = fixed.map(|f| &f.values).filter(|v| !v.is_empty());
+    match values {
+        Some(values) => format!(" [{}]", summary(values, ", ")),
+        None if instance > 0 => format!(" ({})", instance + 1),
+        None => String::new(),
+    }
+}
+
+/// `label=value` for each, joined by `separator`.
+fn summary(values: &FixedValues, separator: &str) -> String {
+    let each = values.iter().map(|((label, _), text)| match text {
+        Some(text) => format!("{label}={text}"),
+        None => format!("{label} unset"),
+    });
+    each.collect::<Vec<_>>().join(separator)
+}
+
+/// Ids of contexts, each after its parent.
+fn parents_first(wanted: &BTreeMap<ContextId, Wanted>) -> Vec<ContextId> {
+    let mut order = vec![ROOT_CONTEXT];
+    let mut i = 0;
+    while i < order.len() {
+        let parent = order[i];
+        let children = wanted.iter().filter(|(_, w)| w.parent == parent);
+        order.extend(children.map(|(&id, _)| id));
+        i += 1;
+    }
+    order.remove(0);
+    order
+}
+
+impl PlexureApp {
+    /// The state of node `id` in a context of the app, `None` for the root. A
+    /// context the session has not made yet is about to compute.
+    pub(crate) fn state_in(&self, id: NodeId, context: Option<ContextId>) -> Option<&NodeState> {
+        let Some(context) = context else {
+            return self.snapshot.nodes.get(id.0);
+        };
+        match self.snapshot.contexts.iter().find(|c| c.id == context) {
+            Some(found) => found.nodes.get(id.0),
+            None => Some(&PENDING),
+        }
+    }
+
+    /// The parameters as a context of the app has them, `None` for the root;
+    /// those of the root until the session made it.
+    fn params_in(&self, context: Option<ContextId>) -> &[Param] {
+        let found = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
+        found.map_or(&self.snapshot.params, |c| &c.params)
+    }
+
+    pub(crate) fn fixed(&self, tab: &Tab) -> Option<&Fixed> {
+        match tab {
+            Tab::Table(target) => self.tables.get(target).map(|v| &v.fixed),
+            Tab::Image(target) => self.images.get(target).map(|v| &v.fixed),
+            Tab::Value(key) => self.trees.get(key).map(|v| &v.fixed),
+            _ => None,
+        }
+    }
+
+    fn fixed_mut(&mut self, tab: &Tab) -> Option<&mut Fixed> {
+        match tab {
+            Tab::Table(target) => self.tables.get_mut(target).map(|v| &mut v.fixed),
+            Tab::Image(target) => self.images.get_mut(target).map(|v| &mut v.fixed),
+            Tab::Value(key) => self.trees.get_mut(key).map(|v| &mut v.fixed),
+            _ => None,
+        }
+    }
+
+    /// Gives a parameter a value where an editor writes to.
+    pub(crate) fn enter(
+        &mut self,
+        ctx: &Context,
+        dest: &Dest,
+        key: ParamKey,
+        text: Option<String>,
+    ) {
+        let tab = match dest {
+            Dest::Root => return self.set_parameter(ctx, key, text),
+            Dest::Tab(tab) => tab,
+        };
+        // Such as of a field left because it was disabled.
+        if self.offline {
+            return;
+        }
+        let identity = identity(&self.snapshot.graph, key);
+        self.fix(tab, identity, Some(text));
+        ctx.request_repaint();
+    }
+
+    /// Fixes a value in a tab, or with `None` no longer.
+    fn fix(&mut self, tab: &Tab, identity: Identity, text: Option<Option<String>>) {
+        // So that the tab shows its context from now on.
+        let new = self.fixed(tab).is_some_and(|f| f.id.is_none());
+        let id = new.then(|| self.contexts.allocate());
+        let Some(fixed) = self.fixed_mut(tab) else {
+            return;
+        };
+        fixed.id = fixed.id.or(id);
+        fixed.dropped.clear();
+        match text {
+            Some(text) => fixed.values.insert(identity, text),
+            None => fixed.values.remove(&identity),
+        };
+    }
+
+    /// Tells the session about the contexts the open tabs need, if that changed:
+    /// makes those which are new or have other values, parents first, says what
+    /// they have in view and drops those no tab needs any more. Values of
+    /// parameters which are gone are dropped, with a warning in the tab.
+    pub(crate) fn sync_contexts(&mut self, ctx: &Context) {
+        let Self {
+            snapshot,
+            tables,
+            images,
+            trees,
+            contexts,
+            ..
+        } = self;
+        let graph = &snapshot.graph;
+        // While loading, nothing is known of the parameters.
+        let keys = (!graph.is_empty()).then(|| keys_by_identity(graph));
+        let mut wanted = BTreeMap::new();
+        let mut visit = |tab: Tab, open: bool, fixed: &mut Fixed| {
+            let Some(node) = tab_node(&tab) else {
+                fixed.id = None;
+                return;
+            };
+            if let Some(keys) = &keys {
+                let gone: Vec<Identity> = (fixed.values.keys())
+                    .filter(|identity| !keys.contains_key(*identity))
+                    .cloned()
+                    .collect();
+                for identity in gone {
+                    fixed.values.remove(&identity);
+                    let (label, ty) = identity;
+                    fixed.dropped.push(format!(
+                        "There is no parameter `{label}` of type `{ty}` any more: \
+                         its value is no longer fixed"
+                    ));
+                }
+            }
+            if !open || fixed.values.is_empty() {
+                fixed.id = None;
+                return;
+            }
+            let id = *fixed.id.get_or_insert_with(|| contexts.allocate());
+            let Some(keys) = &keys else {
+                return;
+            };
+            let mut values: Values = (fixed.values.iter())
+                .filter_map(|(identity, text)| Some((*keys.get(identity)?, text.clone())))
+                .collect();
+            values.sort();
+            // What is drawn on an image is computed there too.
+            let overlays = match &tab {
+                Tab::Image(_) => graph.nodes().iter().find(|n| n.name == node),
+                _ => None,
+            };
+            let overlays = overlays.into_iter().flat_map(|n| &n.overlays);
+            let overlays = overlays.filter_map(|&o| Some(graph.node(o)?.name.clone()));
+            let demand = std::iter::once(node.to_owned()).chain(overlays).collect();
+            let context = Wanted {
+                parent: ROOT_CONTEXT,
+                values,
+                demand,
+            };
+            wanted.insert(id, context);
+        };
+        for (target, view) in tables.iter_mut() {
+            visit(Tab::Table(target.clone()), view.open, &mut view.fixed);
+        }
+        for (target, view) in images.iter_mut() {
+            visit(Tab::Image(target.clone()), view.open, &mut view.fixed);
+        }
+        for (key, view) in trees.iter_mut() {
+            visit(Tab::Value(key.clone()), view.open, &mut view.fixed);
+        }
+        let ready = !(self.snapshot.graph.is_empty() || self.snapshot.awaiting_restore);
+        if !ready || !self.connected() {
+            return;
+        }
+        let version = self.snapshot.graph_version;
+        let Some(backend) = &mut self.backend else {
+            return;
+        };
+        let told = &mut self.contexts.told;
+        let gone: Vec<ContextId> = (told.keys())
+            .filter(|id| !wanted.contains_key(id))
+            .copied()
+            .collect();
+        for id in gone {
+            told.remove(&id);
+            self.contexts.seen.remove(&id);
+            backend.send(ctx, UiAction::DropContext { id });
+        }
+        for id in parents_first(&wanted) {
+            let Wanted {
+                parent,
+                values,
+                demand,
+            } = wanted.remove(&id).expect("listed");
+            let same = told
+                .get(&id)
+                .is_some_and(|t| t.parent == parent && t.values == values);
+            if !same {
+                backend.send(
+                    ctx,
+                    UiAction::SetContext {
+                        id,
+                        parent,
+                        values: values.clone(),
+                    },
+                );
+                let entry = told.entry(id).or_insert_with(|| Told {
+                    parent,
+                    values: values.clone(),
+                    lately: Vec::new(),
+                    demand: None,
+                });
+                entry.parent = parent;
+                entry.values.clone_from(&values);
+                entry.lately.push(values);
+                if entry.lately.len() > LATELY {
+                    entry.lately.remove(0);
+                }
+            }
+            let entry = told.get_mut(&id).expect("told");
+            let demand = (version, demand);
+            if entry.demand.as_ref() != Some(&demand) {
+                backend.send(
+                    ctx,
+                    UiAction::Demand {
+                        graph_version: version,
+                        nodes: demand.1.clone(),
+                        debug: BTreeSet::new(),
+                        context: id,
+                    },
+                );
+                entry.demand = Some(demand);
+            }
+        }
+    }
+
+    /// Takes what the session set in a context itself (a row selected in its
+    /// tab) as values the tab fixes. Called with a new snapshot of the same graph.
+    pub(crate) fn adopt_context_values(&mut self) {
+        let graph = &self.snapshot.graph;
+        let mut adopted = Vec::new();
+        for context in &self.snapshot.contexts {
+            let seen = (self.contexts.seen).insert(context.id, context.values.clone());
+            let Some(told) = self.contexts.told.get_mut(&context.id) else {
+                continue;
+            };
+            if seen.as_ref() == Some(&context.values) || told.lately.contains(&context.values) {
+                continue;
+            }
+            told.values.clone_from(&context.values);
+            told.lately.push(context.values.clone());
+            if told.lately.len() > LATELY {
+                told.lately.remove(0);
+            }
+            let values: FixedValues = (context.values.iter())
+                .map(|(key, text)| (identity(graph, *key), text.clone()))
+                .collect();
+            adopted.push((context.id, values));
+        }
+        for (id, values) in adopted {
+            let tables = self.tables.values_mut().map(|v| &mut v.fixed);
+            let images = self.images.values_mut().map(|v| &mut v.fixed);
+            let trees = self.trees.values_mut().map(|v| &mut v.fixed);
+            let mut all = tables.chain(images).chain(trees);
+            if let Some(fixed) = all.find(|f| f.id == Some(id)) {
+                fixed.values = values;
+            }
+        }
+    }
+
+    /// Opens another tab of what `tab` shows, with the values in effect there
+    /// fixed, ready to be changed.
+    pub(crate) fn duplicate(&mut self, tab: &Tab) {
+        let Some(node) = tab_node(tab) else {
+            return;
+        };
+        let graph = &self.snapshot.graph;
+        let Some(id) = graph.nodes().iter().find(|n| n.name == node).map(|n| n.id) else {
+            return;
+        };
+        let context = self.fixed(tab).and_then(Fixed::context);
+        let params = self.params_in(context);
+        let fixed = self
+            .fixed(tab)
+            .map(|f| f.values.clone())
+            .unwrap_or_default();
+        let values: FixedValues = (parameters(graph, id, &fixed).into_iter())
+            .filter_map(|key| {
+                let param = params.iter().find(|p| p.key == key)?;
+                let usable = param.state.error.is_none() && !param.unused;
+                usable.then(|| (identity(graph, key), param.state.text.clone()))
+            })
+            .chain(fixed)
+            .collect();
+        let (new, figure) = match tab {
+            Tab::Table(target) => {
+                let instance = next_instance(self.tables.keys(), target);
+                (
+                    Tab::Table(Target {
+                        instance,
+                        ..target.clone()
+                    }),
+                    false,
+                )
+            }
+            Tab::Image(target) => {
+                let instance = next_instance(self.images.keys(), target);
+                let figure = self.images.get(target).is_some_and(|v| v.figure);
+                (
+                    Tab::Image(Target {
+                        instance,
+                        ..target.clone()
+                    }),
+                    figure,
+                )
+            }
+            Tab::Value((key, _)) => {
+                let taken = self.trees.keys().filter(|(k, _)| k == key).map(|(_, i)| *i);
+                (
+                    Tab::Value((key.clone(), taken.max().unwrap_or(0) + 1)),
+                    false,
+                )
+            }
+            _ => return,
+        };
+        self.requests.push(Request {
+            fixed: Some(Fixed::to_change(values)),
+            ..Request::new(new, figure)
+        });
+    }
+
+    /// Notes that a tab is to be duplicated, once it is drawn.
+    pub(crate) fn duplicate_later(&mut self, tab: Tab) {
+        self.duplicating = Some(tab);
+    }
+}
+
+/// The instance a new tab of `target` gets, of those `taken` already.
+fn next_instance<'a>(taken: impl Iterator<Item = &'a Target>, target: &Target) -> u32 {
+    let of = |t: &'a Target| (&t.node, &t.path, &t.label, t.stored);
+    let same =
+        taken.filter(|t| of(t) == (&target.node, &target.path, &target.label, target.stored));
+    same.map(|t| t.instance).max().unwrap_or(0) + 1
+}
+
+/// The parameters a tab of node `id` can fix: those its result may depend on,
+/// whichever branches are chosen, and those it fixes already.
+fn parameters(graph: &Graph, id: NodeId, fixed: &FixedValues) -> Vec<ParamKey> {
+    let wide = graph.all_branches();
+    let mut keys: Vec<ParamKey> = wide.parameter_set(id).iter().copied().collect();
+    for key in graph.parameter_keys() {
+        if !keys.contains(&key) && fixed.contains_key(&identity(graph, key)) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// The bar at the top of a tab which can fix values: what it fixes, the button
+/// which shows them to be changed, and what acts in its context.
+pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
+    let Some(node) = tab_node(tab) else {
+        return;
+    };
+    let graph = &app.snapshot.graph;
+    let Some(id) = graph.nodes().iter().find(|n| n.name == node).map(|n| n.id) else {
+        return;
+    };
+    let Some(fixed) = app.fixed(tab) else {
+        return;
+    };
+    let keys = parameters(graph, id, &fixed.values);
+    if keys.is_empty() {
+        return;
+    }
+    let context = fixed.context();
+    let editing = fixed.editing;
+    let values = fixed.values.clone();
+    let dropped = fixed.dropped.clone();
+    let name = tab_name(tab);
+    let mut toggle = false;
+    let mut duplicate = false;
+    ui.horizontal_wrapped(|ui| {
+        let text = format!("{} Values", icons::PIN);
+        let button = ui.add(egui::Button::new(text).selected(editing));
+        button.widget_info(|| {
+            let what = format!("values of {name}");
+            egui::WidgetInfo::selected(egui::Role::Button, true, editing, what)
+        });
+        let hint = "Fix parameter values for this tab: it then shows the node with them, \
+                    whatever the inputs say";
+        toggle = button.on_hover_text(hint).clicked();
+        if values.is_empty() {
+            ui.weak("as in the inputs");
+        } else {
+            let text = summary(&values, " · ");
+            ui.add(egui::Label::new(egui::RichText::new(text).strong()).truncate());
+        }
+        if !dropped.is_empty() {
+            warning_symbol(ui).on_hover_text(dropped.join("\n"));
+        }
+        let copy = ui.add(egui::Button::new(icons::DUPLICATE).small());
+        copy.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("duplicate {name}"))
+        });
+        let hint = "Duplicate tab: another tab of this, with the values fixed, to change them";
+        duplicate = copy.on_hover_text(hint).clicked();
+        if let Some(context) = context {
+            actions(app, ui, id, context, &name);
+            if app.debug.contains(node) {
+                let note = ui.add_enabled(false, egui::Button::new(icons::DEBUG).small());
+                note.on_disabled_hover_text(
+                    "Debug display is of the values of the inputs only: what the node \
+                     displays with the values of this tab is not kept",
+                );
+            }
+        }
+    });
+    if editing {
+        editors(app, ui, tab, id, &keys, &name);
+    }
+    if toggle && let Some(fixed) = app.fixed_mut(tab) {
+        fixed.editing = !editing;
+    }
+    if duplicate {
+        app.duplicate_later(tab.clone());
+    }
+}
+
+/// What acts on the node in the context of a tab: Recompute, and Confirm or
+/// Resume where the node waits for them.
+fn actions(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, context: ContextId, name: &str) {
+    let state = app.state_in(id, Some(context)).cloned();
+    let mut action = None;
+    match state {
+        Some(NodeState::Blocked { node, run }) => {
+            let button = ui.add_enabled(app.reaches(run), egui::Button::new(icons::CONFIRM));
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("confirm in {name}"))
+            });
+            let whose = app.snapshot.graph.node(node).map_or("?", |n| &n.name);
+            let hint = format!("Confirm: run `{whose}` with the values of this tab");
+            if button.on_hover_text(hint).clicked() {
+                action = Some(UiAction::Confirm { run, context });
+            }
+        }
+        Some(NodeState::Cancelled { node }) => {
+            let button = ui.add_enabled(app.can_compute(node), egui::Button::new(icons::RUN));
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("run in {name}"))
+            });
+            if button.on_hover_text("Run again").clicked() {
+                action = Some(UiAction::Resume { node, context });
+            }
+        }
+        _ => {}
+    }
+    let computable = !matches!(
+        state,
+        None | Some(NodeState::Waiting | NodeState::Browser | NodeState::Idle)
+    );
+    let enabled = computable && app.connected();
+    let button = ui.add_enabled(enabled, egui::Button::new(icons::RECOMPUTE).small());
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("recompute in {name}"))
+    });
+    let hint = "Recompute: with the values of this tab, and what depends on it, \
+                without using stored results";
+    if button.on_hover_text(hint).clicked() {
+        action = Some(UiAction::Recompute { node: id, context });
+    }
+    if let Some(action) = action
+        && let Some(backend) = &mut app.backend
+    {
+        backend.send(ui.ctx(), action);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A row per parameter the tab can fix: whether it does, and the value, to be
+/// changed where it does.
+fn editors(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    tab: &Tab,
+    id: NodeId,
+    keys: &[ParamKey],
+    name: &str,
+) {
+    let Some(fixed) = app.fixed(tab) else {
+        return;
+    };
+    let context = fixed.context();
+    let values = fixed.values.clone();
+    let here: Vec<Param> = app.params_in(context).to_vec();
+    let root: Vec<Param> = app.snapshot.params.clone();
+    let dest = Dest::Tab(tab.clone());
+    let mut changes = Vec::new();
+    egui::Grid::new(("tab values", name, id.0))
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for &key in keys {
+                let identity = identity(&app.snapshot.graph, key);
+                let label = identity.0.clone();
+                let fixed = values.get(&identity).cloned();
+                let current = here.iter().chain(&root).find(|p| p.key == key);
+                let Some(current) = current.cloned() else {
+                    continue;
+                };
+                let mut on = fixed.is_some();
+                let checkbox = ui.checkbox(&mut on, &label);
+                checkbox.widget_info(|| {
+                    let what = format!("fix {label} in {name}");
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, what)
+                });
+                let hint = "Fixed for this tab; else as in the inputs";
+                if checkbox.on_hover_text(hint).changed() {
+                    let text = on.then(|| current.state.text.clone());
+                    changes.push((identity.clone(), text));
+                }
+                match fixed {
+                    Some(text) => {
+                        // Why the context does not take it, once it says.
+                        let error = (current.state.text == text)
+                            .then(|| current.state.error.clone())
+                            .flatten();
+                        let param = Param {
+                            state: ParamState {
+                                text,
+                                error,
+                                entered: true,
+                            },
+                            pending: false,
+                            unused: false,
+                            ..current
+                        };
+                        let name = format!("{label} in {name}");
+                        ui.add_enabled_ui(!app.offline, |ui| {
+                            live_view::editor(app, ui, &dest, &param, &name);
+                        });
+                    }
+                    None => {
+                        let text = current.state.text.as_deref().unwrap_or("unset");
+                        ui.weak(text).on_hover_text("As in the inputs");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    for (identity, text) in changes {
+        app.fix(tab, identity, text);
+    }
+}

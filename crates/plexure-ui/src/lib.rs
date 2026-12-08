@@ -37,6 +37,7 @@ mod runs_view;
 mod spinner;
 mod status;
 mod sweeps_view;
+mod tab_values;
 mod table_view;
 mod value_view;
 
@@ -186,6 +187,19 @@ struct Request {
     tab: Tab,
     /// The image is a plot.
     figure: bool,
+    /// The parameter values it fixes when it opens, such as those of the tab of
+    /// the value it is inside of.
+    fixed: Option<tab_values::Fixed>,
+}
+
+impl Request {
+    fn new(tab: Tab, figure: bool) -> Self {
+        Self {
+            tab,
+            figure,
+            fixed: None,
+        }
+    }
 }
 
 /// The selection, and what is highlighted besides it.
@@ -212,7 +226,8 @@ pub struct PlexureApp {
     /// The edge of the graph the user clicked, and the version of the graph it
     /// belongs to; an edge has no identity across graphs.
     pinned_edge: Option<(u64, plexure_core::Edge)>,
-    drafts: HashMap<ParamKey, live_view::Draft>,
+    /// What is being typed into the fields of parameters, by where it goes.
+    drafts: HashMap<(tab_values::Dest, ParamKey), live_view::Draft>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
     /// The buttons and icons which rows of the output table have.
@@ -262,8 +277,8 @@ pub struct PlexureApp {
     log: log_view::Log,
     /// The runs which ended.
     runs: records::Records<RunRecord, MAX_RUN_ENTRIES>,
-    /// How structured results are viewed, by node name.
-    trees: BTreeMap<String, value_view::ValueView>,
+    /// How structured results are viewed, by node name and instance.
+    trees: BTreeMap<value_view::TreeKey, value_view::ValueView>,
     /// Where the "Show value" buttons were drawn, by node name.
     value_buttons: Vec<(String, Rect)>,
     /// The plugins, with the state of their views. Taken out while one of them
@@ -299,6 +314,10 @@ pub struct PlexureApp {
     sweeps: sweeps_view::SweepsView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
+    /// The contexts of tabs with values of their own, as the session knows them.
+    contexts: tab_values::Contexts,
+    /// The tab "Duplicate tab" was chosen for, while drawing.
+    duplicating: Option<Tab>,
     /// The latest snapshot awaits being told what to restore.
     restore_due: bool,
     persistence: Persistence,
@@ -364,6 +383,8 @@ impl Default for PlexureApp {
             database: database_view::DatabaseView::default(),
             sweeps: sweeps_view::SweepsView::default(),
             requests: Vec::new(),
+            contexts: tab_values::Contexts::default(),
+            duplicating: None,
             restore_due: false,
             persistence: Persistence::default(),
         }
@@ -476,6 +497,12 @@ impl PlexureApp {
             .chain(drawn)
             .collect();
         self.values.retain_runs(&runs);
+        // The session has the contexts of the file and graph as it has them.
+        if new_graph {
+            self.contexts.resync(&self.snapshot);
+        } else {
+            self.adopt_context_values();
+        }
         if new_graph {
             self.confirm_clear = None;
             self.database.graph_changed();
@@ -583,6 +610,7 @@ impl PlexureApp {
         self.values.clear();
         self.files.refresh();
         self.demanded = None;
+        self.contexts.forget();
         self.told_theme = None;
         self.told_pyodide = None;
     }
@@ -976,8 +1004,12 @@ impl PlexureApp {
         self.sync_dock();
         self.forget_shown();
         self.share_overlays(ui);
+        self.sync_contexts(ui.ctx());
         self.tell_demand(ui.ctx());
         dock::show(self, ui);
+        if let Some(tab) = self.duplicating.take() {
+            self.duplicate(&tab);
+        }
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
@@ -1018,7 +1050,7 @@ impl PlexureApp {
         let images = self.images.iter().filter(|(_, v)| v.open);
         let trees = self.trees.iter().filter(|(_, v)| v.open);
         let documents: Vec<Tab> = trees
-            .map(|(node, _)| Tab::Value(node.clone()))
+            .map(|(key, _)| Tab::Value(key.clone()))
             .chain(tables.map(|(target, _)| Tab::Table(target.clone())))
             .chain(images.map(|(target, _)| Tab::Image(target.clone())))
             .chain(self.plugins.iter().flat_map(|plugin| {
@@ -1052,15 +1084,17 @@ impl PlexureApp {
         if !lazy && self.debug.is_empty() && !told_debug {
             return;
         }
-        let tables = self.tables.iter().filter(|(t, v)| v.open && !t.stored);
-        let images = self.images.iter().filter(|(_, v)| v.open);
-        let trees = self.trees.iter().filter(|(_, v)| v.open);
+        // Those with values of their own are in view in their contexts.
+        let tables = (self.tables.iter())
+            .filter(|(t, v)| v.open && !t.stored && v.fixed.context().is_none());
+        let images = (self.images.iter()).filter(|(_, v)| v.open && v.fixed.context().is_none());
+        let trees = (self.trees.iter()).filter(|(_, v)| v.open && v.fixed.context().is_none());
         // What nodes displayed is no result in view.
         let named = |node: &String| !value_view::split_key(node).1;
         let nodes: BTreeSet<String> = tables
             .map(|(target, _)| target.node.clone())
             .chain(images.map(|(target, _)| target.node.clone()))
-            .chain(trees.map(|(node, _)| node.clone()))
+            .chain(trees.map(|((node, _), _)| node.clone()))
             .filter(named)
             .chain(
                 self.plugins
@@ -1095,10 +1129,20 @@ impl PlexureApp {
         }
     }
 
-    /// Notes that the tab was closed.
+    /// Notes that the tab was closed. Of the tabs of one thing, the first is
+    /// kept as it was to be opened again; the others go.
     fn close(&mut self, tab: &Tab) {
         match tab {
             Tab::Files => self.files.open = false,
+            Tab::Table(target) if target.instance > 0 => {
+                self.tables.remove(target);
+            }
+            Tab::Image(target) if target.instance > 0 => {
+                self.images.remove(target);
+            }
+            Tab::Value(key) if key.1 > 0 => {
+                self.trees.remove(key);
+            }
             Tab::Table(target) => {
                 if let Some(view) = self.tables.get_mut(target) {
                     view.open = false;
@@ -1109,8 +1153,8 @@ impl PlexureApp {
                     view.open = false;
                 }
             }
-            Tab::Value(node) => {
-                if let Some(view) = self.trees.get_mut(node) {
+            Tab::Value(key) => {
+                if let Some(view) = self.trees.get_mut(key) {
                     view.open = false;
                 }
             }
@@ -1137,15 +1181,26 @@ impl PlexureApp {
         if requests.is_empty() {
             return;
         }
-        for Request { tab, figure } in requests {
-            let open = match &tab {
-                Tab::Table(target) => &mut self.tables.entry(target.clone()).or_default().open,
+        for Request {
+            tab,
+            figure,
+            fixed: asked,
+        } in requests
+        {
+            let (open, fixed) = match &tab {
+                Tab::Table(target) => {
+                    let view = self.tables.entry(target.clone()).or_default();
+                    (&mut view.open, &mut view.fixed)
+                }
                 Tab::Image(target) => {
                     let view = self.images.entry(target.clone()).or_default();
                     view.figure = figure;
-                    &mut view.open
+                    (&mut view.open, &mut view.fixed)
                 }
-                Tab::Value(node) => &mut self.trees.entry(node.clone()).or_default().open,
+                Tab::Value(key) => {
+                    let view = self.trees.entry(key.clone()).or_default();
+                    (&mut view.open, &mut view.fixed)
+                }
                 // A panel, which stays.
                 Tab::Sweeps => {
                     self.docking.add_panel(tab.clone());
@@ -1165,6 +1220,10 @@ impl PlexureApp {
                 _ => continue,
             };
             let close = *open && self.docking.visible(&tab);
+            // Opened with the values asked for.
+            if let Some(asked) = asked.filter(|_| !*open) {
+                *fixed = asked;
+            }
             *open = !close;
             self.sync_dock();
             self.docking.focus(&tab);

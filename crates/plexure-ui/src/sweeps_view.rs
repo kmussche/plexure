@@ -156,10 +156,7 @@ impl Editor {
 /// Opens the editor for a new sweep of `node`, and the panel.
 pub(crate) fn sweep_node(app: &mut PlexureApp, node: &str) {
     app.sweeps.editor = Some(Editor::new(Some(node.to_owned())));
-    app.requests.push(Request {
-        tab: Tab::Sweeps,
-        figure: false,
-    });
+    app.requests.push(Request::new(Tab::Sweeps, false));
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {

@@ -14,7 +14,7 @@ mod web {
         Backend, LogUpdate, OnChange, PlexureApp, RunUpdate, Store, WATCH_INTERVAL, window_title,
     };
     use std::cell::{Cell, RefCell};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
@@ -236,13 +236,15 @@ mod web {
 
     /// Asks the server's `POST /query` and reads what it answers, in binary
     /// (see [`UiReply::into_body`]) or as JSON, as the kind of the query is.
-    async fn fetch_reply(query: &UiQuery) -> Result<UiReply, String> {
+    /// It says which page asks, as a plot may be shown in a context it made.
+    async fn fetch_reply(query: &UiQuery, client: u64) -> Result<UiReply, String> {
         let body = serde_json::to_string(query).expect("serializable");
+        let path = format!("/query?client={client}");
         if query.binary() {
-            let (header, data) = fetch_binary("/query", body).await?;
+            let (header, data) = fetch_binary(&path, body).await?;
             query.clone().decode_parts(&header, data)
         } else {
-            let text = fetch_text("/query", Some(body), true).await?;
+            let text = fetch_text(&path, Some(body), true).await?;
             query.clone().decode_json(&text)
         }
     }
@@ -671,6 +673,8 @@ mod web {
         /// The contexts this page made, as it last set them, with what each
         /// has in view: the server forgets them when the connection is lost.
         contexts: BTreeMap<ContextId, (UiAction, Option<UiAction>)>,
+        /// Actions about contexts, posted one after the other.
+        in_order: Rc<RefCell<InOrder>>,
         /// When to open the events; `None` right away.
         reopen_at: Option<f64>,
         /// How often they were opened again without hearing from the server.
@@ -683,6 +687,16 @@ mod web {
         replies: Rc<RefCell<Vec<UiReply>>>,
         /// The server answered about memory before.
         stats_answered: Rc<Cell<bool>>,
+    }
+
+    /// Actions which have to reach the server in the order they were sent (see
+    /// [`UiAction::in_context`]): posted one at a time while any are waiting.
+    #[derive(Default)]
+    struct InOrder {
+        /// The bodies of the requests not posted yet.
+        waiting: VecDeque<String>,
+        /// One is underway.
+        posting: bool,
     }
 
     /// A timer of the browser which looks for changes of the file, until dropped.
@@ -728,6 +742,35 @@ mod web {
         });
     }
 
+    /// Takes the snapshot the server answered an action with.
+    fn answered(outcome: Result<Snapshot, String>, server: &Server, ctx: &Context) {
+        // The page is going away: do not act on what the new server says.
+        if RELOADING.get() {
+            return;
+        }
+        match outcome {
+            Ok(snapshot) => server.borrow_mut().receive(snapshot, seconds()),
+            // Said by being offline.
+            Err(_) if gone(server) => {}
+            Err(error) => server.borrow_mut().fail(error),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Posts the actions waiting in `in_order`, one after the other, until there
+    /// are none.
+    async fn post_in_order(in_order: Rc<RefCell<InOrder>>, server: Server, ctx: Context) {
+        loop {
+            let next = in_order.borrow_mut().waiting.pop_front();
+            let Some(body) = next else {
+                in_order.borrow_mut().posting = false;
+                return;
+            };
+            let outcome = fetch("/action", Some(body), true).await;
+            answered(outcome, &server, &ctx);
+        }
+    }
+
     impl ServerBackend {
         /// Posts what the user did to the server. The answer is a snapshot, if
         /// the action is one the UI waits for.
@@ -743,6 +786,16 @@ mod web {
             };
             let body = serde_json::to_string(&request).expect("serializable");
             let (server, ctx) = (self.server.clone(), ctx.clone());
+            if request.action.in_context() {
+                let mut in_order = self.in_order.borrow_mut();
+                in_order.waiting.push_back(body);
+                if !in_order.posting {
+                    in_order.posting = true;
+                    let in_order = self.in_order.clone();
+                    wasm_bindgen_futures::spawn_local(post_in_order(in_order, server, ctx));
+                }
+                return;
+            }
             wasm_bindgen_futures::spawn_local(async move {
                 if !answers {
                     if let Err(error) = fetch_text("/action", Some(body), true).await {
@@ -752,17 +805,7 @@ mod web {
                     return;
                 }
                 let outcome = fetch("/action", Some(body), true).await;
-                // The page is going away: do not act on what the new server says.
-                if RELOADING.get() {
-                    return;
-                }
-                match outcome {
-                    Ok(snapshot) => server.borrow_mut().receive(snapshot, seconds()),
-                    // Said by being offline.
-                    Err(_) if gone(&server) => {}
-                    Err(error) => server.borrow_mut().fail(error),
-                }
-                ctx.request_repaint();
+                answered(outcome, &server, &ctx);
             });
         }
 
@@ -1097,8 +1140,9 @@ mod web {
                 return;
             }
             let (server, replies, ctx) = (self.server.clone(), self.replies.clone(), ctx.clone());
+            let client = self.client();
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_reply(&query).await;
+                let answer = fetch_reply(&query, client).await;
                 if answer.is_err() && gone(&server) {
                     ctx.request_repaint();
                     return;

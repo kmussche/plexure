@@ -6,6 +6,7 @@ use crate::highlight::tint;
 use crate::icons;
 use crate::row_items::RowItem;
 use crate::spinner::spinner;
+use crate::tab_values::Dest;
 use crate::value_view::{NotThere, Target};
 use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
@@ -15,8 +16,8 @@ use egui::{
 };
 use plexure_core::database::unversioned;
 use plexure_core::{
-    Choices, Kind, Limits, NodeId, NodeState, Origin, ParamKey, ParamState, Progress, Run,
-    ValueType, ViewKind,
+    Choices, ContextId, Kind, Limits, NodeId, NodeState, Origin, Param, ParamKey, ParamState,
+    Progress, Run, ValueType, ViewKind,
 };
 use plexure_core::{ROOT_CONTEXT, UiAction};
 
@@ -29,18 +30,24 @@ pub(crate) struct Draft {
 
 /// What the output table says about a node.
 pub(crate) fn output_text(app: &PlexureApp, id: NodeId) -> String {
+    output_text_in(app, id, None)
+}
+
+/// The same in a context of the app, `None` for the root.
+pub(crate) fn output_text_in(app: &PlexureApp, id: NodeId, context: Option<ContextId>) -> String {
     let graph = &app.snapshot.graph;
     let Some(node) = graph.node(id) else {
         return String::new();
     };
+    let state = app.state_in(id, context);
     // What has a table (such as the array of a torch tensor) can be seen.
     let tabular = matches!(
-        app.snapshot.nodes.get(id.0),
+        state,
         Some(NodeState::Done { output, .. }) if output.table.is_some()
     );
     let supported = node.has_supported_output() || tabular;
     let unsupported = || format!("unsupported data type: {}", node.returns);
-    match app.snapshot.nodes.get(id.0) {
+    match state {
         Some(NodeState::Pending | NodeState::Running { .. }) => "computing…".into(),
         Some(NodeState::Idle) => "not computed".into(),
         Some(NodeState::Blocked { node, .. }) if *node == id => "needs confirmation".into(),
@@ -285,31 +292,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
                 let enabled = waiting.is_none() && unused_by.is_none() && !app.offline;
-                let response = ui.add_enabled_ui(enabled, |ui| match supported {
-                    None => {
-                        ui.weak(format!("unsupported data type: {ty}"));
-                    }
-                    Some(Supported::Choices(choices)) => {
-                        let rect = ui
-                            .horizontal(|ui| {
-                                let state = &param.state;
-                                let search = limits.enable_search;
-                                let rect =
-                                    choice_input(app, ui, key, &label, &choices, state, search);
-                                invalid(ui, state);
-                                rect
-                            })
-                            .inner;
-                        app.input_rects.push((label.clone(), rect));
-                    }
-                    Some(Supported::Value(ValueType::Bool)) => {
-                        let rect = bool_input(app, ui, key, &param.state);
-                        app.input_rects.push((label.clone(), rect));
-                    }
-                    Some(Supported::Value(ty)) => {
-                        let state = &param.state;
-                        let recent = &param.recent;
-                        let rect = text_input(app, ui, key, &label, ty, state, &limits, recent);
+                let response = ui.add_enabled_ui(enabled, |ui| {
+                    if let Some(rect) = editor(app, ui, &Dest::Root, &param, &label) {
                         app.input_rects.push((label.clone(), rect));
                     }
                 });
@@ -322,12 +306,69 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         });
 }
 
+/// The field of a parameter, as its type and limits have it, which writes to
+/// `dest`. `name` is what its widgets are called by. Returns where it is,
+/// unless the type is not supported.
+pub(crate) fn editor(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    dest: &Dest,
+    param: &Param,
+    name: &str,
+) -> Option<Rect> {
+    let key = param.key;
+    let limits = param.limits.clone().unwrap_or_default();
+    let supported = app.snapshot.graph.parameter_kind(key).map(|kind| {
+        // Values to choose from, whatever the type.
+        match limits.labels() {
+            Some(choices) => Supported::Choices(choices),
+            None => Supported::from(kind),
+        }
+    });
+    let state = &param.state;
+    match supported {
+        None => {
+            let ty = app.snapshot.graph.parameter_type(key);
+            ui.weak(format!("unsupported data type: {ty}"));
+            None
+        }
+        Some(Supported::Choices(choices)) => {
+            let rect = ui.horizontal(|ui| {
+                let search = limits.enable_search;
+                let rect = choice_input(app, ui, dest, key, name, &choices, state, search);
+                invalid(ui, state);
+                rect
+            });
+            Some(rect.inner)
+        }
+        Some(Supported::Value(ValueType::Bool)) => Some(bool_input(app, ui, dest, key, state)),
+        Some(Supported::Value(ty)) => {
+            let field = Field {
+                dest,
+                key,
+                name,
+                ty,
+            };
+            Some(text_input(app, ui, &field, state, &limits, &param.recent))
+        }
+    }
+}
+
 /// Says that what was entered cannot be used, and why.
 fn invalid(ui: &mut Ui, state: &ParamState) {
     if let Some(error) = &state.error {
         let color = ui.visuals().error_fg_color;
         ui.colored_label(color, "invalid").on_hover_text(error);
     }
+}
+
+/// A text field of a parameter: where it writes, which, how its widgets are
+/// called and its type.
+struct Field<'a> {
+    dest: &'a Dest,
+    key: ParamKey,
+    name: &'a str,
+    ty: ValueType,
 }
 
 /// [`Kind`], owned.
@@ -347,9 +388,11 @@ impl From<Kind<'_>> for Supported {
 
 /// A dropdown to choose from, or for flags to tick any number of; with `search`,
 /// one which can be searched. Returns where it is.
+#[allow(clippy::too_many_arguments)]
 fn choice_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
+    dest: &Dest,
     key: ParamKey,
     label: &str,
     choices: &Choices,
@@ -372,7 +415,7 @@ fn choice_input(
     };
     let mut entries = Vec::new();
     let mut searching = app.list_search.take();
-    let mut combo = egui::ComboBox::from_id_salt(("parameter-choice", key))
+    let mut combo = egui::ComboBox::from_id_salt(("parameter-choice", key, dest))
         .width(120.0)
         .truncate()
         .close_behavior(close)
@@ -475,13 +518,19 @@ fn choice_input(
     if let Some(value) = picked
         && value != state.text
     {
-        app.set_parameter(ui.ctx(), key, value);
+        app.enter(ui.ctx(), dest, key, value);
     }
     combo.response.rect
 }
 
 /// Three choices; returns where "true" is.
-fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamState) -> Rect {
+fn bool_input(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    dest: &Dest,
+    key: ParamKey,
+    state: &ParamState,
+) -> Rect {
     let current = state.text.as_deref();
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
@@ -495,7 +544,7 @@ fn bool_input(app: &mut PlexureApp, ui: &mut Ui, key: ParamKey, state: &ParamSta
                 rect = response.rect;
             }
             if response.clicked() && current != value {
-                app.set_parameter(ui.ctx(), key, value.map(str::to_owned));
+                app.enter(ui.ctx(), dest, key, value.map(str::to_owned));
             }
         }
     });
@@ -543,20 +592,24 @@ fn arrows(ui: &mut Ui, label: &str) -> Option<bool> {
 /// With a step, also arrows, as buttons and as keys while the field has focus. A
 /// path has a button to pick it, and with `keep_recent` there is one for what
 /// was used before.
-#[allow(clippy::too_many_arguments)]
 fn text_input(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    key: ParamKey,
-    label: &str,
-    ty: ValueType,
+    field: &Field<'_>,
     state: &ParamState,
     limits: &Limits,
     recent: &[String],
 ) -> Rect {
+    let &Field {
+        dest,
+        key,
+        name: label,
+        ty,
+    } = field;
+    let draft_key = (dest.clone(), key);
     let mut rect = Rect::ZERO;
     ui.horizontal(|ui| {
-        let draft = app.drafts.get(&key);
+        let draft = app.drafts.get(&draft_key);
         let mut text = draft.map_or_else(
             || state.text.clone().unwrap_or_default(),
             |d| d.text.clone(),
@@ -567,7 +620,7 @@ fn text_input(
             Some(_) => "empty string",
         };
         let error_color = ui.visuals().error_fg_color;
-        let id = Id::unique(("parameter-input", key));
+        let id = Id::unique(("parameter-input", key, dest));
         let stepping = limits.step.is_some();
         // Taken before the field, which would move the cursor.
         let mut step = None;
@@ -607,7 +660,7 @@ fn text_input(
         let mut current = state.text.clone();
 
         if response.lost_focus() {
-            app.drafts.remove(&key);
+            app.drafts.remove(&draft_key);
             let (enter, escape) =
                 ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
             // Enter in an untouched, unset string field enters the empty string.
@@ -615,15 +668,15 @@ fn text_input(
             if !escape && (edited || empty_string) {
                 let value = (ty.takes_empty() || !text.trim().is_empty()).then_some(text);
                 current.clone_from(&value);
-                app.set_parameter(ui.ctx(), key, value);
+                app.enter(ui.ctx(), dest, key, value);
             }
         } else if response.has_focus() {
             if edited {
                 current = Some(text.clone());
             }
-            app.drafts.insert(key, Draft { text, edited });
+            app.drafts.insert(draft_key.clone(), Draft { text, edited });
         } else {
-            app.drafts.remove(&key);
+            app.drafts.remove(&draft_key);
         }
 
         if stepping {
@@ -638,15 +691,15 @@ fn text_input(
                     text: next.clone(),
                     edited: false,
                 };
-                app.drafts.insert(key, draft);
+                app.drafts.insert(draft_key.clone(), draft);
             } else {
-                app.drafts.remove(&key);
+                app.drafts.remove(&draft_key);
             }
-            app.set_parameter(ui.ctx(), key, Some(next));
+            app.enter(ui.ctx(), dest, key, Some(next));
         }
 
         if limits.keep_recent.is_some() {
-            recent_button(app, ui, key, label, state, recent, limits.enable_search);
+            recent_button(app, ui, field, state, recent, limits.enable_search);
         }
         if ty == ValueType::Path {
             let browse = ui.add(egui::Button::new(icons::BROWSE).small());
@@ -655,8 +708,9 @@ fn text_input(
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
             });
             if browse.on_hover_text("Pick a file or folder").clicked() {
-                app.drafts.remove(&key);
+                app.drafts.remove(&draft_key);
                 app.path_dialog = Some(path_dialog::PathDialog::new(
+                    dest.clone(),
                     key,
                     app.snapshot.graph_version,
                     label.to_owned(),
@@ -672,8 +726,8 @@ fn text_input(
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("unset {label}"))
         });
         if unset.on_hover_text("Unset").clicked() {
-            app.drafts.remove(&key);
-            app.set_parameter(ui.ctx(), key, None);
+            app.drafts.remove(&draft_key);
+            app.enter(ui.ctx(), dest, key, None);
         }
         invalid(ui, state);
     });
@@ -685,12 +739,17 @@ fn text_input(
 fn recent_button(
     app: &mut PlexureApp,
     ui: &mut Ui,
-    key: ParamKey,
-    label: &str,
+    field: &Field<'_>,
     state: &ParamState,
     recent: &[String],
     search: bool,
 ) {
+    let &Field {
+        dest,
+        key,
+        name: label,
+        ..
+    } = field;
     let name = format!("recent values of {label}");
     let enabled = !recent.is_empty() && ui.is_enabled();
     let mut picked = None;
@@ -757,8 +816,8 @@ fn recent_button(
         .on_hover_text("Recently used values")
         .on_disabled_hover_text("No values were used yet");
     if let Some(value) = picked {
-        app.drafts.remove(&key);
-        app.set_parameter(ui.ctx(), key, Some(value));
+        app.drafts.remove(&(dest.clone(), key));
+        app.enter(ui.ctx(), dest, key, Some(value));
     }
     if let Some(value) = forgotten
         && let Some(backend) = &mut app.backend
@@ -1126,10 +1185,7 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let hint = "Show the results in the database as a table";
     // Closing it needs no session.
     if menu_entry(ui, open || app.connected(), button, &label, hint) {
-        app.requests.push(Request {
-            tab: Tab::Table(target),
-            figure: false,
-        });
+        app.requests.push(Request::new(Tab::Table(target), false));
     }
 }
 
@@ -1580,13 +1636,12 @@ pub(crate) fn table_button(
     requests: &mut Vec<Request>,
     buttons: &mut Vec<(String, Rect)>,
     target: Target,
-) {
-    if show_button(ui, buttons, open, "table", &target.label) {
-        requests.push(Request {
-            tab: Tab::Table(target),
-            figure: false,
-        });
+) -> bool {
+    let clicked = show_button(ui, buttons, open, "table", &target.label);
+    if clicked {
+        requests.push(Request::new(Tab::Table(target), false));
     }
+    clicked
 }
 
 /// Asks for the tab showing images.
@@ -1597,25 +1652,22 @@ pub(crate) fn image_button(
     buttons: &mut Vec<(String, Rect)>,
     target: Target,
     figure: bool,
-) {
+) -> bool {
     let what = if figure { "plot" } else { "image" };
-    if show_button(ui, buttons, open, what, &target.label) {
-        requests.push(Request {
-            tab: Tab::Image(target),
-            figure,
-        });
+    let clicked = show_button(ui, buttons, open, what, &target.label);
+    if clicked {
+        requests.push(Request::new(Tab::Image(target), figure));
     }
+    clicked
 }
 
 /// Asks for the tab showing a node's structured result, or all of its text;
 /// `what` says which.
 fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
-    let open = app.trees.get(&node).is_some_and(|t| t.open);
-    if show_button(ui, &mut app.value_buttons, open, what, &node) {
-        app.requests.push(Request {
-            tab: Tab::Value(node),
-            figure: false,
-        });
+    let key = (node, 0);
+    let open = app.trees.get(&key).is_some_and(|t| t.open);
+    if show_button(ui, &mut app.value_buttons, open, what, &key.0) {
+        app.requests.push(Request::new(Tab::Value(key), false));
     }
 }
 
@@ -1677,14 +1729,11 @@ fn debug_entry(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32) {
             });
             cell(ui, (id.0, "debug show"), show, |ui| {
                 if display.is_some() {
-                    let key = crate::value_view::debug_key(&label);
+                    let key = (crate::value_view::debug_key(&label), 0);
                     let open = app.trees.get(&key).is_some_and(|t| t.open);
                     let buttons = &mut app.value_buttons;
                     if show_icon_button(ui, buttons, open, icons::DEBUG, "displays", &label) {
-                        app.requests.push(Request {
-                            tab: Tab::Value(key),
-                            figure: false,
-                        });
+                        app.requests.push(Request::new(Tab::Value(key), false));
                     }
                 }
             });

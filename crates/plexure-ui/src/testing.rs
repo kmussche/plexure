@@ -655,6 +655,9 @@ impl Backend for Mock {
                 s.engine.set_debug(&debug);
             }),
             UiAction::Demand { nodes, context, .. } => self.update(|s| {
+                let names: Vec<&str> = nodes.iter().map(String::as_str).collect();
+                s.calls
+                    .push(format!("demand {} in {context}", names.join(",")));
                 let MockState {
                     engine, contexts, ..
                 } = s;

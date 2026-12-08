@@ -121,9 +121,12 @@ async fn action(
 async fn query(
     State(session): State<Session>,
     Extension(access): Extension<Access>,
+    Query(asker): Query<Listener>,
     headers: HeaderMap,
     Json(query): Json<UiQuery>,
 ) -> Response {
+    // Which UI asks: a plot may be shown in a context it made.
+    let client = asker.client.unwrap_or_default();
     let refused = refusal(&session, access, &headers);
     let reply = if let (UiQuery::Folders(_), Some(why)) = (&query, refused) {
         // The directories outside the root are not told to who may not choose it.
@@ -134,7 +137,7 @@ async fn query(
         let slow = query.slow();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let ask = move || {
-            session.query(query, confined, move |reply| {
+            session.query_for(client, query, confined, move |reply| {
                 let _ = sender.send(reply);
             });
         };
@@ -310,7 +313,7 @@ fn record_events<T: Serialize + Send + 'static>(
     )
 }
 
-/// Which UI listens to the events.
+/// Which UI listens to the events, or asks.
 #[derive(serde::Deserialize)]
 struct Listener {
     client: Option<u64>,

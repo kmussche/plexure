@@ -655,6 +655,8 @@ impl Live {
                 .drawing
                 .as_ref()
                 .map_or(serde_json::Value::Null, |drawing| drawing.held()),
+            // Said by the tab.
+            context: plexure_core::ROOT_CONTEXT,
         })
     }
 }

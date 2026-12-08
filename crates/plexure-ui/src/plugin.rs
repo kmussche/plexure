@@ -171,13 +171,11 @@ impl<'a> Host<'a> {
     /// Opens a document tab of the plugin, or closes it if it is in view, like
     /// a button of the list of outputs does.
     pub fn toggle_tab(&mut self, plugin: &str, key: &str) {
-        self.app.requests.push(Request {
-            tab: Tab::Plugin {
-                plugin: plugin.to_owned(),
-                key: key.to_owned(),
-            },
-            figure: false,
-        });
+        let tab = Tab::Plugin {
+            plugin: plugin.to_owned(),
+            key: key.to_owned(),
+        };
+        self.app.requests.push(Request::new(tab, false));
     }
 
     /// Whether the user chose not to have tooltips with pixel values.

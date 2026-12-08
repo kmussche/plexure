@@ -11,10 +11,10 @@
 //! The file browser is limited to the left and right: it has to be beside the main
 //! area, not above or below it, in a tab group with it, or floating.
 
-use crate::value_view::Target;
+use crate::value_view::{Target, TreeKey};
 use crate::{
-    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, table_view,
-    value_view,
+    PlexureApp, docs_view, file_view, icons, image_view, live_view, log_view, tab_values,
+    table_view, value_view,
 };
 use crate::{database_view, runs_view, sweeps_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
@@ -49,8 +49,8 @@ pub(crate) enum Tab {
     Table(Target),
     /// An image or plot.
     Image(Target),
-    /// The structured result of a node, by name.
-    Value(String),
+    /// The structured result of a node, by name and instance.
+    Value(TreeKey),
     /// A document of a plugin, such as the pipeline a node returned, by a key
     /// of the plugin's.
     Plugin {
@@ -552,6 +552,8 @@ impl Viewer<'_> {
 
     fn draw(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let app = &mut *self.app;
+        // The values it fixes, where it can.
+        tab_values::bar(app, ui, tab);
         match tab {
             Tab::Graph => app.show_graph_tab(ui),
             Tab::Files => file_view::show(app, ui),
@@ -563,7 +565,7 @@ impl Viewer<'_> {
             Tab::Docs => docs_view::show(ui, &mut app.docs),
             Tab::Table(target) => table_view::show(app, ui, target),
             Tab::Image(target) => image_view::show(app, ui, target),
-            Tab::Value(node) => value_view::show(app, ui, node),
+            Tab::Value(key) => value_view::show(app, ui, key),
             Tab::Plugin { plugin, key } => {
                 app.with_plugin(plugin, |host, plugin| plugin.show_tab(host, ui, key));
             }
@@ -607,12 +609,18 @@ impl TabViewer for Viewer<'_> {
                 .into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
-            // The icon of the button which opens it.
-            Tab::Table(target) => format!("{} {}", icons::TABLE, target.label).into(),
+            // The icon of the button which opens it, and the values it fixes.
+            Tab::Table(target) => {
+                let fixed = self.app.tables.get(target).map(|v| &v.fixed);
+                let values = tab_values::title_suffix(fixed, target.instance);
+                format!("{} {}{values}", icons::TABLE, target.label).into()
+            }
             Tab::Image(target) => {
-                let figure = self.app.images.get(target).is_some_and(|i| i.figure);
+                let view = self.app.images.get(target);
+                let figure = view.is_some_and(|i| i.figure);
                 let icon = if figure { icons::PLOT } else { icons::IMAGE };
-                format!("{icon} {}", target.label).into()
+                let values = tab_values::title_suffix(view.map(|v| &v.fixed), target.instance);
+                format!("{icon} {}{values}", target.label).into()
             }
             Tab::Plugin { plugin, key } => self
                 .app
@@ -621,7 +629,23 @@ impl TabViewer for Viewer<'_> {
                 .find(|p| p.name() == plugin)
                 .map_or_else(|| key.clone(), |p| p.title(key))
                 .into(),
-            Tab::Value(key) => value_view::title(self.app, key).into(),
+            Tab::Value(key) => {
+                let fixed = self.app.trees.get(key).map(|v| &v.fixed);
+                let values = tab_values::title_suffix(fixed, key.1);
+                format!("{}{values}", value_view::title(self.app, key)).into()
+            }
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _path: NodePath) {
+        if tab_values::tab_node(tab).is_none() {
+            return;
+        }
+        let button = ui.button(format!("{} Duplicate tab", icons::DUPLICATE));
+        let hint = "Another tab of this, with the values fixed, to change them";
+        if button.on_hover_text(hint).clicked() {
+            self.app.duplicate_later(tab.clone());
+            ui.close();
         }
     }
 
@@ -762,7 +786,7 @@ mod tests {
             Tab::Runs,
             Tab::Logging,
             Tab::Docs,
-            Tab::Value("v".into()),
+            Tab::Value(("v".into(), 0)),
         ] {
             assert!(tab.can_fullscreen(), "{tab:?}");
         }
@@ -814,7 +838,7 @@ mod tests {
     #[test]
     fn panels_can_be_hidden_and_shown_in_any_order() {
         let panels = || PANELS.iter().map(|(tab, _)| tab.clone());
-        let document = Tab::Value("config".into());
+        let document = Tab::Value(("config".into(), 0));
         for files in [false, true] {
             let mut docking = Docking::default();
             let open = [document.clone()];
@@ -843,7 +867,7 @@ mod tests {
         let mut docking = with_files(false);
         docking.remove(&Tab::Graph);
         assert!(is_valid(&docking.state));
-        let [first, second] = ["a", "b"].map(|node| Tab::Value(node.into()));
+        let [first, second] = ["a", "b"].map(|node| Tab::Value((node.into(), 0)));
         docking.sync(true, std::slice::from_ref(&first));
         docking.sync(true, &[first.clone(), second.clone()]);
         assert!(is_valid(&docking.state));
@@ -859,13 +883,17 @@ mod tests {
     #[test]
     fn stored_layouts_survive_json_and_nonsense_is_not_used() {
         let mut docking = with_files(false);
-        docking.sync(true, &[Tab::Value("config".into())]);
+        docking.sync(true, &[Tab::Value(("config".into(), 0))]);
         let json = serde_json::to_string(&docking.stored(true)).unwrap();
         let read: DockState<Tab> = serde_json::from_str(&json).unwrap();
         assert!(is_valid(&read));
-        assert!(read.find_tab(&Tab::Value("config".into())).is_some());
+        assert!(read.find_tab(&Tab::Value(("config".into(), 0))).is_some());
         let without: DockState<Tab> = docking.stored(false);
-        assert!(without.find_tab(&Tab::Value("config".into())).is_none());
+        assert!(
+            without
+                .find_tab(&Tab::Value(("config".into(), 0)))
+                .is_none()
+        );
 
         let mut docking = Docking::default();
         docking.load(DockState::new(vec![Tab::Graph, Tab::Graph]));

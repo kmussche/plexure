@@ -1474,6 +1474,22 @@ def answer(question: float) -> float:
   looked at. It reconnects by itself.
 - Tables, images, plots and values have a ⛶ button (while the pointer is over them) and the
   F key to fill the whole window; 🗕, F or Escape go back.
+
+### Values per tab
+
+A table, image, plot or value tab can fix parameter values for itself, to see a node with
+other values next to the inputs' (the same plot for two `method`s, say):
+
+- "📌 Values" in the bar at the top of the tab lists the parameters the result depends
+  on. Tick one to fix it in this tab, then change it there; the title says what is fixed,
+  as `curves [frequency=2]`. What is not fixed follows the inputs.
+- "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
+  node with the values in effect fixed, ready to be changed: one node, several tabs.
+- Recompute, Confirm and Run in the bar, selecting a row (it fixes what the row selects)
+  and what callbacks of an interactive plot set act with the values of the tab. Editing
+  metadata and debug display only work in tabs without values of their own.
+- What does not depend on the values a tab fixes is not computed again for it. The values
+  are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file
   browser, and resets the layout. The file browser stays left or right.
 - Values, node positions, the layout, open tabs and plot settings are remembered per

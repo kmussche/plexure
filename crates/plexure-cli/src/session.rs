@@ -1888,10 +1888,27 @@ impl Session {
         confined: bool,
         reply: impl FnOnce(UiReply) + Send + 'static,
     ) {
+        self.query_for(NATIVE, query, confined, reply);
+    }
+
+    /// Like [`Self::query`], for `client` (see [`Self::snapshot_for`]): a plot is
+    /// shown in a context it made.
+    pub fn query_for(
+        &self,
+        client: u64,
+        query: UiQuery,
+        confined: bool,
+        reply: impl FnOnce(UiReply) + Send + 'static,
+    ) {
         match query {
             UiQuery::Page(q) => self.page(q, move |r| reply(UiReply::Page(r))),
             UiQuery::Image(q) => self.image(q, move |r| reply(UiReply::Image(r))),
-            UiQuery::Frame(q) => self.interact(q, move |r| reply(UiReply::Frame(r))),
+            UiQuery::Frame(mut q) => {
+                // What its callbacks set is set in the context of the engine.
+                let context = self.lock().shown.contexts.engine_id(client, q.context);
+                q.context = context.unwrap_or(plexure_core::interact::NO_CONTEXT);
+                self.interact(q, move |r| reply(UiReply::Frame(r)));
+            }
             UiQuery::Value(q) => self.value(q, move |r| reply(UiReply::Value(r))),
             UiQuery::Plugin(q) => self.plugin(q, move |r| reply(UiReply::Plugin(r))),
             UiQuery::PluginAll(q) => self.plugin_all(q, move |r| reply(UiReply::PluginAll(r))),

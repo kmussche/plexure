@@ -8,6 +8,7 @@
 //! of the new one are there.
 
 use crate::spinner::spinner;
+use crate::tab_values::Fixed;
 use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
@@ -52,6 +53,8 @@ pub(crate) struct TableView {
     pending: Option<(PageQuery, TableInfo)>,
     #[serde(skip)]
     shown: Option<ShownTable>,
+    /// The parameter values the tab fixes.
+    pub fixed: Fixed,
 }
 
 /// What the user did to select.
@@ -179,7 +182,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
     let Some(mut view) = app.tables.remove(target) else {
         return;
     };
-    let table = target_item(app, target).and_then(|(run, item)| {
+    let context = view.fixed.context();
+    let table = target_item(app, target, context).and_then(|(run, item)| {
         let info = item
             .table
             .ok_or_else(|| NotThere::Gone("this is not a data frame (any more)".into()))?;
@@ -215,7 +219,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
                         sort,
                         position,
                     },
-                    context: ROOT_CONTEXT,
+                    // Where it sets what it selects.
+                    context: context.unwrap_or(ROOT_CONTEXT),
                 },
             ),
             Clicked::Unselect => backend.send(ui.ctx(), UiAction::Unselect(table)),
@@ -235,8 +240,13 @@ fn table_ref(app: &PlexureApp, target: &Target) -> Option<TableRef> {
 }
 
 /// Of a data frame with these columns: `None` if its rows cannot be selected,
-/// else which one is, if any.
-fn selection(app: &PlexureApp, target: &Target, info: &TableInfo) -> Option<Option<Mark>> {
+/// else which one is, if any. Which one is selected is only known in the root.
+fn selection(
+    app: &PlexureApp,
+    target: &Target,
+    info: &TableInfo,
+    root: bool,
+) -> Option<Option<Mark>> {
     let table = table_ref(app, target)?;
     let graph = &app.snapshot.graph;
     let mapped = !select::targets(graph, table.node).is_empty();
@@ -249,7 +259,7 @@ fn selection(app: &PlexureApp, target: &Target, info: &TableInfo) -> Option<Opti
     if !selectable {
         return None;
     }
-    let mut selected = app.snapshot.selected.iter();
+    let mut selected = app.snapshot.selected.iter().filter(|_| root);
     Some(selected.find(|s| s.table == table).map(|s| s.mark.clone()))
 }
 
@@ -289,7 +299,7 @@ fn contents(
     };
     // Selecting sets parameters, whatever computed the result.
     let connected = app.connected();
-    let selection = selection(app, target, &info);
+    let selection = selection(app, target, &info, view.fixed.context().is_none());
     let selectable = selection.is_some();
     let mark = selection.flatten();
     let mut unselect = None;

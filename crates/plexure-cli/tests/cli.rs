@@ -1535,6 +1535,7 @@ async fn frames_are_gzipped_for_who_takes_that() {
         full: true,
         events: Vec::new(),
         held: serde_json::Value::Null,
+        context: ROOT_CONTEXT,
     };
     let frame = |gzip: bool| {
         let mut request = ask(UiQuery::Frame(query.clone()));

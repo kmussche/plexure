@@ -5092,7 +5092,8 @@ fn a_tab_of_displays_says_why_there_is_nothing_to_show() {
     let (mock, mut harness) = displaying();
     mock.update(|_| {});
     harness.state_mut().requests.push(crate::Request {
-        tab: Tab::Value("debug:work".into()),
+        tab: Tab::Value(("debug:work".into(), 0)),
+        fixed: None,
         figure: false,
     });
     steps(&mut harness);
@@ -5445,4 +5446,302 @@ fn the_sweep_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     steps(&mut harness);
     // It is listed.
     assert!(has(&harness, "fit: 0/9 done"));
+}
+
+// --- Values per tab ------------------------------------------------------------
+
+/// `frequency: int` and `curves(f=frequency) -> polars.DataFrame`, whose rows set
+/// `sample a` (column `a`). `frequency` is 1, and `curves` done for it with
+/// [`ROWS`] rows.
+fn tab_values_graph() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = GraphBuilder::new();
+    let frequency = g.add_parameter("int", Some("frequency".into()));
+    let curves = g
+        .add_node(
+            "curves",
+            None,
+            vec![input(
+                "f",
+                "int",
+                Binding::Parameter {
+                    parameter: frequency,
+                },
+            )],
+            "polars.DataFrame",
+        )
+        .unwrap();
+    g.nodes[curves.0].select = vec![plexure_core::Selector {
+        column: "a".into(),
+        parameter: g.add_parameter("int", Some("sample a".into())),
+    }];
+    let (mock, mut harness) = connected(g.build().unwrap());
+    mock.update(|s| s.engine.set_parameter(FREQUENCY, Some("1".into())));
+    let run = mock.run_of(0);
+    finish_table(&mock, run, ROWS);
+    steps(&mut harness);
+    (mock, harness)
+}
+
+const FREQUENCY: ParamKey = ParamKey::Explicit {
+    parameter: ParamId(0),
+};
+
+/// Has run `run` give a data frame of `rows` rows.
+fn finish_table(mock: &Mock, run: u64, rows: u64) {
+    let column = |name: &str| Column {
+        name: name.into(),
+        dtype: "Int64".into(),
+    };
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: format!("{rows} rows × 1 columns"),
+                ty: "DataFrame".into(),
+                table: Some(TableInfo {
+                    rows,
+                    array: false,
+                    columns: [column("a")].into(),
+                }),
+                ..Output::default()
+            },
+        )
+    });
+}
+
+/// Fixes `frequency` in the tab called `name`, as it is, then types `more` after it.
+fn fix_frequency(harness: &mut Harness<'static, PlexureApp>, name: &str, more: &str) {
+    if harness
+        .query_by_label(&format!("fix frequency in {name}"))
+        .is_none()
+    {
+        harness.get_by_label(&format!("values of {name}")).click();
+        steps(harness);
+    }
+    harness
+        .get_by_label(&format!("fix frequency in {name}"))
+        .click();
+    steps(harness);
+    if !more.is_empty() {
+        type_into(harness, &format!("frequency in {name}"), more);
+    }
+}
+
+fn contexts(harness: &Harness<'static, PlexureApp>) -> Vec<(u32, Vec<Option<String>>)> {
+    let snapshot = harness.state().snapshot();
+    let each = snapshot.contexts.iter();
+    each.map(|c| (c.id, c.values.iter().map(|(_, v)| v.clone()).collect()))
+        .collect()
+}
+
+#[test]
+fn a_tab_with_fixed_values_is_shown_from_a_context_of_its_own() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label(&format!("{ROWS} rows × 1 columns"));
+    harness.get_by_label("as in the inputs");
+    assert!(mock.calls().is_empty(), "{:?}", mock.calls());
+
+    // Fixed as it is, then changed.
+    fix_frequency(&mut harness, "curves", "2");
+    let calls = mock.calls();
+    assert_eq!(
+        calls[..2],
+        [
+            "set context 1 below 0".to_owned(),
+            "demand curves in 1".into()
+        ]
+    );
+    assert_eq!(calls[2..], ["set context 1 below 0".to_owned()]);
+    assert_eq!(contexts(&harness), [(1, vec![Some("12".into())])]);
+    assert!(has_tab(&harness, "📋 curves [frequency=12]"));
+    // The inputs are as they were.
+    assert_eq!(
+        harness.state().snapshot().params[0].state.text.as_deref(),
+        Some("1")
+    );
+
+    // The tab shows what the context has: computing, while the root is done.
+    harness.get_by_label("updating curves");
+    let run = mock.run_of(0);
+    finish_table(&mock, run, 5);
+    steps(&mut harness);
+    harness.get_by_label("5 rows × 1 columns");
+    assert!(matches!(
+        harness.state().snapshot().nodes[0],
+        NodeState::Done { .. }
+    ));
+
+    // What is done in it is done there.
+    harness.get_by_label("recompute in curves").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls().last().unwrap(), "recompute 0");
+
+    // Closed, its context goes.
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    assert!(!has_tab(&harness, "📋 curves [frequency=12]"));
+    assert_eq!(mock.calls().last().unwrap(), "drop context 1");
+    assert!(contexts(&harness).is_empty());
+
+    // Opened again, it has its values again, in a context of its own.
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    assert!(has_tab(&harness, "📋 curves [frequency=12]"));
+    assert_eq!(contexts(&harness), [(2, vec![Some("12".into())])]);
+}
+
+#[test]
+fn one_node_can_be_open_in_tabs_with_other_values() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("duplicate curves").click();
+    steps(&mut harness);
+    // With the values of the original fixed.
+    assert!(has_tab(&harness, "📋 curves [frequency=1]"));
+    assert!(has_tab(&harness, "📋 curves"));
+    assert_eq!(contexts(&harness), [(1, vec![Some("1".into())])]);
+
+    type_into(&mut harness, "frequency in curves (2)", "3");
+    click_tab(&mut harness, "📋 curves");
+    fix_frequency(&mut harness, "curves", "4");
+    assert!(has_tab(&harness, "📋 curves [frequency=13]"));
+    assert!(has_tab(&harness, "📋 curves [frequency=14]"));
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("13".into())]), (2, vec![Some("14".into())])]
+    );
+    // Each computes for its own.
+    let requests = mock.0.borrow_mut().engine.take_requests();
+    let runs = requests
+        .iter()
+        .filter(|r| matches!(r, Request::Run { node: 0, .. }));
+    assert_eq!(runs.count(), 2, "{requests:?}");
+
+    // Through the menu of the tab too.
+    harness
+        .state_mut()
+        .duplicate_later(Tab::Table(Target::result("curves")));
+    steps(&mut harness);
+    let same = harness.query_all_by_role_and_label(Role::Tab, "📋 curves [frequency=14]");
+    assert_eq!(same.count(), 2);
+    assert_eq!(contexts(&harness).len(), 3);
+    let instances: Vec<u32> = harness.state().tables.keys().map(|t| t.instance).collect();
+    assert_eq!(instances, [0, 1, 2]);
+}
+
+#[test]
+fn a_row_selected_in_a_tab_with_values_fixes_what_it_sets() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    fix_frequency(&mut harness, "curves", "");
+    // The same values as the inputs: the same result.
+    harness.get_by_label("row 3 of curves").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls().last().unwrap(), "select 2");
+    assert!(has_tab(&harness, "📋 curves [frequency=1, sample a=2]"));
+    assert_eq!(
+        contexts(&harness),
+        [(1, vec![Some("1".into()), Some("2".into())])]
+    );
+    // Not in the inputs.
+    assert_eq!(harness.state().snapshot().params[1].state.text, None);
+    // Nothing was told back.
+    steps(&mut harness);
+    let sets = mock
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("set context"))
+        .count();
+    assert_eq!(sets, 1);
+}
+
+#[test]
+fn values_of_tabs_are_kept_and_their_contexts_made_again_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(tab_values_graph_only());
+    let mut harness = started(&mock, &memory);
+    mock.update(|s| s.engine.set_parameter(FREQUENCY, Some("1".into())));
+    let run = mock.run_of(0);
+    finish_table(&mock, run, ROWS);
+    steps(&mut harness);
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("duplicate curves").click();
+    steps(&mut harness);
+    click_tab(&mut harness, "📋 curves");
+    fix_frequency(&mut harness, "curves", "2");
+    assert!(has_tab(&harness, "📋 curves [frequency=12]"));
+    drop(harness);
+
+    let mock = of_file(tab_values_graph_only());
+    let harness = started(&mock, &memory);
+    assert!(has_tab(&harness, "📋 curves [frequency=12]"));
+    assert!(has_tab(&harness, "📋 curves [frequency=1]"));
+    let made = mock.calls();
+    let made: Vec<&String> = made
+        .iter()
+        .filter(|c| c.starts_with("set context"))
+        .collect();
+    assert_eq!(made.len(), 2, "{made:?}");
+    let mut values: Vec<_> = contexts(&harness).into_iter().map(|(_, v)| v).collect();
+    values.sort();
+    assert_eq!(values, [vec![Some("1".into())], vec![Some("12".into())]]);
+}
+
+/// The graph of [`tab_values_graph`], without a session.
+fn tab_values_graph_only() -> Graph {
+    let (mock, _) = tab_values_graph();
+    mock.0.borrow().engine.graph().clone()
+}
+
+#[test]
+fn a_fixed_value_of_a_parameter_which_is_gone_is_dropped_with_a_warning() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    fix_frequency(&mut harness, "curves", "");
+    assert_eq!(contexts(&harness).len(), 1);
+    // `frequency` is now a float.
+    let mut g = GraphBuilder::new();
+    let frequency = g.add_parameter("float", Some("frequency".into()));
+    g.add_node(
+        "curves",
+        None,
+        vec![input(
+            "f",
+            "float",
+            Binding::Parameter {
+                parameter: frequency,
+            },
+        )],
+        "polars.DataFrame",
+    )
+    .unwrap();
+    mock.update(|s| {
+        let MockState {
+            engine, contexts, ..
+        } = s;
+        contexts.set_graph(engine, g.build().unwrap());
+    });
+    steps(&mut harness);
+    assert!(has_tab(&harness, "📋 curves"));
+    assert!(contexts(&harness).is_empty());
+    harness.get_by_label("as in the inputs");
+    harness.get_by_label("warning");
+}
+
+#[test]
+fn metadata_and_debug_display_are_not_of_tabs_with_values() {
+    // Debug tabs have no values to fix.
+    let key = (crate::value_view::debug_key("curves"), 0);
+    assert!(crate::tab_values::tab_node(&Tab::Value(key)).is_none());
+    assert!(crate::tab_values::tab_node(&Tab::Table(Target::stored("curves"))).is_none());
+    assert_eq!(
+        crate::tab_values::tab_node(&Tab::Value(("curves".into(), 1))),
+        Some("curves")
+    );
 }

@@ -520,7 +520,8 @@ impl<T> Driver<T> {
                     .unwrap_or_default();
                 let changed = !set.is_empty();
                 let answer = Answer::Frame(FrameData::new(&query, content));
-                self.engine.set_by_plot(query.run, set);
+                // In the context the plot is shown in.
+                self.engine.set_by_plot_in(query.context, query.run, set);
                 Handled::Answer {
                     answer,
                     token,
@@ -955,6 +956,7 @@ mod tests {
             full: false,
             events: Vec::new(),
             held: Json::Null,
+            context: crate::engine::ROOT,
         };
         let request = {
             let mut sent = None;
@@ -1001,6 +1003,7 @@ mod tests {
             full: false,
             events: Vec::new(),
             held: Json::Null,
+            context: crate::engine::ROOT,
         };
         let mut sent = None;
         driver.ask(Asked::Interact(query), 1, |r| {
@@ -1019,6 +1022,78 @@ mod tests {
             driver.event(event, 0.0),
             Handled::Answer { changed: false, .. }
         ));
+    }
+
+    #[test]
+    fn what_callbacks_set_is_set_in_the_context_the_plot_is_shown_in() {
+        let mut g = GraphBuilder::new();
+        let sample = g.add_parameter("int", Some("sample".into()));
+        let setter = Input {
+            name: "choose".into(),
+            ty: "object".into(),
+            binding: Binding::Setter { parameter: sample },
+            default: None,
+            choices: None,
+            transform: None,
+        };
+        g.add_node("plot", None, vec![setter], "int").unwrap();
+        let mut engine = Engine::new(Place::All);
+        engine.set_graph(g.build().unwrap());
+        let (context, priority) = (3, crate::engine::Priority::Foreground);
+        let values = Default::default();
+        (engine.set_context(
+            context,
+            crate::engine::ROOT,
+            values,
+            priority,
+            Default::default(),
+        ))
+        .unwrap();
+        let mut driver = Driver::new(engine);
+        let run = driver.engine().active().map(|a| a.run).max().unwrap();
+        driver
+            .engine_mut()
+            .done(run, crate::protocol::Output::default());
+        let query = InteractQuery {
+            run,
+            path: Default::default(),
+            serial: 1,
+            width: 10,
+            height: 10,
+            dpi_percent: 100,
+            full: false,
+            events: Vec::new(),
+            held: Json::Null,
+            context,
+        };
+        let mut sent = None;
+        driver.ask(Asked::Interact(query), 1, |r| {
+            sent = Some(r);
+            true
+        });
+        let Some(Request::Interact { id, .. }) = sent else {
+            panic!("not an interaction");
+        };
+        let content = Ok(crate::interact::Frame {
+            set: vec![(sample, serde_json::json!(3))],
+            ..Default::default()
+        });
+        driver.event(
+            Event::Frame {
+                id,
+                content,
+                bytes: 0,
+            },
+            0.0,
+        );
+        let key = ParamKey::Explicit { parameter: sample };
+        let text = |params: Vec<crate::Param>| {
+            let param = params.into_iter().find(|p| p.key == key).unwrap();
+            param.state.text
+        };
+        assert_eq!(text(driver.engine().params()), None);
+        let there = driver.engine().params_in(context).unwrap();
+        assert_eq!(text(there).as_deref(), Some("3"));
     }
 
     #[test]

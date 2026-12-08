@@ -197,6 +197,24 @@ impl UiAction {
         )
     }
 
+    /// Whether it makes, drops or acts in a context other than the root: such
+    /// actions have to reach the session in the order they are sent, as one may
+    /// need the context another made.
+    pub fn in_context(&self) -> bool {
+        match self {
+            Self::SetContext { .. } | Self::DropContext { .. } | Self::UnsetParameter { .. } => {
+                true
+            }
+            Self::SetParameter { context, .. }
+            | Self::SelectRow { context, .. }
+            | Self::Recompute { context, .. }
+            | Self::Resume { context, .. }
+            | Self::Confirm { context, .. }
+            | Self::Demand { context, .. } => !is_root(context),
+            _ => false,
+        }
+    }
+
     /// Whether the web server answers it with a snapshot; else with nothing.
     pub fn answers_with_snapshot(&self) -> bool {
         !matches!(
@@ -465,6 +483,7 @@ mod tests {
             full: false,
             events: Vec::new(),
             held: serde_json::Value::Null,
+            context: ROOT,
         }
     }
 
@@ -684,6 +703,41 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn actions_about_contexts_other_than_the_root_are_told_apart() {
+        let in_context = [
+            UiAction::SetContext {
+                id: 1,
+                parent: ROOT,
+                values: Vec::new(),
+            },
+            UiAction::DropContext { id: 1 },
+            UiAction::Recompute {
+                node: NodeId(0),
+                context: 1,
+            },
+            UiAction::Demand {
+                graph_version: 0,
+                nodes: BTreeSet::new(),
+                debug: BTreeSet::new(),
+                context: 2,
+            },
+        ];
+        assert!(in_context.iter().all(UiAction::in_context));
+        let of_the_root = [
+            UiAction::Recompute {
+                node: NodeId(0),
+                context: ROOT,
+            },
+            UiAction::Reload,
+            UiAction::ClearResults { node: NodeId(0) },
+        ];
+        assert!(!of_the_root.iter().any(UiAction::in_context));
+        // A frame of a plot in the root says nothing about contexts.
+        let json = serde_json::to_value(frame_query()).unwrap();
+        assert!(json.get("context").is_none());
     }
 
     #[test]

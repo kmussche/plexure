@@ -4,6 +4,7 @@
 //! meanwhile is collected, and what can be merged is ([`Events`]). Panning and
 //! zooming are previewed by moving the picture there is ([`Events::preview`]).
 
+use crate::engine::{ContextId, ROOT};
 use crate::graph::ParamId;
 use crate::protocol::RunId;
 use crate::select::CellValue;
@@ -86,7 +87,19 @@ pub struct InteractQuery {
     /// of a Dear ImGui view, for the plugin to say only what changed.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub held: serde_json::Value,
+    /// The context the plot is shown in, whose values what its callbacks set
+    /// are: the root unless a tab has values of its own.
+    #[serde(default, skip_serializing_if = "is_root")]
+    pub context: ContextId,
 }
+
+fn is_root(context: &ContextId) -> bool {
+    *context == ROOT
+}
+
+/// What a session makes the context of an [`InteractQuery`] which names none
+/// that the client made: what callbacks set then goes nowhere.
+pub const NO_CONTEXT: ContextId = ContextId::MAX;
 
 /// Which of matplotlib's navigation tools is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -535,6 +548,7 @@ mod tests {
             dpi_percent: 100,
             full: true,
             events: vec![PlotEvent::Tick],
+            context: ROOT,
         };
         let frame = Frame {
             set: Vec::new(),

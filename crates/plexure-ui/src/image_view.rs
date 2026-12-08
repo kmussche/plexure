@@ -13,7 +13,8 @@ use crate::annotation_view::{self, Annotator};
 use crate::icons;
 use crate::plot_view::{Live, ShownPlot};
 use crate::spinner::spinner;
-use crate::value_view::{self, NotThere, Target, done, not_done, target_item};
+use crate::tab_values::Fixed;
+use crate::value_view::{self, NotThere, Target, done_in, not_done_in, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::{
     Color32, Context, Pos2, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2,
@@ -125,6 +126,8 @@ pub struct ImageView {
     /// For a node which can be annotated.
     #[serde(skip)]
     annotator: Annotator,
+    /// The parameter values the tab fixes.
+    pub(crate) fixed: Fixed,
 }
 
 /// What an overlay node answered: shapes and what `str()` of each says.
@@ -439,7 +442,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
     let Some(mut view) = app.images.remove(target) else {
         return;
     };
-    let image = target_item(app, target).and_then(|(run, item)| {
+    let context = view.fixed.context();
+    let image = target_item(app, target, context).and_then(|(run, item)| {
         let info = item
             .image
             .ok_or_else(|| NotThere::Gone("this is not an image (any more)".into()))?;
@@ -541,7 +545,7 @@ fn contents(
             .as_ref()
             .and_then(|l| l.content.pixels())
             .is_some_and(|p| !p.shapes.is_empty());
-    let annotated = app
+    let annotatable = app
         .snapshot
         .graph
         .nodes()
@@ -549,6 +553,11 @@ fn contents(
         .find(|n| n.name == target.node)
         // Of the result of the node itself, not of images inside it.
         .filter(|_| !info.figure && target.path.is_empty())
+        .filter(|n| n.annotate.is_some());
+    // Metadata is edited with the values of the inputs only.
+    let elsewhere = view.fixed.context().is_some() && annotatable.is_some();
+    let annotated = annotatable
+        .filter(|_| !elsewhere)
         .and_then(|n| {
             let tables = &n.annotate.as_ref()?.tables;
             let graph = &app.snapshot.graph;
@@ -624,6 +633,13 @@ fn contents(
                 });
                 *hidden = !show;
             }
+        }
+        if elsewhere {
+            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Annotations"))
+                .on_disabled_hover_text(
+                    "Metadata is edited in tabs without values of their own only: \
+                     records are kept by the values of the inputs",
+                );
         }
         // For all images, and kept: it is a setting of the app.
         pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
@@ -790,12 +806,14 @@ fn fetch_overlays(
     view.overlays
         .retain(|name, _| overlays.iter().any(|(_, n)| n == name));
     let mut problems = Vec::new();
+    // Those of the values of the tab.
+    let context = view.fixed.context();
     for (id, name) in &overlays {
         let overlay = view.overlays.entry(name.clone()).or_default();
-        let Some((run, _)) = done(app, name) else {
+        let Some((run, _)) = done_in(app, name, context) else {
             overlay.pending = None;
             // What there was stays while it is computed again.
-            if let NotThere::Gone(why) = not_done(app, *id) {
+            if let NotThere::Gone(why) = not_done_in(app, *id, context) {
                 overlay.got = None;
                 problems.push(format!("overlay `{name}`: {why}"));
             }
@@ -1148,9 +1166,11 @@ fn interactive(
         return;
     }
     view.live = Some(live);
-    if let Some(query) = query
+    if let Some(mut query) = query
         && let Some(backend) = &mut app.backend
     {
+        // What its callbacks set is of the values of the tab.
+        query.context = view.fixed.context().unwrap_or(plexure_core::ROOT_CONTEXT);
         backend.ask(ui.ctx(), UiQuery::Frame(query));
     }
     if run.is_none() {
