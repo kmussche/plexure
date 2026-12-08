@@ -75,6 +75,13 @@ impl Memory {
         cache.insert(key, dark, entry, size)
     }
 
+    /// Whether something is kept for `key`, leaving the order of eviction.
+    pub(super) fn peek(&self, node: NodeId, key: &Key, dark: bool) -> bool {
+        self.caches
+            .get(&node)
+            .is_some_and(|cache| cache.peek(key, dark))
+    }
+
     /// What is kept for `key`, if anything.
     pub(super) fn get(&mut self, node: NodeId, key: &Key, dark: bool) -> Option<Entry> {
         self.caches.get_mut(&node)?.get(key, dark)

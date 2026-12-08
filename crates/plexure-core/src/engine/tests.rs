@@ -2325,6 +2325,33 @@ fn kept_results_of_lazy_nodes_are_shown_unasked() {
 }
 
 #[test]
+fn an_idle_node_with_a_kept_result_is_known_to_have_it() {
+    let mut graph = GraphBuilder::new();
+    let x = input("x", "int", Binding::Implicit);
+    let a = graph.add_node("a", None, vec![x], "int").unwrap();
+    graph.nodes[a.0].lazy = true;
+    graph.nodes[a.0].storage.cache = true;
+    let mut e = engine(graph.build().unwrap());
+    e.set_parameter(SLOW_X, Some("1".into()));
+    demand(&mut e, &["a"]);
+    let run = runs(&mut e)[0].0;
+    e.done(run, output("1"));
+    demand(&mut e, &[]);
+    // Not looked for in what is not idle, nor with other values.
+    assert!(e.cached().is_empty());
+    e.set_parameter(SLOW_X, Some("2".into()));
+    assert!(e.cached().is_empty());
+    // A context nothing is shown in: idle, but with the values of the result.
+    let values = BTreeMap::from([(SLOW_X, Some("1".to_owned()))]);
+    e.set_context(5, ROOT, values, Priority::Foreground, BTreeSet::new())
+        .unwrap();
+    assert_eq!(e.node_states_in(5).unwrap(), [NodeState::Idle]);
+    assert_eq!(e.cached_in(5), BTreeSet::from([a]));
+    e.clear_results(a);
+    assert!(e.cached_in(5).is_empty());
+}
+
+#[test]
 fn a_lazy_node_without_its_value_is_waiting() {
     let e = lazy(true);
     assert_eq!(e.node_states()[0], NodeState::Waiting);

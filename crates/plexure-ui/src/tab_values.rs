@@ -898,3 +898,44 @@ fn editors(
         app.fix(tab, identity, text);
     }
 }
+
+impl PlexureApp {
+    /// What the headers of the graph say of each node, for the values the
+    /// outputs show (see [`Self::panel_context`]).
+    pub(crate) fn node_marks(&self) -> Vec<crate::graph_view::NodeMarks> {
+        let context = self.panel_context();
+        let cached = match context {
+            None => Some(&self.snapshot.cached),
+            Some(c) => self
+                .snapshot
+                .contexts
+                .iter()
+                .find(|s| s.id == c)
+                .map(|s| &s.cached),
+        };
+        self.snapshot
+            .graph
+            .nodes()
+            .iter()
+            .map(|node| {
+                let (cache, database) = crate::live_view::keeping(self, node.id);
+                let persist = database.then_some(Ok(())).or_else(|| {
+                    let off = self.snapshot.storing.disabled.get(&node.id)?;
+                    (node.storage.persist && !self.debug.contains(&node.name))
+                        .then(|| Err(off.clone()))
+                });
+                let result = match self.state_in(node.id, context) {
+                    Some(plexure_core::NodeState::Done { origin, .. }) => Some(*origin),
+                    _ => None,
+                };
+                crate::graph_view::NodeMarks {
+                    cache,
+                    persist,
+                    confirm: node.confirm,
+                    result,
+                    cached_idle: cached.is_some_and(|set| set.contains(&node.id)),
+                }
+            })
+            .collect()
+    }
+}

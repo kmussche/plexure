@@ -403,8 +403,12 @@ fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Opt
             field.request_focus();
         }
         if field.lost_focus() {
-            let (enter, escape) =
-                ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            let (enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
             create = enter;
             cancel = escape;
         }
@@ -416,7 +420,8 @@ fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Opt
     let taken = app.scopes.taken(&name);
     ui.horizontal(|ui| {
         let button = ui.add_enabled(!taken, egui::Button::new("Create"));
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !taken, "create scope"));
+        button
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !taken, "create scope"));
         let button = button.on_disabled_hover_text(format!("There is a scope {name} already"));
         create |= button.clicked();
         let button = ui.button("Cancel");

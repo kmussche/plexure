@@ -3800,6 +3800,122 @@ fn browser_nodes_are_marked_in_the_graph() {
     assert_eq!(marks.count(), 1);
 }
 
+/// A snapshot of `keeping_sample` with a confirmed third node, `states` for
+/// every node.
+fn marked_app(states: Vec<NodeState>) -> Harness<'static, PlexureApp> {
+    let mut graph = keeping_sample().to_builder();
+    graph.nodes[2].confirm = true;
+    let graph = graph.build().unwrap();
+    let mut states = states;
+    states.resize(graph.nodes().len(), NodeState::Waiting);
+    let app = PlexureApp::from_snapshot(Snapshot {
+        graph,
+        nodes: states,
+        ..Snapshot::default()
+    });
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness
+}
+
+fn done_from(origin: plexure_core::Origin) -> NodeState {
+    NodeState::Done {
+        run: 1,
+        output: Output::default(),
+        origin,
+    }
+}
+
+#[test]
+fn the_graph_marks_what_nodes_keep_and_ask() {
+    let harness = marked_app(vec![NodeState::Waiting; 3]);
+    harness.get_by_label("answer: cache=True: results are kept in memory");
+    harness.get_by_label("compute: persist=True: results are kept in the database");
+    harness.get_by_label_contains("confirm=True");
+    assert_eq!(harness.query_all_by_label_contains("cache=True").count(), 1);
+    assert_eq!(
+        harness.query_all_by_label_contains("persist=True").count(),
+        1
+    );
+    // Without a result there is no dot.
+    assert!(
+        harness
+            .query_by_label_contains("A result for the current values")
+            .is_none()
+    );
+    assert!(
+        harness
+            .state()
+            .node_marks()
+            .iter()
+            .all(|m| m.result.is_none())
+    );
+}
+
+#[test]
+fn the_graph_marks_nodes_with_a_result_and_where_it_came_from() {
+    use plexure_core::Origin;
+    let harness = marked_app(vec![
+        done_from(Origin::Database),
+        done_from(Origin::Cache),
+        done_from(Origin::Computed),
+    ]);
+    harness.get_by_label(
+        "answer: cache=True: results are kept in memory · the current result came from the cache",
+    );
+    harness.get_by_label("compute: persist=True: results are kept in the database · the current result came from the database");
+    assert_eq!(
+        harness
+            .query_all_by_label_contains("A result for the current values is there")
+            .count(),
+        3
+    );
+    harness
+        .get_by_label("answer: A result for the current values is there; it came from the cache");
+    let harness = marked_app(vec![
+        done_from(Origin::Computed),
+        done_from(Origin::Computed),
+        NodeState::Pending,
+    ]);
+    harness.get_by_label("answer: cache=True: results are kept in memory · the current result did not come from the cache");
+    assert_eq!(
+        harness
+            .query_all_by_label_contains("A result for the current values is there")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_graph_marks_an_idle_node_whose_result_is_in_the_cache() {
+    let mut graph = keeping_sample().to_builder();
+    graph.nodes[1].lazy = true;
+    let graph = graph.build().unwrap();
+    let app = PlexureApp::from_snapshot(Snapshot {
+        nodes: vec![NodeState::Idle; graph.nodes().len()],
+        cached: [NodeId(1)].into(),
+        graph,
+        ..Snapshot::default()
+    });
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness.get_by_label("answer: cache=True: results are kept in memory · a result is kept, showing it costs nothing");
+    assert!(harness.state().node_marks()[1].cached_idle);
+    assert!(harness.state().node_marks()[1].result.is_none());
+}
+
+#[test]
+fn the_marks_of_the_graph_follow_the_scope_of_the_outputs() {
+    let (_mock, mut harness) = tab_values_graph();
+    assert!(harness.state().node_marks()[0].result.is_some());
+    new_scope(&mut harness);
+    // Sharing the values of the root, it shares the result.
+    assert!(harness.state().node_marks()[0].result.is_some());
+    type_into(&mut harness, "frequency", "2");
+    // The scope is computing, whatever the root has.
+    assert!(harness.state().node_marks()[0].result.is_none());
+}
+
 #[test]
 fn kept_results_say_where_they_are_from_and_can_be_cleared() {
     let mut graph = sample().to_builder();

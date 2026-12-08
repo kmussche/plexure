@@ -1013,6 +1013,7 @@ impl Session {
             graph: engine.graph_in(context)?.clone(),
             params: engine.params_in(context)?,
             nodes: engine.node_states_in(context)?,
+            cached: engine.cached_in(context),
             selected: engine.selected_in(context).to_vec(),
             ..snapshot_of(&state, None)
         })
@@ -2066,6 +2067,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         annotations: shown.driver.annotation_views(),
         displays: shown.engine().displays().clone(),
         nodes: shown.engine().node_states().to_vec(),
+        cached: shown.engine().cached(),
         flushes: shown.engine().flushes().clone(),
         storing: Storing {
             database: shown.database.as_ref().map(|p| p.display().to_string()),

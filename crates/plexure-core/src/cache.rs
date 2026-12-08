@@ -147,6 +147,14 @@ impl Cache {
         None
     }
 
+    /// Whether there is a result for `key` (see [`Self::get`]), which stays
+    /// as it is in the order of eviction.
+    pub fn peek(&self, key: &Key, dark: bool) -> bool {
+        [None, Some(dark)]
+            .into_iter()
+            .any(|theme| self.entries.contains_key(&(key.clone(), theme)))
+    }
+
     /// Keeps a result, at most `size` of them. A newer result for the same key
     /// stays, as when a stale run finishes late. Returns the runs which are not
     /// kept (any more).

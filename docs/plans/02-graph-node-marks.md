@@ -72,3 +72,17 @@ and a dot: its result came from the cache without running.
 ## Later
 
 - Looking up the database for idle `persist` nodes (batched, after changes only).
+
+## Done
+
+As planned, with these differences:
+
+- `NodeMarks` is made by `PlexureApp::node_marks` (`tab_values.rs`) and `draw` takes a slice of them.
+- The idle-and-cached knowledge is a set (`Snapshot::cached`, `ContextSnapshot::cached`, from
+  `Engine::cached`/`cached_in`) rather than a field of `NodeState::Idle`, which keeps every reader of
+  states as it was. In the root, lazy nodes with a kept result already show it unasked (`Done` from the
+  cache), so the set matters below the root, where only what a context demands is looked up.
+- The browser `Follower` does nothing of its own: the web UI shows the server's snapshots, and
+  `Follower` engines only compute browser nodes.
+- The hover text of the dot says where the result came from; the dot is at the left of the header,
+  before the other marks.

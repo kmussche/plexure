@@ -1028,7 +1028,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
 
 /// What a node keeps its results in, as it is in effect: nothing while debug
 /// display is on, and no database where persistence is off.
-fn keeping(app: &PlexureApp, id: NodeId) -> (bool, bool) {
+pub(crate) fn keeping(app: &PlexureApp, id: NodeId) -> (bool, bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return (false, false);
     };

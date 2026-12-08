@@ -200,6 +200,7 @@ impl Mock {
             graph: state.engine.graph().clone(),
             params: state.engine.params(),
             nodes: state.engine.node_states().to_vec(),
+            cached: state.engine.cached(),
             flushes: state.engine.flushes().clone(),
             displays: state.engine.displays().clone(),
             selected: state.engine.selected().to_vec(),

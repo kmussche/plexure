@@ -409,6 +409,16 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
   closed by "Close", Escape or a click outside.
 - The graph view shows the first line of a node's docstring, without the Markdown marks of headings, code and strong
   emphasis.
+- The header of a node box in the graph view has small marks, at its left after the Pyodide mark of
+  browser nodes, for what is declared on it: ⚡ `cache=True`, 🗄 `persist=True`, ✔ `confirm=True`.
+  They are those of the rows of the outputs (none for ⚡ and 🗄 while debug display is on; 🗄 crossed
+  out where persistence is off, with the reason on hover). Hovering a mark says what it means. The
+  values are those the Outputs show: the root, or the scope chosen in the inputs. A node with a
+  result for them (state done, whatever its origin) has a small filled dot at the left of its
+  header; ⚡ is drawn in the accent colour when that result came from the cache and 🗄 when it came
+  from the database, otherwise weak. A node nothing shows (lazy, idle) whose result for the values
+  is in the memory cache also has the strong ⚡: showing it would cost nothing (`Snapshot::cached`,
+  `ContextSnapshot::cached`; the database is not looked up for idle nodes).
 
 ### Parameters defined by nodes
 A node can return a `Parameter`, so that what it is like depends on data:

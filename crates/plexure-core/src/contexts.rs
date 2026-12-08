@@ -214,6 +214,7 @@ impl ClientContexts {
                     values: values.map(|(&key, text)| (key, text.clone())).collect(),
                     params: engine.params_in(engine_id).unwrap_or_default(),
                     nodes: engine.node_states_in(engine_id).unwrap_or_default(),
+                    cached: engine.cached_in(engine_id),
                 }
             })
             .collect()

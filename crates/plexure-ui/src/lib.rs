@@ -1431,6 +1431,7 @@ impl PlexureApp {
             self.pinned_edge = None;
         }
         let pinned = self.pinned_edge.map(|(_, edge)| edge);
+        let marks = self.node_marks();
         let Self {
             snapshot,
             layout,
@@ -1445,7 +1446,7 @@ impl PlexureApp {
                     .ctx()
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or(TSTransform::IDENTITY);
-                graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned)
+                graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned, &marks)
             })
             .inner;
         if let Some(edge) = interaction.clicked_edge {

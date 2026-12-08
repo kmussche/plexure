@@ -693,6 +693,29 @@ impl Engine {
         Some(states.map(|(_, state)| state.clone()).collect())
     }
 
+    /// The lazy nodes with `cache` which nothing needs in `context` (state
+    /// [`NodeState::Idle`]) and whose result for the values there is kept in
+    /// memory: showing them would cost nothing.
+    pub fn cached_in(&self, context: ContextId) -> BTreeSet<NodeId> {
+        let graph = self.chosen.graph(context);
+        let idle = self.instances.iter_in(context);
+        let idle = idle.filter(|(_, state)| matches!(state, NodeState::Idle));
+        idle.map(|(id, _)| id)
+            .filter(|&id| graph.nodes()[id.0].storage.cache && !self.is_debugged(id))
+            .filter(|&id| {
+                let (_, key) = self.identify(context, id);
+                key.is_some_and(|key| {
+                    !self.memory.is_fresh(id, &key) && self.memory.peek(id, &key, self.dark)
+                })
+            })
+            .collect()
+    }
+
+    /// [`Self::cached_in`] the root.
+    pub fn cached(&self) -> BTreeSet<NodeId> {
+        self.cached_in(ROOT)
+    }
+
     pub fn params(&self) -> Vec<Param> {
         self.chosen
             .graph(ROOT)

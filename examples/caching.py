@@ -9,6 +9,9 @@ Run `python examples/caching.py` to open it in the native UI, or
 3. "⟳ Reload", or close Plexure and start it again: only `persisted` is there at
    once, as the memory cache is emptied.
 
+In the graph, the headers of `cached` and `persisted` have a ⚡ or 🗄, strong when the
+result shown came from there, and a dot once there is a result.
+
 Hovering ℹ in the output table says whether a result was computed or came from the
 cache or the database. 🔄 computes a node again, and 🗑 removes what is stored of it.
 """

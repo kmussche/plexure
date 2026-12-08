@@ -184,6 +184,9 @@ pub struct Snapshot {
     pub params: Vec<Param>,
     /// The state of every node, indexed like the graph.
     pub nodes: Vec<NodeState>,
+    /// Idle nodes whose result for the current values is kept in memory.
+    #[serde(default)]
+    pub cached: std::collections::BTreeSet<NodeId>,
     pub running: Vec<Run>,
     #[serde(default)]
     pub flushes: Flushes,
@@ -224,6 +227,9 @@ pub struct ContextSnapshot {
     /// The state of every node there, indexed like the graph: that of the
     /// instance it resolves the node to, which other contexts may share.
     pub nodes: Vec<NodeState>,
+    /// Likewise: idle nodes whose result there is kept in memory.
+    #[serde(default)]
+    pub cached: std::collections::BTreeSet<NodeId>,
 }
 
 impl Snapshot {

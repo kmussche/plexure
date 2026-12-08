@@ -1,13 +1,14 @@
 //! The graph view: boxes for nodes and explicit parameters, which can be dragged.
 
 use crate::highlight::tint;
+use crate::icons;
 use crate::layout::{DOC_HEIGHT, HEADER_HEIGHT, Layout, ROW_HEIGHT};
 use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::Query;
 use plexure_core::{Binding, Edge, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
+use plexure_core::{Origin, Query};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
 
@@ -170,8 +171,8 @@ const UNUSED_OPACITY: f32 = 0.4;
 const MARK_SIZE: f32 = 18.0;
 
 /// Marks the header of a node the web UI computes in the browser.
-fn browser_mark(ui: &mut Ui, header: Rect, node: &Node) {
-    let center = Pos2::new(header.left() + 8.0 + MARK_SIZE / 2.0, header.center().y);
+fn browser_mark(ui: &mut Ui, header: Rect, x: f32, node: &Node) {
+    let center = Pos2::new(x + MARK_SIZE / 2.0, header.center().y);
     let rect = Rect::from_center_size(center, egui::Vec2::splat(MARK_SIZE));
     let letters = ui.visuals().strong_text_color();
     if let Some(texture) = pyodide_icon::texture(ui.ctx(), letters) {
@@ -186,12 +187,143 @@ fn browser_mark(ui: &mut Ui, header: Rect, node: &Node) {
     response.on_hover_text("Browser node: the web UI computes it in the browser");
 }
 
-pub fn draw(
+/// What the header of a node says of what it keeps and whether its result is
+/// there, for the values the outputs show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NodeMarks {
+    /// `cache=True` (and no debug display).
+    pub cache: bool,
+    /// `persist=True` (and no debug display): `Err` with the reason when
+    /// persistence is off.
+    pub persist: Option<Result<(), String>>,
+    pub confirm: bool,
+    /// Where the result the node has now came from, if it has one.
+    pub result: Option<Origin>,
+    /// Idle, but its result is in the cache already.
+    pub cached_idle: bool,
+}
+
+/// Side of a mark drawn as text.
+const TEXT_MARK_WIDTH: f32 = 16.0;
+
+/// A mark of what a node keeps or asks, strong if the result it has now came
+/// from there; a line through it if it is off.
+#[allow(clippy::too_many_arguments)]
+fn text_mark(
+    ui: &mut Ui,
+    header: Rect,
+    x: f32,
+    node: &Node,
+    glyph: &str,
+    strong: bool,
+    off: bool,
+    hover: &str,
+) {
+    let rect = Rect::from_min_size(
+        Pos2::new(x, header.top() + 3.0),
+        Vec2::new(TEXT_MARK_WIDTH, header.height() - 6.0),
+    );
+    let visuals = ui.visuals();
+    let color = if strong {
+        visuals.selection.stroke.color
+    } else {
+        visuals.weak_text_color()
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(12.0),
+        color,
+    );
+    if off {
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_top()],
+            Stroke::new(1.5, color),
+        );
+    }
+    let id = Id::unique(("node-mark", node.id.0, glyph));
+    let response = ui.interact(rect, id, Sense::hover());
+    let label = format!("{}: {hover}", node.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+    response.on_hover_text(hover);
+}
+
+/// The marks of a node after its dot, from `x`; the width they took.
+fn declared_marks(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMarks) -> f32 {
+    let from = x;
+    let mut x = x;
+    let came = |origin: Origin, name: &str| match marks.result {
+        Some(o) if o == origin => format!(" · the current result came from the {name}"),
+        Some(_) => format!(" · the current result did not come from the {name}"),
+        None if marks.cached_idle && origin == Origin::Cache => {
+            " · a result is kept, showing it costs nothing".to_owned()
+        }
+        None => String::new(),
+    };
+    if marks.cache {
+        let strong = marks.result == Some(Origin::Cache) || marks.cached_idle;
+        let hover = format!(
+            "cache=True: results are kept in memory{}",
+            came(Origin::Cache, "cache")
+        );
+        text_mark(ui, header, x, node, icons::CACHE, strong, false, &hover);
+        x += TEXT_MARK_WIDTH;
+    }
+    if let Some(persist) = &marks.persist {
+        let strong = marks.result == Some(Origin::Database);
+        let hover = match persist {
+            Ok(()) => format!(
+                "persist=True: results are kept in the database{}",
+                came(Origin::Database, "database")
+            ),
+            Err(why) => format!("persist=True, but persistence is off: {why}"),
+        };
+        text_mark(
+            ui,
+            header,
+            x,
+            node,
+            icons::DATABASE,
+            strong,
+            persist.is_err(),
+            &hover,
+        );
+        x += TEXT_MARK_WIDTH;
+    }
+    if marks.confirm {
+        let hover = "confirm=True: every call of the function has to be confirmed";
+        text_mark(ui, header, x, node, icons::CONFIRM, false, false, hover);
+        x += TEXT_MARK_WIDTH;
+    }
+    x - from
+}
+
+/// The dot of a node which has a result, at the left of its header.
+fn result_dot(ui: &mut Ui, header: Rect, x: f32, node: &Node, origin: Origin) {
+    let center = Pos2::new(x + 4.0, header.center().y);
+    ui.painter()
+        .circle_filled(center, 3.0, ui.visuals().text_color());
+    let rect = Rect::from_center_size(center, Vec2::splat(10.0));
+    let from = match origin {
+        Origin::Computed => "was made by running the node",
+        Origin::Cache => "came from the cache",
+        Origin::Database => "came from the database",
+    };
+    let hover = format!("A result for the current values is there; it {from}");
+    let response = ui.interact(rect, Id::unique(("result-dot", node.id.0)), Sense::hover());
+    let label = format!("{}: {hover}", node.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+    response.on_hover_text(hover);
+}
+
+pub(crate) fn draw(
     ui: &mut Ui,
     graph: &Graph,
     layout: &Layout,
     highlight: &Highlight,
     pinned: Option<Edge>,
+    marks: &[NodeMarks],
 ) -> Interaction {
     let visuals = ui.visuals().clone();
     let accent = Stroke::new(2.5, visuals.selection.stroke.color);
@@ -380,12 +512,18 @@ pub fn draw(
 
         let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
         // The mark of a browser node, at the left of the header.
-        let mark = if node.browser {
-            browser_mark(ui, header, node);
-            MARK_SIZE + 4.0
-        } else {
-            0.0
-        };
+        let marks = marks.get(node.id.0).cloned().unwrap_or_default();
+        let mut x = header.left() + 8.0;
+        if let Some(origin) = marks.result {
+            result_dot(ui, header, x, node, origin);
+            x += 10.0;
+        }
+        if node.browser {
+            browser_mark(ui, header, x, node);
+            x += MARK_SIZE + 4.0;
+        }
+        x += declared_marks(ui, header, x, node, &marks);
+        let mark = (x - header.left() - 8.0).max(0.0);
         let width = ui
             .painter()
             .layout_no_wrap(node.name.clone(), font.clone(), visuals.text_color())
