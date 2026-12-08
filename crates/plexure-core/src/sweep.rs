@@ -1,0 +1,882 @@
+//! Parameter sweeps: nodes computed for many values of their parameters, in the
+//! background and without changing the values shown, to fill the cache and the
+//! database. A [`Sweep`] says which nodes (only those which keep results) and,
+//! for some of the parameters they depend on, which values; the Cartesian
+//! product of those is computed, one combination after the other, each in a
+//! context of its own below the root (see `engine.rs`) with
+//! [`Priority::Background`], so that it gives way to what the user does.
+//!
+//! A sweep names nodes and parameters as they are across reloads (by name, and
+//! by label and type), so that it can be saved with the file. [`Sweep::resolve`]
+//! finds them in a graph, [`Sweeps`] runs those of a file in its engine.
+
+use crate::contexts::FIRST_SESSION_CONTEXT;
+use crate::engine::{ContextId, Engine, Flushes, NodeState, Param, Priority, ROOT};
+use crate::graph::{Graph, NodeId, ParamKey};
+use crate::value::{Kind, Limits, ValueType};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Tells sweeps apart.
+pub type SweepId = u64;
+
+/// Above this many combinations, a sweep is only started when the user says so
+/// again (the UI asks, the command line wants `--yes`).
+pub const CONFIRM_ABOVE: usize = 1000;
+
+/// The most values one axis may have, so that a range with a tiny step does
+/// not take all memory.
+const MAX_VALUES: usize = 100_000;
+
+/// The most failures a sweep keeps to tell, of the latest.
+const MAX_FAILURES: usize = 20;
+
+/// How many labels of the combinations runs were of are kept, for the runs
+/// which end after their combination was done with.
+const MAX_LABELS: usize = 1024;
+
+/// The values one parameter takes in a sweep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Values {
+    /// These, as they would be entered.
+    List { values: Vec<String> },
+    /// Numbers from `start` on, `step` apart, up to `stop` (included if hit).
+    Range {
+        start: String,
+        stop: String,
+        step: String,
+    },
+    /// Every choice: of a `bool`, an enum, a `Literal` or a parameter with
+    /// `choices`.
+    AllChoices,
+    /// The values used, which `keep_recent` keeps.
+    Recent,
+}
+
+/// A parameter of a sweep and its values. The parameter is named as saved values
+/// name it: by label and type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Axis {
+    pub label: String,
+    pub ty: String,
+    pub values: Values,
+}
+
+/// What a sweep computes; see the module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sweep {
+    pub id: SweepId,
+    /// What the user calls it; empty for the names of the targets.
+    #[serde(default)]
+    pub name: String,
+    /// The nodes to compute, by name: only nodes which keep results.
+    pub targets: Vec<String>,
+    /// The nodes with `confirm=True` the user included, by name: they run
+    /// without asking in every combination.
+    #[serde(default)]
+    pub confirmed: Vec<String>,
+    /// In the order they were added; the last changes fastest.
+    #[serde(default)]
+    pub axes: Vec<Axis>,
+    /// Saved with the file and run whenever the session is idle; else run
+    /// once.
+    #[serde(default)]
+    pub automatic: bool,
+    /// The most combinations computed at a time, at least 1.
+    #[serde(default = "one")]
+    pub parallel: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Default for Sweep {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            targets: Vec::new(),
+            confirmed: Vec::new(),
+            axes: Vec::new(),
+            automatic: false,
+            parallel: 1,
+        }
+    }
+}
+
+/// A combination which did not give the targets a result, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepFailure {
+    /// The values, as `label=value, …`.
+    pub values: String,
+    pub message: String,
+}
+
+/// How a sweep of the file shown stands, for [`crate::Snapshot::sweeps`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepStatus {
+    pub sweep: Sweep,
+    /// How many combinations there are; 0 if it cannot run.
+    pub total: usize,
+    /// How many were gone over in this pass, failed ones included.
+    pub done: usize,
+    /// How many of those failed.
+    pub failed: usize,
+    /// The latest failures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<SweepFailure>,
+    pub paused: bool,
+    /// The combinations underway, as `label=value, …`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub current: Vec<String>,
+    /// Why it cannot run, or what of it was dropped as the graph no longer has
+    /// it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// Whether it cannot run at all (see `problems`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
+}
+
+impl SweepStatus {
+    /// Whether every combination was gone over and nothing is underway.
+    pub fn finished(&self) -> bool {
+        !self.broken && self.done >= self.total && self.current.is_empty()
+    }
+}
+
+impl Sweep {
+    /// What it is called: its name, else the names of its targets.
+    pub fn title(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.targets.join(", ")
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// The nodes of `graph` it computes which are there.
+    fn target_ids(&self, graph: &Graph) -> Vec<NodeId> {
+        self.targets
+            .iter()
+            .filter_map(|name| node_named(graph, name))
+            .collect()
+    }
+
+    /// The nodes with `confirm=True` it would run: its targets with it and the
+    /// nodes upstream of them, on every branch the combinations can choose.
+    pub fn needs_confirming(&self, graph: &Graph) -> Vec<NodeId> {
+        confirm_nodes(graph, &self.target_ids(graph))
+    }
+
+    /// Finds what it names in `graph` (that of the root, with `params` its
+    /// parameters there, for their limits and recent values) and lists its
+    /// combinations. Targets and parameters which are gone are left out, with
+    /// a warning; it fails if nothing is left to compute, a value is refused, a
+    /// node to be confirmed is not included, and so on.
+    pub fn resolve(&self, graph: &Graph, params: &[Param]) -> Result<ResolvedSweep, Vec<String>> {
+        let wide = graph.all_branches();
+        let mut warnings = Vec::new();
+        let mut errors = Vec::new();
+        let mut targets = Vec::new();
+        for name in &self.targets {
+            match node_named(&wide, name) {
+                None => warnings.push(format!("the node `{name}` is gone")),
+                Some(id) if !wide.nodes()[id.0].storage.any() => warnings.push(format!(
+                    "`{name}` keeps no results (`cache` or `persist`) any more"
+                )),
+                Some(id) if !targets.contains(&id) => targets.push(id),
+                Some(_) => {}
+            }
+        }
+        if targets.is_empty() {
+            errors.push("there is no node to compute".to_owned());
+        }
+        let confirmed: BTreeSet<NodeId> = self
+            .confirmed
+            .iter()
+            .filter_map(|name| node_named(&wide, name))
+            .collect();
+        for id in confirm_nodes(&wide, &targets) {
+            if !confirmed.contains(&id) {
+                let name = &wide.nodes()[id.0].name;
+                errors.push(format!(
+                    "`{name}` has to be confirmed: include it to run it in every combination"
+                ));
+            }
+        }
+        let offered = offered_parameters(&wide, &targets);
+        let mut axes: Vec<(ParamKey, Vec<String>)> = Vec::new();
+        for axis in &self.axes {
+            let key = offered.iter().copied().find(|&key| {
+                wide.parameter_label(key) == axis.label && wide.parameter_type(key) == axis.ty
+            });
+            let Some(key) = key else {
+                if !targets.is_empty() {
+                    warnings.push(format!(
+                        "the parameter `{}` is gone, or no node computed depends on it",
+                        axis.label
+                    ));
+                }
+                continue;
+            };
+            if axes.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let param = params.iter().find(|p| p.key == key);
+            match expand(&wide, key, param, &axis.values) {
+                Ok(values) => axes.push((key, values)),
+                Err(why) => errors.push(format!("{}: {why}", axis.label)),
+            }
+        }
+        if !errors.is_empty() {
+            errors.extend(warnings);
+            return Err(errors);
+        }
+        let labels = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
+        Ok(ResolvedSweep {
+            targets,
+            confirmed,
+            axes,
+            labels,
+            warnings,
+        })
+    }
+}
+
+/// A [`Sweep`] as a graph has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSweep {
+    pub targets: Vec<NodeId>,
+    /// The `confirm` nodes which run without asking.
+    pub confirmed: BTreeSet<NodeId>,
+    /// The parameters given values, with them, in the order of the sweep.
+    pub axes: Vec<(ParamKey, Vec<String>)>,
+    /// Of the parameters of `axes`.
+    labels: Vec<String>,
+    /// What was left out, as it is gone.
+    pub warnings: Vec<String>,
+}
+
+impl ResolvedSweep {
+    /// How many combinations there are; one without axes.
+    pub fn count(&self) -> usize {
+        self.axes
+            .iter()
+            .map(|(_, values)| values.len())
+            .fold(1, usize::saturating_mul)
+    }
+
+    /// Combination `index` (below [`Self::count`]): the last axis changes
+    /// fastest.
+    pub fn combination(&self, mut index: usize) -> Vec<(ParamKey, String)> {
+        let mut values = vec![None; self.axes.len()];
+        for (i, (key, choices)) in self.axes.iter().enumerate().rev() {
+            let n = choices.len().max(1);
+            values[i] = Some((*key, choices[index % n].clone()));
+            index /= n;
+        }
+        values.into_iter().flatten().collect()
+    }
+
+    /// All combinations, in order.
+    pub fn combinations(&self) -> impl Iterator<Item = Vec<(ParamKey, String)>> + '_ {
+        (0..self.count()).map(|i| self.combination(i))
+    }
+
+    /// Combination `index` as text, `label=value, …`.
+    pub fn describe(&self, index: usize) -> String {
+        let values = self.combination(index);
+        let parts: Vec<String> = values
+            .iter()
+            .zip(&self.labels)
+            .map(|((_, value), label)| format!("{label}={value}"))
+            .collect();
+        if parts.is_empty() {
+            "the values of the inputs".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+fn node_named(graph: &Graph, name: &str) -> Option<NodeId> {
+    graph.nodes().iter().find(|n| n.name == name).map(|n| n.id)
+}
+
+/// The nodes a sweep may compute: those which keep results.
+pub fn candidates(graph: &Graph) -> Vec<NodeId> {
+    let nodes = graph.nodes().iter();
+    nodes.filter(|n| n.storage.any()).map(|n| n.id).collect()
+}
+
+/// What computing `targets` takes, whichever branches are chosen: they, the
+/// nodes upstream of them, and the nodes defining parameters of those.
+fn needed(wide: &Graph, targets: &[NodeId]) -> BTreeSet<NodeId> {
+    let mut needed = BTreeSet::new();
+    let mut todo = targets.to_vec();
+    while let Some(node) = todo.pop() {
+        if !needed.insert(node) {
+            continue;
+        }
+        todo.extend(wide.upstream_nodes(node));
+        let sources = wide.parameter_set(node).iter();
+        todo.extend(sources.filter_map(|&key| wide.parameter_source(key)));
+    }
+    needed
+}
+
+/// The nodes with `confirm=True` which computing `targets` may run, on any
+/// branch.
+pub fn confirm_nodes(graph: &Graph, targets: &[NodeId]) -> Vec<NodeId> {
+    let wide = graph.all_branches();
+    let needed = needed(&wide, targets);
+    let confirm = |id: &&NodeId| wide.node(**id).is_some_and(|n| n.confirm);
+    needed.iter().filter(confirm).copied().collect()
+}
+
+/// The parameters a sweep of `targets` can give values: those they depend on,
+/// on any branch, in the order of the graph.
+pub fn offered_parameters(graph: &Graph, targets: &[NodeId]) -> Vec<ParamKey> {
+    let wide = graph.all_branches();
+    let set: BTreeSet<ParamKey> = targets
+        .iter()
+        .flat_map(|&t| wide.parameter_set(t).iter().copied())
+        .collect();
+    let keys = wide.parameter_keys().into_iter();
+    keys.filter(|key| set.contains(key) && wide.parameter_kind(*key).is_some())
+        .collect()
+}
+
+/// Whether [`Values::AllChoices`] means something for a parameter.
+pub fn has_choices(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> bool {
+    limits.is_some_and(|l| l.choices.is_some())
+        || matches!(
+            graph.parameter_kind(key),
+            Some(Kind::Choice(_) | Kind::Value(ValueType::Bool))
+        )
+}
+
+/// Whether [`Values::Range`] means something for a parameter.
+pub fn has_range(graph: &Graph, key: ParamKey, limits: Option<&Limits>) -> bool {
+    limits.is_none_or(|l| l.choices.is_none())
+        && matches!(
+            graph.parameter_kind(key),
+            Some(Kind::Value(ValueType::Int | ValueType::Float))
+        )
+}
+
+/// The values of an axis, checked as entering them would be.
+fn expand(
+    graph: &Graph,
+    key: ParamKey,
+    param: Option<&Param>,
+    values: &Values,
+) -> Result<Vec<String>, String> {
+    let Some(kind) = graph.parameter_kind(key) else {
+        return Err("it cannot be given a value".into());
+    };
+    // Those of the root, else those the graph says.
+    let declared = match key {
+        ParamKey::Explicit { parameter } => graph.parameter(parameter).map(|p| &p.limits),
+        ParamKey::Implicit { .. } => None,
+    };
+    let limits = param
+        .and_then(|p| p.limits.as_ref())
+        .or(declared.filter(|l| !l.is_empty()));
+    let texts: Vec<String> = match values {
+        Values::List { values } => values.clone(),
+        Values::Range { start, stop, step } => {
+            if !has_range(graph, key, limits) {
+                return Err("only numbers have ranges".into());
+            }
+            let Kind::Value(ty) = kind else {
+                unreachable!("a range is of numbers")
+            };
+            range(ty, start, stop, step)?
+        }
+        Values::AllChoices => match (limits.and_then(Limits::labels), kind) {
+            (Some(labels), _) => labels.options,
+            (None, Kind::Choice(choices)) => choices.options.clone(),
+            (None, Kind::Value(ValueType::Bool)) => vec!["false".into(), "true".into()],
+            _ => return Err("it has no choices".into()),
+        },
+        Values::Recent => param.map(|p| p.recent.clone()).unwrap_or_default(),
+    };
+    let mut checked: Vec<String> = Vec::new();
+    let mut refused = Vec::new();
+    for text in texts {
+        let parsed = match limits {
+            Some(limits) => limits.parse(kind, &text),
+            None => kind.parse(&text),
+        };
+        match parsed {
+            Ok(value) if !checked.contains(&value) => checked.push(value),
+            Ok(_) => {}
+            Err(why) => refused.push(why),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(refused.join("; "));
+    }
+    if checked.is_empty() {
+        return Err("there are no values".into());
+    }
+    Ok(checked)
+}
+
+/// The digits after the point of a number written without an exponent.
+fn decimals(text: &str) -> Option<usize> {
+    let text = text.trim();
+    let plain = text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'));
+    plain.then(|| text.split_once('.').map_or(0, |(_, after)| after.len()))
+}
+
+/// The numbers of a range, as text: `start + i * step` (so that steps which
+/// are no binary fractions do not add up errors), rounded to the digits the
+/// bounds and step are written with.
+pub fn range(ty: ValueType, start: &str, stop: &str, step: &str) -> Result<Vec<String>, String> {
+    let too_many = || format!("a range has at most {MAX_VALUES} values");
+    match ty {
+        ValueType::Int => {
+            let number = |text: &str| {
+                text.trim()
+                    .parse::<i128>()
+                    .map_err(|_| format!("`{text}` is not an int"))
+            };
+            let (a, b, s) = (number(start)?, number(stop)?, number(step)?);
+            if s == 0 {
+                return Err("the step cannot be 0".into());
+            }
+            if (b - a).signum() * s.signum() < 0 {
+                return Err("the step goes away from the end".into());
+            }
+            let n = (b - a) / s + 1;
+            if n > MAX_VALUES as i128 {
+                return Err(too_many());
+            }
+            Ok((0..n).map(|i| (a + i * s).to_string()).collect())
+        }
+        ValueType::Float => {
+            let number = |text: &str| {
+                let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+                value.ok_or_else(|| format!("`{text}` is not a number"))
+            };
+            let (a, b, s) = (number(start)?, number(stop)?, number(step)?);
+            if s == 0.0 {
+                return Err("the step cannot be 0".into());
+            }
+            let steps = (b - a) / s;
+            if steps < -1e-9 {
+                return Err("the step goes away from the end".into());
+            }
+            // Hitting the end within what rounding errs by.
+            let n = (steps + 1e-9).floor() + 1.0;
+            if n > MAX_VALUES as f64 {
+                return Err(too_many());
+            }
+            let digits = [start, stop, step].map(decimals);
+            let digits = digits.into_iter().collect::<Option<Vec<usize>>>();
+            let digits = digits.map(|d| d.into_iter().max().unwrap_or(0).min(15));
+            Ok((0..n as usize)
+                .map(|i| {
+                    let value = a + i as f64 * s;
+                    let value = match digits {
+                        Some(d) => {
+                            let scale = 10f64.powi(d as i32);
+                            (value * scale).round() / scale
+                        }
+                        None => value,
+                    };
+                    // `-0` is `0`.
+                    let value = if value == 0.0 { 0.0 } else { value };
+                    format!("{value}")
+                })
+                .collect())
+        }
+        _ => Err("only numbers have ranges".into()),
+    }
+}
+
+/// A combination being computed.
+#[derive(Clone, Copy, Debug)]
+struct Underway {
+    context: ContextId,
+    index: usize,
+    /// Of the pass it was started in: one of an earlier pass counts for
+    /// nothing.
+    pass: u64,
+}
+
+/// A sweep and how far it is.
+#[derive(Debug)]
+struct Running {
+    sweep: Sweep,
+    resolved: Result<ResolvedSweep, Vec<String>>,
+    /// Counts the times it went over the combinations from the start.
+    pass: u64,
+    /// The next combination to start.
+    next: usize,
+    /// Combinations to start before `next`: those whose context went.
+    retry: Vec<usize>,
+    done: usize,
+    failed: usize,
+    failures: Vec<SweepFailure>,
+    paused: bool,
+    underway: Vec<Underway>,
+}
+
+impl Running {
+    fn new(sweep: Sweep, engine: &Engine) -> Self {
+        let resolved = sweep.resolve(engine.graph(), &engine.params());
+        Self {
+            sweep,
+            resolved,
+            pass: 0,
+            next: 0,
+            retry: Vec::new(),
+            done: 0,
+            failed: 0,
+            failures: Vec::new(),
+            paused: false,
+            underway: Vec::new(),
+        }
+    }
+
+    /// Goes over the combinations from the start again. What is underway
+    /// goes on, but counts for nothing.
+    fn restart(&mut self) {
+        self.pass += 1;
+        self.next = 0;
+        self.retry.clear();
+        self.done = 0;
+        self.failed = 0;
+        self.failures.clear();
+    }
+
+    fn total(&self) -> usize {
+        self.resolved.as_ref().map_or(0, ResolvedSweep::count)
+    }
+
+    /// The next combination to start, if there is one.
+    fn take_next(&mut self) -> Option<usize> {
+        if let Some(index) = self.retry.pop() {
+            return Some(index);
+        }
+        (self.next < self.total()).then(|| {
+            self.next += 1;
+            self.next - 1
+        })
+    }
+
+    fn note(&mut self, underway: Underway, outcome: Result<(), String>) {
+        if underway.pass != self.pass {
+            return;
+        }
+        self.done += 1;
+        if let Err(message) = outcome {
+            self.failed += 1;
+            let values = match &self.resolved {
+                Ok(resolved) => resolved.describe(underway.index),
+                Err(_) => String::new(),
+            };
+            self.failures.push(SweepFailure { values, message });
+            if self.failures.len() > MAX_FAILURES {
+                self.failures.remove(0);
+            }
+        }
+    }
+
+    fn drop_contexts(&mut self, engine: &mut Engine) {
+        for underway in self.underway.drain(..) {
+            engine.drop_context(underway.context);
+        }
+    }
+}
+
+/// How the targets of a combination stand in its context: `None` while they
+/// are underway, else whether they all have a result, or why not.
+fn settled(engine: &Engine, context: ContextId, targets: &[NodeId]) -> Option<Result<(), String>> {
+    let Some(states) = engine.node_states_in(context) else {
+        return Some(Err("it was dropped".into()));
+    };
+    let graph = engine.graph_in(context).unwrap_or(engine.graph());
+    let name = |node: NodeId| graph.node(node).map_or("?", |n| n.name.as_str());
+    let mut outcome = Ok(());
+    for &target in targets {
+        let why = match states.get(target.0)? {
+            NodeState::Pending | NodeState::Running { .. } => return None,
+            NodeState::Done { .. } => continue,
+            NodeState::Failed { failure } => format!("{}: {}", name(target), failure.message),
+            NodeState::UpstreamFailed { node } => {
+                format!("{}: `{}` failed", name(target), name(*node))
+            }
+            NodeState::Cancelled { node } => {
+                format!("{}: `{}` was cancelled", name(target), name(*node))
+            }
+            NodeState::Blocked { node, .. } => {
+                format!("{}: `{}` waits to be confirmed", name(target), name(*node))
+            }
+            NodeState::Waiting => format!("{}: a value is missing", name(target)),
+            NodeState::Browser => format!("{}: computed by browsers", name(target)),
+            NodeState::Idle => format!("{}: not computed", name(target)),
+        };
+        if outcome.is_ok() {
+            outcome = Err(why);
+        }
+    }
+    Some(outcome)
+}
+
+/// The nodes recomputed or cleared between `before` and `now`.
+fn flushed(before: &Flushes, now: &Flushes) -> BTreeSet<NodeId> {
+    let counted = [
+        (&before.recomputed, &now.recomputed),
+        (&before.cleared, &now.cleared),
+    ];
+    let mut changed = BTreeSet::new();
+    for (before, now) in counted {
+        let nodes = before.keys().chain(now.keys());
+        changed.extend(nodes.filter(|node| before.get(node) != now.get(node)));
+    }
+    changed
+}
+
+/// The sweeps of a file, run in its engine: each combination is a context of
+/// its own, from [`FIRST_SESSION_CONTEXT`] on.
+#[derive(Debug, Default)]
+pub struct Sweeps {
+    list: Vec<Running>,
+    /// The last context made; none yet if below [`FIRST_SESSION_CONTEXT`].
+    last_context: ContextId,
+    /// As of the last look: when they change, results were recomputed or
+    /// cleared, and automatic sweeps go over their combinations again.
+    flushes: Flushes,
+    /// What the runs of each context were for, as the runs tab says it, of the
+    /// latest contexts.
+    labels: BTreeMap<ContextId, String>,
+}
+
+impl Sweeps {
+    /// Runs `sweep` once (whatever its `automatic` says), with an id of its
+    /// own, which is returned; or why it cannot.
+    pub fn start(&mut self, engine: &Engine, mut sweep: Sweep) -> Result<SweepId, Vec<String>> {
+        sweep.automatic = false;
+        sweep.parallel = sweep.parallel.max(1);
+        sweep.id = self.list.iter().map(|r| r.sweep.id).max().unwrap_or(0) + 1;
+        let running = Running::new(sweep, engine);
+        if let Err(problems) = &running.resolved {
+            return Err(problems.clone());
+        }
+        let id = running.sweep.id;
+        self.list.push(running);
+        Ok(id)
+    }
+
+    /// Makes `sweeps` the automatic ones. One which is there already as it is
+    /// goes on where it is; one which changed starts over.
+    pub fn set_automatic(&mut self, engine: &mut Engine, sweeps: Vec<Sweep>) {
+        let mut kept = Vec::new();
+        for mut sweep in sweeps {
+            sweep.automatic = true;
+            sweep.parallel = sweep.parallel.max(1);
+            let same = self.list.iter().position(|r| r.sweep == sweep);
+            match same {
+                Some(i) => kept.push(self.list.remove(i)),
+                None => kept.push(Running::new(sweep, engine)),
+            }
+        }
+        // Those which go, and the old versions of those which changed.
+        let ids: BTreeSet<SweepId> = kept.iter().map(|r| r.sweep.id).collect();
+        let (gone, mut list): (Vec<Running>, Vec<Running>) = std::mem::take(&mut self.list)
+            .into_iter()
+            .partition(|r| r.sweep.automatic || ids.contains(&r.sweep.id));
+        for mut running in gone {
+            running.drop_contexts(engine);
+        }
+        list.extend(kept);
+        self.list = list;
+    }
+
+    /// The automatic sweeps, to be saved.
+    pub fn automatic(&self) -> Vec<Sweep> {
+        let automatic = self.list.iter().filter(|r| r.sweep.automatic);
+        automatic.map(|r| r.sweep.clone()).collect()
+    }
+
+    /// Pauses a sweep or has it go on; whether there is such a sweep.
+    pub fn pause(&mut self, id: SweepId, paused: bool) -> bool {
+        let found = self.list.iter_mut().find(|r| r.sweep.id == id);
+        found.map(|r| r.paused = paused).is_some()
+    }
+
+    /// Ends a sweep and forgets it; whether there was one.
+    pub fn cancel(&mut self, engine: &mut Engine, id: SweepId) -> bool {
+        let Some(i) = self.list.iter().position(|r| r.sweep.id == id) else {
+            return false;
+        };
+        self.list.remove(i).drop_contexts(engine);
+        true
+    }
+
+    /// After the engine was given another graph, which dropped the contexts:
+    /// finds what the sweeps name in it. Automatic sweeps start over, others
+    /// go on with what was underway.
+    pub fn set_graph(&mut self, engine: &Engine) {
+        self.flushes = engine.flushes().clone();
+        for running in &mut self.list {
+            running.resolved = running.sweep.resolve(engine.graph(), &engine.params());
+            let underway = std::mem::take(&mut running.underway);
+            if running.sweep.automatic {
+                running.restart();
+            } else {
+                let again = underway.iter().filter(|u| u.pass == running.pass);
+                running.retry.extend(again.map(|u| u.index));
+                // A combination may be another one now.
+                let total = running.total();
+                running.retry.retain(|&i| i < total);
+            }
+        }
+    }
+
+    /// Notes which combinations are done with, drops their contexts and, if
+    /// `start` and the engine has no work of the foreground, starts the next
+    /// ones. Called after every change of the engine.
+    pub fn advance(&mut self, engine: &mut Engine, start: bool) {
+        if engine.flushes() != &self.flushes {
+            let changed = flushed(&self.flushes, engine.flushes());
+            self.flushes = engine.flushes().clone();
+            let wide = engine.graph().all_branches();
+            for running in self.list.iter_mut().filter(|r| r.sweep.automatic) {
+                // Only what was dropped of its targets, or upstream of them.
+                let Ok(resolved) = &running.resolved else {
+                    continue;
+                };
+                if !needed(&wide, &resolved.targets).is_disjoint(&changed) {
+                    running.restart();
+                }
+            }
+        }
+        loop {
+            for running in &mut self.list {
+                let targets = match &running.resolved {
+                    Ok(resolved) => resolved.targets.clone(),
+                    Err(_) => Vec::new(),
+                };
+                let underway = std::mem::take(&mut running.underway);
+                for each in underway {
+                    match settled(engine, each.context, &targets) {
+                        None => running.underway.push(each),
+                        Some(outcome) => {
+                            engine.drop_context(each.context);
+                            running.note(each, outcome);
+                        }
+                    }
+                }
+            }
+            if !start || !self.start_next(engine) {
+                break;
+            }
+        }
+    }
+
+    /// Starts what may be started; whether anything was.
+    fn start_next(&mut self, engine: &mut Engine) -> bool {
+        let mut started = false;
+        for running in &mut self.list {
+            let parallel = running.sweep.parallel.max(1) as usize;
+            while !running.paused && running.underway.len() < parallel {
+                // Not in the middle of what the user does.
+                if engine.foreground_busy() {
+                    return started;
+                }
+                let Ok(resolved) = &running.resolved else {
+                    break;
+                };
+                let resolved = resolved.clone();
+                let Some(index) = running.take_next() else {
+                    break;
+                };
+                let context = FIRST_SESSION_CONTEXT.max(self.last_context + 1);
+                self.last_context = context;
+                let values = resolved.combination(index).into_iter();
+                let values = values.map(|(key, value)| (key, Some(value))).collect();
+                let underway = Underway {
+                    context,
+                    index,
+                    pass: running.pass,
+                };
+                let confirmed = resolved.confirmed.clone();
+                match engine.set_context(context, ROOT, values, Priority::Background, confirmed) {
+                    Ok(()) => {
+                        let graph = engine.graph();
+                        let names = resolved.targets.iter();
+                        let names = names.filter_map(|&t| Some(graph.node(t)?.name.clone()));
+                        engine.set_demand_in(context, &names.collect());
+                        running.underway.push(underway);
+                        let label =
+                            format!("{}: {}", running.sweep.title(), resolved.describe(index));
+                        self.labels.insert(context, label);
+                        while self.labels.len() > MAX_LABELS {
+                            self.labels.pop_first();
+                        }
+                    }
+                    Err(why) => running.note(underway, Err(why)),
+                }
+                started = true;
+            }
+        }
+        started
+    }
+
+    /// What the runs started in `context` were for: the sweep and its
+    /// combination, if it is one of a sweep.
+    pub fn label(&self, context: ContextId) -> Option<&str> {
+        self.labels.get(&context).map(String::as_str)
+    }
+
+    /// How the sweeps stand.
+    pub fn statuses(&self) -> Vec<SweepStatus> {
+        self.list
+            .iter()
+            .map(|running| {
+                let (problems, broken) = match &running.resolved {
+                    Ok(resolved) => (resolved.warnings.clone(), false),
+                    Err(problems) => (problems.clone(), true),
+                };
+                let current = match &running.resolved {
+                    Ok(resolved) => running
+                        .underway
+                        .iter()
+                        .filter(|u| u.pass == running.pass)
+                        .map(|u| resolved.describe(u.index))
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                SweepStatus {
+                    sweep: running.sweep.clone(),
+                    total: running.total(),
+                    done: running.done,
+                    failed: running.failed,
+                    failures: running.failures.clone(),
+                    paused: running.paused,
+                    current,
+                    problems,
+                    broken,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether there are sweeps.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

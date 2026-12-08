@@ -124,3 +124,44 @@ fill again on their own.
 
 - Priorities between sweeps; sweeping over the values
   of a node-defined parameter which change with its node.
+
+## Done
+
+Built as planned: `plexure-core/src/sweep.rs` (`Sweep`, `Values`, `Axis`,
+`ResolvedSweep`, `SweepStatus`, and `Sweeps`, which runs the sweeps of one file in its
+engine), `Computed::sweeps` in the session, the actions and `Snapshot::sweeps`, the
+Sweeps panel with its editor and "Sweep…" in the node's menu, `plexure sweep`, runs
+marked in the Runs view and `plexure runs`, `SCHEMA_VERSION` 29. Where it differs:
+
+- **Who runs them**: the runner is pure core code (`Sweeps::advance`, called in
+  `Inner::publish` after every change) rather than state in `session.rs`, so that it is
+  tested without a worker. It starts nothing while `Engine::foreground_busy()` and at
+  most `parallel` combinations per sweep; the engine's priority keeps the computations
+  of a combination from starting meanwhile. Combinations start only for the file shown,
+  once restored, with a worker; those of kept files only settle.
+- **Axes** are `Axis { label, ty, values }` (the identity of a parameter as reload keeps
+  values), not `(SavedKey, Values)`. Values are checked against the root's limits, or
+  the graph's declared ones for explicit parameters. `Values::Recent` is there (the
+  editor offers it where `keep_recent` has values); the command line offers lists,
+  ranges and `*` only.
+- **Status**: `current` is a list (with `parallel` above 1 several are underway), and
+  there are `failures` (values and message, the latest 20) and `broken`.
+- **Once**: a finished sweep run once stays listed until dismissed, so that its
+  failures can be read; its id is given by the session. Automatic sweeps get theirs from
+  the UI.
+- **Restoring**: automatic sweeps come with `Restore::sweeps` (per file) as well as
+  `SetSweeps`, so that they run after a restart before the UI sends anything else.
+- **Starting over**: after a reload (`Sweeps::set_graph`) and when the engine's
+  `Flushes` change for a target or a node upstream of one (Recompute, Clear). A sweep
+  run once goes on after a reload from where it was.
+- **Runs** carry the context that started them (`Active::context`, `Ended::context`), so
+  that `Run::sweep`/`RunRecord::sweep` say "sweep: combination".
+- Nodes upstream which keep nothing are computed again for each combination, as each is
+  a context of its own which is dropped once settled.
+- Tests: `sweep/tests.rs` (order, ranges, limits, choices, dropping what is gone,
+  confirm nodes on any branch, every combination without asking, `parallel` and
+  nothing new while the root computes, failures, starting over, labels), `cli.rs`
+  (3×2 combinations stored, at most two at once, the confirm node without blocking; an
+  automatic sweep restored, and computing only what is missing after a reload),
+  `commands.rs` (`plexure sweep` starts, lists and cancels) and a kittest of the
+  editor. A root changed while a combination runs is tested in the core only.

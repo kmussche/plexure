@@ -6,7 +6,7 @@ use crate::{DatabaseCommand, MetadataCommand};
 use plexure_core::COMMIT;
 use plexure_core::command::{
     self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
-    NodeCommand, Report, SessionKind, ShowWith, Shown, Status,
+    NodeCommand, Report, SessionKind, ShowWith, Shown, Status, SweepAction,
 };
 use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
@@ -601,6 +601,15 @@ pub fn database(
         Answer::Database(inventory) if json => print_json(&inventory),
         Answer::Database(inventory) => print(&command::render_database(&inventory)),
         Answer::Done(said) => print(&format!("{said}\n")),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn sweep(target: &Target, action: SweepAction, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Sweep { action })? {
+        Answer::Sweeps(sweeps) if json => print_json(&sweeps),
+        Answer::Sweeps(sweeps) => print(&command::render_sweeps(&sweeps)),
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)

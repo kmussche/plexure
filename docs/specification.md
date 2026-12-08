@@ -157,6 +157,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `database [drop TABLE]` | Lists the tables of the database of results of the file, as the Database panel does (see "Database explorer"); `drop` deletes one, where the panel may. |
+| `sweep [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--cancel ID]` | Runs a sweep once (see "Sweeps"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the sweeps of the file; `--cancel` ends one. Prints the sweeps. |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
@@ -861,7 +862,8 @@ A run which ended is
 - **discarded**: an input changed, or it was computed again, while it ran;
 - **interrupted**: the file was reloaded before it was over.
 
-Only calls of functions are runs: a result found in memory or in the database adds no row.
+The runs of sweeps (see "Sweeps") are marked with 🔁; hovering names the sweep and the
+combination. Only calls of functions are runs: a result found in memory or in the database adds no row.
 Results are not kept for the rows. "🗑 Clear" forgets the runs which ended, for all browser
 tabs. They are kept across reloads, but not across restarts; at most the latest 300. Each
 file has its own, and the view shows those of the chosen file. In the web UI the runs of
@@ -1696,9 +1698,9 @@ keeps its size until SQLite reuses the space.
 ## Contexts
 The values of the inputs panel are one set of values, the **root context**. A session can
 also compute nodes under other values at the same time, without changing what the inputs
-panel shows: in **contexts** below the root. So far `plexure show NODE --with
-NAME=VALUE` makes one (see "Command line"), and frontends can through the actions below;
-the UI offers none yet.
+panel shows: in **contexts** below the root. `plexure show NODE --with NAME=VALUE`
+makes one (see "Command line"), sweeps make one per combination (see "Sweeps"), and
+frontends can through the actions below.
 
 Contexts form a tree. A context **sets** values of some parameters, "no value" among
 them, and **inherits** every other from its parent; the root has them all. Changing a
@@ -1735,7 +1737,7 @@ share one computation, whatever else they differ in:
   cannot see change;
 - a call waiting for confirmation is of the computation: confirming it in one context
   confirms it in every context sharing it. A context may also run some `confirm` nodes
-  without asking (none of those made so far do);
+  without asking (those a sweep includes);
 - **Clear** is per node, as stored results are: it removes what is kept of the node and
   of what depends on it for all values, so for all contexts (see "Origin, recomputing and
   clearing"); nodes whose table was made again are computed again in every context.
@@ -1757,8 +1759,8 @@ that of a stale run.
 - **Browser nodes** are computed by browsers for the root only. In other contexts the
   server computes them itself (see "Nodes in the browser").
 
-**Priority.** A context is a foreground one or a background one; all those made so far are
-foreground ones. A background context starts a computation only while nothing a
+**Priority.** A context is a foreground one or a background one; those of sweeps are
+background ones, all others foreground ones. A background context starts a computation only while nothing a
 foreground context (the root among them) wants is running; one which it started goes on
 when foreground work comes. Results found in memory or in the database are taken
 meanwhile.
@@ -1792,6 +1794,61 @@ and ids of different UIs do not clash: the session maps them.
   had in view. A context setting a parameter which is gone is dropped, with those below
   it; the UI learns it from the snapshot.
 - Contexts are not saved: after a restart there are none.
+
+## Sweeps
+A **sweep** computes nodes for many values of their parameters, to fill the memory cache
+and the database, in the background and without changing the values of the inputs.
+
+- **Targets**: one or more nodes, only among those with `cache` or `persist` (others would
+  drop their results). Nodes upstream of them are computed as needed whatever they keep.
+- **Axes**: of the parameters the targets depend on, on any branch of their conditional
+  bindings (a condition and the parameters of every branch), some are given values: a
+  list, a range of numbers (`start + i * step` up to `stop`, which is included if hit,
+  rounded to the digits they are written with), every choice (of a `bool`, an enum, a
+  `Literal`, or `choices`), or the recent values (`keep_recent`). Values are checked
+  against the limits of the parameter before starting; the sweep does not start if one
+  is refused. Parameters not given values keep the value of the inputs, and follow it
+  while the sweep runs. The Cartesian product of the values is computed, in the order
+  the parameters were added, the last changing fastest. More than 1000 combinations
+  need confirming (the editor asks, the command line wants `--yes`).
+- **Nodes to be confirmed**: every `confirm=True` node a sweep would run (a target, or
+  upstream of one on any branch the combinations can choose), whether or not it keeps
+  results, has to be included explicitly. A sweep cannot start or be saved while one is
+  not; including one confirms its calls in every combination of the sweep.
+- **Running**: each combination is a background context below the root (see "Contexts")
+  with the combination's values, the included nodes confirmed and the targets in view,
+  dropped when every target is done, failed or cannot be computed. At most `parallel`
+  combinations (set in the editor, 1 by default) are underway at a time. A combination
+  already kept costs nothing; one equal to the values of the inputs shares their results.
+  A failed combination is counted and told (its values and why), the sweep goes on.
+- **Low priority**: a sweep starts combinations only while nothing a foreground context
+  wants is running. When such work comes, it starts no new combinations, and none of
+  their computations, until it is done; what was started finishes and is not cancelled.
+- **Once or automatic**: a sweep is run once (started from the panel or the command line;
+  it stays listed, finished, until dismissed) or automatic: saved with the file in the
+  UI's state, sent to the session with the values to restore (`Restore::sweeps`) and
+  run whenever the session is idle. After a reload (nodes and parameters are found by
+  name, and by label and type; what is gone is left out with a warning in the panel),
+  after a Recompute or a Clear of a target or of a node upstream of one, and after a
+  restart, an automatic sweep goes over its
+  combinations again, which computes only what is missing. A `confirm` node which
+  becomes reachable after a reload stops it, with a problem shown, until it is included.
+- Sweeps are per file. Those of a file which is not shown do not start combinations.
+- **Sweeps panel** (View menu, and "🔁 Sweep…" in the "…" menu of a node which keeps
+  results, which opens the editor with that node): each sweep with its progress (done
+  of total, failed), what is underway, its failures and problems; Pause/Resume,
+  Cancel (once) or Dismiss (finished), Edit and Delete (automatic). The editor has the
+  targets, the nodes to be confirmed, the parameters the targets offer with their
+  values, the number of combinations, "At once", "Automatic", and Start or Save.
+- The **Runs** view marks the runs of sweeps with 🔁, whose hover names the sweep and
+  the combination; `plexure runs` adds `[sweep NAME: VALUES]`.
+- Actions: `set_sweeps {sweeps}` (the automatic sweeps of the file shown),
+  `start_sweep {sweep}` (once, with an id the session gives), `pause_sweep {id}`,
+  `resume_sweep {id}`, `cancel_sweep {id}`. A sweep is `{id, name, targets, confirmed,
+  axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
+  parallel}`. Snapshots have `sweeps`, the status of each sweep of the file shown:
+  the sweep, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
+  combinations underway), `problems` and `broken` (it cannot run).
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

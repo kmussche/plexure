@@ -18,6 +18,7 @@ use crate::search::{Search, SearchQuery};
 use crate::select::{RowQuery, TableRef};
 use crate::state::PyodideMode;
 use crate::stats::Stats;
+use crate::sweep::{Sweep, SweepId};
 use crate::table::{Page, PageQuery};
 use crate::tree::{ValueData, ValueQuery};
 use serde::{Deserialize, Serialize};
@@ -48,9 +49,15 @@ pub enum UiAction {
     },
     /// Has a context the UI made take the value of a parameter from its parent
     /// again. Nothing in the root, which has all values.
-    UnsetParameter { key: ParamKey, context: ContextId },
+    UnsetParameter {
+        key: ParamKey,
+        context: ContextId,
+    },
     /// Removes a value from the recent ones of a parameter.
-    ForgetRecent { key: ParamKey, value: String },
+    ForgetRecent {
+        key: ParamKey,
+        value: String,
+    },
     /// Gives all parameters their defaults again, or unsets them.
     ResetParameters,
     /// Sets what `@select` maps the columns of a data frame to, from a row, in a
@@ -73,7 +80,9 @@ pub enum UiAction {
         context: ContextId,
     },
     /// Removes everything stored of a node and what depends on it.
-    ClearResults { node: NodeId },
+    ClearResults {
+        node: NodeId,
+    },
     /// Runs a node which was stopped after all, in a context.
     Resume {
         node: NodeId,
@@ -81,7 +90,9 @@ pub enum UiAction {
         context: ContextId,
     },
     /// Asks a run to stop.
-    Cancel { run: u64 },
+    Cancel {
+        run: u64,
+    },
     /// Confirms a call, see [`crate::NodeState::Blocked`], as a context has it.
     Confirm {
         run: u64,
@@ -115,18 +126,50 @@ pub enum UiAction {
         values: Vec<(ParamKey, Option<String>)>,
     },
     /// Drops a context of this UI, and those below it.
-    DropContext { id: ContextId },
+    DropContext {
+        id: ContextId,
+    },
+    /// Makes these the automatic sweeps of the file shown (see
+    /// [`crate::sweep`]): saved with it, run whenever the session is idle.
+    SetSweeps {
+        sweeps: Vec<Sweep>,
+    },
+    /// Runs a sweep of the file shown once, with an id the session gives it.
+    StartSweep {
+        sweep: Sweep,
+    },
+    /// Has a sweep start no more combinations until it is resumed.
+    PauseSweep {
+        id: SweepId,
+    },
+    ResumeSweep {
+        id: SweepId,
+    },
+    /// Ends a sweep and forgets it, also an automatic one.
+    CancelSweep {
+        id: SweepId,
+    },
     /// Chooses the dark or light theme, which figures are drawn for.
-    SetTheme { dark: bool },
+    SetTheme {
+        dark: bool,
+    },
     /// Chooses how browsers compute browser nodes, see [`PyodideMode`].
-    SetPyodide { mode: PyodideMode },
+    SetPyodide {
+        mode: PyodideMode,
+    },
     /// Shows the file at this path below the root.
-    OpenFile { file: String },
+    OpenFile {
+        file: String,
+    },
     /// Makes another directory the root, see [`crate::Snapshot::can_change_root`].
-    ChangeRoot { root: String },
+    ChangeRoot {
+        root: String,
+    },
     /// Ends the Python session of a file, named as in
     /// [`crate::Snapshot::sessions`].
-    Shutdown { file: String },
+    Shutdown {
+        file: String,
+    },
     /// Forgets what was logged so far.
     ClearLogs,
     /// Forgets the runs which ended so far.
@@ -586,6 +629,33 @@ mod tests {
                 )],
             },
             UiAction::DropContext { id: 2 },
+            UiAction::SetSweeps {
+                sweeps: vec![crate::sweep::Sweep {
+                    id: 3,
+                    targets: vec!["f".into()],
+                    axes: vec![crate::sweep::Axis {
+                        label: "p".into(),
+                        ty: "int".into(),
+                        values: crate::sweep::Values::Range {
+                            start: "0".into(),
+                            stop: "4".into(),
+                            step: "2".into(),
+                        },
+                    }],
+                    automatic: true,
+                    ..Default::default()
+                }],
+            },
+            UiAction::StartSweep {
+                sweep: crate::sweep::Sweep {
+                    confirmed: vec!["g".into()],
+                    parallel: 2,
+                    ..Default::default()
+                },
+            },
+            UiAction::PauseSweep { id: 1 },
+            UiAction::ResumeSweep { id: 1 },
+            UiAction::CancelSweep { id: 1 },
             UiAction::SetTheme { dark: true },
             UiAction::SetPyodide {
                 mode: PyodideMode::Two,

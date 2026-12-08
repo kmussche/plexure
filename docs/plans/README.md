@@ -27,7 +27,7 @@ reviewed by the orchestrating session before the next starts.
 | 07 | [Optional parameter nodes](07-optional-parameter-nodes.md) | M | – | done |
 | 08 | [Database explorer](08-database-explorer.md) | M–L | 02 | done |
 | 09 | [Parameter contexts (engine core)](09-parameter-contexts.md) | L | 01–08 | done |
-| 10 | [Parameter sweeps](10-parameter-sweeps.md) | M–L | 09 | ready |
+| 10 | [Parameter sweeps](10-parameter-sweeps.md) | M–L | 09 | done |
 | 11 | [Parameter values per tab](11-tab-parameters.md) | M | 09 | ready |
 | 12 | [Overrides in bindings](12-bind-overrides.md) | L | 09, 06 | ready |
 | 13 | [Parameter scopes](13-parameter-scopes.md) | L | 09, 11 | ready |

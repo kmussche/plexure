@@ -16,7 +16,9 @@ use crate::value_view::{Target, ValueView};
 use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
-use plexure_core::{Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key};
+use plexure_core::{
+    Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, Sweep, file_key,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,6 +117,8 @@ struct File<T, I, V> {
     plugins: BTreeMap<String, Vec<(String, serde_json::Value)>>,
     /// The docking layout.
     layout: Option<DockState<Tab>>,
+    /// The automatic sweeps.
+    sweeps: Vec<Sweep>,
 }
 
 impl<T, I, V> Default for File<T, I, V> {
@@ -131,6 +135,7 @@ impl<T, I, V> Default for File<T, I, V> {
             debug: Vec::new(),
             plugins: BTreeMap::new(),
             layout: None,
+            sweeps: Vec::new(),
         }
     }
 }
@@ -250,6 +255,7 @@ impl PlexureApp {
     pub(crate) fn restore_request(&self) -> Restore {
         let mut values = BTreeMap::new();
         let mut selections = BTreeMap::new();
+        let mut sweeps = BTreeMap::new();
         for key in self.persistence.entries.keys() {
             let Some(file) = key.strip_prefix(FILE) else {
                 continue;
@@ -257,6 +263,9 @@ impl PlexureApp {
             if let Some(stored) = parse::<StoredFile>(&self.persistence.entries, key) {
                 values.insert(file.to_owned(), stored.values);
                 selections.insert(file.to_owned(), stored.selections);
+                if !stored.sweeps.is_empty() {
+                    sweeps.insert(file.to_owned(), stored.sweeps);
+                }
             }
         }
         Restore {
@@ -271,6 +280,7 @@ impl PlexureApp {
                 .as_ref()
                 .is_some_and(|b| b.computes_in_browser())
                 .then_some(self.pyodide_mode),
+            sweeps,
         }
     }
 
@@ -377,6 +387,15 @@ impl PlexureApp {
                     .map(|f| f.selections)
                     .unwrap_or_default()
             };
+            let sweeps = if restored {
+                let statuses = self.snapshot.sweeps.iter();
+                let automatic = statuses.filter(|s| s.sweep.automatic);
+                automatic.map(|s| s.sweep.clone()).collect()
+            } else {
+                parse::<StoredFile>(&self.persistence.entries, &key)
+                    .map(|f| f.sweeps)
+                    .unwrap_or_default()
+            };
             let mut moved: Vec<_> = self
                 .moved
                 .iter()
@@ -403,6 +422,7 @@ impl PlexureApp {
                     .filter(|(_, entries)| !entries.is_empty())
                     .collect(),
                 layout: Some(self.docking.stored(true)),
+                sweeps,
             };
             entries.push((key, serde_json::to_string(&file)));
         }

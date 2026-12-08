@@ -15,6 +15,7 @@ use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
 use crate::protocol::Output;
 use crate::state::Snapshot;
+use crate::sweep::{SweepId, SweepStatus, Values};
 use crate::table::{Column, Rows};
 use crate::tree::{Item, ValuePage};
 use serde::{Deserialize, Serialize};
@@ -83,8 +84,95 @@ pub enum Command {
     },
     /// The runs underway, and the latest which ended.
     Runs { tail: usize },
+    /// The sweeps of the file, or what is done with one.
+    Sweep { action: SweepAction },
     /// End the session.
     Stop,
+}
+
+/// What `plexure sweep` does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum SweepAction {
+    /// Tells what there is.
+    List,
+    /// Runs a sweep once: the nodes `targets` for every combination of the
+    /// values of `axes`, by name as `plexure set` names them.
+    Start {
+        targets: Vec<String>,
+        axes: Vec<(String, Values)>,
+        /// The nodes with `confirm=True` it may run without asking.
+        #[serde(default)]
+        confirmed: Vec<String>,
+        parallel: u32,
+        /// Also with more than [`crate::sweep::CONFIRM_ABOVE`] combinations.
+        #[serde(default)]
+        yes: bool,
+    },
+    /// Ends a sweep.
+    Cancel { id: SweepId },
+}
+
+/// The values of an axis of `plexure sweep`: `*` is every choice, `A:B:S` the
+/// numbers from `A` to `B` in steps of `S`, else values separated by commas.
+pub fn sweep_values(text: &str) -> Values {
+    if text.trim() == "*" {
+        return Values::AllChoices;
+    }
+    let parts: Vec<&str> = text.split(':').collect();
+    let number = |t: &str| t.trim().parse::<f64>().is_ok();
+    if let [start, stop, step] = parts[..]
+        && [start, stop, step].into_iter().all(number)
+    {
+        return Values::Range {
+            start: start.trim().to_owned(),
+            stop: stop.trim().to_owned(),
+            step: step.trim().to_owned(),
+        };
+    }
+    Values::List {
+        values: text.split(',').map(str::to_owned).collect(),
+    }
+}
+
+/// What `plexure sweep` prints of the sweeps of a file.
+pub fn render_sweeps(sweeps: &[SweepStatus]) -> String {
+    if sweeps.is_empty() {
+        return "no sweeps\n".to_owned();
+    }
+    let mut out = String::new();
+    for status in sweeps {
+        let sweep = &status.sweep;
+        let kind = if sweep.automatic { "automatic" } else { "once" };
+        let state = if status.broken {
+            "cannot run".to_owned()
+        } else if status.finished() {
+            "finished".to_owned()
+        } else if status.paused {
+            "paused".to_owned()
+        } else {
+            format!("{} at a time", sweep.parallel)
+        };
+        let _ = writeln!(
+            out,
+            "sweep {} ({kind}, {state}): {}: {}/{} done, {} failed",
+            sweep.id,
+            sweep.title(),
+            status.done,
+            status.total,
+            status.failed
+        );
+        for current in &status.current {
+            let _ = writeln!(out, "  computing {current}");
+        }
+        for failure in &status.failures {
+            let _ = writeln!(out, "  failed {}: {}", failure.values, failure.message);
+        }
+        for problem in &status.problems {
+            let _ = writeln!(out, "  ! {problem}");
+        }
+    }
+    out
 }
 
 /// What `plexure show --with` adds to [`Command::Show`]: the node is computed
@@ -251,6 +339,9 @@ pub struct RunningReport {
     pub progress: Option<String>,
     /// Its inputs changed, so its result will be discarded.
     pub stale: bool,
+    /// The sweep and combination it is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<String>,
 }
 
 /// A [`Command`] as sent.
@@ -320,6 +411,8 @@ pub enum Answer {
         running: Vec<RunningReport>,
         ended: Vec<RunRecord>,
     },
+    /// The sweeps of the file.
+    Sweeps(Vec<SweepStatus>),
     Stopped,
     /// Why the command was not done.
     Error(String),
@@ -1179,9 +1272,13 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
             Outcome::Discarded => "discarded".into(),
             Outcome::Interrupted => "interrupted".into(),
         };
+        let sweep = run
+            .sweep
+            .as_ref()
+            .map_or_else(String::new, |s| format!("  [sweep {s}]"));
         let _ = writeln!(
             text,
-            "{}  {}({})  {:.2} s  {outcome}",
+            "{}  {}({})  {:.2} s  {outcome}{sweep}",
             run.started,
             run.node,
             describe_values(&run.params),
@@ -1194,9 +1291,13 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
             .as_ref()
             .map_or_else(String::new, |p| format!(", {p}"));
         let stale = if run.stale { ", stale" } else { "" };
+        let sweep = run
+            .sweep
+            .as_ref()
+            .map_or_else(String::new, |s| format!("  [sweep {s}]"));
         let _ = writeln!(
             text,
-            "underway  {}  for {:.0} s{progress}{stale}",
+            "underway  {}  for {:.0} s{progress}{stale}{sweep}",
             run.node, run.elapsed_secs
         );
     }

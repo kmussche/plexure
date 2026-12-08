@@ -920,3 +920,60 @@ fn pipelines_are_told_in_words() {
 
     project.ok(&["stop"]);
 }
+
+#[test]
+fn sweeps_are_started_listed_and_cancelled_from_the_command_line() {
+    let project = Project::new();
+    project.write(
+        "from plexure import Parameter, bind, node\n\
+         scale = Parameter[float]('scale', min=0, max=10)\n\
+         @node(cache=True)\n@bind(factor=scale)\n\
+         def total(factor: float, count: int = 3) -> float:\n    return factor * count\n\
+         @node(confirm=True)\n\
+         def risky(x: int) -> int:\n    return x\n\
+         @node(cache=True)\n@bind(value=risky)\n\
+         def kept(value: int) -> int:\n    return value\n",
+    );
+    project.ok(&["start", "model.py"]);
+    assert_eq!(project.ok(&["sweep"]), "no sweeps\n");
+    let started = project.ok(&["sweep", "total", "scale=0:1:0.5", "total.count=1,2"]);
+    assert!(started.contains("sweep 1 (once"), "{started}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let listed = project.ok(&["sweep"]);
+        if listed.contains("finished") {
+            assert!(listed.contains("6/6 done, 0 failed"), "{listed}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The session's values are as they were.
+    assert!(project.ok(&["status"]).contains("scale: float is unset"));
+
+    // What refuses a value, what needs confirming, and too many.
+    let (code, _, stderr) = project.run(&["sweep", "total", "scale=5,20"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("scale: `20` is not at most"), "{stderr}");
+    let (code, _, stderr) = project.run(&["sweep", "kept", "risky.x=1,2"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("`risky`"), "{stderr}");
+    let (code, _, stderr) = project.run(&["sweep", "total", "total.count=0:2000:1"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("--yes"), "{stderr}");
+
+    let confirmed = project.ok(&[
+        "sweep",
+        "kept",
+        "risky.x=1,2",
+        "--confirm",
+        "risky",
+        "--json",
+    ]);
+    assert!(confirmed.contains("\"automatic\": false"), "{confirmed}");
+    let cancelled = project.ok(&["sweep", "--cancel", "1"]);
+    assert!(!cancelled.contains("sweep 1 "), "{cancelled}");
+    let (code, _, stderr) = project.run(&["sweep", "--cancel", "7"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("no sweep 7"), "{stderr}");
+}

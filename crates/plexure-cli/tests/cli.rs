@@ -1182,6 +1182,7 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         values: [(key, vec![value])].into(),
         dark: None,
         pyodide: None,
+        sweeps: Default::default(),
     }
 }
 
@@ -2829,4 +2830,156 @@ fn pipelines_of_files_which_are_not_shown_are_listed_and_controlled() {
     let after = listed(&session, Some(("a.py".to_owned(), stop)));
     assert_eq!(after[0].summary.state, PipelineState::Null);
     assert_eq!(after[1].summary.state, PipelineState::Null);
+}
+
+/// `fit(load(a), b)`, which keeps its results, with `load` to be confirmed.
+const SWEPT: &str = "
+import time
+from plexure import node, bind
+
+@node(confirm=True)
+def load(a: int) -> int:
+    return a * 10
+
+@node(persist=True, version='1')
+@bind(data=load)
+def fit(data: int, b: int) -> int:
+    time.sleep(0.2)
+    return data + b
+";
+
+fn sweep_of(values: &[(&str, &[&str])], parallel: u32, automatic: bool) -> plexure_core::Sweep {
+    let axes = values
+        .iter()
+        .map(|(label, values)| plexure_core::Axis {
+            label: (*label).into(),
+            ty: "int".into(),
+            values: plexure_core::SweepValues::List {
+                values: values.iter().map(|v| v.to_string()).collect(),
+            },
+        })
+        .collect();
+    plexure_core::Sweep {
+        id: 1,
+        targets: vec!["fit".into()],
+        confirmed: vec!["load".into()],
+        axes,
+        parallel,
+        automatic,
+        ..Default::default()
+    }
+}
+
+/// A session of [`SWEPT`] with a database of its own.
+fn swept(awaiting_restore: bool) -> (PathBuf, Session) {
+    let path = script(SWEPT);
+    let database = path.with_file_name("results.sqlite3");
+    let source = source(path.clone()).with_database(Some(database));
+    let session = if awaiting_restore {
+        Session::awaiting_restore(source)
+    } else {
+        Session::new(source)
+    };
+    session.wait_loaded();
+    (path, session)
+}
+
+/// How many rows the table of `fit` has.
+fn stored_rows(snapshot: &Snapshot) -> u64 {
+    let table = snapshot.storing.tables.get(&NodeId(1));
+    table
+        .and_then(|t| t.info.as_ref().ok())
+        .map_or(0, |i| i.rows)
+}
+
+/// How often `fit` ran.
+fn fits(session: &Session) -> usize {
+    let runs = session.runs(0).entries.into_iter();
+    runs.filter(|e| e.record.node == "fit" && e.record.outcome == Outcome::Done)
+        .count()
+}
+
+fn sweep_finished(snapshot: &Snapshot) -> bool {
+    snapshot.sweeps.first().is_some_and(|s| s.finished())
+}
+
+#[test]
+fn a_sweep_stores_every_combination_without_asking_at_most_parallel_at_once() {
+    let (_, session) = swept(false);
+    let sweep = sweep_of(
+        &[("load.a", &["1", "2", "3"]), ("fit.b", &["1", "2"])],
+        2,
+        false,
+    );
+    session.start_sweep(sweep).unwrap();
+    let mut most = 0;
+    let mut labelled = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let snapshot = loop {
+        let snapshot = session.snapshot();
+        let fitting: Vec<_> = snapshot
+            .running
+            .iter()
+            .filter(|r| r.node == NodeId(1))
+            .collect();
+        most = most.max(fitting.len());
+        labelled |= fitting
+            .iter()
+            .any(|r| r.sweep.as_deref().is_some_and(|s| s.starts_with("fit: ")));
+        if sweep_finished(&snapshot) {
+            break snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out: {:#?}",
+            snapshot.sweeps
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let status = &snapshot.sweeps[0];
+    assert_eq!(
+        (status.total, status.done, status.failed),
+        (6, 6, 0),
+        "{status:#?}"
+    );
+    assert_eq!(most, 2);
+    assert!(labelled);
+    // Nothing was asked of the user, and the inputs have no values still.
+    assert!(matches!(node(&snapshot, "load"), NodeState::Waiting));
+    let snapshot = wait_until(&session, |s| stored_rows(s) == 6);
+    assert!(snapshot.contexts.is_empty());
+    let runs = session.runs(0);
+    let marked = runs.entries.iter().filter(|e| e.record.sweep.is_some());
+    assert_eq!(marked.filter(|e| e.record.node == "fit").count(), 6);
+    // Without including `load`, it does not start.
+    let mut unconfirmed = sweep_of(&[("fit.b", &["5"])], 1, false);
+    unconfirmed.confirmed.clear();
+    let refused = session.start_sweep(unconfirmed).unwrap_err();
+    assert!(refused[0].contains("`load`"), "{refused:?}");
+}
+
+#[test]
+fn automatic_sweeps_are_restored_and_compute_what_is_missing_after_a_reload() {
+    let (path, session) = swept(true);
+    let sweep = sweep_of(&[("load.a", &["1"]), ("fit.b", &["1", "2"])], 1, true);
+    let key = file_key(None, &path.display().to_string());
+    session.restore(Restore {
+        sweeps: [(key, vec![sweep.clone()])].into(),
+        ..Restore::default()
+    });
+    wait_until(&session, |s| sweep_finished(s) && s.sweeps[0].done == 2);
+    assert_eq!(fits(&session), 2);
+    assert_eq!(session.snapshot().sweeps[0].sweep, sweep);
+
+    // Again after a reload, from what is stored.
+    session.reload();
+    session.wait_loaded();
+    wait_until(&session, |s| sweep_finished(s) && s.sweeps[0].done == 2);
+    assert_eq!(fits(&session), 2);
+    // Another value: only that is computed.
+    let more = sweep_of(&[("load.a", &["1"]), ("fit.b", &["1", "2", "3"])], 1, true);
+    session.set_sweeps(vec![more]);
+    wait_until(&session, |s| sweep_finished(s) && s.sweeps[0].done == 3);
+    assert_eq!(fits(&session), 3);
+    assert_eq!(stored_rows(&session.snapshot()), 3);
 }

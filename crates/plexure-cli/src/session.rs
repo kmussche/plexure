@@ -4,12 +4,13 @@
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
-use plexure_core::command::{self, Answer, Assignment, NodeCommand};
+use plexure_core::command::{self, Answer, Assignment, NodeCommand, SweepAction};
 use plexure_core::database::{
     DatabaseQuery, DatabaseReply, Inventory, Shown, TableAction, TableChange,
 };
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
+use plexure_core::sweep::{Axis, CONFIRM_ABOVE};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
@@ -17,8 +18,8 @@ use plexure_core::{
     Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
     PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
     RunRecord, SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
-    Stats, Storing, UiAction, UiQuery, UiReply, Unselect, ValueData, ValueQuery, doc, file_key,
-    files, search,
+    Stats, Storing, Sweep, SweepId, SweepStatus, Sweeps, UiAction, UiQuery, UiReply, Unselect,
+    ValueData, ValueQuery, doc, file_key, files, search,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -81,6 +82,8 @@ struct Computed {
     data_storage: Option<PathBuf>,
     /// The contexts the UIs and the command line made in its engine.
     contexts: ClientContexts,
+    /// Its sweeps, which make contexts of their own.
+    sweeps: Sweeps,
 }
 
 impl Computed {
@@ -98,7 +101,10 @@ impl Computed {
 
     /// The runs which ended since the last call, as of `now`.
     fn ended(&mut self, now: f64) -> Vec<RunRecord> {
-        let mut ended = self.driver.ended(now);
+        let sweeps = &self.sweeps;
+        let mut ended = self
+            .driver
+            .ended_marked(now, |context| sweeps.label(context).map(str::to_owned));
         for run in &mut ended {
             run.started = time_of_day(run.duration_secs);
         }
@@ -182,6 +188,8 @@ struct State {
     values: BTreeMap<String, Vec<SavedValue>>,
     /// Their selected rows, likewise.
     selections: BTreeMap<String, Vec<SavedSelection>>,
+    /// Their automatic sweeps, likewise.
+    sweeps: BTreeMap<String, Vec<Sweep>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
     /// The last context the command line made.
@@ -277,6 +285,33 @@ impl State {
             let selections = self.recalled_selections(path.as_deref());
             self.shown.engine_mut().release(&values);
             self.shown.engine_mut().restore_selections(&selections);
+            let sweeps = self.recalled_sweeps(path.as_deref());
+            let Computed {
+                driver,
+                sweeps: of_it,
+                ..
+            } = &mut self.shown;
+            of_it.set_automatic(driver.engine_mut(), sweeps);
+        }
+    }
+
+    /// The automatic sweeps of the file at `path`.
+    fn recalled_sweeps(&self, path: Option<&Path>) -> Vec<Sweep> {
+        path.and_then(|path| self.sweeps.get(&key_of(path)).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Notes which sweeps are done with and starts the next ones, of the file
+    /// shown only: those of others wait.
+    fn advance_sweeps(&mut self) {
+        let start = !self.awaiting_restore;
+        let parked = self.parked.values_mut().map(|p| (&mut p.computed, false));
+        for (computed, shown) in std::iter::once((&mut self.shown, true)).chain(parked) {
+            let start = start && shown && computed.worker.is_some();
+            let Computed { driver, sweeps, .. } = computed;
+            if !sweeps.is_empty() {
+                sweeps.advance(driver.engine_mut(), start);
+            }
         }
     }
 
@@ -492,6 +527,7 @@ impl Session {
         }
         state.values = restore.values;
         state.selections = restore.selections;
+        state.sweeps = restore.sweeps;
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
@@ -827,6 +863,111 @@ impl Session {
         } = &mut state.shown;
         contexts.demand(driver.engine_mut(), client, id, nodes);
         self.inner.publish(&mut state);
+    }
+
+    /// Makes `sweeps` the automatic sweeps of the file shown.
+    pub fn set_sweeps(&self, sweeps: Vec<Sweep>) {
+        let mut state = self.lock();
+        let Computed {
+            driver,
+            sweeps: of_it,
+            ..
+        } = &mut state.shown;
+        of_it.set_automatic(driver.engine_mut(), sweeps);
+        self.inner.publish(&mut state);
+    }
+
+    /// Runs `sweep` once in the file shown; its id, or why it cannot.
+    pub fn start_sweep(&self, sweep: Sweep) -> Result<SweepId, Vec<String>> {
+        let mut state = self.lock();
+        // Else nothing with parameters would run.
+        state.release();
+        let Computed { driver, sweeps, .. } = &mut state.shown;
+        let started = sweeps.start(driver.engine(), sweep);
+        self.inner.publish(&mut state);
+        started
+    }
+
+    /// Pauses a sweep of the file shown, or has it go on.
+    pub fn pause_sweep(&self, id: SweepId, paused: bool) {
+        let mut state = self.lock();
+        if state.shown.sweeps.pause(id, paused) {
+            self.inner.publish(&mut state);
+        }
+    }
+
+    /// Ends a sweep of the file shown; whether there was one.
+    pub fn cancel_sweep(&self, id: SweepId) -> bool {
+        let mut state = self.lock();
+        let Computed { driver, sweeps, .. } = &mut state.shown;
+        let cancelled = sweeps.cancel(driver.engine_mut(), id);
+        self.inner.publish(&mut state);
+        cancelled
+    }
+
+    /// How the sweeps of the file shown stand.
+    pub fn sweeps(&self) -> Vec<SweepStatus> {
+        self.lock().shown.sweeps.statuses()
+    }
+
+    /// What `plexure sweep` asks of the file shown: its sweeps, after starting
+    /// or ending one if asked to.
+    pub fn sweep_command(&self, action: &SweepAction) -> Result<Answer, String> {
+        match action {
+            SweepAction::List => {}
+            SweepAction::Cancel { id } => {
+                if !self.cancel_sweep(*id) {
+                    return Err(format!("there is no sweep {id}"));
+                }
+            }
+            SweepAction::Start {
+                targets,
+                axes,
+                confirmed,
+                parallel,
+                yes,
+            } => {
+                let sweep = {
+                    let state = self.lock();
+                    let engine = state.shown.engine();
+                    let graph = engine.graph();
+                    for name in targets.iter().chain(confirmed) {
+                        command::resolve_node(graph, name)?;
+                    }
+                    let axes = axes
+                        .iter()
+                        .map(|(name, values)| {
+                            let key = command::resolve_parameter(graph, name)?;
+                            Ok(Axis {
+                                label: graph.parameter_label(key),
+                                ty: graph.parameter_type(key).to_owned(),
+                                values: values.clone(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let sweep = Sweep {
+                        targets: targets.clone(),
+                        confirmed: confirmed.clone(),
+                        axes,
+                        parallel: (*parallel).max(1),
+                        ..Sweep::default()
+                    };
+                    let count = sweep
+                        .resolve(graph, &engine.params())
+                        .map_err(|problems| problems.join("\n"))?
+                        .count();
+                    if count > CONFIRM_ABOVE && !yes {
+                        return Err(format!(
+                            "the sweep has {count} combinations: add --yes to run them all"
+                        ));
+                    }
+                    sweep
+                };
+                self.start_sweep(sweep)
+                    .map_err(|problems| problems.join("\n"))?;
+            }
+        }
+        Ok(Answer::Sweeps(self.sweeps()))
     }
 
     /// Makes a context below the root for the command line, setting the
@@ -1709,6 +1850,18 @@ impl Session {
                 }
             }
             UiAction::DropContext { id } => self.drop_context(client, id),
+            UiAction::SetSweeps { sweeps } => self.set_sweeps(sweeps),
+            UiAction::StartSweep { sweep } => {
+                // One which cannot run is not in the snapshots.
+                if let Err(problems) = self.start_sweep(sweep) {
+                    eprintln!("error: sweep: {}", problems.join("; "));
+                }
+            }
+            UiAction::PauseSweep { id } => self.pause_sweep(id, true),
+            UiAction::ResumeSweep { id } => self.pause_sweep(id, false),
+            UiAction::CancelSweep { id } => {
+                self.cancel_sweep(id);
+            }
             UiAction::SetTheme { dark } => self.set_theme(dark),
             UiAction::SetPyodide { mode } => self.set_pyodide(mode),
             UiAction::OpenFile { file } => self.open(&file),
@@ -1917,7 +2070,9 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         },
         running: shown
             .driver
-            .running(now)
+            .running_marked(now, |context| {
+                shown.sweeps.label(context).map(str::to_owned)
+            })
             .into_iter()
             .map(|mut run| {
                 run.started = time_of_day(run.elapsed_secs);
@@ -1927,6 +2082,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         contexts: client
             .map(|client| shown.contexts.snapshots(shown.engine(), client))
             .unwrap_or_default(),
+        sweeps: shown.sweeps.statuses(),
     }
 }
 
@@ -1937,10 +2093,12 @@ impl Inner {
 
     /// Sends what the engines want and tells everyone about the change.
     fn publish(&self, state: &mut State) {
+        state.advance_sweeps();
         state.describe_records();
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();
         let mut selections = Vec::new();
+        let mut sweeps = Vec::new();
         let mut ended = Vec::new();
         let now = state.now();
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
@@ -1958,10 +2116,12 @@ impl Inner {
             {
                 values.push((key_of(&path), computed.engine().saved_values()));
                 selections.push((key_of(&path), computed.engine().saved_selections()));
+                sweeps.push((key_of(&path), computed.sweeps.automatic()));
             }
         }
         state.values.extend(values);
         state.selections.extend(selections);
+        state.sweeps.extend(sweeps);
         let any_ended = !ended.is_empty();
         for (path, run) in ended {
             state.runs_of(path).1.push(run);
@@ -2039,9 +2199,13 @@ impl Inner {
             state.shown.engine_mut().set_recent_values(recent);
             // The contexts are set again, for the parameters of the new graph.
             let Computed {
-                driver, contexts, ..
+                driver,
+                contexts,
+                sweeps,
+                ..
             } = &mut state.shown;
             contexts.set_graph(driver.engine_mut(), graph);
+            sweeps.set_graph(driver.engine());
         } else {
             state.park();
             state.graph_version += 1;
@@ -2051,6 +2215,13 @@ impl Inner {
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.driver = Driver::new(engine);
+            let sweeps = state.recalled_sweeps(path.as_deref());
+            let Computed {
+                driver,
+                sweeps: of_it,
+                ..
+            } = &mut state.shown;
+            of_it.set_automatic(driver.engine_mut(), sweeps);
         }
         state.shown.graph_version = state.graph_version;
         state.shown.source = Some(state.source.clone());

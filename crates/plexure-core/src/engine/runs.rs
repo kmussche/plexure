@@ -2,7 +2,7 @@
 //! engine decides when to start and end them; this keeps the books.
 
 use super::Place;
-use super::instances::Instance;
+use super::instances::{ContextId, Instance};
 use crate::cache::Key;
 use crate::graph::{Graph, NodeId};
 use crate::history::{Outcome, RunParam};
@@ -41,12 +41,16 @@ pub struct Active {
     pub(super) ending: bool,
     /// Only background contexts want it (see [`super::Priority`]).
     pub background: bool,
+    /// The context which started it.
+    pub context: ContextId,
 }
 
 /// A run which has ended, as [`super::Engine::take_ended`] tells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub run: RunId,
+    /// The context which started it.
+    pub context: ContextId,
     pub node: String,
     pub params: Vec<RunParam>,
     pub outcome: Outcome,
@@ -119,6 +123,7 @@ impl Runs {
                 params,
                 ending: false,
                 background: false,
+                context: super::ROOT,
             },
         );
         run
@@ -160,6 +165,13 @@ impl Runs {
         let of = |a: &&mut Active| a.node == node && a.key.as_ref() == Some(key);
         for active in self.active.values_mut().filter(of) {
             active.discard = true;
+        }
+    }
+
+    /// Notes which context started a run.
+    pub(super) fn started_in(&mut self, run: RunId, context: ContextId) {
+        if let Some(active) = self.active.get_mut(&run) {
+            active.context = context;
         }
     }
 
@@ -247,6 +259,7 @@ impl Runs {
         if !active.loading {
             self.ended.push(Ended {
                 run: active.run,
+                context: active.context,
                 node: active.name,
                 params: active.params,
                 outcome: if active.stale {

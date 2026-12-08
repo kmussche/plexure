@@ -36,6 +36,7 @@ mod row_items;
 mod runs_view;
 mod spinner;
 mod status;
+mod sweeps_view;
 mod table_view;
 mod value_view;
 
@@ -294,6 +295,8 @@ pub struct PlexureApp {
     confirm_clear: Option<NodeId>,
     /// The "Database" panel.
     database: database_view::DatabaseView,
+    /// The "Sweeps" panel.
+    sweeps: sweeps_view::SweepsView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
     /// The latest snapshot awaits being told what to restore.
@@ -359,6 +362,7 @@ impl Default for PlexureApp {
             setting_rects: Vec::new(),
             confirm_clear: None,
             database: database_view::DatabaseView::default(),
+            sweeps: sweeps_view::SweepsView::default(),
             requests: Vec::new(),
             restore_due: false,
             persistence: Persistence::default(),
@@ -479,6 +483,8 @@ impl PlexureApp {
             self.selection = None;
             self.highlighted = None;
             if new_file {
+                // The sweep being made is of another file.
+                self.sweeps = sweeps_view::SweepsView::default();
                 self.load_file();
             }
             self.relayout();
@@ -1116,6 +1122,7 @@ impl PlexureApp {
             Tab::Graph
             | Tab::Live
             | Tab::Runs
+            | Tab::Sweeps
             | Tab::Database
             | Tab::Panel { .. }
             | Tab::Logging
@@ -1139,6 +1146,12 @@ impl PlexureApp {
                     &mut view.open
                 }
                 Tab::Value(node) => &mut self.trees.entry(node.clone()).or_default().open,
+                // A panel, which stays.
+                Tab::Sweeps => {
+                    self.docking.add_panel(tab.clone());
+                    self.docking.focus(&tab);
+                    continue;
+                }
                 Tab::Plugin { plugin, key } => {
                     let Some(plugin) = self.plugins.iter_mut().find(|p| p.name() == plugin) else {
                         continue;

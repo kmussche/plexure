@@ -4,7 +4,7 @@ use plexure_cli::session::{RootAccess, Session};
 use plexure_cli::source::Source;
 use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
 use plexure_core::agent;
-use plexure_core::command::{Assignment, ContentQuery, NodeCommand};
+use plexure_core::command::{self, Assignment, ContentQuery, NodeCommand, SweepAction};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -30,6 +30,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
+        | Command::Sweep { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -90,6 +91,7 @@ async fn main() -> ExitCode {
         | Command::Metadata { .. }
         | Command::Database { .. }
         | Command::Runs { .. }
+        | Command::Sweep { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -276,6 +278,40 @@ fn on_session(command: Command) -> Result<u8, String> {
             target,
             output,
         } => client::runs(&target, tail, output.json),
+        Command::Sweep {
+            nodes,
+            values,
+            confirm,
+            parallel,
+            yes,
+            cancel,
+            target,
+            output,
+        } => {
+            let action = match (nodes, cancel) {
+                (_, Some(id)) => SweepAction::Cancel { id },
+                (None, None) => SweepAction::List,
+                (Some(nodes), None) => {
+                    let axes = values
+                        .iter()
+                        .map(|text| {
+                            let (name, values) = text
+                                .split_once('=')
+                                .ok_or_else(|| format!("`{text}` is not NAME=VALUES"))?;
+                            Ok((name.to_owned(), command::sweep_values(values)))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    SweepAction::Start {
+                        targets: nodes.split(',').map(|n| n.trim().to_owned()).collect(),
+                        axes,
+                        confirmed: confirm,
+                        parallel,
+                        yes,
+                    }
+                }
+            };
+            client::sweep(&target, action, output.json)
+        }
         Command::Wait {
             node,
             target,

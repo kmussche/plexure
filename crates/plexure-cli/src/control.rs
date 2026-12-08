@@ -286,7 +286,8 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         Command::Content(_)
         | Command::Annotations { .. }
         | Command::Metadata { .. }
-        | Command::Database { .. } => ANSWER_WAIT,
+        | Command::Database { .. }
+        | Command::Sweep { .. } => ANSWER_WAIT,
         Command::Hello
         | Command::Stop
         | Command::Serve { .. }
@@ -328,6 +329,10 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     }
     if let Command::Content(query) = &command {
         return content(session, &loaded, query).map(Answer::Content);
+    }
+    if let Command::Sweep { action } = &command {
+        still_shows(session, file)?;
+        return session.sweep_command(action);
     }
     let node = match &command {
         Command::Show { node, .. } => Some(node),
@@ -465,6 +470,7 @@ fn runs(session: &Session, tail: usize) -> Answer {
             elapsed_secs: run.elapsed_secs,
             progress: run.progress.map(|p| p.describe(0.0)),
             stale: run.stale,
+            sweep: run.sweep.clone(),
         })
         .collect();
     Answer::Runs { running, ended }

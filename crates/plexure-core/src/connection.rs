@@ -175,6 +175,7 @@ mod tests {
                 progress: None,
                 params: Vec::new(),
                 started: String::new(),
+                sweep: None,
             }],
             ..snapshot(1, 1)
         };

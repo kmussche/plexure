@@ -49,6 +49,9 @@ pub struct RunRecord {
     pub duration_secs: f64,
     #[serde(flatten)]
     pub outcome: Outcome,
+    /// The sweep and combination it was of, as `sweep: label=value, …`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<String>,
 }
 
 pub type RunBatch = Batch<RunRecord>;

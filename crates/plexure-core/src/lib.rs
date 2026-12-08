@@ -32,6 +32,7 @@ pub mod select;
 pub mod shapes;
 pub mod state;
 pub mod stats;
+pub mod sweep;
 pub mod table;
 pub mod tree;
 pub mod value;
@@ -89,6 +90,7 @@ pub use state::{
     Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
+pub use sweep::{Axis, Sweep, SweepFailure, SweepId, SweepStatus, Sweeps, Values as SweepValues};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, DEFAULT_RECENT, Kind, Limits, PATH, PathType, ValueChoice, ValueType};

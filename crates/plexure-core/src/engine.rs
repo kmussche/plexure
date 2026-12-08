@@ -2438,6 +2438,7 @@ impl Engine {
         // Until a foreground context needs it.
         self.runs
             .set_background(run, self.contexts.is_background(context));
+        self.runs.started_in(run, context);
         run
     }
 

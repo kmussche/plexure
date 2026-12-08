@@ -87,6 +87,8 @@ pub struct MockState {
     pub engine: Engine,
     /// The contexts the app made, as a session keeps those of a client.
     pub contexts: plexure_core::ClientContexts,
+    /// The sweeps, as a session keeps them.
+    pub sweeps: plexure_core::Sweeps,
     /// The runs which ended, not yet told.
     pub runs: Vec<RunRecord>,
     pub awaiting_restore: bool,
@@ -233,9 +235,11 @@ impl Mock {
                     progress: a.progress.map(|p| p.progress(2.0)),
                     params: a.params.clone(),
                     started: "13:05:09".into(),
+                    sweep: None,
                 })
                 .collect(),
             contexts: state.contexts.snapshots(&state.engine, 0),
+            sweeps: state.sweeps.statuses(),
             ..Snapshot::default()
         }
     }
@@ -259,6 +263,7 @@ impl Mock {
                 started: "14:00:00".into(),
                 duration_secs: 1.5,
                 outcome: ended.outcome,
+                sweep: None,
             })
             .collect();
         state.runs.extend(records);
@@ -670,6 +675,34 @@ impl Backend for Mock {
                     engine, contexts, ..
                 } = s;
                 contexts.drop(engine, 0, id);
+            }),
+            UiAction::SetSweeps { sweeps } => self.update(|s| {
+                s.calls.push(format!("set {} sweeps", sweeps.len()));
+                let MockState {
+                    engine,
+                    sweeps: of_it,
+                    ..
+                } = s;
+                of_it.set_automatic(engine, sweeps);
+            }),
+            UiAction::StartSweep { sweep } => self.update(|s| {
+                s.calls
+                    .push(format!("start sweep of {}", sweep.targets.join(",")));
+                let MockState { engine, sweeps, .. } = s;
+                if let Err(problems) = sweeps.start(engine, sweep) {
+                    s.calls.push(format!("refused: {}", problems.join("; ")));
+                }
+            }),
+            UiAction::PauseSweep { id } => self.update(|s| {
+                s.sweeps.pause(id, true);
+            }),
+            UiAction::ResumeSweep { id } => self.update(|s| {
+                s.sweeps.pause(id, false);
+            }),
+            UiAction::CancelSweep { id } => self.update(|s| {
+                s.calls.push(format!("cancel sweep {id}"));
+                let MockState { engine, sweeps, .. } = s;
+                sweeps.cancel(engine, id);
             }),
             UiAction::SetTheme { dark } => self.update(|s| {
                 s.themes.push(dark);

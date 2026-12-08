@@ -3475,6 +3475,7 @@ fn titled(name: &str) -> String {
         "Files" => icons::FILES,
         "Inputs & Outputs" => icons::LIVE,
         "Runs" => icons::RUNS,
+        "Sweeps" => icons::SWEEP,
         "Logging" => icons::LOGGING,
         _ => return name.to_owned(),
     };
@@ -5325,4 +5326,123 @@ fn snapshots_bring_the_contexts_the_app_made() {
     steps(&mut harness);
     assert!(harness.state().snapshot().contexts.is_empty());
     assert!(mock.calls().contains(&"drop context 1".to_owned()));
+}
+
+/// `p: int` (at most 10) and `q: float`; `load(p)` to be confirmed,
+/// `fit(load, q)` with `persist`, `plain(p)` keeping nothing and `other(q)`
+/// with `cache`.
+fn sweepable() -> Graph {
+    let mut g = GraphBuilder::new();
+    let p = g.add_parameter("int", Some("p".into()));
+    g.parameters[p.0].limits.max = Some("10".into());
+    let q = g.add_parameter("float", Some("q".into()));
+    let param = |name: &str, ty: &str, parameter| input(name, ty, Binding::Parameter { parameter });
+    let load = g
+        .add_node("load", None, vec![param("p", "int", p)], "int")
+        .unwrap();
+    g.nodes[load.0].confirm = true;
+    let fit = g
+        .add_node(
+            "fit",
+            None,
+            vec![
+                input("data", "int", Binding::Node { node: load }),
+                param("q", "float", q),
+            ],
+            "float",
+        )
+        .unwrap();
+    g.nodes[fit.0].storage.persist = true;
+    g.add_node("plain", None, vec![param("p", "int", p)], "int")
+        .unwrap();
+    let other = g
+        .add_node("other", None, vec![param("q", "float", q)], "float")
+        .unwrap();
+    g.nodes[other.0].storage.cache = true;
+    g.build().unwrap()
+}
+
+fn type_in_field(harness: &mut Harness<'static, PlexureApp>, label: &str, text: &str) {
+    harness.get_by_label(label).focus();
+    steps(harness);
+    harness.get_by_label(label).type_text(text);
+    steps(harness);
+}
+
+fn enabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
+    !harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_sweep_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
+    let (mock, mut harness) = connected(sweepable());
+    steps(&mut harness);
+    harness.get_by_label("details of fit").click();
+    steps(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "sweep fit")
+        .click();
+    steps(&mut harness);
+    assert!(has_tab(&harness, "Sweeps"));
+    // Only nodes which keep results, the one chosen ticked.
+    let ticked = |harness: &Harness<'static, PlexureApp>, label: &str| {
+        harness.get_by_label(label).accesskit_node().toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(ticked(&harness, "compute fit"));
+    assert!(!ticked(&harness, "compute other"));
+    assert!(!has(&harness, "compute plain"));
+    assert!(!has(&harness, "compute load"));
+    // The parameters of `fit`, and `load` to be included.
+    assert!(has(&harness, "vary p") && has(&harness, "vary q"));
+    assert!(has(&harness, "include load"));
+    assert!(!enabled(&harness, "start sweep"));
+
+    harness.get_by_label("vary p").click();
+    steps(&mut harness);
+    type_in_field(&mut harness, "values of p", "1, 2, 3");
+    assert!(has(&harness, "3 combinations"));
+    harness.get_by_label("vary q").click();
+    steps(&mut harness);
+    harness.get_by_label("range for q").click();
+    steps(&mut harness);
+    type_in_field(&mut harness, "from of q", "0");
+    type_in_field(&mut harness, "to of q", "1");
+    type_in_field(&mut harness, "step of q", "0.5");
+    assert!(has(&harness, "9 combinations"));
+    // Values the limits refuse are told.
+    type_in_field(&mut harness, "values of p", ", 11");
+    assert!(has(&harness, "is not at most 10"));
+    harness.get_by_label("values of p").focus();
+    steps(&mut harness);
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Backspace);
+    }
+    steps(&mut harness);
+    assert!(has(&harness, "9 combinations"));
+    assert!(!enabled(&harness, "start sweep"));
+
+    harness.get_by_label("include load").click();
+    steps(&mut harness);
+    assert!(enabled(&harness, "start sweep"));
+    // Automatic, it is saved.
+    harness.get_by_label("Automatic").click();
+    steps(&mut harness);
+    harness.get_by_label("save sweep").click();
+    steps(&mut harness);
+    let state = mock.0.borrow();
+    assert!(
+        state.calls.contains(&"set 1 sweeps".to_owned()),
+        "{:?}",
+        state.calls
+    );
+    let saved = state.sweeps.automatic();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].targets, ["fit"]);
+    assert_eq!(saved[0].confirmed, ["load"]);
+    assert_eq!(saved[0].axes.len(), 2);
+    drop(state);
+    steps(&mut harness);
+    // It is listed.
+    assert!(has(&harness, "fit: 0/9 done"));
 }

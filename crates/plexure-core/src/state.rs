@@ -34,6 +34,9 @@ pub struct Run {
     /// The time of day it started; empty if not known.
     #[serde(default)]
     pub started: String,
+    /// The sweep and combination it is of, as `sweep: label=value, …`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<String>,
 }
 
 /// Something to do with a node of the graph shown: what
@@ -200,6 +203,10 @@ pub struct Snapshot {
     /// UIs and those the session makes itself are not there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contexts: Vec<ContextSnapshot>,
+    /// The sweeps of the file shown (see [`crate::sweep`]): those run once and
+    /// the automatic ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sweeps: Vec<crate::sweep::SweepStatus>,
 }
 
 /// A context below the root, as the UI which made it sees it.
@@ -276,6 +283,7 @@ mod tests {
                 progress: None,
                 params: Vec::new(),
                 started: String::new(),
+                sweep: None,
             }],
             flushes: Flushes {
                 recomputed: [(NodeId(0), 1)].into(),

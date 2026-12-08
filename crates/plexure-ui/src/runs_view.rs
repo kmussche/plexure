@@ -132,7 +132,7 @@ fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId, run: u64) -> bool {
                 .and_then(|p| p.state.text.clone()),
         })
         .collect();
-    parameters(ui, &values);
+    parameters(ui, &values, None);
     ui.end_row();
     confirmed
 }
@@ -168,7 +168,7 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
     });
     ui.label(&run.started);
     duration(ui, run.elapsed_secs + since);
-    parameters(ui, &run.params);
+    parameters(ui, &run.params, run.sweep.as_deref());
     ui.end_row();
     cancel
 }
@@ -209,7 +209,7 @@ fn ended_row(ui: &mut Ui, record: &RunRecord) {
     }
     ui.label(&record.started);
     duration(ui, record.duration_secs);
-    parameters(ui, &record.params);
+    parameters(ui, &record.params, record.sweep.as_deref());
     ui.end_row();
 }
 
@@ -247,14 +247,24 @@ fn parameter_text(params: &[RunParam], length: usize, separator: &str) -> String
     params.iter().map(one).collect::<Vec<_>>().join(separator)
 }
 
-fn parameters(ui: &mut Ui, params: &[RunParam]) {
-    if params.is_empty() {
-        ui.weak("none");
-        return;
-    }
-    let text = parameter_text(params, VALUE_LENGTH, ", ");
-    let all = parameter_text(params, usize::MAX, "\n");
-    ui.add(egui::Label::new(text).extend()).on_hover_text(all);
+/// The parameters of a run, marked if it is of `sweep` (the sweep and its
+/// combination).
+fn parameters(ui: &mut Ui, params: &[RunParam], sweep: Option<&str>) {
+    ui.horizontal(|ui| {
+        if let Some(sweep) = sweep {
+            let label = format!("of the sweep {sweep}");
+            ui.label(icons::SWEEP)
+                .on_hover_text(&label)
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        }
+        if params.is_empty() {
+            ui.weak("none");
+            return;
+        }
+        let text = parameter_text(params, VALUE_LENGTH, ", ");
+        let all = parameter_text(params, usize::MAX, "\n");
+        ui.add(egui::Label::new(text).extend()).on_hover_text(all);
+    });
 }
 
 #[cfg(test)]

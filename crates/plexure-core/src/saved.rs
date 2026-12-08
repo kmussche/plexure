@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
 /// The value of one parameter, identified such that it survives restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +46,9 @@ pub struct Restore {
     /// What was chosen for browser nodes, by a web UI.
     #[serde(default)]
     pub pyodide: Option<crate::state::PyodideMode>,
+    /// The automatic sweeps of files, likewise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sweeps: BTreeMap<String, Vec<crate::sweep::Sweep>>,
 }
 
 /// Identifies a file across restarts, whatever the root: the root and the file as

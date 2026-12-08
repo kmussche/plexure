@@ -338,6 +338,16 @@ impl<T> Driver<T> {
     /// The runs which ended since the last call, as of `now`. `started`, the time
     /// of day, is left empty.
     pub fn ended(&mut self, now: f64) -> Vec<RunRecord> {
+        self.ended_marked(now, |_| None)
+    }
+
+    /// Like [`Self::ended`], with what `sweep` says the context which
+    /// started each was for.
+    pub fn ended_marked(
+        &mut self,
+        now: f64,
+        sweep: impl Fn(ContextId) -> Option<String>,
+    ) -> Vec<RunRecord> {
         let ended = self.engine.take_ended().into_iter();
         ended
             .filter_map(|ended| {
@@ -349,6 +359,7 @@ impl<T> Driver<T> {
                     started: String::new(),
                     duration_secs: (now - started).max(0.0),
                     outcome: ended.outcome,
+                    sweep: sweep(ended.context),
                 })
             })
             .collect()
@@ -357,6 +368,16 @@ impl<T> Driver<T> {
     /// The runs underway, as of `now`, for [`crate::Snapshot::running`]. `started`,
     /// the time of day, is left empty.
     pub fn running(&self, now: f64) -> Vec<Run> {
+        self.running_marked(now, |_| None)
+    }
+
+    /// Like [`Self::running`], with what `sweep` says the context which
+    /// started each is for.
+    pub fn running_marked(
+        &self,
+        now: f64,
+        sweep: impl Fn(ContextId) -> Option<String>,
+    ) -> Vec<Run> {
         self.engine
             .active()
             .map(|a| {
@@ -372,6 +393,7 @@ impl<T> Driver<T> {
                     progress: a.progress.map(|p| p.progress(elapsed_secs)),
                     params: a.params.clone(),
                     started: String::new(),
+                    sweep: sweep(a.context),
                 }
             })
             .collect()

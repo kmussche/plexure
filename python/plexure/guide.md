@@ -137,6 +137,9 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `database` lists every table of the database of the file, with rows, the size of its
   files and whether the file uses it; `database drop TABLE` deletes a table of results
   the file does not use (see "Keeping results").
+- `sweep NODE NAME=VALUES...` computes nodes which keep results for every combination
+  of values, in the background (see "Sweeps"); `sweep` lists them, `sweep --cancel ID`
+  ends one. Prefer it to many `show --with` for more than a few values.
 
 ## Decorators
 
@@ -724,6 +727,43 @@ For the database:
   the file's nodes are cleared instead. Tables of metadata are only archived or
   migrated; an archived copy can be deleted (after a confirmation). In the web UI only those
   who may change the root may change the database.
+
+### Sweeps: filling the cache and the database
+
+A **sweep** computes nodes which keep results (`cache` or `persist`) for many values of
+their parameters, in the background, without changing the values of the inputs: for
+every combination of the values given. Choose "🔁 Sweep…" in the "…" menu of such a
+node, or "New sweep" in the **Sweeps** panel (View menu):
+
+- tick the nodes to compute (only those keeping results are offered; what is upstream
+  is computed as needed);
+- give some of their parameters values: a list (`1, 2, 5`), a range of numbers (from,
+  to, step; the end is included if a step hits it), all choices of a `bool`, enum or
+  `Literal`, or the recent values; the others keep the value of the inputs and follow
+  it. The last one changes fastest. The editor says how many combinations there are,
+  or what is wrong (a value the limits refuse, say);
+- every `@node(confirm=True)` the sweep would run, also on another branch of a
+  conditional binding, is listed: tick it to have it run in every combination without
+  asking. A sweep does not start before all are ticked;
+- "At once" is how many combinations are computed at the same time (1);
+- "Start" runs it once. Ticked "Automatic", "Save" keeps it with the file instead: it
+  runs whenever the session is idle, again after a reload, a 🔄 or 🗑 of what it
+  computes, and after a restart, computing only what is missing.
+
+A sweep gives way to you: it starts only when nothing you look at is being computed,
+and while something is, it starts no new combinations (those started finish). What is
+already kept costs nothing, so going over the combinations again is quick. The panel
+shows how far each sweep is, which combinations failed and why, and pauses, cancels,
+edits or deletes them; the Runs panel marks the runs of sweeps with 🔁.
+
+From the command line, `plexure sweep NODE[,NODE] NAME=VALUES...` runs one once, with
+values separated by commas, `START:STOP:STEP`, or `*` for every choice (`--parallel N`,
+`--confirm NODE` for each node to be confirmed, after asking the user; `--yes` for more
+than 1000 combinations). `plexure sweep` lists the sweeps, `--cancel ID` ends one.
+
+```sh
+plexure sweep fit threshold=0.1,0.2,0.5 size=8:32:8
+```
 
 ### query: what the database has of a node
 

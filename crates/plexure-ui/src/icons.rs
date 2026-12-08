@@ -5,6 +5,8 @@ pub(crate) const FILES: &str = "📁";
 pub(crate) const GRAPH: &str = "🔀";
 pub(crate) const LIVE: &str = "☰";
 pub(crate) const RUNS: &str = "⏳";
+/// Parameter sweeps.
+pub(crate) const SWEEP: &str = "🔁";
 pub(crate) const LOGGING: &str = "📜";
 
 pub(crate) const HIGHLIGHT: &str = "💡";
@@ -27,6 +29,7 @@ pub(crate) const RECOMPUTE: &str = "🔄";
 pub(crate) const RUN: &str = "▶";
 pub(crate) const CONFIRM: &str = "✔";
 pub(crate) const CANCEL: &str = "⏹";
+pub(crate) const PAUSE: &str = "⏸";
 pub(crate) const CLEAR: &str = "🗑";
 pub(crate) const MORE: &str = "…";
 pub(crate) const STORED: &str = "💾";
@@ -61,6 +64,7 @@ pub(crate) const ALL: &[&str] = &[
     GRAPH,
     LIVE,
     RUNS,
+    SWEEP,
     LOGGING,
     HIGHLIGHT,
     SETTINGS,
@@ -76,6 +80,7 @@ pub(crate) const ALL: &[&str] = &[
     RUN,
     CONFIRM,
     CANCEL,
+    PAUSE,
     CLEAR,
     MORE,
     STORED,

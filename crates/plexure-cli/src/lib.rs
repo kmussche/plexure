@@ -284,6 +284,37 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Compute nodes which keep results (`cache` or `persist`) for every
+    /// combination of values of their parameters, in the background, without
+    /// changing the values of the session: `plexure sweep fit p=1,2,3 q=0:1:0.25
+    /// mode=*` (values separated by commas, `START:STOP:STEP`, or `*` for every
+    /// choice). Without nodes, list the sweeps of the file.
+    Sweep {
+        /// The nodes to compute, separated by commas.
+        nodes: Option<String>,
+        /// The values of a parameter, as `NAME=VALUES`; parameters not given
+        /// keep the value of the session.
+        #[arg(value_name = "NAME=VALUES", requires = "nodes")]
+        values: Vec<String>,
+        /// A node with `confirm=True` the sweep may run without asking, in
+        /// every combination; each it would run has to be given. Ask the user
+        /// first.
+        #[arg(long, value_name = "NODE")]
+        confirm: Vec<String>,
+        /// How many combinations are computed at a time.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        parallel: u32,
+        /// Also with more than 1000 combinations.
+        #[arg(long)]
+        yes: bool,
+        /// End the sweep with this id instead.
+        #[arg(long, value_name = "ID", conflicts_with = "nodes")]
+        cancel: Option<u64>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
     /// List the sessions.
     Sessions {
         #[command(flatten)]
