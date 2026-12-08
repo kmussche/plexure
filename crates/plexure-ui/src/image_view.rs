@@ -65,7 +65,7 @@ fn render(settings: PlotSettings, area: Vec2, ppp: f32) -> Option<PlotRender> {
 }
 
 /// How the plots of node `name` are drawn unless chosen otherwise.
-fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
+pub(crate) fn default_settings(app: &PlexureApp, name: &str) -> PlotSettings {
     // What a node displayed is drawn once, not interactive.
     if value_view::split_key(name).1 {
         return PlotSettings {

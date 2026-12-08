@@ -815,6 +815,22 @@ with the file as an automatic one.
 plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
 ```
 
+#### Exporting images and plots
+
+A job can also write the images and plots it computes to files. In the job editor,
+every ticked node which gives an image or plot has a path field: a template relative to
+the folder of the script, such as `exports/{node}_{threshold}.png`, where `{threshold}`
+is the value of the parameter with that label in the combination (`{{` and `}}` are
+braces) and `{index}` the number of an image of a batch (every image is written, so
+a batch needs it). The extension chooses the format: `.png`, `.tif`, and `.svg` for
+plots. Files already as they would be are not rewritten.
+
+For one picture, use the context menu of its tab: "Export…" writes it once and "Add
+exporter…" keeps an automatic job which rewrites it whenever it changes, both with the
+values the tab shows now (those fixed in the tab, or the inputs), which stay as they
+were if you change the inputs later. From the command line, `plexure job` lists the
+files written. Web clients who may not change the root write below the root only.
+
 ### query: what the database has of a node
 
 `query(node)` binds an input to all stored results of a `persist` node, as a data frame

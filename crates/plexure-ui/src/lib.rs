@@ -25,6 +25,7 @@ mod image_view;
 pub mod layout;
 mod live_view;
 mod log_view;
+mod export_dialog;
 mod path_dialog;
 mod persist;
 mod pick_list;
@@ -285,6 +286,8 @@ pub struct PlexureApp {
     /// The window choosing another root, while open.
     folder_dialog: Option<folder_dialog::FolderDialog>,
     path_dialog: Option<path_dialog::PathDialog>,
+    /// The window writing the image or plot of a tab to a file, while open.
+    export_dialog: Option<export_dialog::ExportDialog>,
     list_search: Option<pick_list::ListSearch>,
     /// The roots there were, the latest first.
     recent_roots: Vec<String>,
@@ -380,6 +383,7 @@ impl Default for PlexureApp {
             files: file_view::FileBrowser::default(),
             folder_dialog: None,
             path_dialog: None,
+            export_dialog: None,
             list_search: None,
             recent_roots: Vec::new(),
             log: log_view::Log::default(),
@@ -632,6 +636,7 @@ impl PlexureApp {
         self.plugins.iter_mut().for_each(|p| p.stop_waiting());
         self.folder_dialog = None;
         self.path_dialog = None;
+        self.export_dialog = None;
         self.confirm_clear = None;
         self.database.stop_waiting();
     }
@@ -1063,6 +1068,7 @@ impl PlexureApp {
         self.handle_requests(ui.ctx());
         reload_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
+        export_dialog::show(self, ui.ctx());
         path_dialog::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         database_view::dialog(self, ui.ctx());

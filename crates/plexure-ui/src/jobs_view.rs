@@ -288,6 +288,16 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
     for problem in &status.problems {
         ui.label(RichText::new(problem).color(warning));
     }
+    for export in &status.exports {
+        let mut text = format!(
+            "{} to {}: {} written, {} unchanged",
+            export.node, export.path, export.written, export.unchanged
+        );
+        if export.failed > 0 {
+            text.push_str(&format!(", {} failed", export.failed));
+        }
+        ui.weak(text);
+    }
     if !status.failures.is_empty() {
         let id = ui.scope_id().with(("failures", job.id));
         egui::CollapsingHeader::new(format!("Failures ({})", status.failed))
@@ -309,6 +319,13 @@ fn key_of(graph: &Graph, keys: &[ParamKey], draft: &AxisDraft) -> Option<ParamKe
     keys.iter().copied().find(|&key| {
         graph.parameter_label(key) == draft.label && graph.parameter_type(key) == draft.ty
     })
+}
+
+/// The targets of the editor which are images or plots, whose files it may write.
+fn targets_named(editor: &Editor, graph: &Graph) -> Vec<String> {
+    let nodes = graph.nodes().iter();
+    let wanted = nodes.filter(|n| job::exportable(n) && editor.targets.contains(&n.name));
+    wanted.map(|n| n.name.clone()).collect()
 }
 
 fn editor(app: &mut PlexureApp, ui: &mut Ui) {
@@ -363,6 +380,38 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         .filter_map(|name| graph.nodes().iter().find(|n| &n.name == name).map(|n| n.id))
         .collect();
 
+    // Where the images and plots among them are written, if they are.
+    for name in &targets_named(&editor, &graph) {
+        let at = editor.exports.iter().position(|e| &e.node == name);
+        let mut path = at.map(|i| editor.exports[i].path.clone());
+        ui.horizontal(|ui| {
+            ui.label(format!("Write {name} to:"));
+            let mut text = path.clone().unwrap_or_default();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text("exports/{node}_{index}.png, or empty")
+                    .desired_width(240.0),
+            );
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("path of {name}"))
+            });
+            if field.changed() {
+                path = Some(text);
+            }
+        });
+        match (at, path) {
+            (Some(i), Some(p)) if p.trim().is_empty() => {
+                editor.exports.remove(i);
+            }
+            (Some(i), Some(p)) => editor.exports[i].path = p,
+            (None, Some(p)) if !p.trim().is_empty() => editor.exports.push(job::Export {
+                node: name.clone(),
+                path: p,
+                plot: None,
+            }),
+            _ => {}
+        }
+    }
     let confirm = job::confirm_nodes(&graph, &targets);
     if !confirm.is_empty() {
         ui.label("Nodes to be confirmed, which it runs in every combination:");

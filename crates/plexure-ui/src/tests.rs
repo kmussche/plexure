@@ -6891,3 +6891,131 @@ fn a_persist_node_has_a_row_of_stored_results_which_opens_them_and_where_history
     click(&mut harness);
     assert_eq!(harness.state().shown_tables().len(), 1);
 }
+
+// --- Exports ---------------------------------------------------------------------
+
+/// `frequency: int` (1), `curves(f)` a table and `shot(f)` an image, both done,
+/// and the tabs of both open.
+fn export_graph() -> (Mock, Harness<'static, PlexureApp>) {
+    use plexure_core::ViewKind;
+    let mut g = GraphBuilder::new();
+    let frequency = g.add_parameter("int", Some("frequency".into()));
+    let param = || {
+        vec![input(
+            "f",
+            "int",
+            Binding::Parameter {
+                parameter: frequency,
+            },
+        )]
+    };
+    g.add_node("curves", None, param(), "polars.DataFrame")
+        .unwrap();
+    let shot = g.add_node("shot", None, param(), "PIL.Image.Image").unwrap();
+    g.nodes[shot.0].view = Some(ViewKind::Image);
+    let (mock, mut harness) = connected(g.build().unwrap());
+    mock.update(|s| s.engine.set_parameter(FREQUENCY, Some("1".into())));
+    let runs: Vec<(usize, u64)> = (mock.0.borrow_mut().engine.take_requests().iter())
+        .filter_map(|r| match r {
+            plexure_core::Request::Run { run, node, .. } => Some((*node, *run)),
+            _ => None,
+        })
+        .collect();
+    let run_of = |node: usize| runs.iter().find(|r| r.0 == node).unwrap().1;
+    finish_table(&mock, run_of(0), 3);
+    let run = run_of(1);
+    mock.update(|s| {
+        s.engine.done(
+            run,
+            Output {
+                text: "image".into(),
+                ty: "PIL.Image.Image".into(),
+                image: Some(Box::new(ImageInfo {
+                    batch: None,
+                    dims: None,
+                    ..batch_info()
+                })),
+                ..Output::default()
+            },
+        )
+    });
+    steps(&mut harness);
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    harness.get_by_label("show image of shot").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+#[test]
+fn the_menu_of_an_image_tab_offers_exports_and_that_of_a_table_does_not() {
+    let (_mock, mut harness) = export_graph();
+    tab_menu(&mut harness, &format!("{} curves", icons::TABLE));
+    assert!(harness.query_by_label("Duplicate tab").is_some() || has(&harness, "Duplicate tab"));
+    assert!(harness.query_by_label("Export…").is_none());
+    assert!(harness.query_by_label("Add exporter…").is_none());
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness);
+    tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
+    harness.get_by_label("Export…");
+    harness.get_by_label("Add exporter…");
+}
+
+#[test]
+fn the_export_window_shows_the_first_file_and_starts_a_job_of_the_values_shown() {
+    let (mock, mut harness) = export_graph();
+    tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
+    harness.get_by_label("Export…").click();
+    steps(&mut harness);
+    assert!(has(&harness, "First file: exports/shot.png"));
+    // A path which makes no sense is told, and nothing is started.
+    harness.get_by_label("path of the export").focus();
+    steps(&mut harness);
+    for _ in 0..4 {
+        harness.key_press(egui::Key::Backspace);
+    }
+    steps(&mut harness);
+    assert!(has(&harness, "has to end in", ));
+    assert!(!enabled(&harness, "export"));
+    type_in_field(&mut harness, "path of the export", "_f{frequency}.png");
+    assert!(has(&harness, "First file: exports/shot_f1.png"));
+    harness.get_by_label("export").click();
+    steps(&mut harness);
+    let state = mock.0.borrow();
+    assert!(
+        state.calls.contains(&"start job of shot freeze Some(0)".to_owned()),
+        "{:?}",
+        state.calls
+    );
+    let job = state.jobs.statuses().remove(0).job;
+    assert_eq!(job.exports[0].path, "exports/{node}_f{frequency}.png");
+    assert!(!job.automatic);
+    drop(state);
+    // The window closes.
+    assert!(harness.query_by_label("export").is_none());
+}
+
+#[test]
+fn an_exporter_of_a_tab_with_values_has_its_context_fixed() {
+    let (mock, mut harness) = export_graph();
+    fix_frequency(&mut harness, "shot", "3");
+    let context = contexts(&harness)[0].0;
+    tab_menu(&mut harness, &format!("{} shot 📌1", icons::IMAGE));
+    harness.get_by_label("Add exporter…").click();
+    steps(&mut harness);
+    harness.get_by_label("add exporter").click();
+    steps(&mut harness);
+    let state = mock.0.borrow();
+    let wanted = format!("save job of shot freeze Some({context})");
+    assert!(state.calls.contains(&wanted), "{:?}", state.calls);
+    // The values were fixed as the tab has them, not the inputs.
+    let saved = state.jobs.automatic();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, format!("{} shot 📌1", icons::IMAGE));
+    assert_eq!(
+        saved[0].axes[0].values,
+        plexure_core::JobValues::List {
+            values: vec!["13".into()]
+        }
+    );
+}

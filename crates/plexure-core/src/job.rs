@@ -13,7 +13,7 @@
 mod export;
 
 pub use export::{
-    Export, ExportStatus, ExportTask, Format, Part, Piece, Rendered, Written, parse_template, sanitize,
+    Export, ExportStatus, ExportTask, Format, Part, Piece, Rendered, Written, check as check_export, parse_template, sanitize,
 };
 
 use crate::contexts::FIRST_SESSION_CONTEXT;
@@ -310,6 +310,17 @@ pub fn freeze(engine: &Engine, context: ContextId, targets: &[String]) -> Result
         .graph_in(context)
         .ok_or("the values it was to fix are gone")?;
     let params = engine.params_in(context).unwrap_or_default();
+    freeze_axes(graph, &params, targets, false)
+}
+
+/// [`freeze`] with the parameters `params` has in `graph`. A parameter without
+/// a value is an error, or left out if `lenient`.
+pub fn freeze_axes(
+    graph: &Graph,
+    params: &[Param],
+    targets: &[String],
+    lenient: bool,
+) -> Result<Vec<Axis>, String> {
     let mut keys = BTreeSet::new();
     for name in targets {
         let node = node_named(graph, name).ok_or_else(|| format!("the node `{name}` is gone"))?;
@@ -324,8 +335,13 @@ pub fn freeze(engine: &Engine, context: ContextId, targets: &[String]) -> Result
         let text = params
             .iter()
             .find(|p| p.key == key)
-            .and_then(|p| p.state.text.clone())
-            .ok_or_else(|| format!("`{label}` has no value"))?;
+            .and_then(|p| p.state.text.clone());
+        let Some(text) = text else {
+            if lenient {
+                continue;
+            }
+            return Err(format!("`{label}` has no value"));
+        };
         axes.push(Axis {
             label,
             ty: graph.parameter_type(key).to_owned(),
@@ -452,10 +468,20 @@ fn node_named(graph: &Graph, name: &str) -> Option<NodeId> {
     graph.nodes().iter().find(|n| n.name == name).map(|n| n.id)
 }
 
-/// The nodes a job may compute: those which keep results.
+/// Whether a job may write the result of `node` to a file.
+pub fn exportable(node: &crate::graph::Node) -> bool {
+    matches!(
+        node.view,
+        Some(crate::graph::ViewKind::Image | crate::graph::ViewKind::Plot)
+    )
+}
+
+/// The nodes a job may compute: those which keep results, and those whose
+/// images and plots it may write to files.
 pub fn candidates(graph: &Graph) -> Vec<NodeId> {
     let nodes = graph.nodes().iter();
-    nodes.filter(|n| n.storage.any()).map(|n| n.id).collect()
+    let wanted = |n: &&crate::graph::Node| n.storage.any() || exportable(n);
+    nodes.filter(wanted).map(|n| n.id).collect()
 }
 
 /// What computing `targets` takes, whichever branches are chosen: they, the

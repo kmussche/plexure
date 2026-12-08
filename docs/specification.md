@@ -2122,6 +2122,15 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   Cancel (once) or Dismiss (finished), Edit and Delete (automatic). The editor has the
   targets, the nodes to be confirmed, the parameters the targets offer with their
   values, the number of combinations, "At once", "Automatic", and Start or Save.
+- **Export from a tab**: the context menu of an image or plot tab (not of tables, values
+  or plugin views) has "Export…" and "Add exporter…". The window has the path template
+  (default `exports/{node}.png`, `{index}` added for a batch), "Folder…" (a folder picker
+  which keeps a folder below the script's relative), for a plot its own size or a fixed one,
+  the `confirm` nodes the result needs (to be ticked), and the first file the path makes,
+  or what is refused. "Export" starts a job once and "Add exporter" saves an automatic one,
+  named like the tab, both with `freeze` set to the context the tab is shown from (its
+  fixed values, its scope's or the root's) and the target's parameters fixed to what that
+  context has. The job editor has a path field for each target which is an image or plot.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
   the combination; `plexure runs` adds `[job NAME: VALUES]`.
 - Actions: `save_job {job, freeze}` (an automatic job of the file shown: with the id of a saved

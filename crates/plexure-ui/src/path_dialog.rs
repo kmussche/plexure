@@ -8,11 +8,18 @@ use egui::{Context, Key};
 use plexure_core::UiQuery;
 use plexure_core::{Limits, ParamKey, PathListing, PathQuery, PathType};
 
+/// What the path chosen is for.
+#[derive(Clone, Debug)]
+enum Goes {
+    /// The value of a parameter: in the inputs or a tab.
+    Parameter { dest: Dest, key: ParamKey },
+    /// The folder of the path of an export, as the full path of the folder.
+    ExportFolder,
+}
+
 #[derive(Debug)]
 pub(crate) struct PathDialog {
-    /// Where the value goes: the inputs or a tab.
-    dest: Dest,
-    key: ParamKey,
+    goes: Goes,
     /// The graph the parameter is of.
     graph_version: u64,
     label: String,
@@ -58,9 +65,30 @@ impl PathDialog {
         value: Option<&str>,
     ) -> Self {
         let dir = folder_of(value.unwrap_or_default()).to_owned();
+        let goes = Goes::Parameter { dest, key };
+        Self::starting(goes, graph_version, label, limits, dir)
+    }
+
+    /// Picks the folder an export goes to, starting in `dir` (as the node
+    /// functions see it).
+    pub fn for_export_folder(graph_version: u64, dir: String) -> Self {
+        let limits = Limits {
+            path_type: Some(PathType::Directory),
+            ..Limits::default()
+        };
+        let goes = Goes::ExportFolder;
+        Self::starting(goes, graph_version, "the folder".to_owned(), limits, dir)
+    }
+
+    fn starting(
+        goes: Goes,
+        graph_version: u64,
+        label: String,
+        limits: Limits,
+        dir: String,
+    ) -> Self {
         Self {
-            dest,
-            key,
+            goes,
             graph_version,
             label,
             limits,
@@ -175,7 +203,10 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                     let usable = found.as_ref().filter(|f| f.entries.is_ok() && !offline);
                     let choose = egui::Button::new("Use this folder");
                     if ui.add_enabled(usable.is_some(), choose).clicked() {
-                        chosen = usable.map(|f| folder_value(&f.prefix));
+                        chosen = usable.map(|f| match dialog.goes {
+                            Goes::Parameter { .. } => folder_value(&f.prefix),
+                            Goes::ExportFolder => f.path.trim_end_matches('/').to_owned(),
+                        });
                     }
                 }
             });
@@ -257,10 +288,14 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 }
             }
         });
-    let (dest, key) = (dialog.dest.clone(), dialog.key);
     if let Some(value) = chosen {
-        app.drafts.remove(&(dest.clone(), key));
-        app.enter(ctx, &dest, key, Some(value));
+        match dialog.goes.clone() {
+            Goes::Parameter { dest, key } => {
+                app.drafts.remove(&(dest.clone(), key));
+                app.enter(ctx, &dest, key, Some(value));
+            }
+            Goes::ExportFolder => crate::export_dialog::folder_chosen(app, &value),
+        }
         open = false;
     }
     if !open {

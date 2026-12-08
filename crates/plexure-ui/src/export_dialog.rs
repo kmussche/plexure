@@ -1,0 +1,359 @@
+//! The window which writes the image or plot of a tab to a file, once
+//! ("Export…") or whenever it changes ("Add exporter…"). Either is a job of one
+//! combination, which fixes the values the tab shows (see
+//! `plexure_core::job::freeze`).
+
+use crate::dock::Tab;
+use crate::{PlexureApp, image_view, path_dialog, tab_values};
+use egui::{Context, RichText};
+use plexure_core::job::{self, Export, Job, ResolvedJob};
+use plexure_core::{
+    ContextId, Graph, NodeId, PLOT_SIZES, PlotBackend, PlotRender, PlotResolution, ROOT_CONTEXT,
+    RenderSize, UiAction, ViewKind,
+};
+use std::collections::BTreeSet;
+
+/// How large the pictures of a fixed size are drawn, in percent of the dpi of the
+/// figure, as the tabs do.
+const FIXED_DPI_PERCENT: u32 = 200;
+
+/// What the window has: the tab it is for and what is being entered.
+#[derive(Debug)]
+pub(crate) struct ExportDialog {
+    graph_version: u64,
+    node: String,
+    /// What the exporter is called in the Jobs panel: the title of the tab.
+    title: String,
+    /// The context of the app whose values are fixed; `None` is the root.
+    context: Option<ContextId>,
+    /// "Add exporter…", saved with the file, else once.
+    exporter: bool,
+    /// The template of the path.
+    path: String,
+    /// A plot, which may be drawn at a size.
+    plot: bool,
+    fixed_size: bool,
+    width: u32,
+    height: u32,
+    /// The `confirm` nodes the user included.
+    confirmed: BTreeSet<String>,
+}
+
+impl ExportDialog {
+    /// The plot's size as the job asks for it.
+    fn render(&self) -> Option<PlotRender> {
+        (self.plot && self.fixed_size).then_some(PlotRender {
+            backend: PlotBackend::Agg,
+            size: Some(RenderSize {
+                width: self.width,
+                height: self.height,
+                dpi_percent: FIXED_DPI_PERCENT,
+            }),
+        })
+    }
+
+    /// The job it makes: one combination with the values of the tab, as far as
+    /// the graph the UI has tells (the session works it out exactly).
+    fn job(&self, graph: &Graph, params: &[plexure_core::Param]) -> Job {
+        let targets = vec![self.node.clone()];
+        let wide = graph.all_branches();
+        let axes = job::freeze_axes(&wide, params, &targets, true).unwrap_or_default();
+        Job {
+            name: self.title.clone(),
+            targets,
+            confirmed: self.confirmed.iter().cloned().collect(),
+            axes,
+            automatic: self.exporter,
+            exports: vec![Export {
+                node: self.node.clone(),
+                path: self.path.trim().to_owned(),
+                plot: self.render(),
+            }],
+            ..Job::default()
+        }
+    }
+}
+
+impl PlexureApp {
+    /// Whether the tab shows an image or plot which can be written to a file.
+    pub(crate) fn exportable(&self, tab: &Tab) -> bool {
+        if !matches!(tab, Tab::Image(_)) {
+            return false;
+        }
+        let Some(node) = tab_values::tab_node(tab) else {
+            return false;
+        };
+        let nodes = self.snapshot.graph.nodes().iter();
+        nodes
+            .filter(|n| n.name == node)
+            .any(|n| job::exportable(n) && !matches!(n.view, Some(ViewKind::Plugin(_))))
+    }
+
+    /// Opens the window for the image or plot of `tab`.
+    pub(crate) fn open_export(&mut self, tab: &Tab, exporter: bool) {
+        if !self.exportable(tab) {
+            return;
+        }
+        let Some(node) = tab_values::tab_node(tab).map(str::to_owned) else {
+            return;
+        };
+        let found = self.snapshot.graph.nodes().iter().find(|n| n.name == node);
+        let plot = found.is_some_and(|n| n.view == Some(ViewKind::Plot));
+        let batch = found
+            .and_then(|n| n.image.as_ref())
+            .is_some_and(|i| i.batch.is_some());
+        // As the tab draws plots, unless that follows its size.
+        let settings = match tab {
+            Tab::Image(target) => self
+                .images
+                .get(target)
+                .and_then(|v| v.plot)
+                .unwrap_or_else(|| image_view::default_settings(self, &node)),
+            _ => Default::default(),
+        };
+        let fixed = settings.backend == PlotBackend::Agg
+            && settings.resolution == PlotResolution::Fixed;
+        let context = self.fixed(tab).and_then(|f| f.context());
+        self.export_dialog = Some(ExportDialog {
+            graph_version: self.snapshot.graph_version,
+            title: tab_values::short_title(self, tab).unwrap_or_else(|| node.clone()),
+            path: if batch {
+                "exports/{node}_{index}.png".to_owned()
+            } else {
+                "exports/{node}.png".to_owned()
+            },
+            node,
+            context,
+            exporter,
+            plot,
+            fixed_size: fixed,
+            width: settings.width,
+            height: settings.height,
+            confirmed: BTreeSet::new(),
+        });
+    }
+}
+
+/// The folder the user picked for the path: as a path relative to the folder of
+/// the script if it is below it.
+pub(crate) fn folder_chosen(app: &mut PlexureApp, folder: &str) {
+    let relative = script_folder(app)
+        .and_then(|script| {
+            std::path::Path::new(folder)
+                .strip_prefix(script)
+                .ok()
+                .map(|p| p.display().to_string())
+        })
+        .unwrap_or_else(|| folder.to_owned());
+    let Some(dialog) = &mut app.export_dialog else {
+        return;
+    };
+    let name = dialog.path.rsplit('/').next().unwrap_or("").to_owned();
+    let folder = relative.trim_end_matches('/');
+    dialog.path = match folder {
+        "" => name,
+        folder => format!("{folder}/{name}"),
+    };
+}
+
+/// The folder the script of the graph is in, as an absolute path.
+fn script_folder(app: &PlexureApp) -> Option<std::path::PathBuf> {
+    let root = app.snapshot.root.as_deref()?;
+    let file = app.snapshot.graph_file.as_deref()?;
+    std::path::Path::new(root)
+        .join(file)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+}
+
+pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
+    let Some(mut dialog) = app.export_dialog.take() else {
+        return;
+    };
+    if dialog.graph_version != app.snapshot.graph_version {
+        return;
+    }
+    let graph = app.snapshot.graph.clone();
+    let params = app.params_in(dialog.context).to_vec();
+    let node = graph.nodes().iter().find(|n| n.name == dialog.node);
+    let Some(node) = node.map(|n| n.id) else {
+        return;
+    };
+    let job = dialog.job(&graph, &params);
+    let resolved = job.resolve(&graph, &params);
+    let mut open = true;
+    let mut send = None;
+    let title = if dialog.exporter {
+        format!("Add exporter for {}", dialog.node)
+    } else {
+        format!("Export {}", dialog.node)
+    };
+    egui::Window::new(title)
+        .collapsible(false)
+        .default_width(440.0)
+        .default_pos(ctx.content_rect().center() - egui::vec2(220.0, 160.0))
+        .open(&mut open)
+        .show(ctx, |ui| {
+            body(app, ui, &mut dialog, &graph, node, &resolved);
+            let ready = resolved.is_ok() && app.connected();
+            ui.horizontal(|ui| {
+                let (text, label, hint) = if dialog.exporter {
+                    (
+                        "Add exporter",
+                        "add exporter",
+                        "Write it again whenever it changes, with the values it has now",
+                    )
+                } else {
+                    ("Export", "export", "Write it once, with the values it has now")
+                };
+                let button = ui.add_enabled(ready, egui::Button::new(text));
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ready, label)
+                });
+                if button.on_hover_text(hint).clicked() {
+                    send = Some(job.clone());
+                }
+            });
+        });
+    if let Some(job) = send {
+        let freeze = Some(dialog.context.unwrap_or(ROOT_CONTEXT));
+        let action = if dialog.exporter {
+            UiAction::SaveJob { job, freeze }
+        } else {
+            UiAction::StartJob { job, freeze }
+        };
+        if let Some(backend) = &mut app.backend {
+            backend.send(ctx, action);
+        }
+        // Where it can be watched.
+        app.requests
+            .push(crate::Request::new(crate::dock::Tab::Jobs, false));
+        open = false;
+    }
+    if open {
+        app.export_dialog = Some(dialog);
+    }
+    ctx.request_repaint();
+}
+
+/// What the window says and asks.
+fn body(
+    app: &mut PlexureApp,
+    ui: &mut egui::Ui,
+    dialog: &mut ExportDialog,
+    graph: &Graph,
+    node: NodeId,
+    resolved: &Result<ResolvedJob, Vec<String>>,
+) {
+    let what = if dialog.plot { "plot" } else { "image" };
+    ui.label(format!(
+        "Writes the {what} of {} with the values this tab shows now, which stay as they are.",
+        dialog.node
+    ));
+    ui.horizontal(|ui| {
+        ui.label("File:");
+        let edit = egui::TextEdit::singleline(&mut dialog.path)
+            .hint_text("exports/{node}.png")
+            .desired_width(280.0);
+        let field = ui.add(edit);
+        field.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "path of the export")
+        });
+        let pick = ui.button("Folder…");
+        if pick
+            .on_hover_text("Choose the folder, which stays below the folder of the script if it is")
+            .clicked()
+        {
+            app.path_dialog = Some(path_dialog::PathDialog::for_export_folder(
+                dialog.graph_version,
+                String::new(),
+            ));
+        }
+    });
+    let wide = graph.all_branches();
+    let labels: Vec<String> = job::freeze_axes(
+        &wide,
+        app.params_in(dialog.context),
+        std::slice::from_ref(&dialog.node),
+        true,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|a| a.label)
+    .collect();
+    let names = ["node".to_owned(), "index".to_owned()];
+    let all: Vec<String> = names
+        .iter()
+        .chain(&labels)
+        .map(|n| format!("{{{n}}}"))
+        .collect();
+    ui.weak(format!(
+        "relative to the folder of the script; .png, .tif{} · {}",
+        if dialog.plot { ", .svg" } else { "" },
+        all.join(" ")
+    ))
+    .on_hover_text(
+        "The file name may name the node, the number of an image of a batch and the \
+         parameters this depends on",
+    );
+    if dialog.plot {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut dialog.fixed_size, false, "Figure's own size");
+            ui.radio_value(&mut dialog.fixed_size, true, "Fixed size");
+            if dialog.fixed_size {
+                let sizes = PLOT_SIZES;
+                ui.add(egui::DragValue::new(&mut dialog.width).range(sizes.clone()))
+                    .on_hover_text("Width in pixels");
+                ui.label("×");
+                ui.add(egui::DragValue::new(&mut dialog.height).range(sizes))
+                    .on_hover_text("Height in pixels");
+            }
+        });
+    }
+    let confirm = job::confirm_nodes(graph, &[node]);
+    if !confirm.is_empty() {
+        ui.label("Nodes to be confirmed, which it runs:");
+        ui.horizontal_wrapped(|ui| {
+            for id in confirm {
+                let name = graph.nodes()[id.0].name.clone();
+                let mut included = dialog.confirmed.contains(&name);
+                let response = ui.checkbox(&mut included, &name);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::CheckBox,
+                        true,
+                        included,
+                        format!("include {name}"),
+                    )
+                });
+                if response.changed() {
+                    if included {
+                        dialog.confirmed.insert(name);
+                    } else {
+                        dialog.confirmed.remove(&name);
+                    }
+                }
+            }
+        });
+    }
+    match resolved {
+        Ok(resolved) => {
+            let file = resolved
+                .exports
+                .first()
+                .map(|export| resolved.path(graph, export, 0).path(0));
+            if let Some(file) = file {
+                ui.label(format!("First file: {file}"));
+            }
+            for warning in &resolved.warnings {
+                ui.label(RichText::new(warning).color(ui.visuals().warn_fg_color));
+            }
+        }
+        Err(problems) => {
+            let color = ui.visuals().error_fg_color;
+            for problem in problems {
+                ui.label(RichText::new(problem).color(color));
+            }
+        }
+    }
+}

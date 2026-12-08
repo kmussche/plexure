@@ -1,5 +1,9 @@
 """Images as node outputs: arrays with `@image`, and PIL images.
 
+Right-click the tab of an image and choose "Export…" to write it to a file, or
+"Add exporter…" to keep it written as it changes (see "Exporting images and plots"
+in the guide).
+
 Run `python examples/images.py` to open it in the native UI, or
 `python examples/images.py --web` to serve it in the web UI.
 """

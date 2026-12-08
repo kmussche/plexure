@@ -680,6 +680,24 @@ impl TabViewer for Viewer<'_> {
         if tab_values::tab_node(tab).is_none() {
             return;
         }
+        if self.app.exportable(tab) {
+            let enabled = self.app.connected();
+            let button = ui.add_enabled(enabled, egui::Button::new("Export…"));
+            if button
+                .on_hover_text("Write it to a file once, with the values it shows now")
+                .clicked()
+            {
+                self.app.open_export(tab, false);
+                ui.close();
+            }
+            let button = ui.add_enabled(enabled, egui::Button::new("Add exporter…"));
+            let hint = "Write it to a file whenever it changes, with the values it shows now";
+            if button.on_hover_text(hint).clicked() {
+                self.app.open_export(tab, true);
+                ui.close();
+            }
+            ui.separator();
+        }
         let button = ui.button(format!("{} Duplicate tab", icons::DUPLICATE));
         let hint = "Another tab of this, with the values fixed, to change them";
         if button.on_hover_text(hint).clicked() {

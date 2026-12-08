@@ -147,3 +147,11 @@ plots only. Images are written as shown: `vmin`/`vmax` applied, 8 bits per chann
 - Exports of tables (CSV, Parquet) and values. Overlays drawn into images. Exporting
   the zoomed view of an interactive plot. Colormaps for single-channel images (there
   are none in the image view yet).
+
+## Done
+
+As planned, with these differences: `plexure sweep` stays as a hidden alias of
+`plexure job`; the export backend follows the extension (`Format::plot_render`); an
+exporter from a tab whose result needs unconfirmed `confirm` nodes asks for them in the
+dialog; `nix/checks/cargo-test.nix` has matplotlib for the export tests; the Mock of
+`plexure_ui::testing` records the `freeze` it was given.
