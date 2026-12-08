@@ -912,11 +912,25 @@ cannot.
   branches are chosen) with a checkbox "fixed" each. A fixed one has a field like that of
   the inputs (dropdown, checkboxes, text with arrows, path picker, recent values), with
   what it is fixed to; the others show the value of the inputs. Ticking one fixes the
-  value it has. The title of the tab gets the values: `curves [frequency=2]`.
+  value it has.
+- **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the
+  scope's own name) if it is of one, ` 📌n` (the number of values it fixes) if it fixes
+  any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut at
+  40 characters with "…". Hovering the tab shows everything: the node and what it is
+  (table, plot, image, value), `Scope: root › tuning` (the path), `Fixed values:
+  frequency=2, method=fft`, and `Duplicate 2 of this result`. The context menu of the
+  tab has a field "Title" (Enter applies) and "Reset title": a title the user gave
+  replaces the name of the node, and the marks stay, so that tabs of other values are
+  still told apart. It is kept with the tab across restarts; "Duplicate tab" does not
+  copy it. Panels and plugin tabs keep their titles.
+- **Colours.** A tab of a scope has a background tinted with the colour of the scope (a
+  hue from its id, shown as a dot before its name in the path above the parameters); a
+  tab which only fixes values has one neutral tint; others none. Only the tab itself is
+  tinted, not its contents.
 - "Duplicate tab" (🗐 in the bar, or in the context menu of the tab) opens another tab
   of the same thing, with the values in effect in the first fixed and shown to be
   changed. Tabs of one thing are told apart by a number, which the title of a duplicate
-  without values has: `curves (2)`. Closing a duplicate forgets it; the first tab keeps
+  without scope or values has: `curves (2)`. Closing a duplicate forgets it; the first tab keeps
   its values while closed and has them again when opened.
 - A tab with fixed values is shown from a context of its own (see "Contexts"), below the
   root (or the scope it was opened from, see "Scopes"), which sets them and takes every
@@ -958,7 +972,7 @@ top), so that "tuning" can try another `method` and "fine", below it, also anoth
   "Conditional bindings").
 - The outputs show the nodes as computed with the scope's values, and what is done there
   (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
-  shows the scope's values (its title says which: `curves · tuning`); a tab of the same
+  shows the scope's values (its title says which: `curves · tuning`, see "Values per tab"); a tab of the same
   node opened from the root or another scope is another one. Its own fixed values (see
   "Values per tab") are set below the scope's.
 - Of the root only, as for tabs with values: debug display (disabled in the outputs of a

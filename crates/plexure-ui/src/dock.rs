@@ -20,7 +20,7 @@ use crate::{database_view, runs_view, statistics_view, sweeps_view};
 use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
-    TabPath, TabViewer, Tree,
+    TabInteractionStyle, TabPath, TabStyle, TabViewer, Tree,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -583,6 +583,50 @@ impl Viewer<'_> {
     }
 }
 
+impl Viewer<'_> {
+    /// In the menu of a result tab: a field to give it a title, and a button
+    /// to take it back.
+    fn rename_entry(&mut self, ui: &mut Ui, tab: &Tab) {
+        let current = self.app.fixed(tab).and_then(|f| f.title.clone());
+        let id = ui.scope_id().with("rename");
+        let now = ui.ctx().cumulative_frame_nr();
+        // The text is kept while the menu is drawn, and starts again when it
+        // is opened again.
+        let (seen, mut text): (u64, String) = ui
+            .data_mut(|d| d.get_temp(id))
+            .filter(|(seen, _)| now <= seen + 1)
+            .unwrap_or_else(|| (now, current.clone().unwrap_or_default()));
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            ui.label("Title");
+            let edit = egui::TextEdit::singleline(&mut text)
+                .hint_text("name of the node")
+                .desired_width(140.0);
+            let field = ui.add(edit);
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "rename tab")
+            });
+            apply = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        let reset = ui
+            .add_enabled(current.is_some(), egui::Button::new("Reset title"))
+            .on_hover_text("The name of the node again")
+            .clicked();
+        if apply {
+            self.app.set_title(tab, Some(text.clone()));
+        }
+        if reset {
+            self.app.set_title(tab, None);
+        }
+        if apply || reset {
+            ui.data_mut(|d| d.remove::<(u64, String)>(id));
+            ui.close();
+        } else {
+            ui.data_mut(|d| d.insert_temp(id, (now.max(seen), text)));
+        }
+    }
+}
+
 impl TabViewer for Viewer<'_> {
     type Tab = Tab;
 
@@ -617,19 +661,10 @@ impl TabViewer for Viewer<'_> {
                 .into(),
             Tab::Logging => format!("{} Logging", icons::LOGGING).into(),
             Tab::Docs => "Documentation".into(),
-            // The icon of the button which opens it, and the values it fixes.
-            Tab::Table(target) => {
-                let fixed = self.app.tables.get(target).map(|v| &v.fixed);
-                let values = tab_values::title_suffix(self.app, fixed, target.instance);
-                format!("{} {}{values}", icons::TABLE, target.label).into()
-            }
-            Tab::Image(target) => {
-                let view = self.app.images.get(target);
-                let figure = view.is_some_and(|i| i.figure);
-                let icon = if figure { icons::PLOT } else { icons::IMAGE };
-                let fixed = view.map(|v| &v.fixed);
-                let values = tab_values::title_suffix(self.app, fixed, target.instance);
-                format!("{icon} {}{values}", target.label).into()
+            // The icon of the button which opens it, the node and what the
+            // values it fixes add.
+            Tab::Table(_) | Tab::Image(_) | Tab::Value(_) => {
+                tab_values::short_title(self.app, tab).unwrap_or_default().into()
             }
             Tab::Plugin { plugin, key } => self
                 .app
@@ -638,11 +673,6 @@ impl TabViewer for Viewer<'_> {
                 .find(|p| p.name() == plugin)
                 .map_or_else(|| key.clone(), |p| p.title(key))
                 .into(),
-            Tab::Value(key) => {
-                let fixed = self.app.trees.get(key).map(|v| &v.fixed);
-                let values = tab_values::title_suffix(self.app, fixed, key.1);
-                format!("{}{values}", value_view::title(self.app, key)).into()
-            }
         }
     }
 
@@ -656,6 +686,7 @@ impl TabViewer for Viewer<'_> {
             self.app.duplicate_later(tab.clone());
             ui.close();
         }
+        self.rename_entry(ui, tab);
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
@@ -667,7 +698,25 @@ impl TabViewer for Viewer<'_> {
         egui_dock::tab_viewer::OnCloseResponse::Close
     }
 
+    fn tab_style_override(&self, tab: &Tab, global: &TabStyle) -> Option<TabStyle> {
+        let tint = tab_values::tint(self.app, tab)?;
+        let mix = |style: &TabInteractionStyle, by: f32| TabInteractionStyle {
+            bg_fill: style.bg_fill.lerp_to_gamma(tint, by),
+            ..style.clone()
+        };
+        Some(TabStyle {
+            active: mix(&global.active, 0.45),
+            inactive: mix(&global.inactive, 0.25),
+            focused: mix(&global.focused, 0.55),
+            hovered: mix(&global.hovered, 0.35),
+            ..global.clone()
+        })
+    }
+
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Some(details) = tab_values::details(self.app, tab) {
+            response.clone().on_hover_text(details);
+        }
         let title = self.title(tab).text().to_owned();
         self.app.tab_rects.push((title, response.rect));
         self.dragging_files |= *tab == Tab::Files && response.dragged();

@@ -1563,9 +1563,12 @@ A table, image, plot or value tab can fix parameter values for itself, to see a 
 other values next to the inputs' (the same plot for two `method`s, say):
 
 - "📌 Values" in the bar at the top of the tab lists the parameters the result depends
-  on. Tick one to fix it in this tab, then change it there; the title says what is fixed,
-  as `curves [frequency=2]`. What is not fixed follows the inputs, or the scope the tab
+  on. Tick one to fix it in this tab, then change it there; the title says how many values are fixed
+  (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the inputs, or the scope the tab
   was opened from.
+- Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
+  node's name). Tabs of a scope are tinted with the scope's colour, shown as a dot in the
+  path above the parameters.
 - "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
   node with the values in effect fixed, ready to be changed: one node, several tabs.
 - Recompute, Confirm and Run in the bar, selecting a row (it fixes what the row selects)

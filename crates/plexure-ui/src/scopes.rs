@@ -68,6 +68,14 @@ impl Scopes {
         self.list.iter_mut().find(|s| s.id == id)
     }
 
+    /// The colour of a scope's tabs: a hue from its id, spread around the
+    /// colour circle by the golden angle, so that it is stable and scopes
+    /// next to each other differ.
+    pub fn color(id: ScopeId) -> egui::Color32 {
+        let hue = (f64::from(id) * 0.618_033_988_75).fract() as f32;
+        egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0).into()
+    }
+
     /// The name of a scope, or of the root.
     pub fn name(&self, id: Option<ScopeId>) -> &str {
         match id.and_then(|id| self.get(id)) {
@@ -456,6 +464,11 @@ pub(crate) fn breadcrumb(app: &mut PlexureApp, ui: &mut Ui) {
         for (i, id) in path.enumerate() {
             if i > 0 {
                 ui.weak("›");
+            }
+            if let Some(id) = id {
+                // The colour of the tabs of the scope.
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.0, Scopes::color(id));
             }
             let name = app.scopes.name(id).to_owned();
             let on = id == current;

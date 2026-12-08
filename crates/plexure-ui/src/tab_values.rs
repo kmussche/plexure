@@ -56,6 +56,10 @@ pub(crate) struct Fixed {
     /// The scope the tab was opened from, `None` for the root: the values it
     /// does not fix are those of the scope.
     pub scope: Option<ScopeId>,
+    /// A title the user gave the tab instead of the name of the node; the
+    /// marks for scope and values stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The context of that scope while it has one, set with the contexts.
     #[serde(skip)]
     parent: Option<ContextId>,
@@ -220,17 +224,90 @@ pub(crate) fn tab_name(tab: &Tab) -> String {
     }
 }
 
-/// What the title of a tab adds for its scope and values:
-/// ` · tuning [frequency=2, method=fft]`, or the instance of a duplicate
-/// without either.
-pub(crate) fn title_suffix(app: &PlexureApp, fixed: Option<&Fixed>, instance: u32) -> String {
+/// The longest title a tab has, in characters.
+const TITLE_LENGTH: usize = 40;
+
+/// The icon and the name of what a result tab shows, without what its values
+/// add: `("📋", "curves")`.
+fn icon_and_name(app: &PlexureApp, tab: &Tab) -> Option<(String, String)> {
+    match tab {
+        Tab::Table(target) => Some((icons::TABLE.to_owned(), target.label.clone())),
+        Tab::Image(target) => {
+            let figure = app.images.get(target).is_some_and(|i| i.figure);
+            let icon = if figure { icons::PLOT } else { icons::IMAGE };
+            Some((icon.to_owned(), target.label.clone()))
+        }
+        Tab::Value(key) => {
+            let title = crate::value_view::title(app, key);
+            let (icon, name) = title.split_once(' ')?;
+            Some((icon.to_owned(), name.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// The short title of a table, image or value tab: its icon, its name (or
+/// the title the user gave it), ` · scope` if it is of one, ` 📌n` for the
+/// values it fixes, and ` (k)` for a duplicate with neither. At most
+/// [`TITLE_LENGTH`] characters.
+pub(crate) fn short_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
+    let (icon, name) = icon_and_name(app, tab)?;
+    let fixed = app.fixed(tab);
+    let name = fixed.and_then(|f| f.title.as_deref()).unwrap_or(&name);
     let scope = fixed.and_then(|f| f.scope);
     let scope = scope.map(|s| format!(" · {}", app.scopes.name(Some(s))));
-    let values = fixed.map(|f| &f.values).filter(|v| !v.is_empty());
-    let values = values.map(|values| format!(" [{}]", summary(values, ", ")));
-    match (scope, values) {
-        (None, None) if instance > 0 => format!(" ({})", instance + 1),
+    let values = fixed.map(|f| f.values.len()).filter(|n| *n > 0);
+    let values = values.map(|n| format!(" {}{n}", icons::PIN));
+    let marks = match (scope, values) {
+        (None, None) if instance(tab) > 0 => format!(" ({})", instance(tab) + 1),
         (scope, values) => scope.unwrap_or_default() + &values.unwrap_or_default(),
+    };
+    Some(cut(&format!("{icon} {name}{marks}"), TITLE_LENGTH))
+}
+
+/// `text` of at most `length` characters, cut with "…".
+fn cut(text: &str, length: usize) -> String {
+    if text.chars().count() <= length {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(length - 1).collect();
+    format!("{kept}…")
+}
+
+/// What the tooltip of a result tab says: the node and what it shows, the
+/// scope, the values it fixes and which duplicate it is.
+pub(crate) fn details(app: &PlexureApp, tab: &Tab) -> Option<String> {
+    let (_, name) = icon_and_name(app, tab)?;
+    let kind = match tab {
+        Tab::Table(_) => "table",
+        Tab::Image(target) if app.images.get(target).is_some_and(|i| i.figure) => "plot",
+        Tab::Image(_) => "image",
+        _ => "value",
+    };
+    let mut lines = vec![format!("{name} ({kind})")];
+    let fixed = app.fixed(tab);
+    if let Some(scope) = fixed.and_then(|f| f.scope) {
+        let path = std::iter::once(None).chain(app.scopes.path(Some(scope)).into_iter().map(Some));
+        let names: Vec<&str> = path.map(|id| app.scopes.name(id)).collect();
+        lines.push(format!("Scope: {}", names.join(" › ")));
+    }
+    if let Some(fixed) = fixed.filter(|f| !f.values.is_empty()) {
+        lines.push(format!("Fixed values: {}", summary(&fixed.values, ", ")));
+    }
+    if instance(tab) > 0 {
+        lines.push(format!("Duplicate {} of this result", instance(tab) + 1));
+    }
+    Some(lines.join("\n"))
+}
+
+/// The colour a result tab is tinted with: that of its scope, or a neutral one
+/// when it only fixes values; none for the others.
+pub(crate) fn tint(app: &PlexureApp, tab: &Tab) -> Option<egui::Color32> {
+    let fixed = app.fixed(tab)?;
+    match fixed.scope {
+        Some(scope) => Some(crate::scopes::Scopes::color(scope)),
+        None if !fixed.values.is_empty() => Some(egui::Color32::from_rgb(130, 140, 160)),
+        None => None,
     }
 }
 
@@ -323,6 +400,13 @@ impl PlexureApp {
             Tab::Image(target) => self.images.get(target).map(|v| &v.fixed),
             Tab::Value(key) => self.trees.get(key).map(|v| &v.fixed),
             _ => None,
+        }
+    }
+
+    /// Gives a tab the title the user chose, or its own again.
+    pub(crate) fn set_title(&mut self, tab: &Tab, title: Option<String>) {
+        if let Some(fixed) = self.fixed_mut(tab) {
+            fixed.title = title.filter(|t| !t.trim().is_empty());
         }
     }
 

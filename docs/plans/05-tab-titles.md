@@ -71,3 +71,17 @@ only fixes values, so that tabs of one scope are recognised at a glance.
 - Spec, "Values per tab" and "Scopes": the short title, the tooltip, renaming,
   colours.
 - Guide: one sentence in each of those sections.
+
+## Done
+
+As planned, with these differences:
+
+- The custom title is a field `title` of `Fixed` (which every view already has and
+  saves), not of each of the three views: the same, in one place.
+- The colours came with step 1, in the same commit: `Scopes::color` (golden-angle hue),
+  `TabViewer::tab_style_override` blending the theme's own tab fills with the tint (so
+  the text stays readable in both themes), a dot in the breadcrumb of scopes.
+- The rename field is in the tab's context menu with the title "Title"; its text
+  restarts each time the menu is opened.
+- No Playwright test used titles with values, so none changed; the kittest tests that did
+  now expect `📌n`. No example: this is not something a script can use.
