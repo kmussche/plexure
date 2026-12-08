@@ -1,9 +1,9 @@
 //! Layered layout of a compute graph: one column per layer, explicit parameters in
 //! the first column, in front of the nodes. Those a node defines are in the column
-//! after it.
+//! after it. A table of metadata is in the column after the last node editing it.
 
 use egui::{Pos2, Rect, Vec2};
-use plexure_core::Graph;
+use plexure_core::{Graph, Metadata};
 
 pub const NODE_WIDTH: f32 = 230.0;
 pub const PARAM_WIDTH: f32 = 170.0;
@@ -20,11 +20,26 @@ const ROW_GAP: f32 = 24.0;
 pub struct Layout {
     pub nodes: Vec<Rect>,
     pub parameters: Vec<Rect>,
+    /// The tables of metadata, indexed by their ids.
+    pub tables: Vec<Rect>,
 }
 
-/// Height of a node box: header, optional doc line, one row per input.
-pub fn node_height(has_doc: bool, inputs: usize) -> f32 {
-    HEADER_HEIGHT + if has_doc { DOC_HEIGHT } else { 0.0 } + inputs as f32 * ROW_HEIGHT + PADDING
+/// Height of a node box: header, optional doc line, one row per input, and a
+/// row of the stored results of a `persist` node.
+pub fn node_height(has_doc: bool, inputs: usize, results: bool) -> f32 {
+    let rows = inputs + usize::from(results);
+    HEADER_HEIGHT + if has_doc { DOC_HEIGHT } else { 0.0 } + rows as f32 * ROW_HEIGHT + PADDING
+}
+
+/// The rows of a table of metadata: one per key, one for the shape and one per
+/// other field.
+pub fn table_rows(table: &Metadata) -> usize {
+    table.keys.len() + usize::from(table.region.is_some()) + table.fields.len()
+}
+
+/// Height of the box of a table: header and its rows.
+pub fn table_height(table: &Metadata) -> f32 {
+    HEADER_HEIGHT + table_rows(table).max(1) as f32 * ROW_HEIGHT + PADDING
 }
 
 impl Layout {
@@ -36,9 +51,16 @@ impl Layout {
             .iter()
             .map(|p| graph.parameter_layer(p.id, &layers))
             .collect();
+        // A table is in the column after the last node editing it.
+        let table_columns: Vec<usize> = graph
+            .metadata()
+            .iter()
+            .map(|t| graph.table_layer(t.id, &layers))
+            .collect();
         let layer_count = layers
             .iter()
             .chain(&columns)
+            .chain(&table_columns)
             .map(|l| l + 1)
             .max()
             .unwrap_or(0);
@@ -60,22 +82,45 @@ impl Layout {
             }
         }
 
+        let mut tables = vec![Rect::NOTHING; graph.metadata().len()];
+        let table_size = |table: &Metadata| Vec2::new(NODE_WIDTH, table_height(table));
+        for ((rect, table), &column) in tables.iter_mut().zip(graph.metadata()).zip(&table_columns)
+        {
+            if column == 0 {
+                *rect = place(0, table_size(table));
+            }
+        }
+
         let nodes = graph
             .nodes()
             .iter()
             .zip(&layers)
             .map(|(node, &layer)| {
-                let height = node_height(node.doc_summary().is_some(), node.inputs.len());
+                let height = node_height(
+                    node.doc_summary().is_some(),
+                    node.inputs.len(),
+                    node.storage.persist,
+                );
                 place(layer, Vec2::new(NODE_WIDTH, height))
             })
             .collect();
+        for ((rect, table), &column) in tables.iter_mut().zip(graph.metadata()).zip(&table_columns)
+        {
+            if column > 0 {
+                *rect = place(column, table_size(table));
+            }
+        }
         for (rect, &column) in parameters.iter_mut().zip(&columns) {
             if column > 0 {
                 *rect = place(column, size);
             }
         }
 
-        Self { nodes, parameters }
+        Self {
+            nodes,
+            parameters,
+            tables,
+        }
     }
 }
 

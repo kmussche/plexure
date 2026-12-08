@@ -794,6 +794,22 @@ use, which value of the condition it is for. Boxes win over edges. Clicking an e
 that shown, in a frame at the bottom left of the view, until something else is clicked, Escape
 is pressed or the graph changes.
 
+**Stored results and tables of metadata in the graph view.** The box of a `persist` node has a
+last row, `🗄 results · NODE@VERSION` (the name of its table without the script), with an output
+port of its own: the edges of `query(node, "history")` start there, since what the consumer gets
+is what is stored, not the result. Hovering it says which table and, where persistence is off,
+why; clicking it shows the stored results as a table tab, as the "Stored" button of the outputs
+does (only where there is a table to show).
+Each table declared with `@metadata` is a box of its own, in the colour of the database, with the
+class name and 🗄 in its header and a row for each key parameter (`key NAME`), for the shape field
+(`field: Rectangle  · shape`) and for each other field. Edges go from each node which edits it
+(`@image(annotate=Table)`) into the header and from the header to each input which queries it.
+The box is in the column after the last node which edits it (the first if none does), so edges to
+what queries it may go leftwards. It can be moved like other boxes, and clicking it selects it:
+with "Metadata queries" among the edges to highlight, the editors are upstream and what queries it
+downstream, and a node's highlighting passes through the tables on the way. The selection and the
+places of moved boxes are kept per file.
+
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
 again after panning or zooming.
 
@@ -1815,7 +1831,8 @@ cannot be read. All rows are read after each change and given to the node whole,
 meant for thousands of rows rather than millions.
 
 The graph view draws the edge of a query dashed, and says `history` or the name of the
-table at the input.
+table at the input. It starts at the node's row of stored results (see "Stored results and
+tables of metadata in the graph view"), not at its result port.
 
 ### Origin, recomputing and clearing
 In the output table, the menu of a node with `cache` or `persist` says whether the shown
@@ -2463,9 +2480,11 @@ saved are not given to nodes, and what is given changes only when the user saves
   the table, nor gets their result, and 🔄 and 🗑 do not pass the edge. It runs again when what
   it is given changes (also of `cache` and `persist` keys, by a digest of the data), so with `cache=True` every save leaves one more result in memory unless `cache_size` bounds them. Because
   nothing orders them, **a node can edit a table and query it**, and take from nodes which
-  query it, without a cycle: it is computed again after each save. The graph has an edge from
-  every node which edits the table to those which query it (not to itself), which orders
-  nothing; it is dashed in the graph view and followed by highlighting "Metadata queries".
+  query it, without a cycle: it is computed again after each save. A table of metadata is a
+  vertex of the graph (`Vertex::Table`): an edge goes from every node which edits it to the table
+  (`EdgeKind::Edits`) and from the table to every input which queries it (`EdgeKind::Table`), also
+  of the node which edits it. Neither orders anything; both are dashed in the graph view and
+  followed by highlighting "Metadata queries".
 
 **Storage.** In the SQLite database of the script (see "Database"), read and written by
 Plexure, also for scripts without `persist` nodes. For every table, two tables named

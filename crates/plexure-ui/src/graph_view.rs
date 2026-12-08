@@ -7,16 +7,20 @@ use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::{Binding, Edge, EdgeKind, Graph, Node, NodeId, ParamKey, Vertex};
+use plexure_core::{Binding, Edge, EdgeKind, Graph, Metadata, Node, NodeId, ParamKey, Vertex};
 use plexure_core::{Origin, Query};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
+/// The color of what is in the database: the tables of metadata, and the row of
+/// stored results of a node.
+pub(crate) const DATABASE_COLOR: Color32 = Color32::from_rgb(0x2b, 0x9a, 0xb8);
 
 /// A box that was dragged, and how far.
 #[derive(Clone, Copy, Debug)]
 pub enum Dragged {
     Node(usize, Vec2),
     Parameter(usize, Vec2),
+    Table(usize, Vec2),
 }
 
 /// What the user did with the graph.
@@ -30,6 +34,8 @@ pub struct Interaction {
     pub clicked_elsewhere: bool,
     /// The eye of a node was clicked: its preview opens or closes.
     pub preview_toggled: Option<plexure_core::NodeId>,
+    /// The row of the stored results of a node was clicked: they open as a table.
+    pub stored_clicked: Option<plexure_core::NodeId>,
 }
 
 /// How near the pointer has to be to an edge, in pixels of the screen.
@@ -63,6 +69,16 @@ pub(crate) fn edge_text(graph: &Graph, edge: &Edge) -> (String, Vec<String>) {
         match input {
             Some(input) => format!("{label} (input {})", input.name),
             None => label,
+        }
+    };
+    let vertex = |v: Vertex, input: Option<usize>| {
+        let text = vertex(v, input);
+        match (edge.kind, v) {
+            (EdgeKind::Query(_), Vertex::Node(_)) if v == edge.from => {
+                format!("{text} (stored results)")
+            }
+            (EdgeKind::Table | EdgeKind::Edits, Vertex::Table(_)) => format!("{text} (table)"),
+            _ => text,
         }
     };
     // The input is that of the node it comes from for a setter, else of the one
@@ -157,6 +173,15 @@ fn row_rect(rect: Rect, has_doc: bool, i: usize) -> Rect {
     )
 }
 
+/// The row of the stored results of `node`, if it has one: the one after its
+/// inputs.
+fn results_row(rect: Rect, node: &Node) -> Option<Rect> {
+    let doc = node.doc_summary().is_some();
+    node.storage
+        .persist
+        .then(|| row_rect(rect, doc, node.inputs.len()))
+}
+
 /// Text in a box. Not selectable, so that dragging it drags the box.
 fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
     ui.put(rect, egui::Label::new(text).truncate().selectable(false));
@@ -212,6 +237,8 @@ pub(crate) struct NodeMarks {
     pub cached_idle: bool,
     /// Its preview is open.
     pub previewing: bool,
+    /// The database has stored results of it which can be shown as a table.
+    pub stored: bool,
 }
 
 /// Side of a mark drawn as text.
@@ -356,6 +383,132 @@ fn result_eye(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMarks)
     clicked
 }
 
+/// The row of the stored results of a node, which opens them as a table when
+/// there are some to show.
+fn stored_row(ui: &mut Ui, row: Rect, node: &Node, marks: &NodeMarks, done: &mut Interaction) {
+    let version = node.storage.version.as_deref().unwrap_or("?");
+    let table = format!("{}@{version}", node.name);
+    let off = marks.persist.as_ref().and_then(|p| p.as_ref().err());
+    let color = if off.is_some() {
+        ui.visuals().weak_text_color()
+    } else {
+        DATABASE_COLOR
+    };
+    let text = format!("{} results · {table}", icons::DATABASE);
+    label(
+        ui,
+        row.shrink2(egui::vec2(10.0, 0.0)),
+        egui::RichText::new(text)
+            .color(color)
+            .monospace()
+            .size(12.0),
+    );
+    let hover = match off {
+        Some(why) => format!("Stored results of {}: persistence is off: {why}", node.name),
+        None if marks.stored => format!(
+            "Stored results of {}, in the table {table} of the database. \
+             Click to show them as a table.",
+            node.name
+        ),
+        None => format!(
+            "Stored results of {}, in the table {table} of the database. \
+             There are none to show yet.",
+            node.name
+        ),
+    };
+    let sense = if marks.stored {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let id = ui.scope_id().with(("stored-results", node.id.0));
+    let response = ui.interact(row, id, sense);
+    let name = format!("stored results of {}", node.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, marks.stored, &name));
+    if response.clicked() {
+        done.stored_clicked = Some(node.id);
+    }
+    response.on_hover_text(hover);
+}
+
+/// The box of a table of metadata: its name, then its keys, its shape and its
+/// other fields.
+fn draw_table(
+    ui: &mut Ui,
+    graph: &Graph,
+    layout: &Layout,
+    table: &Metadata,
+    highlight: &Highlight,
+    done: &mut Interaction,
+) {
+    let visuals = ui.visuals().clone();
+    let accent = Stroke::new(2.5, visuals.selection.stroke.color);
+    let stroke = Stroke::new(1.5, DATABASE_COLOR.gamma_multiply(0.8));
+    let rect = layout.tables[table.id.0];
+    let (clicked, delta) = box_area(ui, rect, Id::unique(("table-box", table.id.0)));
+    if clicked {
+        done.clicked = Some(Selection::Table(table.id));
+    }
+    if let Some(delta) = delta {
+        done.dragged = Some(Dragged::Table(table.id.0, delta));
+    }
+    let relation = highlight.tables.get(&table.id).copied();
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        6.0,
+        visuals.extreme_bg_color,
+        outline(relation, accent, stroke),
+        StrokeKind::Inside,
+    );
+    let header = Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_HEIGHT));
+    painter.rect_filled(header.shrink(2.5), 4.0, DATABASE_COLOR.gamma_multiply(0.25));
+    if let Some(color) = relation.and_then(Relation::color) {
+        painter.rect_filled(rect.shrink(1.5), 4.5, tint(color));
+    }
+    for x in [rect.left(), rect.right()] {
+        painter.circle_filled(Pos2::new(x, header.center().y), 3.5, stroke.color);
+    }
+    let kind = if table.many {
+        "metadata, many"
+    } else {
+        "metadata"
+    };
+    painter.text(
+        Pos2::new(header.right() - 10.0, header.center().y),
+        Align2::RIGHT_CENTER,
+        kind,
+        FontId::proportional(11.0),
+        visuals.weak_text_color(),
+    );
+    let inner = |r: Rect| r.shrink2(egui::vec2(10.0, 0.0));
+    let mut name = inner(header);
+    name.max.x = header.right() - 100.0;
+    label(
+        ui,
+        name,
+        egui::RichText::new(format!("{} {}", icons::DATABASE, table.name)).strong(),
+    );
+    let keys = table.keys.iter().map(|&parameter| {
+        let label = graph.parameter_label(ParamKey::Explicit { parameter });
+        format!("key {label}")
+    });
+    let region = table
+        .region
+        .iter()
+        .map(|r| format!("{}: {:?}  · shape", r.field, r.shape));
+    let fields = table.fields.iter().map(|f| format!("{}: {}", f.name, f.ty));
+    let rows: Vec<String> = keys.chain(region).chain(fields).collect();
+    for (i, text) in rows.into_iter().enumerate() {
+        let row = row_rect(rect, false, i);
+        label(
+            ui,
+            inner(row),
+            egui::RichText::new(text).monospace().size(12.0),
+        );
+    }
+}
+
 pub(crate) fn draw(
     ui: &mut Ui,
     graph: &Graph,
@@ -397,7 +550,12 @@ pub(crate) fn draw(
     };
 
     // The view is fitted to what is allocated, which painting alone is not.
-    for rect in layout.nodes.iter().chain(&layout.parameters) {
+    for rect in layout
+        .nodes
+        .iter()
+        .chain(&layout.parameters)
+        .chain(&layout.tables)
+    {
         ui.expand_to_include_rect(rect.expand(6.0));
     }
 
@@ -410,12 +568,24 @@ pub(crate) fn draw(
     let mut paths: Vec<(Edge, Vec<Pos2>)> = Vec::new();
     for edge in graph.edges() {
         let from = match edge.from {
-            Vertex::Node(node) => out_port(layout.nodes[node.0], header(node)),
+            Vertex::Node(node) => {
+                let rect = layout.nodes[node.0];
+                let results = matches!(edge.kind, EdgeKind::Query(_))
+                    .then(|| results_row(rect, &graph.nodes()[node.0]))
+                    .flatten();
+                match results {
+                    Some(row) => out_port(rect, row.center().y),
+                    None => out_port(rect, header(node)),
+                }
+            }
             Vertex::Parameter(parameter) => {
                 let p = layout.parameters[parameter.0];
                 out_port(p, p.center().y)
             }
-            Vertex::Table(_) => continue,
+            Vertex::Table(table) => {
+                let rect = layout.tables[table.0];
+                out_port(rect, rect.top() + HEADER_HEIGHT / 2.0)
+            }
         };
         let to = match edge.to {
             Vertex::Node(node) => {
@@ -433,7 +603,10 @@ pub(crate) fn draw(
                 let p = layout.parameters[parameter.0];
                 Pos2::new(p.left(), p.center().y)
             }
-            Vertex::Table(_) => continue,
+            Vertex::Table(table) => {
+                let rect = layout.tables[table.0];
+                Pos2::new(rect.left(), rect.top() + HEADER_HEIGHT / 2.0)
+            }
         };
         paths.push((edge, bezier(from, to, edge_stroke).flatten(Some(0.5))));
         match edge.kind {
@@ -518,6 +691,9 @@ pub(crate) fn draw(
     }
 
     ui.set_opacity(1.0);
+    for table in graph.metadata() {
+        draw_table(ui, graph, layout, table, highlight, &mut done);
+    }
     for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
         ui.set_opacity(if graph.inactive(node.id) {
@@ -713,6 +889,11 @@ pub(crate) fn draw(
                 edge_stroke.color,
             );
         }
+        if let Some(row) = results_row(rect, node) {
+            stored_row(ui, row, node, &marks, &mut done);
+            ui.painter()
+                .circle_filled(out_port(rect, row.center().y), 3.5, edge_stroke.color);
+        }
     }
     ui.set_opacity(1.0);
     inspect_edges(ui, graph, layout, &paths, pinned, accent, &mut done);
@@ -744,6 +925,7 @@ fn inspect_edges(
             .nodes
             .iter()
             .chain(&layout.parameters)
+            .chain(&layout.tables)
             .any(|rect| rect.contains(pos))
     };
     let hovered = pointer.filter(|pos| !over_box(*pos)).and_then(|pos| {
@@ -763,7 +945,7 @@ fn inspect_edges(
     let end = |vertex: Vertex| match vertex {
         Vertex::Node(node) => layout.nodes[node.0],
         Vertex::Parameter(parameter) => layout.parameters[parameter.0],
-        Vertex::Table(_) => Rect::NOTHING,
+        Vertex::Table(table) => layout.tables[table.0],
     };
     for edge in hovered.into_iter().chain(pinned) {
         if let Some((_, points)) = paths.iter().find(|(other, _)| *other == edge) {

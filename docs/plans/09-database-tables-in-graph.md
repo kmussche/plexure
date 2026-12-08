@@ -87,3 +87,22 @@ What the database holds becomes visible in the graph:
   lists vertices.
 - Example: none new. `examples/` already has metadata and `persist` nodes. Check that
   they look right.
+
+## Done
+
+As planned, with these differences:
+
+- `Vertex::Table`, `EdgeKind::Edits` and the table-to-consumer `EdgeKind::Table` are in step 1;
+  the whitepaper's table of edge kinds has them. `Graph::related` returns the tables reached
+  too (third element) and `ParamOrNode::Table` can start it. `Graph::layers` is unchanged: a
+  node querying a table (not one editing it) takes the table's column as before, which is the
+  column after its editors, so the table and its consumers share a column and edges from the
+  table to them run within it. `Graph::table_layer` places the box.
+- `query(node, "annotations")` does not exist (`Query` has only `History`); `query(Table)` is
+  `Binding::Table`, drawn from the table.
+- The results row says `🗄 results · NODE@VERSION`, not the full table name, which has the
+  script's path in it and is known to the session only; hover has the same and why persistence
+  is off. The row opens the stored table only where one can be shown (`Snapshot::storing`).
+- `BoxIdentity` has a `BoxKind` instead of a bool; `SCHEMA_VERSION` is 36.
+- The table box uses the 🗄 icon in its header (the fonts have no better one).
+- The examples were not looked at in the UI.

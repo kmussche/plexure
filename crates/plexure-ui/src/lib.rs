@@ -209,7 +209,16 @@ impl Request {
 type HighlightKey = (Option<Selection>, Option<HighlightSettings>);
 
 /// A box the user moved, identified so that it survives reloads.
-type BoxIdentity = (bool, String, String);
+type BoxIdentity = (BoxKind, String, String);
+
+/// What a box of the graph is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BoxKind {
+    Node,
+    Parameter,
+    Table,
+}
 
 /// Application state of the Plexure UI.
 pub struct PlexureApp {
@@ -415,12 +424,21 @@ impl std::fmt::Debug for PlexureApp {
 
 fn node_identity(graph: &Graph, i: usize) -> BoxIdentity {
     let node = &graph.nodes()[i];
-    (true, node.name.clone(), node.returns.clone())
+    (BoxKind::Node, node.name.clone(), node.returns.clone())
 }
 
 fn parameter_identity(graph: &Graph, i: usize) -> BoxIdentity {
     let parameter = &graph.parameters()[i];
-    (false, parameter.display_name(), parameter.ty.clone())
+    (
+        BoxKind::Parameter,
+        parameter.display_name(),
+        parameter.ty.clone(),
+    )
+}
+
+fn table_identity(graph: &Graph, i: usize) -> BoxIdentity {
+    let table = &graph.metadata()[i];
+    (BoxKind::Table, table.name.clone(), String::new())
 }
 
 impl PlexureApp {
@@ -558,6 +576,11 @@ impl PlexureApp {
         }
         for (i, rect) in self.layout.parameters.iter_mut().enumerate() {
             if let Some(&min) = self.moved.get(&parameter_identity(graph, i)) {
+                *rect = Rect::from_min_size(min, rect.size());
+            }
+        }
+        for (i, rect) in self.layout.tables.iter_mut().enumerate() {
+            if let Some(&min) = self.moved.get(&table_identity(graph, i)) {
                 *rect = Rect::from_min_size(min, rect.size());
             }
         }
@@ -1490,6 +1513,10 @@ impl PlexureApp {
         if let Some((_, edge)) = self.pinned_edge {
             graph_view::show_pinned(ui, &self.snapshot.graph, &edge);
         }
+        if let Some(node) = interaction.stored_clicked {
+            live_view::toggle_stored(self, node);
+            ui.ctx().request_repaint();
+        }
         if let Some(what) = interaction.clicked {
             self.toggle_selection(what);
             // The live view was already drawn with the old selection.
@@ -1510,6 +1537,10 @@ impl PlexureApp {
             Some(Dragged::Parameter(i, delta)) => {
                 layout.parameters[i] = layout.parameters[i].translate(delta);
                 (parameter_identity(&snapshot.graph, i), layout.parameters[i])
+            }
+            Some(Dragged::Table(i, delta)) => {
+                layout.tables[i] = layout.tables[i].translate(delta);
+                (table_identity(&snapshot.graph, i), layout.tables[i])
             }
         };
         moved.insert(identity, rect.min);

@@ -37,7 +37,7 @@ While a set is underway, this file has its table (between sets, its one example 
 | 06 | [Dates, times and durations in tables](06-dates-and-times.md) | M | – | done |
 | 07 | [Layout and aspect of interactive plots](07-plot-layout-options.md) | M | – | done |
 | 08 | [Previews of results in the graph](08-graph-result-previews.md) | M | 02 | done |
-| 09 | [Database tables in the graph](09-database-tables-in-graph.md) | L | 02 | ready |
+| 09 | [Database tables in the graph](09-database-tables-in-graph.md) | L | 02 | done |
 | 10 | [Jobs and exports](10-jobs-and-exports.md) | L | – | ready |
 
 The set is built on `feat/plans-feedback`.

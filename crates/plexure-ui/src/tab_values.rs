@@ -1019,6 +1019,7 @@ impl PlexureApp {
                     result,
                     cached_idle: cached.is_some_and(|set| set.contains(&node.id)),
                     previewing: self.previews.is_open(&node.name),
+                    stored: self.snapshot.storing.tables.contains_key(&node.id),
                 }
             })
             .collect()

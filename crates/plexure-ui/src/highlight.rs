@@ -1,6 +1,7 @@
 //! What is selected, and what is highlighted because of that.
 
 use egui::Color32;
+use plexure_core::MetadataId;
 use plexure_core::{Direction, EdgeGroup, Graph, NodeId, ParamKey, ParamOrNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,11 +16,12 @@ pub(crate) fn tint(color: Color32) -> Color32 {
     color.gamma_multiply(0.22)
 }
 
-/// The node or parameter the user clicked.
+/// The node, parameter or table of metadata the user clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection {
     Parameter(ParamKey),
     Node(NodeId),
+    Table(MetadataId),
 }
 
 /// Why something is highlighted.
@@ -49,6 +51,7 @@ impl Relation {
 pub struct Highlight {
     pub params: BTreeMap<ParamKey, Relation>,
     pub nodes: BTreeMap<NodeId, Relation>,
+    pub tables: BTreeMap<MetadataId, Relation>,
 }
 
 /// Which of what is related to the selection is highlighted.
@@ -94,6 +97,7 @@ impl Highlight {
         let start = match selection {
             Selection::Parameter(key) => ParamOrNode::Parameter(key),
             Selection::Node(node) => ParamOrNode::Node(node),
+            Selection::Table(table) => ParamOrNode::Table(table),
         };
         if let Some(settings) = settings {
             let (up, down) = match settings.directions {
@@ -106,18 +110,22 @@ impl Highlight {
                 (down, Direction::Downstream, Relation::Downstream),
             ];
             for (_, direction, relation) in ways.into_iter().filter(|way| way.0) {
-                let (nodes, params, _) = graph.related(start, direction, &settings.edges);
+                let (nodes, params, tables) = graph.related(start, direction, &settings.edges);
                 highlight
                     .nodes
                     .extend(nodes.into_iter().map(|n| (n, relation)));
                 highlight
                     .params
                     .extend(params.into_iter().map(|p| (p, relation)));
+                highlight
+                    .tables
+                    .extend(tables.into_iter().map(|t| (t, relation)));
             }
         }
         match selection {
             Selection::Parameter(key) => highlight.params.insert(key, Relation::Selected),
             Selection::Node(node) => highlight.nodes.insert(node, Relation::Selected),
+            Selection::Table(table) => highlight.tables.insert(table, Relation::Selected),
         };
         highlight
     }

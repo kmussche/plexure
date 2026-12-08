@@ -581,6 +581,7 @@ fn highlighted(params: &[(ParamKey, Relation)], nodes: &[(usize, Relation)]) -> 
     Highlight {
         params: params.iter().copied().collect(),
         nodes: nodes.iter().map(|&(n, r)| (NodeId(n), r)).collect(),
+        ..Highlight::default()
     }
 }
 
@@ -6701,4 +6702,192 @@ fn previews_of_nodes_which_are_gone_are_closed() {
     });
     steps(&mut harness);
     assert!(harness.state().previews.is_empty());
+}
+
+/// `img(k)` edited by the table `Cell` (kept by `k`, with a shape and a field), `stats` which
+/// queries it, and a `persist` node `measure` which `trend` queries the history of.
+fn tables_and_stored_results() -> Graph {
+    use plexure_core::graph::{Annotate, LayerField, Metadata, Query, Region, ShapeKind};
+    let mut g = GraphBuilder::new();
+    let k = g.add_parameter("int", Some("k".into()));
+    let img = g
+        .add_node(
+            "img",
+            None,
+            vec![input("k", "int", Binding::Parameter { parameter: k })],
+            "ndarray",
+        )
+        .unwrap();
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
+    let mut table = Metadata::new("Cell", vec![k], true);
+    table.region = Some(Region {
+        field: "area".into(),
+        shape: ShapeKind::Rectangle,
+    });
+    table.fields.push(LayerField {
+        name: "note".into(),
+        ty: "str".into(),
+        choices: None,
+        default: String::new(),
+    });
+    let table = g.push_table(table);
+    g.nodes[img.0].annotate = Some(Annotate {
+        tables: vec![table],
+    });
+    let own = Binding::Table { table, all: false };
+    g.add_node("stats", None, vec![input("cells", "int", own)], "int")
+        .unwrap();
+    let measure = g.add_node("measure", None, vec![], "float").unwrap();
+    g.nodes[measure.0].storage = plexure_core::Storage {
+        persist: true,
+        version: Some("1".into()),
+        ..plexure_core::Storage::default()
+    };
+    let history = Binding::Query {
+        node: measure,
+        what: Query::History,
+    };
+    g.add_node(
+        "trend",
+        None,
+        vec![input("history", "DataFrame", history)],
+        "int",
+    )
+    .unwrap();
+    g.build().unwrap()
+}
+
+#[test]
+fn a_table_of_metadata_is_a_box_with_its_keys_and_fields_which_highlights_its_editors_and_readers()
+{
+    let graph = tables_and_stored_results();
+    let (_, mut harness) = connected(graph.clone());
+    steps(&mut harness);
+    harness.get_by_label("🗄 Cell");
+    harness.get_by_label("key k");
+    harness.get_by_label("area: Rectangle  · shape");
+    harness.get_by_label("note: str");
+
+    // After its editor, and not where what queries it is.
+    let layout = harness.state().layout().clone();
+    assert_eq!(layout.tables.len(), 1);
+    assert!(layout.tables[0].min.x >= layout.nodes[0].max.x);
+    assert!(!layout.tables[0].intersects(layout.nodes[1]));
+
+    // Clicking the box selects it.
+    let at = layout.tables[0].center();
+    let at = harness.state().graph_to_screen() * at;
+    harness.drag_at(at);
+    harness.drop_at(at);
+    steps(&mut harness);
+    let table = plexure_core::MetadataId(0);
+    assert_eq!(harness.state().selection, Some(Selection::Table(table)));
+
+    // With the edges of tables followed, the editor is upstream and what queries
+    // it downstream.
+    let settings = HighlightSettings {
+        directions: Directions::Both,
+        edges: [EdgeGroup::Annotations].into(),
+    };
+    let highlight = Highlight::of(&graph, Some(Selection::Table(table)), Some(&settings));
+    assert_eq!(highlight.tables.get(&table), Some(&Relation::Selected));
+    assert_eq!(highlight.nodes.get(&NodeId(0)), Some(&Relation::Upstream));
+    assert_eq!(highlight.nodes.get(&NodeId(1)), Some(&Relation::Downstream));
+    assert_eq!(highlight.nodes.len(), 2);
+    // And the table is part of the way from a node which queries it.
+    let highlight = Highlight::of(&graph, Some(Selection::Node(NodeId(1))), Some(&settings));
+    assert_eq!(highlight.tables.get(&table), Some(&Relation::Upstream));
+
+    // It is where it was moved to after a reload.
+    let moved = egui::pos2(-40.0, 500.0);
+    harness
+        .state_mut()
+        .moved
+        .insert(table_identity(&graph, 0), moved);
+    harness.state_mut().relayout();
+    assert_eq!(harness.state().layout().tables[0].min, moved);
+}
+
+#[test]
+fn an_edge_through_a_table_says_what_it_is_when_hovered() {
+    let (_, mut harness) = connected(tables_and_stored_results());
+    steps(&mut harness);
+    let layout = harness.state().layout().clone();
+    let header = layout::HEADER_HEIGHT / 2.0;
+    // Editor to table: from the header of the first to the header of the second.
+    let from = egui::pos2(layout.nodes[0].right(), layout.nodes[0].top() + header);
+    let to = egui::pos2(layout.tables[0].left(), layout.tables[0].top() + header);
+    let middle = harness.state().graph_to_screen() * from.lerp(to, 0.5);
+    harness.hover_at(middle);
+    steps(&mut harness);
+    harness.get_by_label_contains("edits edge");
+    harness.get_by_label_contains("img -> Cell (table)");
+}
+
+#[test]
+fn a_persist_node_has_a_row_of_stored_results_which_opens_them_and_where_history_edges_start() {
+    let graph = tables_and_stored_results();
+    let measure = NodeId(2);
+    let table = plexure_core::database::table(&graph, measure, "a.py").unwrap();
+    let mock = Mock::new(graph.clone());
+    mock.update(|s| {
+        s.engine.set_database(Some(plexure_core::Database {
+            annotations: Default::default(),
+            disabled: Default::default(),
+            results: Box::<TwoRows>::default(),
+            tables: [(measure, Ok(table))].into(),
+            mismatched: Default::default(),
+            data: None,
+        }));
+        let graph = s.engine.graph().clone();
+        s.engine.set_graph(graph);
+    });
+    let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
+    let mut harness = harness(app);
+    steps(&mut harness);
+    harness.get_by_label("🗄 results · measure@1");
+    // The box has room for it, and no other node has one.
+    let layout = harness.state().layout().clone();
+    let row_top = layout.nodes[2].top() + layout::HEADER_HEIGHT;
+    assert_eq!(
+        layout.nodes[2].height(),
+        layout::node_height(false, 0, true)
+    );
+    assert_eq!(
+        layout.nodes[3].height(),
+        layout::node_height(false, 1, false)
+    );
+
+    // The history edge starts at the row's port, not at the header.
+    let row = row_top + layout::ROW_HEIGHT / 2.0;
+    let from = egui::pos2(layout.nodes[2].right(), row);
+    let input = layout.nodes[3].top() + layout::HEADER_HEIGHT + layout::ROW_HEIGHT / 2.0;
+    let to = egui::pos2(layout.nodes[3].left(), input);
+    let middle = harness.state().graph_to_screen() * from.lerp(to, 0.5);
+    harness.hover_at(middle);
+    steps(&mut harness);
+    harness.get_by_label_contains("history query edge");
+    harness.get_by_label_contains("measure (stored results) -> trend (input history)");
+    harness.hover_at(egui::pos2(0.0, 0.0));
+    steps(&mut harness);
+
+    // Clicking the row opens the stored results as a table.
+    assert!(
+        harness
+            .state()
+            .snapshot()
+            .storing
+            .tables
+            .contains_key(&measure)
+    );
+    let click = |harness: &mut Harness<'static, PlexureApp>| {
+        let pos = harness.state().graph_to_screen() * egui::pos2(from.x - 40.0, row);
+        harness.hover_at(pos);
+        harness.drag_at(pos);
+        harness.drop_at(pos);
+        steps(harness);
+        steps(harness);
+    };
+    click(&mut harness);
+    assert_eq!(harness.state().shown_tables().len(), 1);
 }

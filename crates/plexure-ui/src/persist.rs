@@ -14,7 +14,7 @@ use crate::row_items::RowItem;
 use crate::scopes::Scopes;
 use crate::table_view::TableView;
 use crate::value_view::{Target, TreeKey, ValueView};
-use crate::{BoxIdentity, HighlightSettings, OnChange, PlexureApp, Selection};
+use crate::{BoxIdentity, BoxKind, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{
@@ -107,8 +107,8 @@ struct File<T, I, V> {
     moved: Vec<(BoxIdentity, [f32; 2])>,
     /// The visible part of the graph.
     view: Option<[f32; 4]>,
-    /// Whether it is a node, and its name or the label of the parameter.
-    selection: Option<(bool, String)>,
+    /// What it is, and its name or the label of the parameter.
+    selection: Option<(BoxKind, String)>,
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(TreeKey, V)>,
@@ -151,21 +151,29 @@ fn parse<T: DeserializeOwned>(entries: &BTreeMap<String, String>, key: &str) -> 
     serde_json::from_str(entries.get(key)?).ok()
 }
 
-fn selection_identity(graph: &Graph, selection: Selection) -> Option<(bool, String)> {
+fn selection_identity(graph: &Graph, selection: Selection) -> Option<(BoxKind, String)> {
     match selection {
-        Selection::Node(id) => Some((true, graph.node(id)?.name.clone())),
-        Selection::Parameter(key) => Some((false, graph.parameter_label(key))),
+        Selection::Node(id) => Some((BoxKind::Node, graph.node(id)?.name.clone())),
+        Selection::Parameter(key) => Some((BoxKind::Parameter, graph.parameter_label(key))),
+        Selection::Table(id) => Some((BoxKind::Table, graph.table(id)?.name.clone())),
     }
 }
 
-fn find_selection(graph: &Graph, (is_node, name): &(bool, String)) -> Option<Selection> {
-    if *is_node {
-        let node = graph.nodes().iter().find(|n| &n.name == name)?;
-        Some(Selection::Node(node.id))
-    } else {
-        let mut keys = graph.parameter_keys().into_iter();
-        let key = keys.find(|&k| &graph.parameter_label(k) == name)?;
-        Some(Selection::Parameter(key))
+fn find_selection(graph: &Graph, (kind, name): &(BoxKind, String)) -> Option<Selection> {
+    match kind {
+        BoxKind::Node => {
+            let node = graph.nodes().iter().find(|n| &n.name == name)?;
+            Some(Selection::Node(node.id))
+        }
+        BoxKind::Parameter => {
+            let mut keys = graph.parameter_keys().into_iter();
+            let key = keys.find(|&k| &graph.parameter_label(k) == name)?;
+            Some(Selection::Parameter(key))
+        }
+        BoxKind::Table => {
+            let table = graph.metadata().iter().find(|t| &t.name == name)?;
+            Some(Selection::Table(table.id))
+        }
     }
 }
 

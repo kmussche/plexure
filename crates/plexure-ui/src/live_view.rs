@@ -1277,6 +1277,18 @@ fn stored_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let hint = "Show the results in the database as a table";
     // Closing it needs no session.
     if menu_entry(ui, open || app.connected(), button, &label, hint) {
+        toggle_stored(app, id);
+    }
+}
+
+/// Opens the stored results of a node as a table, or closes it.
+pub(crate) fn toggle_stored(app: &mut PlexureApp, id: NodeId) {
+    let Some(node) = app.snapshot.graph.node(id) else {
+        return;
+    };
+    let target = Target::stored(&node.name);
+    let open = app.tables.get(&target).is_some_and(|t| t.open);
+    if open || app.connected() {
         app.requests.push(Request::new(Tab::Table(target), false));
     }
 }
