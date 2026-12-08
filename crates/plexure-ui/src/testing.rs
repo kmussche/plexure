@@ -118,6 +118,8 @@ pub struct MockState {
     pub cells: Option<fn(usize, u64) -> String>,
     /// Requests of interactive plots, and the answers not taken yet.
     pub frame_queries: Vec<InteractQuery>,
+    /// Frames say the plot lays itself out (plotnine).
+    pub own_layout: bool,
     pub frames: Vec<FrameData>,
     pub hold_frames: bool,
     pub tool: ToolMode,
@@ -437,6 +439,7 @@ impl Mock {
             back: state.history.0,
             forward: state.history.1,
             drawn: None,
+            own_layout: state.own_layout,
         };
         state.frames.push(FrameData::new(&query, Ok(frame)));
     }

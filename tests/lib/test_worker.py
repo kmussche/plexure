@@ -2976,3 +2976,131 @@ def test_transforms_apply_to_what_inputs_are_given(start):
     assert failed["event"] == "failed"
     assert "the transform of input `broken` failed" in failed["failure"]["message"]
     assert "TypeError: list indices" in failed["failure"]["details"]
+
+
+def interact_directly(figure, **query):
+    """What ``Interaction.handle`` says about ``figure`` after a request in this process."""
+    from plexure import _interact
+
+    interaction = figure.__dict__.setdefault("_test_interaction", None)
+    if interaction is None:
+        interaction = _interact.Interaction(figure)
+        figure.__dict__["_test_interaction"] = interaction
+    request = {
+        "width": 800,
+        "height": 300,
+        "dpi_percent": 100,
+        "full": True,
+        "events": [],
+        **query,
+    }
+    return interaction.handle(request)
+
+
+def image_figure():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import numpy as np
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=(4, 3))
+    axes = figure.subplots()
+    axes.imshow(np.arange(100.0).reshape(10, 10))
+    axes.set_title("a long title\nof two lines")
+    return figure
+
+
+def _aspect_is_chosen_for_one_request_only():
+    figure = image_figure()
+    (axes,) = figure.axes
+    before = (axes.get_aspect(), axes.get_adjustable(), figure.get_layout_engine())
+
+    def width(meta):
+        left, _, right, _ = meta["axes"][0]["rect"]
+        return right - left
+
+    drawn, _ = interact_directly(figure)
+    fill, _ = interact_directly(figure, aspect="equal_fill")
+    # The axes take nearly the whole wide area, which equal scales and a box do not.
+    assert width(fill) > 0.7 * 800 > width(drawn)
+    assert (axes.get_aspect(), axes.get_adjustable()) == before[:2]
+    # Equal scales: the x range was extended, not stretched.
+    equal, _ = interact_directly(figure, aspect="equal_fill")
+    assert width(equal) == pytest.approx(width(fill))
+    free, _ = interact_directly(figure, aspect="free")
+    assert width(free) > 0.7 * 800
+    # Back to what was drawn.
+    again, _ = interact_directly(figure)
+    assert width(again) == pytest.approx(width(drawn))
+    assert figure.get_layout_engine() is before[2]
+
+
+def _equal_scales_stay_when_zooming_with_filled_area():
+    figure = image_figure()
+    meta, _ = interact_directly(figure, aspect="equal_fill")
+    left, top, right, bottom = meta["axes"][0]["rect"]
+    middle = ((left + right) / 2, (top + bottom) / 2)
+    meta, _ = interact_directly(
+        figure, aspect="equal_fill", events=[scroll(*middle, 2)]
+    )
+    (axes,) = figure.axes
+    left, top, right, bottom = meta["axes"][0]["rect"]
+    xs, ys = axes.get_xlim(), axes.get_ylim()
+    scale_x = (right - left) / abs(xs[1] - xs[0])
+    scale_y = (bottom - top) / abs(ys[1] - ys[0])
+    assert scale_x == pytest.approx(scale_y, rel=1e-3)
+
+
+def _layout_is_chosen_for_one_request_only():
+    figure = image_figure()
+    (axes,) = figure.axes
+    assert figure.get_layout_engine() is None
+    drawn, _ = interact_directly(figure)
+    tight, _ = interact_directly(figure, layout="tight")
+    assert tight["axes"][0]["rect"] != drawn["axes"][0]["rect"]
+    assert figure.get_layout_engine() is None
+    # Kept at the next request with the same choice.
+    kept, _ = interact_directly(figure, layout="tight")
+    assert kept["axes"][0]["rect"] == tight["axes"][0]["rect"]
+    constrained, _ = interact_directly(figure, layout="constrained")
+    assert constrained["axes"][0]["rect"] != drawn["axes"][0]["rect"]
+    back, _ = interact_directly(figure)
+    assert back["axes"][0]["rect"] == drawn["axes"][0]["rect"]
+    assert figure.get_layout_engine() is None
+    assert axes.get_position(original=True).bounds == pytest.approx(
+        (0.125, 0.11, 0.775, 0.77)
+    )
+
+
+def _in_child(check):
+    """Runs ``check`` (a function of this module) in a Python process of its own, as
+    ``_layouts`` does: importing matplotlib in the process of the tests crashed the
+    wheel check (a segmentation fault importing numpy)."""
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [str(Path(plexure.__file__).parents[1]), str(Path(__file__).parent)]
+        ),
+        "MPLBACKEND": "Agg",
+    }
+    subprocess.run(
+        [sys.executable, "-c", f"import test_worker; test_worker.{check}()"],
+        env=env,
+        check=True,
+    )
+
+
+def test_aspect_of_interactive_plots_is_chosen_for_one_request_only():
+    require("matplotlib")
+    _in_child("_aspect_is_chosen_for_one_request_only")
+
+
+def test_equal_scales_stay_when_zooming_with_filled_area():
+    require("matplotlib")
+    _in_child("_equal_scales_stay_when_zooming_with_filled_area")
+
+
+def test_layout_of_interactive_plots_is_chosen_for_one_request_only():
+    require("matplotlib")
+    _in_child("_layout_is_chosen_for_one_request_only")

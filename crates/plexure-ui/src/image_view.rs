@@ -23,7 +23,7 @@ use plexure_core::ItemState;
 use plexure_core::tree::Path;
 use plexure_core::{
     Edit, ImageContent, ImageData, ImageInfo, ImageQuery, NodeId, PLOT_SIZES, Pixels, PlotBackend,
-    PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
+    PlotAspect, PlotLayout, PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
 };
 use plexure_core::{UiAction, UiQuery};
 use resvg::{tiny_skia, usvg};
@@ -586,10 +586,10 @@ fn contents(
     ui.horizontal_wrapped(|ui| {
         if info.figure {
             if fetches {
-                switched = plot_controls(app, ui, node, view, defaults);
+                switched = plot_controls(app, ui, node, view, defaults, false);
             } else {
                 ui.add_enabled_ui(false, |ui| {
-                    ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults));
+                    ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults, false));
                 });
             }
             ui.separator();
@@ -1013,6 +1013,7 @@ fn plot_controls(
     node: &str,
     view: &mut ImageView,
     defaults: PlotSettings,
+    own_layout: bool,
 ) -> bool {
     let before = view.plot.unwrap_or(defaults);
     let mut settings = before;
@@ -1035,6 +1036,42 @@ fn plot_controls(
         .on_hover_text("Use the defaults: as the node says, with its `@plot` if it has one");
     named(&reset, "defaults", false);
 
+    if settings.interactive {
+        ui.separator();
+        ui.add_enabled_ui(!own_layout, |ui| {
+            let hint = if own_layout {
+                "plotnine lays out its plots itself"
+            } else {
+                "The layout engine, whatever the code set up; only here"
+            };
+            ui.menu_button(format!("Layout: {}", settings.layout.label()), |ui| {
+                for layout in PlotLayout::ALL {
+                    let chosen = settings.layout == layout;
+                    let item = ui.selectable_label(chosen, layout.label());
+                    named(&item, &format!("layout {:?}", layout), chosen);
+                    if item.clicked() {
+                        settings.layout = layout;
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(hint);
+        });
+        ui.menu_button(format!("Aspect: {}", settings.aspect.label()), |ui| {
+            for aspect in PlotAspect::ALL {
+                let chosen = settings.aspect == aspect;
+                let item = ui.selectable_label(chosen, aspect.label());
+                named(&item, &format!("aspect {:?}", aspect), chosen);
+                if item.clicked() {
+                    settings.aspect = aspect;
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("The aspect of the axes, whatever the code set up; only here");
+    }
     if !settings.interactive {
         ui.separator();
         for (backend, name, text, hint) in [
@@ -1144,6 +1181,9 @@ fn interactive(
         live.drawing = app.plugin(name).and_then(|plugin| plugin.drawing());
     }
     live.source = source.clone();
+    let chosen = view.plot.unwrap_or(defaults);
+    live.set_overrides(chosen.layout, chosen.aspect);
+    let own_layout = live.own_layout();
     let drawn = source.is_some();
     let shown_at = ui.available_rect_before_wrap();
     let mut switched = false;
@@ -1157,10 +1197,10 @@ fn interactive(
         }
         if offline {
             ui.add_enabled_ui(false, |ui| {
-                ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults));
+                ui.horizontal(|ui| plot_controls(app, ui, node, view, defaults, own_layout));
             });
         } else {
-            switched = plot_controls(app, ui, node, view, defaults);
+            switched = plot_controls(app, ui, node, view, defaults, own_layout);
         }
     });
     if switched {

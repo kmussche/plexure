@@ -481,6 +481,8 @@ mod tests {
             height: 2,
             dpi_percent: 100,
             full: false,
+            layout: Default::default(),
+            aspect: Default::default(),
             events: Vec::new(),
             held: serde_json::Value::Null,
             context: ROOT,

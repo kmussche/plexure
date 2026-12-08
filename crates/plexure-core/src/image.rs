@@ -75,6 +75,65 @@ pub enum PlotResolution {
     PlotArea,
 }
 
+/// The layout engine an interactive plot is drawn with, whatever its code set up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotLayout {
+    /// The figure's own.
+    #[default]
+    AsDrawn,
+    Tight,
+    Constrained,
+}
+
+impl PlotLayout {
+    pub const ALL: [Self; 3] = [Self::AsDrawn, Self::Tight, Self::Constrained];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AsDrawn => "As drawn",
+            Self::Tight => "Tight",
+            Self::Constrained => "Constrained",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::AsDrawn
+    }
+}
+
+/// The aspect of the axes of an interactive plot, whatever its code set up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotAspect {
+    /// The axes' own.
+    #[default]
+    AsDrawn,
+    /// Equal scales, the axes shrinking to a box (as `imshow` does).
+    Equal,
+    /// Equal scales, the data limits extended to fill the area.
+    EqualFill,
+    /// The axes stretch to the area.
+    Free,
+}
+
+impl PlotAspect {
+    pub const ALL: [Self; 4] = [Self::AsDrawn, Self::Equal, Self::EqualFill, Self::Free];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AsDrawn => "As drawn",
+            Self::Equal => "Equal",
+            Self::EqualFill => "Equal, filling the area",
+            Self::Free => "Free",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::AsDrawn
+    }
+}
+
 /// How a plot is drawn: as chosen in its tab, or by default for the plots of a
 /// node (the `plot` decorator).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +148,11 @@ pub struct PlotSettings {
     /// plot is then drawn at the size of its tab, whatever else is chosen. The
     /// default; otherwise it is a picture, drawn as the rest says.
     pub interactive: bool,
+    /// For interactive plots only: pictures show what the code draws.
+    #[serde(skip_serializing_if = "PlotLayout::is_default")]
+    pub layout: PlotLayout,
+    #[serde(skip_serializing_if = "PlotAspect::is_default")]
+    pub aspect: PlotAspect,
 }
 
 impl Default for PlotSettings {
@@ -99,6 +163,8 @@ impl Default for PlotSettings {
             width: 1280,
             height: 960,
             interactive: true,
+            layout: PlotLayout::AsDrawn,
+            aspect: PlotAspect::AsDrawn,
         }
     }
 }

@@ -1533,6 +1533,8 @@ async fn frames_are_gzipped_for_who_takes_that() {
         height: 4,
         dpi_percent: 100,
         full: true,
+        layout: Default::default(),
+        aspect: Default::default(),
         events: Vec::new(),
         held: serde_json::Value::Null,
         context: ROOT_CONTEXT,

@@ -77,3 +77,13 @@ show exactly what the code draws: the menus are not offered there.
 ## Out of scope
 
 - Setting these from code (`@plot(...)`). Overrides for pictures.
+
+## Done
+
+As planned, with these details:
+
+- The menus are menu buttons ("Layout: ...", "Aspect: ...") in the bar after the "Interactive" checkbox, and the figure says whether it lays itself out (`Frame::own_layout`, set by the worker for plotnine), which disables Layout with the hint. Tight and constrained were not tried on plotnine figures: plotnine sets its own layout engine, which is kept.
+- Colour bars and axes which are not rectilinear keep their aspect. With both axes shared, "equal, filling the area" uses a box (matplotlib refuses `datalim` there).
+- After "equal, filling the area" the data limits are extended by matplotlib at drawing; they are put back to what they were when it was chosen when another aspect is chosen (navigation done meanwhile is lost). Otherwise the limits are the figure's, as with any navigation.
+- Positions of the axes made by an overriding layout are kept between requests and put back to the figure's own after each, so that the layout is not made again while navigating.
+- `SCHEMA_VERSION` is 35.

@@ -14,7 +14,8 @@ use egui::{
 };
 use plexure_core::tree::Path;
 use plexure_core::{
-    AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PLOT_SIZES, PlotEvent, ToolMode,
+    AxesArea, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PLOT_SIZES, PlotAspect, PlotEvent,
+    PlotLayout, ToolMode,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,6 +97,8 @@ pub(crate) struct Live {
     frames: u64,
     /// The pictures are of an earlier run.
     stale: bool,
+    /// The layout and aspect the tab chose, sent with every request.
+    overrides: (PlotLayout, PlotAspect),
     /// The buttons held, which were pressed on the plot.
     held: BTreeSet<u8>,
     /// Where the left one was pressed, in points from the corner of the plot.
@@ -113,6 +116,19 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    /// Takes what the tab chose to override; a change draws it again.
+    pub(crate) fn set_overrides(&mut self, layout: PlotLayout, aspect: PlotAspect) {
+        if self.overrides != (layout, aspect) {
+            self.overrides = (layout, aspect);
+            self.stale = true;
+        }
+    }
+
+    /// Whether the plot lays itself out, so that its layout cannot be chosen.
+    pub(crate) fn own_layout(&self) -> bool {
+        self.frame.own_layout
+    }
+
     pub(crate) fn awaits(&self, data: &FrameData) -> bool {
         self.awaiting
             .is_some_and(|(serial, _)| serial == data.serial && self.run == data.run)
@@ -651,6 +667,8 @@ impl Live {
             dpi_percent: (size.scale * 100.0).round() as u32,
             full: wanted,
             events: self.events.send(),
+            layout: self.overrides.0,
+            aspect: self.overrides.1,
             held: self
                 .drawing
                 .as_ref()

@@ -13,7 +13,7 @@ use plexure_core::{EdgeGroup, GraphBuilder};
 use plexure_core::{ImageInfo, ImageSpec, Shape};
 use plexure_core::{Limits, ValueChoice};
 use plexure_core::{Outcome, RunRecord};
-use plexure_core::{PlotBackend, PlotRender, PlotSettings, PyodideMode, RenderSize};
+use plexure_core::{PlotAspect, PlotBackend, PlotLayout, PlotRender, PlotSettings, PyodideMode, RenderSize};
 use plexure_core::{PlotEvent, ToolMode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -4657,6 +4657,69 @@ fn the_bar_switches_between_interactive_and_picture() {
     choose(&mut harness, "defaults plot");
     assert!(has(&harness, "home plot"));
     assert!(!has(&harness, "backend svg plot"));
+}
+
+#[test]
+fn layout_and_aspect_are_chosen_in_the_bar_of_an_interactive_plot_only() {
+    let (mock, mut harness) = with_interactive_plot();
+    assert!(has(&harness, "Layout: As drawn"));
+    assert!(has(&harness, "Aspect: As drawn"));
+    {
+        let state = mock.0.borrow();
+        let last = state.frame_queries.last().unwrap();
+        assert_eq!((last.layout, last.aspect), Default::default());
+    }
+    let asked = mock.0.borrow().frame_queries.len();
+    choose(&mut harness, "Aspect: As drawn");
+    choose(&mut harness, "aspect EqualFill plot");
+    choose(&mut harness, "Layout: As drawn");
+    choose(&mut harness, "layout Tight plot");
+    {
+        let state = mock.0.borrow();
+        assert!(state.frame_queries.len() > asked);
+        let last = state.frame_queries.last().unwrap();
+        assert_eq!(last.layout, PlotLayout::Tight);
+        assert_eq!(last.aspect, PlotAspect::EqualFill);
+        assert!(last.full);
+    }
+    // A picture takes none of it, and keeps the choice for later.
+    choose(&mut harness, "interactive plot");
+    assert!(!has(&harness, "Layout: Tight"));
+    assert!(!has(&harness, "Aspect: Equal, filling the area"));
+    choose(&mut harness, "interactive plot");
+    assert!(has(&harness, "Layout: Tight"));
+    assert!(has(&harness, "Aspect: Equal, filling the area"));
+}
+
+#[test]
+fn plotnine_lays_out_its_plots_itself() {
+    let (mock, mut harness) = with_interactive_plot();
+    mock.0.borrow_mut().own_layout = true;
+    choose(&mut harness, "home plot");
+    assert!(disabled(&harness, "Layout: As drawn"));
+    assert!(!disabled(&harness, "Aspect: As drawn"));
+}
+
+#[test]
+fn layout_and_aspect_are_as_they_were_after_a_restart() {
+    let mock = of_file(plot_graph());
+    let memory = Memory::default();
+    let mut harness = started(&mock, &memory);
+    let run = mock.run_of(0);
+    finish_plot(&mock, run);
+    steps(&mut harness);
+    harness.get_by_label("show plot of plot").click();
+    steps(&mut harness);
+    choose(&mut harness, "Aspect: As drawn");
+    choose(&mut harness, "aspect Free plot");
+    drop(harness);
+
+    mock.0.borrow_mut().frame_queries.clear();
+    let mut harness = started(&mock, &memory);
+    steps(&mut harness);
+    assert!(has(&harness, "Aspect: Free"));
+    let state = mock.0.borrow();
+    assert_eq!(state.frame_queries.last().unwrap().aspect, PlotAspect::Free);
 }
 
 #[test]

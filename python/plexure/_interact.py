@@ -69,8 +69,10 @@ def _color(color) -> list[int]:
 class Interaction:
     """What is going on with one interactive figure."""
 
-    def __init__(self, figure) -> None:
+    def __init__(self, figure, own_layout: bool = False) -> None:
         self.figure = figure
+        # Whether the plot lays itself out (plotnine), which cannot be overridden.
+        self.own_layout = own_layout
         self.canvas = _backend.FigureCanvas(figure)
         self.toolbar = Toolbar(self.canvas)
         # As the node made it, to be put back after every request: downstream
@@ -81,6 +83,13 @@ class Interaction:
         self.size: Any = None
         # The size the layout was last made for.
         self.laid_out: Any = None
+        # The layout and aspect chosen in the tab at the last request.
+        self.applied: Any = ("as_drawn", "as_drawn")
+        # Where the layout engine of the override put the axes, to be set again
+        # at the next request: the figure is put back after each.
+        self.placed: Any = None
+        # The limits of the axes before the data limits were extended to fill.
+        self.limits: Any = {}
         # Whether a mouse button is held.
         self.held = set()
         # When scrolling last happened, while nothing else was done since.
@@ -108,6 +117,10 @@ class Interaction:
         # What callbacks set, by parameter.
         calls: dict = {}
         original = figure.get_size_inches().copy(), figure.dpi
+        override = query.get("layout", "as_drawn"), query.get("aspect", "as_drawn")
+        if self.own_layout:
+            override = "as_drawn", override[1]
+        undo = self.override(*override)
         try:
             size = query["width"], query["height"], query["dpi_percent"]
             dpi = self.dpi * size[2] / 100
@@ -116,7 +129,18 @@ class Interaction:
             figure.set_size_inches(
                 (size[0] + 0.5) / dpi, (size[1] + 0.5) / dpi, forward=False
             )
-            if size != self.size:
+            changed = override != self.applied
+            if changed:
+                self.keep_limits(self.applied[1], override[1])
+                self.applied = override
+                self.placed = None
+                # Laid out again, like for a new size.
+                self.laid_out = None
+            elif self.placed is not None and size == self.laid_out:
+                for axes, (active, wanted) in self.placed.items():
+                    axes._set_position(active, which="active")
+                    axes._set_position(wanted, which="original")
+            if size != self.size or changed:
                 first = self.size is None
                 self.size = size
                 if not first:
@@ -161,14 +185,86 @@ class Interaction:
                 "message": str(self.toolbar.message),
                 "error": errors[-1] if errors else None,
                 "timer_ms": _backend.interval(figure),
+                "own_layout": self.own_layout,
                 "back": stack._pos > 0,
                 "forward": stack._pos < len(stack) - 1,
                 "set": [[parameter, value] for parameter, value in calls.items()],
             }
             return meta, data
         finally:
+            if override[0] != "as_drawn" and self.laid_out is not None:
+                self.placed = {
+                    axes: (axes._position.frozen(), axes._originalPosition.frozen())
+                    for axes in figure.axes
+                }
+            undo()
             figure.dpi = original[1]
             figure.set_size_inches(original[0], forward=False)
+
+    def keep_limits(self, before: str, now: str) -> None:
+        """Extending the data limits to fill the area is not what the code drew:
+        what they were comes back when the tab stops asking for it."""
+        if now == "equal_fill" and before != "equal_fill":
+            self.limits = {
+                axes: (axes.get_xlim(), axes.get_ylim())
+                for axes in self.figure.axes
+                if axes.name == "rectilinear"
+            }
+        elif before == "equal_fill" and now != "equal_fill":
+            for axes, (x, y) in self.limits.items():
+                axes.set_xlim(x)
+                axes.set_ylim(y)
+            self.limits = {}
+
+    def override(self, layout: str, aspect: str):
+        """Sets the layout engine and aspects the tab chose, for one request.
+        Returns what puts the figure back as the node made it."""
+        figure = self.figure
+        engine = figure.get_layout_engine()
+        axes_list = list(figure.axes)
+        before = [
+            (
+                axes,
+                axes.get_aspect(),
+                axes.get_adjustable(),
+                axes._position.frozen(),
+                axes._originalPosition.frozen(),
+            )
+            for axes in axes_list
+        ]
+        # What the figure's own layout made is kept, unless another one did.
+        place = layout != "as_drawn"
+
+        def undo() -> None:
+            figure._layout_engine = engine
+            for axes, kept, adjustable, active, wanted in before:
+                axes._aspect = kept
+                axes._adjustable = adjustable
+                if not place:
+                    continue
+                axes._set_position(active, which="active")
+                axes._set_position(wanted, which="original")
+
+        if layout != "as_drawn":
+            figure._layout_engine = None
+            figure.set_layout_engine(layout)
+        if aspect != "as_drawn":
+            for axes in axes_list:
+                if axes.name != "rectilinear" or axes.get_label() == "<colorbar>":
+                    continue
+                if aspect == "free":
+                    axes.set_aspect("auto")
+                    continue
+                adjustable = "box"
+                if aspect == "equal_fill":
+                    shared = (
+                        len(axes._shared_axes[name].get_siblings(axes)) > 1
+                        for name in ("x", "y")
+                    )
+                    # Matplotlib refuses datalim with both axes shared.
+                    adjustable = "box" if all(shared) else "datalim"
+                axes.set_aspect("equal", adjustable=adjustable)
+        return undo
 
     def draw(self, relayout: bool = False) -> None:
         """Draws the figure. The layout is made for the size of the figure, at the

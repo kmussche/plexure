@@ -2533,7 +2533,8 @@ chosen follows the node's `plot` decorator, also after a reload which changes it
 button goes back to that.
 
 The bar starts with the "Interactive" checkbox and "↺". For an interactive plot the
-navigation follows (see "Interactive plots"); for a picture these choices, and "Fit":
+navigation follows (see "Interactive plots"), then the menus "Layout" and "Aspect"; for a
+picture these choices, and "Fit":
 
 - **Backend**:
   - **Agg** (default): the worker draws pixels.
@@ -2613,6 +2614,23 @@ browser, without the server) as for others (in the server's Python).
   redraws only what moves, which is much faster. Only timers of canvases made by
   Plexure's backend run: of figures made with `pyplot` (not after
   `matplotlib.use("Agg")`), or of figures already shown interactively.
+
+**Layout and aspect.** The menus "Layout" and "Aspect" in the bar of an interactive plot
+override what the code set up, for that tab only (kept with its other settings):
+- **Layout**: *as drawn* (default; the figure's own layout engine, if any), *tight* or
+  *constrained*. The Layout menu is disabled for plotnine plots, which lay themselves out.
+- **Aspect**, of the axes with rectilinear projection (not colour bars): *as drawn*
+  (default), *equal* (equal scales, the axes shrinking to a box: `imshow`'s default),
+  *equal, filling the area* (equal scales with the data limits extended instead,
+  `adjustable="datalim"`; zooming keeps equal scales), or *free* (`aspect="auto"`, the
+  axes stretch to the area). When both axes are shared with others, the limits cannot be
+  extended and the box shrinks instead. Going back from "filling the area" restores the
+  limits as they were when it was chosen.
+They are only for interactive plots: pictures (Agg or SVG) show exactly what the code
+draws, ignoring the choices without losing them. A change lays the figure out again, as a
+new size does; the layout is then kept while navigating. As the figure is the node's own,
+the layout engine, the aspects and the positions of the axes are put back after each
+request.
 
 **Responsiveness.** One request is made at a time per plot; mouse motions and wheel steps
 meanwhile are merged. While panning or zooming with the wheel, the picture of the axes

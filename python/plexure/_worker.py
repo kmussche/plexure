@@ -988,7 +988,9 @@ class FigureImage(PilImage):
                 if _is_plotnine(figure):
                     figure = _draw_ggplot(figure, None)
                     _close(figure)
-                self.interaction = _interact.Interaction(figure)
+                self.interaction = _interact.Interaction(
+                    figure, own_layout=_is_plotnine(self.value)
+                )
             _logging.node.name = self.node
             try:
                 with (

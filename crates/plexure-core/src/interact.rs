@@ -6,6 +6,7 @@
 
 use crate::engine::{ContextId, ROOT};
 use crate::graph::ParamId;
+use crate::image::{PlotAspect, PlotLayout};
 use crate::protocol::RunId;
 use crate::select::CellValue;
 use crate::tree::Path;
@@ -83,6 +84,11 @@ pub struct InteractQuery {
     #[serde(default)]
     pub full: bool,
     pub events: Vec<PlotEvent>,
+    /// What the tab chose to override of the figure's layout and aspect.
+    #[serde(default, skip_serializing_if = "PlotLayout::is_default")]
+    pub layout: PlotLayout,
+    #[serde(default, skip_serializing_if = "PlotAspect::is_default")]
+    pub aspect: PlotAspect,
     /// What the UI holds of what a plugin drew (`null` if nothing): the textures
     /// of a Dear ImGui view, for the plugin to say only what changed.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
@@ -159,6 +165,9 @@ pub struct Frame {
     /// And one to go forward to.
     #[serde(default)]
     pub forward: bool,
+    /// The plot lays itself out (plotnine): the layout cannot be chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_layout: bool,
     /// What callbacks set while handling the events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<(ParamId, CellValue)>,
@@ -547,6 +556,8 @@ mod tests {
             height: 1,
             dpi_percent: 100,
             full: true,
+            layout: Default::default(),
+            aspect: Default::default(),
             events: vec![PlotEvent::Tick],
             context: ROOT,
         };

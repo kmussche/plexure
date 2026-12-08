@@ -1234,6 +1234,10 @@ def wave() -> Figure:
     return figure
 ```
 
+- The bar of the tab has "Layout" (as drawn, tight, constrained; not for plotnine) and
+  "Aspect" (as drawn, equal, equal filling the area, free), which override the figure's
+  for that tab only: with "Equal, filling the area" an `imshow` in a wide tab uses the
+  whole width and shows more of the x range. Pictures never take them.
 - Call `figure.canvas.draw_idle()` after changing the figure in a callback.
 - Animate with `FuncAnimation` (keep it, e.g. `figure.animation = ...`); `blit=True` is
   much faster. Make the figure with `pyplot`.

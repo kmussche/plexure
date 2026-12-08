@@ -2,7 +2,10 @@
 
 Plots are interactive (see ``interactive.py``). Unchecking "Interactive" in the bar
 of a plot's tab shows a picture instead, with a choice of backend and resolution.
-``@plot`` says how the plots of a node are shown until chosen there.
+``@plot`` says how the plots of a node are shown until chosen there. For an
+interactive plot the bar also has "Layout" (as drawn, tight, constrained) and "Aspect"
+(as drawn, equal, equal filling the area, free), which override what the code set up,
+for that tab only.
 
 To compare plots for two values of ``frequency``, use "Duplicate tab" (🗐 in the bar of a
 plot's tab, or right-click the tab): the copy fixes ``frequency`` and the other values
@@ -43,6 +46,15 @@ def curves(data: dict) -> Figure:
     axes.plot(data["x"], data["cos"], label="cos")
     axes.set_xlabel("x")
     axes.legend()
+    return fig
+
+
+@node()
+@bind(data=waves)
+def interference(data: dict) -> Figure:
+    "An image: in a wide tab, try Aspect: Equal, filling the area, in the bar of its tab"
+    fig, axes = plt.subplots()
+    axes.imshow(np.outer(data["sin"], data["cos"]), cmap="viridis")
     return fig
 
 
