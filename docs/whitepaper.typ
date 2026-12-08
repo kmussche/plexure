@@ -47,7 +47,7 @@
 
 #block(inset: (x: 1.2cm))[
   #set text(size: 9pt)
-  *Abstract.* Plexure turns a Python script into a graph of functions whose inputs are bound to other functions or to parameters that the user edits. This note describes the model behind it: a directed graph with typed edges (§3); parameters that name every result by the values it depends on, which gives caching, invalidation and storage from one definition (§4); inputs that choose their source at run time without changing the shape of the graph (§5); and a scheduler that computes only what is both affected and wanted, while all feedback goes through the user from one evaluation to the next (§6), also under several assignments at once, which share every result they agree on (§6.1). §7 relates the model to build systems and incremental computation. It assumes familiarity with graphs and basic programming-language semantics, and nothing about plexure.
+  *Abstract.* Plexure turns a Python script into a graph of functions whose inputs are bound to other functions or to parameters that the user edits. This note describes the model behind it: a directed graph with typed edges (§3); parameters that name every result by the values it depends on, which gives caching, invalidation and storage from one definition (§4); inputs that choose their source at run time without changing the shape of the graph (§5); and a scheduler that computes only what is both affected and wanted, while all feedback goes through the user from one evaluation to the next (§6), also under several assignments at once, which share every result they agree on (§6.1). §7 relates the model to build systems and incremental computation. It assumes familiarity with graphs and basic programming-language semantics, and nothing about Plexure.
 ]
 
 #{
@@ -96,7 +96,7 @@ Plexure answers all three from one structure. The answer to the first two is a _
   kind: raw,
 ) <code>
 
-`@node()` makes a function a node of the graph. `@bind` connects an input to a node, whose result is passed in, or to an explicit `Parameter`, whose value is. An input left unbound, such as `path` of `load` or `order` of `quick`, is an _implicit parameter_ of its node, written `load.path`. The user edits all parameters in the UI. The input `score` of `report` comes from `quick` or from `exact`, depending on `method`. @graph shows the graph that plexure builds from @code while `method` is `"quick"`.
+`@node()` makes a function a node of the graph. `@bind` connects an input to a node, whose result is passed in, or to an explicit `Parameter`, whose value is. An input left unbound, such as `path` of `load` or `order` of `quick`, is an _implicit parameter_ of its node, written `load.path`. The user edits all parameters in the UI. The input `score` of `report` comes from `quick` or from `exact`, depending on `method`. @graph shows the graph that Plexure builds from @code while `method` is `"quick"`.
 
 #figure(
   box(width: 15.2cm, height: 3.6cm, {
@@ -175,7 +175,7 @@ $ Θ("load") &= {"load.path"}, & Θ("clean") &= Θ("load") ∪ {"threshold"}, \
 
 *The symbolic reading.* Read each parameter as a symbol. Then the result of node $n$ is a term $r_n$ over the symbols $Θ(n)$, the whole graph is a family of terms with shared symbols, and evaluation under $σ$ substitutes values for symbols. If the functions are deterministic, $r_n$ is determined by $σ|_(Θ(n))$ together with the data $D(n)$ that $n$ reads from the database through Query and Table edges. The _key_ of a result is therefore
 $ "key"(n, σ) = (n, thick σ|_(Θ(n)), thick h(D(n))) $
-with $h$ a digest. Most of plexure's behaviour follows from this one definition:
+with $h$ a digest. Most of Plexure's behaviour follows from this one definition:
 
 + *Invalidation is exact.* Changing $σ(π)$ changes the key of exactly the nodes with $π ∈ Θ(n)$; all others keep their results, however close they are in the graph. In the example, changing `quick.order` leaves `clean` alone. Old results are not destroyed, only no longer looked up: going back to a previous value finds them again.
 + *Caching is lookup by key.* `cache=True` keeps results in memory under their keys. `persist=True` stores them in SQLite as rows of a relation with one column per element of $Θ(n)$, a column per digest in $D(n)$, and the result. Such a table is the function $r_n$, sampled at the points the user has visited.

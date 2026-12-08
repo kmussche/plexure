@@ -150,7 +150,7 @@ fn vertex(b: &[u8; VERTEX_BYTES]) -> Vertex {
 
 impl FrameDrawing for Drawing {
     fn receive(&mut self, content: Json, data: Vec<u8>) {
-        // What does not parse was not sent by the worker of this plexure.
+        // What does not parse was not sent by the worker of this Plexure.
         if let Ok(frame) = serde_json::from_value(content) {
             self.push(frame, data);
         }

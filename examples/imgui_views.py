@@ -1,9 +1,9 @@
 """Views drawn with Dear ImGui: `plexure.ext.imgui.ImGui`.
 
-Needs `imgui-bundle` and `numpy`. The function of a view runs in plexure's Python
+Needs `imgui-bundle` and `numpy`. The function of a view runs in Plexure's Python
 process once for every frame; there is no window of its own, the UI paints what it
 draws. Keep nodes stateless: what should last goes into parameters, which views set
-with `plexure.setter`. ImmVision also needs OpenGL, which plexure gets without a
+with `plexure.setter`. ImmVision also needs OpenGL, which Plexure gets without a
 window through EGL (Linux).
 
 Open a view with its button. Drag the slider of `controls` and see `wave`, ImPlot
@@ -13,7 +13,7 @@ Run `python examples/imgui_views.py` to open it in the native UI, or
 `python examples/imgui_views.py --web` to serve it in the web UI.
 """
 
-# imgui_bundle is not installed everywhere plexure is.
+# imgui_bundle is not installed everywhere Plexure is.
 # pyright: reportMissingImports=false
 
 import sys
@@ -46,7 +46,7 @@ def controls(value: float, set_frequency: SetValue[float]) -> ImGui:
             set_frequency(min(value * 2, 10.0))
         imgui.separator()
         if imgui.collapsing_header("a tree and a table"):
-            if imgui.tree_node("opening this lasts, as plexure keeps the layout"):
+            if imgui.tree_node("opening this lasts, as Plexure keeps the layout"):
                 imgui.text("even when the node runs again")
                 imgui.tree_pop()
             flags = imgui.TableFlags_.borders.value | imgui.TableFlags_.row_bg.value

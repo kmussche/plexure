@@ -1,5 +1,5 @@
 # The Pyodide distribution `plexure web` serves for browser nodes (see
-# PLEXURE_PYODIDE): the runtime, the packages scripts may use there, and plexure.
+# PLEXURE_PYODIDE): the runtime, the packages scripts may use there, and Plexure.
 { inputs, pkgs, ... }:
 let
   common = import ../common.nix { inherit inputs pkgs; };

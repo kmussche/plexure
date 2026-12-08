@@ -29,7 +29,7 @@ function reportMemory() {
   }
 }
 
-/** Pyodide with plexure installed. */
+/** Pyodide with Plexure installed. */
 async function boot(version) {
   const base = new URL("./pyodide/", self.location.href);
   const get = async (name) => {
@@ -42,7 +42,7 @@ async function boot(version) {
   const manifest = await (await get("plexure.json")).json();
   if (manifest.version !== version) {
     throw new Error(
-      `plexure ${manifest.version} for Pyodide does not match plexure ${version}`,
+      `plexure ${manifest.version} for Pyodide does not match Plexure ${version}`,
     );
   }
   const { loadPyodide } = await import(new URL("pyodide.mjs", base).href);

@@ -1,4 +1,4 @@
-# plexure reference
+# Plexure reference
 
 Plexure turns a Python file into a compute graph: functions are nodes, and inputs that
 are not bound to a node become parameters you fill in. Nodes run as soon as their inputs
@@ -19,7 +19,7 @@ are there.
 - `plexure agent setup claude` (or `pi`) installs it as a skill for that AI coding agent
   in the current project (`--dir DIRECTORY` for another one), as
   `.claude/skills/plexure/SKILL.md` or `.pi/skills/plexure/SKILL.md`. `--force` replaces
-  a file plexure did not write.
+  a file Plexure did not write.
 - `plexure agent update` writes the skills the project already has again, for all agents:
   run it after upgrading.
 - Plexure imports your file with `$PLEXURE_PYTHON` (default `python3`), which must be
@@ -397,7 +397,7 @@ def describe(source: Path, target: Path, text: str, part: str) -> str:
 - `extensions` (such as `".csv"`) filters the files; `path_type` is `"file"`,
   `"directory"` or `"both"` (the default without `extensions`, else `"file"`). Existence is
   not checked: type the name of a file to be written into the field.
-- Relative paths are relative to the directory plexure runs in.
+- Relative paths are relative to the directory Plexure runs in.
 - Nodes can return a `Path`. It is shown as text and treated like a `str` result, also by
   `persist` and `query` (a history has it as text).
 - `keep_recent` (`str` and `Path`, not with `choices`) keeps the values used, `True` for
@@ -833,7 +833,7 @@ def summary(experiments: pl.DataFrame) -> str:
   `experiment`. It can be empty, with the same columns: handle that.
 - Only `persist` nodes returning `float`, `int`, `bool` or `str` can be queried.
 - `summary` does not wait for `experiment` and does not get its parameters. It runs
-  again whenever plexure changes what is stored (a new result, 🗑).
+  again whenever Plexure changes what is stored (a new result, 🗑).
 - `cache` and `persist` work on it: results are kept by the data they were computed from,
   so the data frame must be all it reads from `experiment`.
 - Polars is needed. Browser nodes cannot use `query`.
@@ -993,7 +993,7 @@ def detail(which: int) -> str:
 
 With `@node(browser=True)` the web UI computes the node in the browser, with Pyodide:
 for quick filtering and plotting of what the server computed. The native UI ignores it.
-Get Pyodide, which plexure does not distribute, once (the nix package includes it):
+Get Pyodide, which Plexure does not distribute, once (the nix package includes it):
 
 ```sh
 plexure pyodide fetch    # from Pyodide's distribution on jsDelivr
@@ -1008,7 +1008,7 @@ you may leave out packages your scripts do not import (you are warned; keep the 
 files, and what a package depends on), and use other versions of Pyodide or its packages: you are warned about those which
 are not semver compatible with the pinned ones (or built for another ABI), but they are
 taken. They may not work. Fetch
-again after upgrading plexure. Restart or press "Reload" after fetching.
+again after upgrading Plexure. Restart or press "Reload" after fetching.
 
 ```python
 from plexure import bind, node
@@ -1220,7 +1220,7 @@ A node can return a view made with [Dear ImGui](https://github.com/pthom/imgui_b
 buttons, sliders, tables, ImPlot plots, ImmVision images, and the rest of
 `imgui_bundle`. It comes with `plexure[imgui]` (which needs numpy). Annotate the node
 `-> ImGui` and return `ImGui(draw)` (`from plexure.ext.imgui import ImGui`), where `draw()` makes the widgets of
-one frame. It runs in the Python process, with no window of its own: plexure shows what
+one frame. It runs in the Python process, with no window of its own: Plexure shows what
 it draws in a tab like that of a plot ("Show plot", 📈).
 
 ```python
@@ -1270,18 +1270,18 @@ def wave(hertz: float) -> ImGui:
   node.
 - What `draw` raises is shown above the view, which goes on.
 - ImmVision (and anything else which makes OpenGL textures of its own) needs OpenGL, which
-  plexure makes without a window through EGL: on Linux with the system's `libEGL`,
+  Plexure makes without a window through EGL: on Linux with the system's `libEGL`,
   `libGL` and a driver (Mesa renders in software). Without it such widgets raise an
   error; other widgets work.
 - Not (yet) supported: browser nodes, views inside dicts or lists, `plexure show` of a
   view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
-- Builds of plexure made without the cargo feature `imgui` (on by default) cannot show
+- Builds of Plexure made without the cargo feature `imgui` (on by default) cannot show
   these views: such a node is an ordinary node whose value is not shown.
 - See `examples/imgui_views.py`.
 
 ## GStreamer pipelines
 
-A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which plexure
+A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which Plexure
 draws and lets you control: the elements with their pads, the links with what was
 negotiated, play, pause and stop, the messages of the bus, and the properties of an
 element, which you can change while it plays. Video is not played in plexure: sinks such as
@@ -1325,7 +1325,7 @@ def video(pattern: str) -> str:
   those not shown, with buttons for their state.
 - `plexure show NODE` prints a pipeline as text, with the same checks; `-o element=PATH` adds
   an element's pads and properties and `-o play=SECONDS` plays it first.
-- plexure reads the bus itself, so your code cannot rely on getting messages from it, and
+- Plexure reads the bus itself, so your code cannot rely on getting messages from it, and
   callbacks which need a GLib main loop are not called. Browser nodes cannot return pipelines.
 - Not (yet) supported: showing video as it plays, seeking, and pipelines inside dicts or lists.
 - See `examples/pipelines.py`.
@@ -1472,7 +1472,7 @@ See `examples/display.py`.
   not run.
 - A result not matching the return annotation gets a warning: the "…" of its row is shown
   in the warning color, and its menu says why.
-- `print` goes to the terminal plexure was started from.
+- `print` goes to the terminal Plexure was started from.
 - `logging` records are shown in the Logging tab, filtered there by level and logger:
   all from `DEBUG` up of your own code (the script and the modules in its directory),
   and of libraries what Python logs anyway. No set-up is needed, and your handlers are

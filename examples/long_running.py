@@ -18,7 +18,7 @@ Run `python examples/long_running.py` to open it in the native UI, or
 7. The Runs tab keeps what ran, also what was cancelled or discarded as `epochs`
    changed, each with the parameter values it ran with.
 
-It needs nothing besides plexure.
+It needs nothing besides Plexure.
 """
 
 import sys

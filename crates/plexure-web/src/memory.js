@@ -1,5 +1,5 @@
 // How much memory the page uses, where the browser can tell: Chromium, for pages
-// that are cross-origin isolated (which plexure's server sees to) in a secure context
+// that are cross-origin isolated (which Plexure's server sees to) in a secure context
 // (such as localhost).
 
 let bytes;

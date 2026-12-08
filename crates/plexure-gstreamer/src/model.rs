@@ -1,7 +1,7 @@
 //! GStreamer pipelines. The pipeline a node returns stays in the Python
 //! worker (`_pipeline.py`): a UI asks what it is like and tells it what to do with
 //! a [`PipelineQuery`], again and again while it is in view. Nothing of the video
-//! or audio comes to plexure.
+//! or audio comes to Plexure.
 
 use plexure_core::{Dtype, Pixels};
 use serde::{Deserialize, Serialize};

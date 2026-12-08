@@ -1,4 +1,4 @@
-# Pyodide for browser nodes: plexure built for it (the wheel which browsers
+# Pyodide for browser nodes: Plexure built for it (the wheel which browsers
 # install to compute them) and the rest of the distribution (`base`). The version
 # of Pyodide is in `pyodide.json`.
 { inputs, pkgs }:
@@ -80,7 +80,7 @@ in
     pythonVersion
     platformVersion
     ;
-  # The runtime and the packages scripts may use there, without plexure. Assembled
+  # The runtime and the packages scripts may use there, without Plexure. Assembled
   # as `plexure pyodide fetch` does, which checks the hashes of `pyodide.json`.
   base = pkgs.runCommand "pyodide-base-${pins.version}" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     mkdir core files
@@ -92,7 +92,7 @@ in
 
   inherit wheel;
 
-  # What the plexure wheel has for browser nodes: plexure for Pyodide, and the pins
+  # What the Plexure wheel has for browser nodes: Plexure for Pyodide, and the pins
   # by which `plexure pyodide fetch` gets Pyodide itself.
   bundled = pkgs.runCommand "plexure-pyodide-bundled-${common.version}" { } ''
     mkdir -p $out

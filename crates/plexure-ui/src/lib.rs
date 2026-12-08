@@ -1,4 +1,4 @@
-//! The plexure user interface, shared by the native and web apps.
+//! The Plexure user interface, shared by the native and web apps.
 //!
 //! The UI is a plain [`egui`] widget tree ([`PlexureApp::show`]) so it can be
 //! tested headlessly with `egui_kittest`, and is wrapped in an
@@ -71,13 +71,13 @@ pub use value_view::ShownValue;
 use value_view::Target;
 
 /// Window / page title.
-pub const APP_TITLE: &str = "plexure";
+pub const APP_TITLE: &str = "Plexure";
 
 /// What the word means, the tooltip of the name in the toolbar.
 const DEFINITION: &str = "Plexure: the act or process of weaving together, or interweaving; \
     that which is woven together.";
 
-/// The symbol of plexure, also the favicon of the web page (`index.html`).
+/// The symbol of Plexure, also the favicon of the web page (`index.html`).
 const LOGO: &str = "∑";
 
 /// The title of the window or page showing `snapshot`: [`APP_TITLE`], with the name of the
@@ -209,7 +209,7 @@ type HighlightKey = (Option<Selection>, Option<HighlightSettings>);
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (bool, String, String);
 
-/// Application state of the plexure UI.
+/// Application state of the Plexure UI.
 pub struct PlexureApp {
     snapshot: Snapshot,
     /// Egui time at which the snapshot arrived.
@@ -1386,7 +1386,7 @@ impl PlexureApp {
                 self.docking.open_in_main(Tab::Docs);
                 ui.close();
             }
-            if ui.button("About plexure").clicked() {
+            if ui.button("About Plexure").clicked() {
                 self.about = Some(about::About::default());
                 ui.close();
             }

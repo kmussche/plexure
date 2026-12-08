@@ -1,6 +1,6 @@
 [package]
 name = "plexure-ui"
-description = "The egui user interface of plexure, shared by the native and web apps"
+description = "The egui user interface of Plexure, shared by the native and web apps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

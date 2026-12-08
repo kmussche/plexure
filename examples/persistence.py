@@ -6,7 +6,7 @@ Run `python examples/persistence.py` to open it in the native UI, or
 `python examples/persistence.py --web` to serve it in the web UI. Then:
 
 1. Wait for all results: each node takes a moment.
-2. "⟳ Reload", or close plexure and start it again: they are there at once.
+2. "⟳ Reload", or close Plexure and start it again: they are there at once.
 3. Change `count`, and then back: the old results are there at once again.
 4. Change the `version` of a node in this file and reload: its results are stored
    anew. "View" > "Database" lists the tables, also that of the old version, which

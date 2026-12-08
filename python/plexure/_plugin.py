@@ -1,5 +1,5 @@
 """The worker half of plugins (see ``docs/plugins.md``): what the worker asks of a
-plugin such as ``plexure.ext.gstreamer``, which the core of plexure knows nothing
+plugin such as ``plexure.ext.gstreamer``, which the core of Plexure knows nothing
 of. A plugin is a module ``plexure.ext.NAME`` with a function ``plugin()`` which
 returns a :class:`WorkerPlugin`; the worker imports it when the graph has a node
 shown with it, or when a request names it."""

@@ -31,7 +31,7 @@ reviewed by the orchestrating session before the next starts.
 | 11 | [Parameter values per tab](11-tab-parameters.md) | M | 09 | done |
 | 12 | [Overrides in bindings](12-bind-overrides.md) | L | 09, 06 | done |
 | 13 | [Parameter scopes](13-parameter-scopes.md) | L | 09, 11 | done |
-| 14 | [The name in text, and the package metadata](14-name-and-package-info.md) | S | – | ready |
+| 14 | [The name in text, and the package metadata](14-name-and-package-info.md) | S | – | done |
 
 ```
 01  02 ─► 08   03   04   05   06 ─┐   07

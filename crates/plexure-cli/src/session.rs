@@ -1073,7 +1073,7 @@ impl Session {
     pub fn browse(&self, query: PathQuery, confined: bool) -> PathListing {
         let root = self.lock().source.root().to_owned();
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        // The workers run in the directory plexure does.
+        // The workers run in the directory Plexure does.
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let root = confined.then(|| cwd.join(root));
         files::browse(&cwd, home.as_deref(), root.as_deref(), query)
@@ -1756,7 +1756,7 @@ impl Session {
     }
 
     /// The file of the Pyodide distribution with this name, from `$PLEXURE_PYODIDE`,
-    /// or from what the wheel of the worker's plexure has and what was fetched for it.
+    /// or from what the wheel of the worker's Plexure has and what was fetched for it.
     pub fn pyodide_file(&self, name: &str) -> Option<PathBuf> {
         let state = self.lock();
         let dist = self.dist(&state)?;
@@ -1936,7 +1936,7 @@ impl Session {
         }
     }
 
-    /// The memory plexure and its Python workers use now.
+    /// The memory Plexure and its Python workers use now.
     pub fn stats(&self) -> Stats {
         // The workers of each file, one importing to replace another among them.
         let (files, loading) = {

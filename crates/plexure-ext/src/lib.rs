@@ -1,4 +1,4 @@
-//! The plugins built into plexure, and the only place which lists them (see
+//! The plugins built into Plexure, and the only place which lists them (see
 //! `docs/plugins.md`). Whoever starts the program calls [`register`]; frontends
 //! with a UI also take [`ui_plugins`] (feature `ui`).
 

@@ -81,7 +81,7 @@ fn graph_error(e: GraphError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// Returns the plexure version.
+/// Returns the Plexure version.
 #[pyfunction]
 fn version() -> &'static str {
     plexure_core::version()
@@ -2905,7 +2905,7 @@ fn register(
             Some(Source::Setter(target)) => Some(target.choice(py)),
             _ => None,
         };
-        // Functions of plexure's, whatever the annotation says.
+        // Functions of Plexure's, whatever the annotation says.
         let given = matches!(bound, Some(Source::Progress | Source::Cancel | Source::Run));
         // What the user chooses from, if the input chooses its branch itself.
         let selector = match bound {
@@ -3598,7 +3598,7 @@ fn clear_graph() {
             std::mem::take(&mut g.deciders),
         )
     };
-    // Dropped without the lock: finalizers may call back into plexure.
+    // Dropped without the lock: finalizers may call back into Plexure.
     drop(held);
 }
 

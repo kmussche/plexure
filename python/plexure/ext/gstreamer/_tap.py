@@ -1,7 +1,7 @@
 """Looking at the buffers passing a pad of a pipeline.
 
 A pad probe is on the pad while a UI asks about it. It does nothing with buffers
-but when one is asked for: then it copies that one, if it is a picture plexure can
+but when one is asked for: then it copies that one, if it is a picture Plexure can
 show, and describes its metadata. What a pipeline or a script does with the
 buffers is not affected.
 """

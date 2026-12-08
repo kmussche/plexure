@@ -1,4 +1,4 @@
-//! Views drawn with Dear ImGui as results of nodes (a plugin of plexure, see
+//! Views drawn with Dear ImGui as results of nodes (a plugin of Plexure, see
 //! `docs/plugins.md`): `plexure.ext.imgui.ImGui`. The node's function runs in
 //! the Python worker (`plexure/ext/imgui`), which has no window: it sends what
 //! Dear ImGui wants drawn as triangles, and the UI paints them. This goes the way

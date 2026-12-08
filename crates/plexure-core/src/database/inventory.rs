@@ -32,7 +32,7 @@ pub enum TableKind {
     Archived,
     /// The recent values of parameters with `keep_recent`, of all scripts.
     Recent,
-    /// The bookkeeping of plexure and of SQLite.
+    /// The bookkeeping of Plexure and of SQLite.
     Internal,
     /// Something else made it; it is left alone.
     Other,
@@ -57,7 +57,7 @@ impl TableKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Usage {
-    /// The graph shown uses it (or, of bookkeeping, plexure does).
+    /// The graph shown uses it (or, of bookkeeping, Plexure does).
     Current,
     /// Of another version of a `persist` node of the file shown.
     OtherVersion,
@@ -443,7 +443,7 @@ mod tests {
         for internal in ["plexure_tables", "plexure_metadata", "sqlite_sequence"] {
             assert_eq!(of(internal), (Internal, Current));
         }
-        // Not plexure's, though it looks like it.
+        // Not Plexure's, though it looks like it.
         for other in [
             "a.py@f@3",
             "mine",

@@ -1,4 +1,4 @@
-//! WebAssembly entry point: runs the plexure UI inside a `<canvas>`.
+//! WebAssembly entry point: runs the Plexure UI inside a `<canvas>`.
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -138,7 +138,7 @@ mod web {
         RELOADING.set(reloading);
         let mismatch = (action != PageAction::Keep && !reloading).then(|| {
             format!(
-                "this page (commit {COMMIT}) does not match the plexure server \
+                "this page (commit {COMMIT}) does not match the Plexure server \
                  (commit {server}); reload the page"
             )
         });
@@ -159,7 +159,7 @@ mod web {
     }
 
     fn describe(error: JsValue) -> String {
-        format!("cannot reach the plexure server: {error:?}")
+        format!("cannot reach the Plexure server: {error:?}")
     }
 
     /// Requests `path`; the answer of the server, if it is a successful one.
@@ -185,7 +185,7 @@ mod web {
             .dyn_into::<Response>()
             .map_err(describe)?;
         if check_commit(&response) {
-            return Err("the plexure server was replaced, reloading the page".into());
+            return Err("the Plexure server was replaced, reloading the page".into());
         }
         // What a proxy answers while the server is down.
         if matches!(response.status(), 502..=504) {
@@ -193,7 +193,7 @@ mod web {
         }
         if !response.ok() {
             return Err(format!(
-                "the plexure server answered `{path}` with {} {}",
+                "the Plexure server answered `{path}` with {} {}",
                 response.status(),
                 response.status_text()
             ));
@@ -653,7 +653,7 @@ mod web {
         }
     }
 
-    /// Talks to the plexure server, which holds the session.
+    /// Talks to the Plexure server, which holds the session.
     #[derive(Default)]
     struct ServerBackend {
         browser: Browser,

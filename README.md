@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/pypi/l/plexure.svg)](https://github.com/kmussche/plexure/blob/main/LICENSE)
 
 Plexure turns Python functions into a graph. You see the graph in a window or in a browser.
-You change a value. plexure runs again only the functions that depend on it.
+You change a value. Plexure runs again only the functions that depend on it.
 
 Plexure is developed for my own use cases; maintenance follows my needs, not a roadmap.
 The ideas are mine; the implementation was written entirely by AI, which I directed, reviewed and tested.
@@ -42,7 +42,7 @@ if __name__ == "__main__":
 ```
 
 Run the file. A window opens with two nodes and one input. Enter a value for `scale`.
-plexure then shows the result.
+Plexure then shows the result.
 
 Use `plexure.show(web=True)` to open the interface in a browser.
 
@@ -68,4 +68,4 @@ Do not use `--host` on a network that you do not trust.
 
 ## Licence
 
-MIT. The notices of the included software are in **Help → About plexure**.
+MIT. The notices of the included software are in **Help → About Plexure**.

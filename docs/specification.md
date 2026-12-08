@@ -78,7 +78,7 @@ hovering over it shows the RAM the session uses (and in the web UI that of this 
 Pyodide worker for it). It **shuts down** the session: the processes and results are
 gone, the values are kept (see "Keeping state"). Shutting down the file shown leaves no
 file chosen. Files with a session which are outside the root (after changing it) are
-listed below the tree, to be shut down there. Sessions also end when plexure does, or
+listed below the tree, to be shut down there. Sessions also end when Plexure does, or
 when their worker exits by itself. There is no limit to their number.
 
 In the web UI the sessions are the server's, shared by all browser tabs. Each tab keeps
@@ -99,7 +99,7 @@ root:
 
 The file shown stays, with its values and results, even if it is outside the new root.
 The root is not kept across restarts: `--root` (or the current directory) decides where
-plexure starts; the history is kept (see "Keeping state").
+Plexure starts; the history is kept (see "Keeping state").
 
 Since only files below the root can be run, being able to change it means being able to
 run any Python file of the machine. The native UI always can. The web server allows it:
@@ -113,7 +113,7 @@ Otherwise the web UI has no button. All browser tabs share the root.
 ## Skills for AI agents
 `plexure agent setup claude|pi` installs the user documentation (see "Help,
 documentation and licenses") as a skill of a project, so that an AI coding agent working
-there knows how to write plexure files. It writes a `SKILL.md` in the Agent Skills format
+there knows how to write Plexure files. It writes a `SKILL.md` in the Agent Skills format
 (a `name`, a `description` of when to use it, then the documentation) where the agent
 looks for the skills of a project:
 
@@ -123,8 +123,8 @@ looks for the skills of a project:
 | `pi` | `.pi/skills/plexure/SKILL.md` |
 
 `--dir DIRECTORY` is the project directory (default: the current one); it must exist.
-Running it again updates the file after an upgrade of plexure, and says whether anything
-changed. A file there that plexure did not write is left alone, with an error, unless
+Running it again updates the file after an upgrade of Plexure, and says whether anything
+changed. A file there that Plexure did not write is left alone, with an error, unless
 `--force` is given.
 
 `plexure agent update` writes the skills of a project again, those of every agent which
@@ -187,7 +187,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
   has a failed one upstream; 4 `show` found no result; 5 still underway. `status` is 0
   unless loading failed.
 - A session is of the interpreter (`$PLEXURE_PYTHON`) and `$VIRTUAL_ENV` it was started
-  with, and of one build of plexure; commands from others are refused, but for `stop`.
+  with, and of one build of Plexure; commands from others are refused, but for `stop`.
   What it and its workers print goes to a log file which `start` names.
 - A session is reached through a Unix socket named by its process id, in
   `$PLEXURE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/plexure`, else
@@ -335,7 +335,7 @@ choices, and a `default` which the limits or choices do not allow.
 ### Paths
 Inputs annotated `pathlib.Path` are parameters too, implicit and explicit ones (only the
 class itself, not other classes of that name). The function gets a `Path` of the text
-entered, as it is: relative paths are relative to the working directory of plexure, which is
+entered, as it is: relative paths are relative to the working directory of Plexure, which is
 that of the functions, and `~` is not expanded. The empty text is unset. Python defaults
 (`Path` or `str`), `default` and choices prefill as for other types. Whether a path exists is
 not checked, as it may be a file still to be written.
@@ -402,7 +402,7 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
   has to be a string literal (not an f-string or bytes). Files over 1 MiB have none.
 - A text of more than 18 lines or 1200 characters is shortened in the tooltip to at most 12
   lines and 800 characters, ending between paragraphs where it can, with a "Read more…"
-  button. That opens a window like "About plexure" with all of it, titled with the name,
+  button. That opens a window like "About Plexure" with all of it, titled with the name,
   closed by "Close", Escape or a click outside.
 - The graph view shows the first line of a node's docstring, without the Markdown marks of headings, code and strong
   emphasis.
@@ -636,8 +636,8 @@ Only browser nodes can be bound to browser nodes; binding another node to one is
 when the file is imported. Browser nodes can be bound to any node and parameter. A
 browser node cannot be shown by a plugin either, as browsers run no plugins.
 
-**Installing.** Pyodide is not distributed with plexure. The plexure wheel (that of the
-Python which runs the files, `$PLEXURE_PYTHON`) has plexure built for Pyodide and
+**Installing.** Pyodide is not distributed with Plexure. The Plexure wheel (that of the
+Python which runs the files, `$PLEXURE_PYTHON`) has Plexure built for Pyodide and
 `pyodide.json`, which pins the files of Pyodide and of its packages by their SHA-256.
 - `plexure pyodide fetch` downloads them from Pyodide's distribution on jsDelivr, or from
   `--url`/`PLEXURE_PYODIDE_URL` (the index settings of pip and uv do not apply), checks
@@ -865,7 +865,7 @@ front), and the file browser, when open, in the
 
 As in other docking interfaces, tabs can be dragged to reorder them, to move them into
 another group, or to split a group in two; dragging the line between two areas resizes
-them. Tabs can also float as a window inside plexure (drag one out, or use "Eject" in its
+them. Tabs can also float as a window inside Plexure (drag one out, or use "Eject" in its
 context menu). Two tabs are limited:
 - The graph cannot float: it marks the main area.
 - The file browser is limited to the left and right: it has to be beside the main area,
@@ -1016,19 +1016,19 @@ them.
 
 ### Help, documentation and licenses
 The toolbar's "Help" menu has "Documentation", which opens the user documentation as a tab
-of the main area: how to run plexure, the decorators, the supported types and examples
+of the main area: how to run Plexure, the decorators, the supported types and examples
 that need no other files. The examples can be copied. It is the file `plexure/guide.md`
 of the Python package, so the wheel is all one needs; `plexure docs` prints it. Keep it
 up to date with this specification: it is a concise reference for users, not a tutorial.
 
-The menu also has "About plexure": a window with the version and commit,
-plexure's license and the license notices of everything it includes. The notices are
-generated from the dependencies when plexure is built; the wheel also has them as
+The menu also has "About Plexure": a window with the version and commit,
+Plexure's license and the license notices of everything it includes. The notices are
+generated from the dependencies when Plexure is built; the wheel also has them as
 `plexure/THIRD_PARTY_LICENSES.txt`, the nix package in `share/doc/plexure`.
 
 ### Dark and light mode
 The toolbar's "Dark mode" button (🌙, pressed while dark) switches between the dark and the light theme. Until it
-is used, plexure follows the preference of the system or browser. The theme belongs to
+is used, Plexure follows the preference of the system or browser. The theme belongs to
 the session: all browser tabs show the same one. It is also used for matplotlib figures
 (see "Plots").
 
@@ -1044,7 +1044,7 @@ The right end of the toolbar shows the memory used and the framerate.
   with spinners), a low framerate says nothing and keeps its normal color.
 - The **memory** is the RAM of the parts below together; hovering over it shows them, and
   they are updated every second:
-  - plexure itself (Rust): the native app, or for the web UI the server;
+  - Plexure itself (Rust): the native app, or for the web UI the server;
   - the Python sessions: the worker processes of all files with a session (and during a
     reload also the one replacing one), without processes the script starts; with
     several, each file's is listed;
@@ -1059,12 +1059,12 @@ The right end of the toolbar shows the memory used and the framerate.
     compiled code and JavaScript), as of the last time they finished something. They are
     "of which" parts of a measured browser page, and otherwise add to the total.
 
-The toolbar starts with the symbol of plexure (∑, also the icon of the web page), its name
+The toolbar starts with the symbol of Plexure (∑, also the icon of the web page), its name
 and version. Hovering over the name shows what the word means ("Plexure: the act or process
 of weaving together, or interweaving; that which is woven together."); hovering over the
 version shows the commit it was built from. The title of the native window, and of the web page (shown on the browser tab), is
-"plexure - " followed by the name of the chosen file (without directories), or just
-"plexure" without one.
+"Plexure - " followed by the name of the chosen file (without directories), or just
+"Plexure" without one.
 
 The toolbar has a "⟳ Reload" button, which loads the file again, and next to it a "⚙"
 button, "Reload settings", which opens (or closes) a small window with:
@@ -1077,7 +1077,7 @@ button, "Reload settings", which opens (or closes) a small window with:
     the "⟳ Reload" button is disabled.
   - "The file" is the script and the project's modules it imported: the `.py` files of
     modules in `sys.modules` below the script's directory, not in hidden directories,
-    `site-packages` or `dist-packages`, not plexure (the same rule as for the sources
+    `site-packages` or `dist-packages`, not Plexure (the same rule as for the sources
     sent to Pyodide, `_worker._local_paths`). The worker lists them (absolute paths) in
     `Event::Loaded::sources` right after the import succeeded; modules imported later
     (inside a node function) are not watched. Deleting one counts as a change. After an
@@ -1127,7 +1127,7 @@ Once the server answers again, everything shown is fetched anew.
 After a restart everything is as it was left, except that values are computed again.
 Nothing has to be saved by hand.
 
-Kept for plexure as a whole:
+Kept for Plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
 - "Highlight related" and its settings, "When the file changes", the choice for
@@ -1177,7 +1177,7 @@ by the first tab to reach it.
 
 Both databases carry a schema version. A database of another version, older or newer, is
 emptied entirely; there is no migration. A damaged SQLite file is replaced. If the database
-cannot be used at all, plexure works without keeping anything.
+cannot be used at all, Plexure works without keeping anything.
 
 ## Computation
 Functions run in a long-running Python worker process, which is replaced on reload.
@@ -1216,7 +1216,7 @@ passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `in
 `float` is not.
 
 ## Long-running computations
-A node opts in to what follows by annotating an input with a type of plexure's, which is
+A node opts in to what follows by annotating an input with a type of Plexure's, which is
 given an object or function made for each run. No `bind` is needed: nothing else could fill
 such an input.
 ```python
@@ -1293,8 +1293,8 @@ button in its row ("Run again") runs it, as do "Recompute" and a change of its i
 When a worker is to be ended while runs are underway which can be told to stop, they are
 told and given time to, before the process is killed:
 - for a **reload**, 1 second, before the new graph replaces the old one;
-- for **shutting down** a session, and for ending plexure (closing the window or Ctrl-C), 10
-  seconds. The session is gone from the UI right away. A second Ctrl-C ends plexure at once.
+- for **shutting down** a session, and for ending Plexure (closing the window or Ctrl-C), 10
+  seconds. The session is gone from the UI right away. A second Ctrl-C ends Plexure at once.
 
 Without such runs there is no waiting. Browser nodes computed in the browser cannot be
 told: the function always returns `False` there, and they have no "Cancel" button.
@@ -1359,7 +1359,7 @@ A node which only branches of conditional bindings take is on demand in the same
 returns `value`. A `label` that is not a string is a `TypeError`. Whatever the function calls
 of it, `display` does nothing but return the value, unless debug display is on for the node
 and the call is made on the thread which runs the node (not on others the node starts, nor
-outside plexure). Nothing is kept for runs of nodes which are not shown by the session
+outside Plexure). Nothing is kept for runs of nodes which are not shown by the session
 (`plexure.show()` imports and does not run them).
 
 ### Turning it on
@@ -1489,7 +1489,7 @@ Any result can be cached, of any type, also one that does not match the annotati
   used (see "Framerate and memory").
 
 ### Database
-`persist` keeps results in an SQLite database. It is read and written by plexure itself, not
+`persist` keeps results in an SQLite database. It is read and written by Plexure itself, not
 by the Python worker. Results which are not primitive are mostly kept in files beside it
 (see "Files").
 
@@ -1576,7 +1576,7 @@ of the output table (see "Output table") that stays and says why. The node is co
   files and makes it again for the graph as it is. The warning says how many rows that
   deletes, and `plexure status` says "table out of date (N rows): clear or change the
   version";
-- the database cannot be opened, was written by a plexure with another format or is some
+- the database cannot be opened, was written by a Plexure with another format or is some
   other database. It is left as it is;
 - results go into files, but no data storage is given and there is no home directory.
 
@@ -1594,7 +1594,7 @@ stays on for others:
 A primitive result from the database has exactly the annotated type, such as a `float`
 where the function returned an `int`.
 
-Running several plexure processes on one database at once, such as `ui` and `web`, is not
+Running several Plexure processes on one database at once, such as `ui` and `web`, is not
 supported: it is not prevented, and what fails because of it is warned about.
 
 ### Files
@@ -1661,7 +1661,7 @@ of a result of the row's node and version is neither read nor removed. The infor
 such a node shows the directory.
 
 **Writing and loading.** The Python worker writes a result (under a temporary name, then
-renamed) before reporting the run done; plexure then writes the row, and removes the files
+renamed) before reporting the run done; Plexure then writes the row, and removes the files
 of the row it replaced. The files of a result which is not stored after all are removed.
 Loading reads the whole value, without holding the worker up. If that fails (a file which
 is gone or damaged, a class which changed, not the annotated type), the node is not
@@ -1686,7 +1686,7 @@ frames"). It does not need Polars, and the file needs nothing but `persist`.
   which is taken gets a number: `result_2`.
 - **Types**: `Float64`, `Int64`, `Boolean` and `String`; choices are their names.
 - Rows are sorted by the parameter columns, unless sorted by a column.
-- The rows follow what plexure writes and clears. What others write shows after 🔄 of the
+- The rows follow what Plexure writes and clears. What others write shows after 🔄 of the
   node or a reload.
 
 Without the entry, persistence is disabled for the node (see above) or its type cannot be
@@ -1732,7 +1732,7 @@ node using `query`.
   for 🔄 and 🗑, which do not pass from a queried node to those querying it.
 - A node can bind both a node and a query of it. The former is a dependency as usual.
 
-**It runs again when the data changes**: when plexure writes a row with a new value or
+**It runs again when the data changes**: when Plexure writes a row with a new value or
 clears the table. So do the nodes downstream of it. A result loaded from the database, or
 one equal to what was stored, changes nothing. What other programs write is seen after
 🔄 of a node using the query, or a reload.
@@ -1777,7 +1777,7 @@ database` list every table of the database of results of the file shown (see "Wh
 file"), also when the file has no `persist` node: the path and size of the database file,
 the data storage, and per table its name, node (or model) and version, number of rows,
 the size of the files of its results in the data storage, and its use. Tables are grouped
-by kind, which is told by their names and plexure's bookkeeping tables, not by their
+by kind, which is told by their names and Plexure's bookkeeping tables, not by their
 columns:
 - **Results**: tables of `persist` nodes (those with a fingerprint), of the file shown or
   not. Their use is **in use** (the table of the current version of a node of the file),
@@ -1851,7 +1851,7 @@ share one computation, whatever else they differ in:
 - what a context sees of a node is the state of that shared computation: running, done,
   failed, blocked or cancelled in every context sharing it;
 - **Recompute** in a context computes that result again, and what is downstream of it,
-  so in every context sharing it: same values, same result. Recompute is for what plexure
+  so in every context sharing it: same values, same result. Recompute is for what Plexure
   cannot see change;
 - a call waiting for confirmation is of the computation: confirming it in one context
   confirms it in every context sharing it. A context may also run some `confirm` nodes
@@ -2362,7 +2362,7 @@ saved are not given to nodes, and what is given changes only when the user saves
   nothing; it is dashed in the graph view and followed by highlighting "Metadata queries".
 
 **Storage.** In the SQLite database of the script (see "Database"), read and written by
-plexure, also for scripts without `persist` nodes. For every table, two tables named
+Plexure, also for scripts without `persist` nodes. For every table, two tables named
 `<script>@metadata@<Class>` and `…@draft`: the first has an `id` (never used again), a
 `p:<name>` column per key, `index` (null without a batch), the geometry (`points` as JSON
 text), `label` and `color`, and an `f:<name>` column per field; with `many=False` a unique
@@ -2382,7 +2382,7 @@ changes is a row of it, which is written at once. A record which is not saved ha
 - **A table is never changed or thrown away behind the user's back.** If what it was made for
   is not what the model says, because a field, a key, `many`, the shape or whether the images
   are a batch changed (also an added field, also a database of another format of metadata),
-  or because a table of that name is there which plexure did not make, **that table cannot be
+  or because a table of that name is there which Plexure did not make, **that table cannot be
   used**: its editors say why in the toolbar and cannot change it, what queries it fails with
   the reason, `plexure metadata` and `annotations` say it; the other tables, results and nodes
   are not affected, and neither are its records and drafts. It is as before when the model is
@@ -2447,7 +2447,7 @@ navigation follows (see "Interactive plots"); for a picture these choices, and "
 
 - **Backend**:
   - **Agg** (default): the worker draws pixels.
-  - **SVG**: the worker draws an SVG (text as outlines), which plexure renders itself, at
+  - **SVG**: the worker draws an SVG (text as outlines), which Plexure renders itself, at
     the resolution it is viewed at, so it is sharp at any zoom. It has the figure's own
     size. SVGs over 32 MiB (such as of very many points) are refused, saying to use Agg.
 - **Resolution** (shown for Agg only):
@@ -2478,8 +2478,8 @@ object itself instead.
   again, and everything downstream of them. Figures created while the script is imported
   keep their colors, and if the script does not import matplotlib itself (only inside a
   node), the first figure drawn may be light.
-- plexure sets matplotlib's backend in the worker (`MPLBACKEND`) to one of its own,
-  `module://plexure._backend`: Agg, with timers plexure runs (see "Interactive plots").
+- Plexure sets matplotlib's backend in the worker (`MPLBACKEND`) to one of its own,
+  `module://plexure._backend`: Agg, with timers Plexure runs (see "Interactive plots").
   Once matplotlib is imported the variable says `Agg`, for processes the script starts.
   `plt.show()`
   does nothing there.
@@ -2521,7 +2521,7 @@ browser, without the server) as for others (in the server's Python).
 - Animations and timers (`FuncAnimation`, `canvas.new_timer`) run while the tab of the
   plot is in view, as fast as frames are drawn, at most at their interval. `blit=True`
   redraws only what moves, which is much faster. Only timers of canvases made by
-  plexure's backend run: of figures made with `pyplot` (not after
+  Plexure's backend run: of figures made with `pyplot` (not after
   `matplotlib.use("Agg")`), or of figures already shown interactively.
 
 **Responsiveness.** One request is made at a time per plot; mouse motions and wheel steps
@@ -2581,7 +2581,7 @@ It is the plugin `gstreamer` (`plexure-gstreamer`, `plexure/ext/gstreamer`); the
 documentation is the section "GStreamer pipelines" of the guide.
 
 A node can return a [GStreamer](https://gstreamer.freedesktop.org/) pipeline, which
-plexure draws and controls. Video is not played in plexure: sinks such as `autovideosink` open their own windows on
+Plexure draws and controls. Video is not played in plexure: sinks such as `autovideosink` open their own windows on
 the machine running the script. Single buffers can be looked at (see below). GStreamer and
 PyGObject are optional, like matplotlib; they come from nix (`nix/ext/gstreamer.nix`), not
 from PyPI.
@@ -2691,7 +2691,7 @@ from PyPI.
   starts with stopped pipelines.
 - A tab in view asks about its pipeline twice a second while it plays, once a second
   else. Hidden tabs ask nothing; the pipeline goes on.
-- plexure reads the bus of the pipelines, so user code cannot rely on getting messages
+- Plexure reads the bus of the pipelines, so user code cannot rely on getting messages
   from it. Callbacks which need a GLib main loop are not called.
 
 ### The Pipelines panel
@@ -2816,7 +2816,7 @@ view, mouse cursor shapes, the clipboard, and modifier keys other than Ctrl.
 ## Selecting from results
 
 Where a parameter node *defines* a parameter, a node can also let the user *set* parameters
-by selecting something in its result: with `select` for what plexure knows how to select
+by selecting something in its result: with `select` for what Plexure knows how to select
 from (data frames), and with a `setter` for everything else (such as matplotlib figures).
 Tables of stored results can be selected in without either.
 

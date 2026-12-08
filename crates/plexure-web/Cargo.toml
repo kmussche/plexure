@@ -1,6 +1,6 @@
 [package]
 name = "plexure-web"
-description = "WebAssembly entry point that runs the plexure UI in a browser"
+description = "WebAssembly entry point that runs the Plexure UI in a browser"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-//! What is kept between runs of plexure, as far as a session is concerned. A UI
+//! What is kept between runs of Plexure, as far as a session is concerned. A UI
 //! stores it (together with how things are viewed, which only it knows about) and
 //! gives it back to a new session with a [`Restore`].
 

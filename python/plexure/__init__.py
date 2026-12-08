@@ -1,4 +1,4 @@
-"""plexure: structure Python code as a parameterized compute graph.
+"""Plexure: structure Python code as a parameterized compute graph.
 
 Decorate functions with :func:`node`, connect them with :func:`bind` (also to one
 of several sources, with :func:`conditional`, to all
@@ -104,7 +104,7 @@ def show(*, web: bool = False, port: int = 8080) -> None:
     """
     from ._cli import BINARY
 
-    # Set while plexure imports the script: an unguarded show() must not recurse.
+    # Set while Plexure imports the script: an unguarded show() must not recurse.
     if _os.environ.get("PLEXURE_WORKER"):
         return
     script = getattr(_sys.modules.get("__main__"), "__file__", None)
@@ -112,7 +112,7 @@ def show(*, web: bool = False, port: int = 8080) -> None:
         raise RuntimeError("plexure.show() can only be called from a script file")
     if not BINARY.is_file():
         raise RuntimeError(
-            "the native plexure executable is not bundled in this installation"
+            "the native Plexure executable is not bundled in this installation"
         )
     command = [str(BINARY), "web", "--port", str(port)] if web else [str(BINARY), "ui"]
     env = {**_os.environ, "PLEXURE_PYTHON": _sys.executable}

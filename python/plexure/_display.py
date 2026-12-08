@@ -11,9 +11,9 @@ current = threading.local()
 
 
 def display(value: T, label: str | None = None) -> T:
-    """Shows ``value`` in plexure while a node computes, under "Debug" in the
+    """Shows ``value`` in Plexure while a node computes, under "Debug" in the
     "Inputs & Outputs" window. Call it anywhere in the body of a node function, with
-    anything plexure can show as a result (data frames, arrays, images, figures,
+    anything Plexure can show as a result (data frames, arrays, images, figures,
     structures and plain values).
 
     ``label`` names it, and may describe it. Showing

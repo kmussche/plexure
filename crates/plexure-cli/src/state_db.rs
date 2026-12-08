@@ -29,7 +29,7 @@ fn path_from(state_home: Option<OsString>, home: Option<OsString>) -> Option<Pat
 /// Brings the database to the current schema, discarding everything it holds if
 /// it has another version.
 fn prepare(connection: &mut Connection) -> rusqlite::Result<()> {
-    // Another plexure may be writing.
+    // Another Plexure may be writing.
     connection.busy_timeout(Duration::from_secs(2))?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: u32 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;

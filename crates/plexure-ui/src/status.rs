@@ -80,15 +80,15 @@ impl Pace {
 }
 
 /// The parts of the memory used, as lines of the tooltip; `web` if the app runs in a
-/// browser, and plexure itself on its server.
+/// browser, and Plexure itself on its server.
 pub(crate) fn breakdown(stats: &Stats, web: bool) -> Vec<String> {
     let size = |bytes: Option<u64>, otherwise: &str| {
         bytes.map_or_else(|| otherwise.to_owned(), format_bytes)
     };
     let app = if web {
-        "plexure server (Rust)"
+        "Plexure server (Rust)"
     } else {
-        "plexure (Rust)"
+        "Plexure (Rust)"
     };
     let several = stats.sessions.len() > 1;
     let python = if several {
@@ -224,7 +224,7 @@ mod tests {
         };
         assert_eq!(
             breakdown(&stats, false),
-            ["plexure (Rust): 10 MB", "Python session: not running"]
+            ["Plexure (Rust): 10 MB", "Python session: not running"]
         );
         stats.python = Some(2 << 30);
         stats.vram = Some(0);
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(
             breakdown(&stats, true),
             [
-                "plexure server (Rust): 10 MB",
+                "Plexure server (Rust): 10 MB",
                 "Python session: 2.0 GB",
                 "Python VRAM: 0 MB",
                 "Browser page (WebAssembly memory only): 5 MB",

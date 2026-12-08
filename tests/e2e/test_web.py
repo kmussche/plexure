@@ -22,7 +22,7 @@ def open_app(page: Page, base_url: str, query: str = "?mirror") -> list[str]:
 
 def test_app_starts(page: Page, base_url: str):
     errors = open_app(page, base_url)
-    expect(page).to_have_title("plexure - nodebook.py")
+    expect(page).to_have_title("Plexure - nodebook.py")
     expect(page.locator("canvas#plexure_canvas")).to_be_visible()
     assert errors == []
 
@@ -166,7 +166,7 @@ def test_a_change_highlights_the_reload_button(page: Page, serve_script):
 
 
 def test_import_error_is_shown_with_the_python_traceback(page: Page, serve_script):
-    # A script that cannot be imported at startup does not stop plexure.
+    # A script that cannot be imported at startup does not stop Plexure.
     script, url = serve_script(
         nodebook("one", extra="\nraise RuntimeError('kaboom')\n")
     )
@@ -367,7 +367,7 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         # No file is loaded at first.
         expect(canvas).to_have_attribute("data-nodes", "0")
         assert canvas.get_attribute("data-file") is None
-        expect(page).to_have_title("plexure")
+        expect(page).to_have_title("Plexure")
 
         click_row(page, canvas, "top.py")
         expect(canvas).to_have_attribute("data-file", "top.py")
@@ -377,7 +377,7 @@ def test_files_are_chosen_in_the_browser(page: Page, tmp_path):
         click_row(page, canvas, "sub/inner.py")
         expect(canvas).to_have_attribute("data-file", "sub/inner.py")
         expect(canvas).to_have_attribute("data-nodes", "2")
-        expect(page).to_have_title("plexure - inner.py")
+        expect(page).to_have_title("Plexure - inner.py")
         assert errors == []
 
 
@@ -583,7 +583,7 @@ def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     wait_saved(page, '"on_change":"reload"')
     expect(canvas_of(page, url)).to_have_attribute("data-on-change", "reload")
 
-    # As a newer plexure would leave the database.
+    # As a newer Plexure would leave the database.
     page.goto(f"{url}/nope")
     page.evaluate(
         """() => new Promise((resolve, reject) => {
@@ -640,7 +640,7 @@ def test_the_memory_used_is_broken_down(page: Page, base_url: str):
     assert page.evaluate("crossOriginIsolated")
     canvas = page.locator("canvas#plexure_canvas")
     for line in [
-        r"plexure server \(Rust\): \d",
+        r"Plexure server \(Rust\): \d",
         r"Python session: \d",
         # All the browser says, or only the WebAssembly memory.
         r"Browser page.*: \d",

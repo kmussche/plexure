@@ -7,7 +7,7 @@ Run `python examples/queries.py` to open it in the native UI, or
    `experiment` is one more row, and the nodes querying it run again.
 2. Go back to values you had: `experiment` comes from the database, so nothing is
    new and `runs`, `best` and `chart` stay as they are.
-3. "⟳ Reload", or close plexure and start it again: the rows are still there.
+3. "⟳ Reload", or close Plexure and start it again: the rows are still there.
 4. 🗑 of `experiment` removes them, and the queries get an empty data frame.
 
 💾 in the row of `experiment` shows what is stored, which is what a query gets.

@@ -1,4 +1,4 @@
-//! Messages between plexure and the Python worker (`plexure._worker`), sent as one
+//! Messages between Plexure and the Python worker (`plexure._worker`), sent as one
 //! JSON document per line. An event may be followed by bytes (see
 //! [`Event::bytes_following`]).
 
@@ -265,7 +265,7 @@ pub struct BrowserSources {
     /// It and the modules it imported from its directory, by their paths relative
     /// to that directory.
     pub files: BTreeMap<String, String>,
-    /// Where the Pyodide files of the plexure wheel are, if it has them and
+    /// Where the Pyodide files of the Plexure wheel are, if it has them and
     /// Pyodide has been fetched.
     #[serde(default)]
     pub pyodide: Option<String>,

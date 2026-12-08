@@ -1,8 +1,8 @@
-//! GStreamer pipelines as results of nodes (a plugin of plexure, see
+//! GStreamer pipelines as results of nodes (a plugin of Plexure, see
 //! `docs/plugins.md`). The pipeline a node returns stays in the
 //! Python worker (`plexure/ext/gstreamer`): a UI asks what it is like and tells
 //! it what to do with it, again and again while it is in view. Nothing of the
-//! video or audio comes to plexure.
+//! video or audio comes to Plexure.
 //!
 //! This is the half without UI: the types of what is said, and what `plexure
 //! show` prints. The views are in [`ui`], behind the feature of that name.

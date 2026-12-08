@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes ``nix/pyodide.json``: the version of Pyodide and the packages of it which
-plexure uses, with their hashes. The plexure wheel has it, for
+Plexure uses, with their hashes. The Plexure wheel has it, for
 ``plexure pyodide fetch``.
 
 Run with a new version to update; the Emscripten of ``nix/emscripten.nix`` has to
@@ -14,7 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-# What plexure can show or send to the browser; their dependencies are added.
+# What Plexure can show or send to the browser; their dependencies are added.
 # The files of Pyodide itself, in its core tarball.
 RUNTIME = [
     "pyodide.mjs",

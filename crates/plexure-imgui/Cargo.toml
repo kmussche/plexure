@@ -1,6 +1,6 @@
 [package]
 name = "plexure-imgui"
-description = "Views drawn with Dear ImGui (a plugin of plexure, see docs/plugins.md)"
+description = "Views drawn with Dear ImGui (a plugin of Plexure, see docs/plugins.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

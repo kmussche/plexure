@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>plexure</title>
+    <title>Plexure</title>
     <!-- The sum sign, as in the toolbar. -->
     <link
       rel="icon"
@@ -30,14 +30,14 @@
       const canvas = document.getElementById("plexure_canvas");
       try {
         await init();
-        // Without a plexure server (e.g. a static host) the app starts empty.
+        // Without a Plexure server (e.g. a static host) the app starts empty.
         const response = await fetch("./state.json").catch(() => null);
         const state = response?.ok ? await response.text() : undefined;
         await start("plexure_canvas", state);
         canvas.dataset.state = "running";
       } catch (e) {
         canvas.dataset.state = "failed";
-        console.error("plexure failed to start:", e);
+        console.error("Plexure failed to start:", e);
       }
     </script>
   </body>

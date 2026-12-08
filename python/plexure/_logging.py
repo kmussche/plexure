@@ -1,4 +1,4 @@
-"""Tells plexure's Logging panel what Python's ``logging`` records.
+"""Tells Plexure's Logging panel what Python's ``logging`` records.
 
 Everything Python would log anyway is passed on, and everything from DEBUG up which
 the code of the script and of its directory logs. No handler is added (which would
@@ -24,7 +24,7 @@ node = threading.local()
 class Capture:
     def __init__(self, send, script: Path) -> None:
         self.send = send
-        # Forked processes would write into the middle of what plexure reads.
+        # Forked processes would write into the middle of what Plexure reads.
         self.pid = os.getpid()
         # As compiled code names its files.
         self.directory = os.path.join(str(script.parent), "")
@@ -45,7 +45,7 @@ class Capture:
                 filename.startswith(self.directory)
                 and "site-packages" not in parts
                 and "dist-packages" not in parts
-                # A virtual environment or plexure itself next to the script.
+                # A virtual environment or Plexure itself next to the script.
                 and not any(
                     filename.startswith(path) and path.startswith(self.directory)
                     for path in self.excluded

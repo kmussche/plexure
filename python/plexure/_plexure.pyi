@@ -6,7 +6,7 @@ R = TypeVar("R")  # noqa: PYI001
 T = TypeVar("T")  # noqa: PYI001
 
 def version() -> str:
-    """Return the plexure version."""
+    """Return the Plexure version."""
 
 def add(a: int, b: int) -> int:
     """Add two integers (placeholder)."""

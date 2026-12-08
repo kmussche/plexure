@@ -42,7 +42,7 @@ fn main() {
             fs::create_dir_all(&dir).unwrap();
             fs::write(
                 dir.join("index.html"),
-                "<!doctype html><title>plexure</title><p>The plexure web bundle was not \
+                "<!doctype html><title>Plexure</title><p>The Plexure web bundle was not \
                  built. Run <code>build-web</code> and rebuild.</p>",
             )
             .unwrap();

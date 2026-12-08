@@ -28,7 +28,7 @@ impl Agent {
     }
 }
 
-/// Marks a file as written by plexure, which may then replace it.
+/// Marks a file as written by Plexure, which may then replace it.
 const MARKER: &str = "<!-- Written by `plexure agent setup`";
 
 /// The contents of the `SKILL.md`, from the user documentation.
@@ -36,10 +36,10 @@ pub fn skill(guide: &str) -> String {
     format!(
         "---\n\
          name: plexure\n\
-         description: Write and run Python files for plexure, which turns decorated functions \
+         description: Write and run Python files for Plexure, which turns decorated functions \
          into a parameterized compute graph with a UI showing parameters, data frames, images \
          and plots; its command line sets parameters, computes and shows results. Use when code \
-         imports plexure, or the user mentions plexure, its nodes or `plexure ui` / \
+         imports `plexure`, or the user mentions Plexure, its nodes or `plexure ui` / \
          `plexure web`, and to run such computations yourself or join the session the user \
          has open (`plexure sessions`).\n\
          ---\n\n\
@@ -69,7 +69,7 @@ impl fmt::Display for Installed {
 }
 
 /// Writes the skill for `agent` into the project directory `project`, which must
-/// exist. A file that plexure did not write is only replaced with `force`.
+/// exist. A file that Plexure did not write is only replaced with `force`.
 pub fn install(
     agent: Agent,
     project: &Path,
@@ -93,7 +93,7 @@ pub fn install(
         }
         if !force && !String::from_utf8_lossy(old).contains(MARKER) {
             return Err(format!(
-                "{} exists and was not written by plexure; use --force to replace it",
+                "{} exists and was not written by Plexure; use --force to replace it",
                 path.display()
             ));
         }

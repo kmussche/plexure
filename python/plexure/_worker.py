@@ -66,7 +66,7 @@ PROGRESS_INTERVAL = 0.1
 MAX_DISPLAYS = 25
 # The least seconds between two reports of what a run displays.
 DISPLAY_INTERVAL = 0.25
-# How long runs which can be told to stop get to do so when plexure is gone.
+# How long runs which can be told to stop get to do so when Plexure is gone.
 EXIT_GRACE = 10.0
 # The largest single image, in bytes of its values.
 MAX_IMAGE_BYTES = 256 * 1024 * 1024
@@ -2366,14 +2366,14 @@ def use_backend() -> None:
 
 def _restore_backend_variable() -> None:
     """Once matplotlib has read it, processes the script starts, which may not
-    have plexure, get plain Agg."""
+    have Plexure, get plain Agg."""
     if "matplotlib" in sys.modules and os.environ.get("MPLBACKEND") == BACKEND:
         os.environ["MPLBACKEND"] = "Agg"
 
 
 def _leave_interrupts_to_plexure() -> None:
     """Ctrl-C in a terminal reaches this process too, but when it ends is up to
-    plexure, which gives nodes the time to stop. Processes the script starts are
+    Plexure, which gives nodes the time to stop. Processes the script starts are
     interrupted as usual."""
     own = os.getpid()
 

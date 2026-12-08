@@ -28,7 +28,7 @@ def numbers(n: int) -> list:
 def total(values: list) -> str:
     return sum(values)
 
-plexure.show()  # does nothing while plexure imports the script
+plexure.show()  # does nothing while Plexure imports the script
 """
 
 

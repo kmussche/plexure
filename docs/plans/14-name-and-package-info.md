@@ -24,3 +24,7 @@
 - Existing tests (kittest labels, Playwright selectors) updated; `cargo test
   --workspace`, pytest, e2e selectors grepped for `plexure` as text.
 
+
+## Done
+
+As planned. Left lowercase on purpose: the eframe application id in `plexure-cli/src/ui.rs`, program-name prefixes of messages printed by the Python side (`plexure: ...`), the `User-Agent` and `$plexure` / `"plexure"` keys, Cargo/nix/pypi names, IndexedDB name, `XDG` directories. The title at the top left, window titles, About window and messages say Plexure; the pyproject description is the GitHub About and `[project.urls]` links to GitHub.

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Memory in use, in bytes. `None` where there is no telling.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stats {
-    /// RAM of the plexure process: the native app, or the web server.
+    /// RAM of the Plexure process: the native app, or the web server.
     pub app: Option<u64>,
     /// RAM of all Python workers.
     pub python: Option<u64>,

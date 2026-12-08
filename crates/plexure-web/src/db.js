@@ -1,5 +1,5 @@
 // The IndexedDB database in which the web UI keeps its state: entries of text by
-// key. Its version is plexure's schema version; any other version is discarded.
+// key. Its version is Plexure's schema version; any other version is discarded.
 
 const NAME = "plexure";
 const STORE = "entries";
@@ -33,7 +33,7 @@ export async function load(version) {
     await done(indexedDB.deleteDatabase(NAME));
     db = await open(version);
   }
-  // Another tab, of another plexure, wants to replace it.
+  // Another tab, of another Plexure, wants to replace it.
   db.onversionchange = () => db.close();
   const store = db.transaction(STORE).objectStore(STORE);
   const [keys, values] = await Promise.all([done(store.getAllKeys()), done(store.getAll())]);

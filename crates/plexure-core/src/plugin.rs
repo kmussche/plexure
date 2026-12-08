@@ -166,7 +166,7 @@ impl<'de> Deserialize<'de> for PluginName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
         Self::new(&name).ok_or_else(|| {
-            serde::de::Error::custom(format!("plugin `{name}` is not built into this plexure"))
+            serde::de::Error::custom(format!("plugin `{name}` is not built into this Plexure"))
         })
     }
 }

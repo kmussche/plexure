@@ -1,6 +1,6 @@
 [package]
 name = "plexure-core"
-description = "Core logic of plexure, shared by the library, CLI and UI"
+description = "Core logic of Plexure, shared by the library, CLI and UI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

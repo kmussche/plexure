@@ -38,7 +38,7 @@ pub fn is_browser_run(run: RunId) -> bool {
 pub struct Bundle {
     /// The graph the sources are of.
     pub graph_version: u64,
-    /// The version of the server, which that of the plexure in Pyodide has to be.
+    /// The version of the server, which that of the Plexure in Pyodide has to be.
     pub version: String,
     /// Or why browser nodes cannot be computed.
     pub sources: Result<BrowserSources, String>,

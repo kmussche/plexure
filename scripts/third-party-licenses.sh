@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the license notices of everything plexure includes to the given file.
+# Writes the license notices of everything Plexure includes to the given file.
 # Needs cargo, cargo-about and jq, and the dependencies to be there already.
 set -euo pipefail
 out=$1
@@ -23,5 +23,5 @@ fonts=$(cargo metadata --format-version 1 --offline --locked |
     "Part of the logo of Pyodide (https://github.com/pyodide/pyodide) marks pyodide" \
     "nodes. It is licensed under the Mozilla Public License 2.0," \
     "https://mozilla.org/MPL/2.0/; its source is crates/plexure-ui/assets/pyodide-icon.svg" \
-    "in the sources of plexure."
+    "in the sources of Plexure."
 } >>"$out"

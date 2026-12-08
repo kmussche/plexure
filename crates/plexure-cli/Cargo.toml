@@ -1,6 +1,6 @@
 [package]
 name = "plexure-cli"
-description = "The plexure command line tool"
+description = "The Plexure command line tool"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

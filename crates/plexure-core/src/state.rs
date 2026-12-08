@@ -1,4 +1,4 @@
-//! What a UI shows, as sent from the plexure server to the web UI.
+//! What a UI shows, as sent from the Plexure server to the web UI.
 
 use crate::annotations::NodeAnnotations;
 use crate::engine::{ContextId, Display, Flushes, NodeState, Param};

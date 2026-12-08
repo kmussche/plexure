@@ -272,10 +272,10 @@ fn initialize(connection: &mut Connection) -> Result<(), String> {
         return transaction.commit().map_err(sql);
     }
     if application != APPLICATION {
-        return Err("it is not a plexure database of results".into());
+        return Err("it is not a Plexure database of results".into());
     }
     if format != FORMAT {
-        return Err("it was written by a plexure with another format".into());
+        return Err("it was written by a Plexure with another format".into());
     }
     Ok(())
 }
@@ -665,7 +665,7 @@ impl SqliteResults {
             Some(format) if format != METADATA_FORMAT => {
                 return Err(format!(
                     "the metadata in the database is of format {format}, which this version of \
-                     plexure (format {METADATA_FORMAT}) cannot use; it is left as it is"
+                     Plexure (format {METADATA_FORMAT}) cannot use; it is left as it is"
                 ));
             }
             Some(_) => {}
@@ -685,7 +685,7 @@ impl SqliteResults {
                 for name in [&table.name, &drafts] {
                     if Self::has_table(&transaction, name).map_err(sql)? {
                         return Err(format!(
-                            "the database has a table `{name}` which plexure did not make \
+                            "the database has a table `{name}` which Plexure did not make \
                              for this model; it is left as it is"
                         ));
                     }
@@ -1039,7 +1039,7 @@ impl Results for SqliteResults {
         let rows = self
             .read_records(table, &query, 0)
             .map_err(|e| e.to_string())?;
-        // Others than plexure may have written what is no record.
+        // Others than Plexure may have written what is no record.
         Ok(rows.into_iter().flatten().map(|(row, _)| row).collect())
     }
 
@@ -1496,7 +1496,7 @@ pub fn inventory(
 
 /// How many rows the table `name` has (none if it is not there), and the results
 /// of files they name: of a table of results as it may have been made by another
-/// version of plexure, so its columns are read first.
+/// version of Plexure, so its columns are read first.
 fn named_results(
     transaction: &rusqlite::Transaction<'_>,
     name: &str,
@@ -2976,7 +2976,7 @@ mod tests {
             .unwrap();
         let before = std::fs::read(&path).unwrap();
         let error = SqliteResults::open(&path).unwrap_err();
-        assert!(error.contains("not a plexure database"), "{error}");
+        assert!(error.contains("not a Plexure database"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         let path = dir.join("newer.sqlite3");

@@ -14,7 +14,7 @@ import plexure
 
 GUIDE = Path(plexure.__file__).with_name("guide.md").read_text()
 EXAMPLES = re.findall(r"^```python\n(.*?)^```$", GUIDE, re.MULTILINE | re.DOTALL)
-# What the examples may need, which plexure itself does not.
+# What the examples may need, which Plexure itself does not.
 OPTIONAL = {
     "numpy": "numpy",
     "polars": "polars",

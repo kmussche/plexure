@@ -1,4 +1,4 @@
-//! Measuring the memory used by plexure and its Python workers (Linux).
+//! Measuring the memory used by Plexure and its Python workers (Linux).
 
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};

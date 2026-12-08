@@ -6,7 +6,7 @@ Run `python examples/caching.py` to open it in the native UI, or
 
 1. Wait for all three results, and change `n`: all take a while again.
 2. Change `n` back: `cached` and `persisted` are there at once, `uncached` is not.
-3. "⟳ Reload", or close plexure and start it again: only `persisted` is there at
+3. "⟳ Reload", or close Plexure and start it again: only `persisted` is there at
    once, as the memory cache is emptied.
 
 Hovering ℹ in the output table says whether a result was computed or came from the

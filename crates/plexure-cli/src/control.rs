@@ -124,7 +124,7 @@ impl Served {
             }
             Command::Stop => (Answer::Stopped, true),
             _ if build != COMMIT => {
-                refused("the session is of another build of plexure: restart it")
+                refused("the session is of another build of Plexure: restart it")
             }
             Command::Serve { host, port } => {
                 let answer = still_shows(&self.session, file.as_deref())

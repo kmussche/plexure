@@ -755,7 +755,7 @@ async fn serves_index() {
     let (status, ctype, body) = get("/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(ctype.unwrap().starts_with("text/html"));
-    assert!(String::from_utf8(body).unwrap().contains("plexure"));
+    assert!(String::from_utf8(body).unwrap().contains("Plexure"));
 }
 
 #[tokio::test]
@@ -1745,12 +1745,12 @@ fn agent_update_writes_the_skills_of_a_project_again() {
 
     let out = agent(&["update"]);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("no plexure skills"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no Plexure skills"));
     assert!(!claude.exists() && !pi.exists());
 
     assert!(agent(&["setup", "claude"]).status.success());
     let current = std::fs::read_to_string(&claude).unwrap();
-    // As an older version of plexure may have written it.
+    // As an older version of Plexure may have written it.
     std::fs::write(&claude, current.replace(plexure_ui::GUIDE, "old")).unwrap();
     let out = agent(&["update"]);
     assert!(out.status.success(), "{out:?}");

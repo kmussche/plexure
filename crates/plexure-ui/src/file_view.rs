@@ -217,7 +217,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         }
         let modules = ui
             .selectable_label(browser.modules, "Modules")
-            .on_hover_text("The Python files which define plexure nodes");
+            .on_hover_text("The Python files which define Plexure nodes");
         if modules.clicked() && !browser.modules {
             browser.modules = true;
             // Files may have changed since the last time.
@@ -462,7 +462,7 @@ fn file_list(
         ui.weak(if !filter.is_empty() {
             "no matching files"
         } else {
-            "no files with plexure nodes"
+            "no files with Plexure nodes"
         });
     }
     if submitted

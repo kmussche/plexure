@@ -1,6 +1,6 @@
 [package]
 name = "plexure-py"
-description = "Python bindings for plexure"
+description = "Python bindings for Plexure"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

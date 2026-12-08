@@ -1,6 +1,6 @@
-"""Getting Pyodide, which plexure does not distribute, for browser nodes.
+"""Getting Pyodide, which Plexure does not distribute, for browser nodes.
 
-The plexure wheel has, in ``pyodide_dist``, plexure built for Pyodide and
+The Plexure wheel has, in ``pyodide_dist``, Plexure built for Pyodide and
 ``pyodide.json``, which pins the files of Pyodide by their hashes. They are downloaded from upstream, or taken
 from a directory the user downloaded them into, and kept in the cache of the user.
 What is downloaded has to be what is pinned. What the user supplies may be another
@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
             return
         if not (BUNDLED / "pyodide.json").is_file():
             sys.exit(
-                "error: this installation of plexure ($PLEXURE_PYTHON) cannot run nodes "
+                "error: this installation of Plexure ($PLEXURE_PYTHON) cannot run nodes "
                 "in the browser; only its wheels can (source builds and the nix "
                 "package, which includes Pyodide, have nothing to fetch for)"
             )

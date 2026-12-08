@@ -908,7 +908,7 @@ pub fn parts(table: &Table, result: &Stored) -> Result<Vec<String>, String> {
 
 /// [`parts`] of a result of the table whose files are in `folder`.
 pub fn parts_in(folder: &str, result: &Stored) -> Result<Vec<String>, String> {
-    // The name plexure gave a result: 32 hexadecimal digits.
+    // The name Plexure gave a result: 32 hexadecimal digits.
     let is_id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
     let is_file =
         |name: &str| !name.starts_with('.') && !name.is_empty() && !name.contains(['/', '\\']);

@@ -138,7 +138,7 @@ impl Backend for LocalBackend {
     }
 }
 
-/// Opens the state database. Without one, plexure works but forgets.
+/// Opens the state database. Without one, Plexure works but forgets.
 fn open_state() -> Option<(StateDb, BTreeMap<String, String>)> {
     let Some(path) = StateDb::default_path() else {
         eprintln!("warning: no home directory, so nothing is kept after closing");
@@ -181,7 +181,8 @@ pub fn run(source: Source) -> eframe::Result {
         .viewport
         .with_title(plexure_ui::window_title(&session.snapshot()));
     eframe::run_native(
-        plexure_ui::APP_TITLE,
+        // The application id (window class, directory of what eframe keeps): code, not text.
+        "plexure",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();

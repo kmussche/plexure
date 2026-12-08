@@ -1,4 +1,4 @@
-//! Finds the Python files below the root, all or those which define plexure nodes.
+//! Finds the Python files below the root, all or those which define Plexure nodes.
 //! The latter by reading them: importing would run whatever they do.
 
 use crate::files::listed;
@@ -105,8 +105,8 @@ pub(crate) fn read_source(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Whether the Python source decorates something with plexure's `node`, under
-/// whatever names it imports plexure or `node`. It looks at lines only, so that
+/// Whether the Python source decorates something with Plexure's `node`, under
+/// whatever names it imports `plexure` or `node`. It looks at lines only, so that
 /// for instance an example in a docstring counts too.
 pub fn defines_nodes(source: &str) -> bool {
     // What a decorator may call `node`.

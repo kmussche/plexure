@@ -1,6 +1,6 @@
 [package]
 name = "plexure-gstreamer"
-description = "GStreamer pipelines as results of nodes (a plugin of plexure, see docs/plugins.md)"
+description = "GStreamer pipelines as results of nodes (a plugin of Plexure, see docs/plugins.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

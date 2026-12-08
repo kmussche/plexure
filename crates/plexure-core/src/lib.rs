@@ -1,4 +1,4 @@
-//! Core logic of plexure. Everything that does not depend on a frontend
+//! Core logic of Plexure. Everything that does not depend on a frontend
 //! (Python, CLI, native or web UI) lives here.
 
 pub mod agent;
@@ -95,7 +95,7 @@ pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, DEFAULT_RECENT, Kind, Limits, PATH, PathType, ValueChoice, ValueType};
 
-/// Returns the plexure version.
+/// Returns the Plexure version.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }

@@ -17,7 +17,7 @@ use plexure_core::command::Assignment;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-/// plexure command line tool.
+/// Plexure command line tool.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub struct Cli {
@@ -61,12 +61,12 @@ pub enum DatabaseCommand {
 pub enum Command {
     /// Print the user documentation: decorators, types and examples.
     Docs,
-    /// Help AI coding agents work with plexure.
+    /// Help AI coding agents work with Plexure.
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Get Pyodide, which browser nodes need and plexure does not distribute. Runs
+    /// Get Pyodide, which browser nodes need and Plexure does not distribute. Runs
     /// `$PLEXURE_PYTHON`.
     Pyodide {
         #[command(subcommand)]
@@ -514,17 +514,17 @@ pub enum AgentCommand {
         /// The project directory.
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         dir: PathBuf,
-        /// Replace a skill file that plexure did not write.
+        /// Replace a skill file that Plexure did not write.
         #[arg(long)]
         force: bool,
     },
     /// Write the skills a project has again, for every agent, e.g. after upgrading
-    /// plexure.
+    /// Plexure.
     Update {
         /// The project directory.
         #[arg(long, value_name = "DIRECTORY", default_value = ".")]
         dir: PathBuf,
-        /// Replace skill files that plexure did not write.
+        /// Replace skill files that Plexure did not write.
         #[arg(long)]
         force: bool,
     },

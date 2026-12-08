@@ -34,7 +34,7 @@ fn hovering_the_version_shows_the_commit() {
 fn hovering_the_name_shows_what_the_word_means() {
     let mut harness = harness(PlexureApp::default());
     assert!(!has(&harness, "weaving together"));
-    harness.get_by_label("plexure").hover();
+    harness.get_by_label("Plexure").hover();
     steps(&mut harness);
     assert!(has(&harness, "weaving together"));
 }
@@ -42,10 +42,10 @@ fn hovering_the_name_shows_what_the_word_means() {
 #[test]
 fn the_title_names_the_file() {
     let mut snapshot = Snapshot::default();
-    assert_eq!(window_title(&snapshot), "plexure");
+    assert_eq!(window_title(&snapshot), "Plexure");
     for file in ["model.py", "examples/model.py", "/elsewhere/model.py"] {
         snapshot.file = Some(file.into());
-        assert_eq!(window_title(&snapshot), "plexure - model.py");
+        assert_eq!(window_title(&snapshot), "Plexure - model.py");
     }
 }
 
@@ -57,7 +57,7 @@ fn the_window_is_given_the_title() {
             .commands
             .clone()
     };
-    let title = egui::ViewportCommand::Title("plexure - model.py".into());
+    let title = egui::ViewportCommand::Title("Plexure - model.py".into());
     harness.state_mut().snapshot.file = Some("examples/model.py".into());
     harness.step();
     assert!(commands(&harness).contains(&title));
@@ -71,13 +71,13 @@ fn the_help_menu_shows_the_licenses() {
     let mut harness = harness(PlexureApp::default());
     harness.get_by_label("Help").click();
     steps(&mut harness);
-    harness.get_by_label("About plexure").click();
+    harness.get_by_label("About Plexure").click();
     steps(&mut harness);
-    harness.get_by_label(&format!("plexure {}", plexure_core::version()));
+    harness.get_by_label(&format!("Plexure {}", plexure_core::version()));
     harness.get_by_label("MIT License");
     harness.get_by_label("Third-party licenses").click();
     steps(&mut harness);
-    harness.get_by_label("Third-party software in plexure");
+    harness.get_by_label("Third-party software in Plexure");
     harness.get_by_label("Close").click();
     steps(&mut harness);
     assert!(harness.query_by_label("Third-party licenses").is_none());
@@ -102,11 +102,11 @@ fn the_help_menu_opens_the_documentation_as_a_tab() {
             .count(),
         1
     );
-    harness.get_by_label("plexure reference");
+    harness.get_by_label("Plexure reference");
     // A heading, and mentioned in the text.
     assert!(harness.query_all_by_label("@node()").next().is_some());
     click_tab(&mut harness, "Graph");
-    assert!(harness.query_by_label("plexure reference").is_none());
+    assert!(harness.query_by_label("Plexure reference").is_none());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn the_toolbar_shows_frame_rate_and_memory() {
     total.hover();
     harness.run_steps(40);
     for line in [
-        "plexure (Rust): 100 MB",
+        "Plexure (Rust): 100 MB",
         "Python session: 2.0 GB",
         "Python VRAM: 512 MB",
     ] {
@@ -2594,7 +2594,7 @@ fn only_the_files_with_nodes_can_be_listed() {
     mock.update(|s| s.node_files.clear());
     harness.get_by_label("Refresh").click();
     steps(&mut harness);
-    assert!(has(&harness, "no files with plexure nodes"));
+    assert!(has(&harness, "no files with Plexure nodes"));
     // A file with a session stays, so that it can be shut down.
     mock.update(|s| {
         s.sessions = vec![plexure_core::OpenSession {
@@ -2609,7 +2609,7 @@ fn only_the_files_with_nodes_can_be_listed() {
     // The choice is remembered.
     let mut harness = started(&mock, &memory);
     steps(&mut harness);
-    assert!(has(&harness, "no files with plexure nodes") || has(&harness, "open top.py"));
+    assert!(has(&harness, "no files with Plexure nodes") || has(&harness, "open top.py"));
     harness.get_by_label("Files").click();
     steps(&mut harness);
     harness.get_by_label("sub/");

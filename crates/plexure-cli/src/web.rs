@@ -195,7 +195,7 @@ fn pyodide_type(name: &str) -> &'static str {
     }
 }
 
-/// A file of the Pyodide distribution, which is not part of plexure itself. They
+/// A file of the Pyodide distribution, which is not part of Plexure itself. They
 /// are large, so a browser which has them is only told that they are unchanged.
 async fn pyodide(
     State(session): State<Session>,
@@ -493,7 +493,7 @@ pub async fn serve(addr: SocketAddr, session: Session) -> std::io::Result<()> {
     let closing = session.clone();
     let listener = TcpListener::bind(addr).await?;
     let url = format!("http://{}", listener.local_addr()?);
-    println!("Serving plexure on {url}");
+    println!("Serving Plexure on {url}");
     let commands = control::attach(session.clone(), SessionKind::Web, Some(url));
     axum::serve(listener, router(session.clone()))
         .with_graceful_shutdown(async move {

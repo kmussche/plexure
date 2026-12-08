@@ -16,7 +16,7 @@ let
   gstreamer = import ../ext/gstreamer.nix { inherit pkgs; };
   # Interpreter used to run scripts given to `plexure ui|web` (see PLEXURE_PYTHON).
   # Polars, numpy, Pillow, tifffile, pydantic, matplotlib, plotnine and Dear ImGui Bundle, for
-  # scripts with data frames, images, models, plots and ImGui views (optional for plexure itself).
+  # scripts with data frames, images, models, plots and ImGui views (optional for Plexure itself).
   python = common.python.withPackages (
     ps:
     [

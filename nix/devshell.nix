@@ -50,7 +50,7 @@ let
   build-licenses = pkgs.writeShellScriptBin "build-licenses" ''
     exec bash scripts/third-party-licenses.sh target/third-party-licenses.txt
   '';
-  # Builds the Python module into python/plexure, for the plexure worker and tests.
+  # Builds the Python module into python/plexure, for the Plexure worker and tests.
   build-py = pkgs.writeShellScriptBin "build-py" ''
     set -euo pipefail
     cargo build --package plexure-py --features extension-module

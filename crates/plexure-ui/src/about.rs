@@ -1,4 +1,4 @@
-//! The "About" window: the version, plexure's license and the notices of what it
+//! The "About" window: the version, Plexure's license and the notices of what it
 //! includes.
 
 use egui::{Context, Id, RichText, Ui};
@@ -61,7 +61,7 @@ pub(crate) fn show(about: &mut About, ctx: &Context) -> bool {
 }
 
 fn contents(about: &mut About, ui: &mut Ui, height: f32) {
-    ui.heading(format!("plexure {}", plexure_core::version()));
+    ui.heading(format!("Plexure {}", plexure_core::version()));
     ui.label("Python code as a parameterized compute graph.");
     ui.weak(format!("commit {}", plexure_core::COMMIT));
     ui.separator();

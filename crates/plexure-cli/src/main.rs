@@ -356,7 +356,7 @@ fn update_skills(dir: &std::path::Path, force: bool) -> Result<(), String> {
     let results = agent::update(dir, plexure_ui::GUIDE, force)?;
     if results.is_empty() {
         println!(
-            "no plexure skills in {}; install one with `plexure agent setup claude|pi`",
+            "no Plexure skills in {}; install one with `plexure agent setup claude|pi`",
             dir.display()
         );
     }

@@ -23,7 +23,7 @@ fn main() {
             let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("licenses.txt");
             fs::write(
                 &path,
-                "Third-party software in plexure\n\nThe license notices were not generated in \
+                "Third-party software in Plexure\n\nThe license notices were not generated in \
                  this build. Run `build-licenses` and rebuild.\n",
             )
             .unwrap();

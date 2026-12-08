@@ -3,7 +3,7 @@ what is right, corrects it, and adds what was missed. Only what the user saved i
 used, here to make a training set for an object detector.
 
 The detector is a threshold and a flood fill of numpy and plain Python: what finds
-the boxes is up to you, a neural network among it. What is plexure's is the rest:
+the boxes is up to you, a neural network among it. What is Plexure's is the rest:
 
 - `detect` is an ordinary node. It gives the boxes as `Object`s, which `annotate`
   puts on the picture as overlays. They are drawn dashed, and listed at the side
