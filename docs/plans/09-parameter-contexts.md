@@ -395,3 +395,20 @@ inheriting again.
   (`parameters_are_only_accepted_as_json`,
   `actions_are_applied_unless_they_are_for_another_graph`) and those of `frontend.rs`.
 - Guide: a line on `show --with`. Nothing stored changed shape (`SCHEMA_VERSION`).
+
+### Step 5
+
+- Spec: a section "Contexts" (after "Caching and persistence": inheritance, limits per
+  context, shared results, what is per context or of the root only, priority, the
+  actions and `Snapshot::contexts`, web clients, reload) and `show --with` in the
+  table of commands. Architecture: contexts and instances in the engine, its parts,
+  `ClientContexts` in the session, the actions with a context, followers of the root
+  only. Whitepaper: §6.1 "Evaluation under a tree of assignments" (contexts,
+  instances as restrictions of an assignment, a table of the running example,
+  invalidation, wanted instances, priority) and a row of the summary. `AGENTS.md`: a
+  bullet on contexts.
+- Described as built where it differs from the plan: background contexts exist in the
+  engine only (nothing makes one yet), a background instance waits while a run a
+  foreground context wants is underway (not "ready or running"), the data digest of
+  an instance is read with the context's values (tables of metadata), and demand is
+  unioned in the session rather than in `web.rs`; the architecture said the latter.

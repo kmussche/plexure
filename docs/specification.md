@@ -145,6 +145,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--idle-timeout MINUTES` (default 240, 0 never). |
 | `set NAME=VALUE... [--unset NAME]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
+| `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the root (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
 | `wait [NODE]` | Waits and prints the status. |
 | `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
 | `runs [--tail N]` | Prints the latest runs which ended and those underway. |
@@ -1691,6 +1692,106 @@ In the web UI only clients who may change the root (see "Changing the root") may
 the database, as it holds the tables of other scripts; others see the list, with the
 buttons disabled, and the server refuses their changes. `VACUUM` is not run: the file
 keeps its size until SQLite reuses the space.
+
+## Contexts
+The values of the inputs panel are one set of values, the **root context**. A session can
+also compute nodes under other values at the same time, without changing what the inputs
+panel shows: in **contexts** below the root. So far `plexure show NODE --with
+NAME=VALUE` makes one (see "Command line"), and frontends can through the actions below;
+the UI offers none yet.
+
+Contexts form a tree. A context **sets** values of some parameters, "no value" among
+them, and **inherits** every other from its parent; the root has them all. Changing a
+value in the root, or in any context above, so reaches every context below which does
+not set that parameter itself. Unsetting a parameter in a context has it inherit again.
+
+- A context computes only what it **has in view** (nodes by name) and what that needs,
+  lazy or not: every other node is left alone there. The root computes as described in
+  "Computation" and "Lazy nodes".
+- A value a context sets is checked against the limits of the parameter **in that
+  context**. Those of a parameter defined by a node (see "Parameters defined by nodes")
+  come from that node computed in the context, which may have other limits, a default of
+  its own or no use for an optional parameter there; until it is done there, they are the
+  parent's. A value the limits refuse leaves the parameter **without a value** there, as
+  invalid input does in the root: it is not clamped, and the parent's value is not taken
+  instead. An inherited value is checked against the context's limits too where they
+  differ, and one which follows the parent's default follows the context's default.
+- Conditional bindings choose their branch in each context by its values and by the
+  results of deciding nodes there (see "Conditional bindings"), so contexts may have
+  different branches in use.
+
+### Shared results
+What is computed is a node **with the values of exactly the parameters its result depends
+on**: those upstream of it, under the branches those values choose, and what its queries
+of the database give (see "Results that are kept"). Contexts which agree on these values
+share one computation, whatever else they differ in:
+
+- a node which does not depend on a parameter a context sets is computed once for the
+  root and that context; two contexts setting the same values share everything;
+- what a context sees of a node is the state of that shared computation: running, done,
+  failed, blocked or cancelled in every context sharing it;
+- **Recompute** in a context computes that result again, and what is downstream of it,
+  so in every context sharing it: same values, same result. Recompute is for what plexure
+  cannot see change;
+- a call waiting for confirmation is of the computation: confirming it in one context
+  confirms it in every context sharing it. A context may also run some `confirm` nodes
+  without asking (none of those made so far do);
+- **Clear** is per node, as stored results are: it removes what is kept of the node and
+  of what depends on it for all values, so for all contexts (see "Origin, recomputing and
+  clearing"); nodes whose table was made again are computed again in every context.
+
+When a context is dropped, or its values change, what no other context still shares goes:
+a run of it is stale (and asked to stop if it can be cancelled, see "Cancellation"), and a
+result is forgotten unless `cache` keeps it. A `persist` result is stored as always, also
+that of a stale run.
+
+### What is per context
+- Setting and unsetting a value, selecting a row (`@select` and tables of stored results,
+  see "Selecting from results"; the parameters set are those of the context, and the
+  selection is kept per context), Recompute, Resume, Confirm and what is in view.
+- Of the root only: **debug display** (a node with it on in the root shares its
+  computation with no other context), **editing metadata** (changes, drafts, Save and
+  Revert; what a node querying a table is given is read with the values of its own
+  context), recent values (what is entered in a context is not remembered), setters of
+  interactive plots, and unselecting.
+- **Browser nodes** are computed by browsers for the root only. In other contexts the
+  server computes them itself (see "Nodes in the browser").
+
+**Priority.** A context is a foreground one or a background one; all those made so far are
+foreground ones. A background context starts a computation only while nothing a
+foreground context (the root among them) wants is running; one which it started goes on
+when foreground work comes. Results found in memory or in the database are taken
+meanwhile.
+
+### Contexts of frontends
+A UI and the command line make contexts of their own with actions (`POST /action` on the
+web):
+
+| Action | Does |
+| --- | --- |
+| `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the root, by default, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` is no value). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
+| `drop_context {id}` | Drops it and the contexts below it. |
+| `unset_parameter {key, context}` | Has the context inherit the parameter again; nothing in the root. |
+| `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the root if left out, so a client which knows nothing of contexts acts on the root. Of a context, `demand` says what it has in view, by name; its `debug` does not count. |
+
+Snapshots have `contexts`: those the UI they are for made, parents first, each with its
+`id` and `parent` (as the UI calls them), the `values` it sets, its effective parameters
+(`params`, with their values, limits and use there) and the state of every node there
+(`nodes`). It is left out when there are none. A UI never sees the contexts of another,
+and ids of different UIs do not clash: the session maps them.
+
+- In the web UI a browser tab makes contexts only while its stream of events
+  (`GET /events?client=`) is open; when its last stream ends they are dropped, in every
+  file the session keeps. The page makes them again, parents first, with what they had in
+  view, when its stream opens again. `/state.json` has no contexts.
+- Contexts belong to the file they were made in, which was shown then. A file whose
+  session is kept (see "Sessions of other files") keeps its contexts while another is
+  shown; a file opened anew has none.
+- After a **reload**, each context is set again with the values of the parameters which
+  are still there (by label and type, as values are kept, see "Keeping state") and what it
+  had in view. A context setting a parameter which is gone is dropped, with those below
+  it; the UI learns it from the snapshot.
+- Contexts are not saved: after a restart there are none.
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

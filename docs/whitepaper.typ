@@ -6,6 +6,7 @@
 #set heading(numbering: "1.")
 #show heading: set block(above: 1.1em, below: 0.55em)
 #show heading.where(level: 1): set text(size: 11pt)
+#show heading.where(level: 2): set text(size: 10pt)
 #show raw.where(block: true): set text(size: 7.8pt)
 #show raw.where(block: true): block.with(fill: luma(246), inset: 6pt, radius: 2pt, width: 100%)
 #show figure.caption: set text(size: 8.5pt)
@@ -46,7 +47,7 @@
 
 #block(inset: (x: 1.2cm))[
   #set text(size: 9pt)
-  *Abstract.* Plexure turns a Python script into a graph of functions whose inputs are bound to other functions or to parameters that the user edits. This note describes the model behind it: a directed graph with typed edges (§3); parameters that name every result by the values it depends on, which gives caching, invalidation and storage from one definition (§4); inputs that choose their source at run time without changing the shape of the graph (§5); and a scheduler that computes only what is both affected and wanted, while all feedback goes through the user from one evaluation to the next (§6). §7 relates the model to build systems and incremental computation. It assumes familiarity with graphs and basic programming-language semantics, and nothing about plexure.
+  *Abstract.* Plexure turns a Python script into a graph of functions whose inputs are bound to other functions or to parameters that the user edits. This note describes the model behind it: a directed graph with typed edges (§3); parameters that name every result by the values it depends on, which gives caching, invalidation and storage from one definition (§4); inputs that choose their source at run time without changing the shape of the graph (§5); and a scheduler that computes only what is both affected and wanted, while all feedback goes through the user from one evaluation to the next (§6), also under several assignments at once, which share every result they agree on (§6.1). §7 relates the model to build systems and incremental computation. It assumes familiarity with graphs and basic programming-language semantics, and nothing about plexure.
 ]
 
 #{
@@ -180,6 +181,8 @@ with $h$ a digest. Most of plexure's behaviour follows from this one definition:
 + *Stored rows can be inverted.* The columns of a stored row are exactly $Θ(n)$, so clicking a row restores $σ$ on $Θ(n)$: it returns to the point where that result was computed. A live data frame has no such columns. There, `@select(col=param)` declares a mapping from columns to parameters (Select edges), and clicking a row sets the parameters through it.
 + *The UI shows the symbols.* A parameter widget is a free symbol, an output not yet computed is a term not yet evaluated, and a greyed widget is a symbol that no term in use contains (§5).
 
+The key depends on $σ$ only through $σ|_(Θ(n))$. This is what lets the engine evaluate the graph under several assignments at once and compute each result only once (§6.1).
+
 *What the key assumes.* The key is sound only if $r_n$ really is a function of what the key names. Plexure cannot check this: a node that reads a file whose name is not a parameter, or that draws unseeded random numbers, breaks the assumption. Code is not part of the key either. In memory this is harmless, because reloading the script starts a new worker process with an empty cache. For stored results, the table is named after the script, the node and a `version` that the user changes when the code changes meaning. A structural fingerprint of the node and of everything upstream of it (names, bindings, fixed defaults, conditionals) is stored with the table. If the graph has since been wired differently, the table is refused, and persistence is off with a reason, until a new version names a new table.
 
 = Conditional inputs
@@ -220,6 +223,36 @@ where the update $u_t$ (from the user, setters and selections) is computed from 
 
 *Where nodes run.* With the web UI, a node marked `browser=True` is computed in the browser. Only browser nodes may take from browser nodes, so the set of browser nodes is closed under successors and data flows one way, from server to browser. Each side runs the same engine on its own part of the graph.
 
+== Evaluation under a tree of assignments
+
+So far there is one assignment $σ$, the one the user edits. A user comparing values, or a sweep over them, wants results under several assignments at once, without disturbing $σ$ and without computing twice what two assignments have in common.
+
+*Contexts.* Let $C$ be a finite tree of _contexts_ with root $0$, and let each context $c ≠ 0$ have a parent $"parent"(c)$ and a partial map $δ_c : Π ⇀ "Val" ⊎ {ε}$, the values it _sets_, where $ε$ stands for "no value". The assignment of a context is inherited along the tree:
+$ σ_0 = σ, quad σ_c (π) = cases(δ_c (π) &"if" π ∈ "dom" δ_c "and" δ_c (π) ≠ ε, "undefined" &"if" δ_c (π) = ε, σ_("parent"(c)) (π) &"otherwise.") $
+A change of $σ(π)$ therefore reaches exactly the contexts $c$ for which no context on the path from $c$ up to the root, the root excluded, sets $π$. The limits are also per context: for a parameter defined by a node, $λ_c (π)$ is what that node returned in $c$, and a value outside it leaves $π$ without a value in $c$ rather than being clamped or replaced by the parent's. Each context has its own effective graph $G_(σ_c)$ (§5), with its own deciders' values and its own parameter sets $Θ_c = Θ_(σ_c)$.
+
+*Instances.* What is computed is not a pair (node, context) but an _instance_
+$ "inst"(n, c) = (n, thick σ_c|_(Θ_c (n)), thick h(D_c (n))), $
+the key of §4 taken in the context's own effective graph, with $D_c (n)$ the stored data $n$ reads under $σ_c$; the restriction is a partial function, so its domain $Θ_c (n)$ is part of it. Evaluation maps every pair $(n, c)$ to its instance, and results, states and runs belong to instances. Two contexts share the result of $n$ exactly when they resolve it to the same instance. The restriction is enough to decide this, because it also fixes the branches upstream of $n$: the decider of a conditional upstream of $n$ is either a parameter, which a Condition edge passes into $Θ(n)$, or a node, whose whole parameter set a Decision edge passes, so that, the functions being deterministic, its result is the same too. Equal instances have thus been computed in the same effective graph, from the same values. In the example, let $c_1$ set `threshold` to 0.7 and $c_2$ set `method` to `"exact"`:
+
+#figure(
+  table(columns: (auto, auto, auto, auto), stroke: 0.4pt + luma(160), inset: 3.5pt, align: (left, center, center, center),
+    table.header([*Node*], [*Root*], [$c_1$: `threshold` = 0.7], [$c_2$: `method` = `"exact"`]),
+    [`load`], [$a$], [$a$], [$a$],
+    [`clean`], [$b$], [$b'$], [$b$],
+    [`quick`], [$q$], [$q'$], [inactive],
+    [`exact`], [inactive], [inactive], [$e$],
+    [`report`], [$r$], [$r'$], [$r''$],
+  ),
+  caption: [Instances of the example in three contexts, all showing `report`. Equal letters are one instance, computed once: `load` is shared by all three, `clean` by the root and $c_2$, which does not set anything in $Θ("clean")$. Nine instances are computed for the twelve pairs $(n, c)$ that are wanted.],
+) <instances>
+
+*Inheritance and invalidation.* When $δ_c$ or $σ$ changes, the contexts affected resolve their nodes again, and only the nodes with a changed parameter in $Θ_c (n)$ get another instance. An instance that no context resolves to any more is released: its run is stale, its result is dropped unless the memory cache keeps it under its key, where any context finds it again. An instance that another context still resolves to is untouched. Conversely, a change that the key cannot see, such as Recompute, is a change of the instance, and every context resolving to it sees the new result: the same values give the same result. Clearing stored results is per node, over all its keys, as the stored table is the node's function $r_n$ and not a context's.
+
+*Wanted instances.* In the root a node is wanted as described above. Below the root, a node is wanted in $c$ only if a view in $c$ shows it, a node wanted in $c$ takes from it, or it defines a parameter such a node takes (its limits in $c$ come from it), lazy or not; otherwise a sweep would compute the whole graph at every point. The instances to compute are the closure of $\{"inst"(n, c) : n "wanted in" c\}$ under taking inputs. The cost of evaluating the whole tree is the number of distinct wanted instances, not $|C| dot |N|$, and a context differing from the root only in parameters near the sinks of the graph costs only those sinks.
+
+*Priority.* A context is either foreground (the user is looking) or background (a sweep). The scheduler starts instances wanted by foreground contexts first, and one wanted only by background contexts only while no run of a foreground instance is underway; a background run is not preempted. Priority decides when an instance is computed, never what its result is, since that depends on the instance alone: a background context that later turns out to share an instance with the root simply finds it done. Some things stay with the root: debug display (a debugged node's root instance is marked and shared with no other context, as its function must actually run), the editing of annotations, and the browser, which computes browser nodes for the root only; in other contexts the server computes them.
+
 = Related work
 
 *Build systems.* Mokhov, Mitchell and Peyton Jones @alacarte describe a build system as a scheduler plus a rebuilder. Plexure's scheduler is topological, which suffices because its dependencies are static (_applicative_, in their terms). Its keys are what they call _deep constructive traces_: a result is stored under the values of the terminal inputs it was computed from, $Θ(n)$, rather than under hashes of its immediate inputs. This lets a stored result be found without computing anything upstream (a stored `report` is found without loading the data). The price is _early cutoff_: if a new threshold leaves the result of `clean` unchanged, `quick` still runs again.
@@ -242,6 +275,7 @@ where the update $u_t$ (from the user, setters and selections) is computed from 
   [Symbolic], [Results are terms over $Θ(n)$; the key $(n, σ|_(Θ(n)), h(D(n)))$ gives invalidation, caching and storage.], [`Graph::parameter_set`; `cache.rs`: `Key`; `database.rs`: `table`],
   [Instantiated], [$G^* ⟹ G_σ$ by relabelling unchosen sources to Branch; the shape is invariant and $Θ_σ ⊆ Θ^*$.], [`Graph::choose`, `all_branches`, `no_branches`, `on_demand`, `inactive`],
   [Evaluated], [The wanted part of $G_σ$, in topological order; all feedback crosses a step boundary.], [`engine.rs`: `NodeState`, `Engine::needed`; `select.rs`],
+  [Contextual], [A tree of assignments $σ_c$ by inheritance; $(n, c)$ resolves to the instance $(n, σ_c|_(Θ_c (n)), h(D_c (n)))$, shared by all contexts agreeing on it.], [`engine/contexts.rs`, `engine/chosen.rs`, `engine/instances.rs`: `Instance`, `Resolved`],
 )
 
 #set text(size: 8pt)
