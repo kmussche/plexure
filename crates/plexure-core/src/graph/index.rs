@@ -16,6 +16,10 @@ pub(super) struct Index {
     edges: Vec<Edge>,
     /// The number of nodes: the position of parameter 0.
     nodes: usize,
+    /// The number of parameters: the tables of metadata come after them.
+    parameters: usize,
+    /// The number of tables of metadata.
+    tables: usize,
     /// Indices into `edges`, by the position of the vertex they go to.
     incoming: Vec<Vec<usize>>,
     /// The same, by the one they come from.
@@ -37,13 +41,15 @@ pub(super) struct Index {
 impl Index {
     /// The edges of a graph whose references all resolve, by their ends. What
     /// follows from them is for [`Self::sort`] to find.
-    pub(super) fn new(nodes: &[Node], parameters: &[Parameter], wide: bool) -> Self {
+    pub(super) fn new(nodes: &[Node], parameters: &[Parameter], tables: usize, wide: bool) -> Self {
         let edges: Vec<Edge> = super::edges::declared(nodes, parameters, wide).collect();
         let mut index = Self {
             wide,
             nodes: nodes.len(),
-            incoming: vec![Vec::new(); nodes.len() + parameters.len()],
-            outgoing: vec![Vec::new(); nodes.len() + parameters.len()],
+            parameters: parameters.len(),
+            tables,
+            incoming: vec![Vec::new(); nodes.len() + parameters.len() + tables],
+            outgoing: vec![Vec::new(); nodes.len() + parameters.len() + tables],
             ..Self::default()
         };
         for (i, edge) in edges.iter().enumerate() {
@@ -59,6 +65,7 @@ impl Index {
         match vertex {
             Vertex::Node(node) => node.0,
             Vertex::Parameter(parameter) => self.nodes + parameter.0,
+            Vertex::Table(table) => self.nodes + self.parameters + table.0,
         }
     }
 
@@ -74,6 +81,7 @@ impl Index {
         let known = match vertex {
             Vertex::Node(node) => node.0 < self.nodes,
             Vertex::Parameter(_) => true,
+            Vertex::Table(table) => table.0 < self.tables,
         };
         let list = lists.get(self.position(vertex)).filter(|_| known);
         list.into_iter().flatten().map(|&i| self.edges[i])

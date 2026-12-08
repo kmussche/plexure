@@ -49,6 +49,13 @@ pub(crate) fn edge_text(graph: &Graph, edge: &Edge) -> (String, Vec<String>) {
                 graph.parameter_label(ParamKey::Explicit { parameter }),
                 None,
             ),
+            Vertex::Table(table) => (
+                graph
+                    .table(table)
+                    .map_or("?", |t| t.name.as_str())
+                    .to_owned(),
+                None,
+            ),
         };
         let input = owner
             .zip(input)
@@ -408,6 +415,7 @@ pub(crate) fn draw(
                 let p = layout.parameters[parameter.0];
                 out_port(p, p.center().y)
             }
+            Vertex::Table(_) => continue,
         };
         let to = match edge.to {
             Vertex::Node(node) => {
@@ -425,6 +433,7 @@ pub(crate) fn draw(
                 let p = layout.parameters[parameter.0];
                 Pos2::new(p.left(), p.center().y)
             }
+            Vertex::Table(_) => continue,
         };
         paths.push((edge, bezier(from, to, edge_stroke).flatten(Some(0.5))));
         match edge.kind {
@@ -433,7 +442,9 @@ pub(crate) fn draw(
             }
             // Dashed: not the result of the node, but all that is stored.
             // A table of metadata is not a result of the node either.
-            EdgeKind::Query(_) | EdgeKind::Table => dashed_curve(ui, from, to, edge_stroke),
+            EdgeKind::Query(_) | EdgeKind::Table | EdgeKind::Edits => {
+                dashed_curve(ui, from, to, edge_stroke)
+            }
             EdgeKind::Argument | EdgeKind::Definition | EdgeKind::Condition => {
                 curve(ui, from, to, param_stroke)
             }
@@ -752,6 +763,7 @@ fn inspect_edges(
     let end = |vertex: Vertex| match vertex {
         Vertex::Node(node) => layout.nodes[node.0],
         Vertex::Parameter(parameter) => layout.parameters[parameter.0],
+        Vertex::Table(_) => Rect::NOTHING,
     };
     for edge in hovered.into_iter().chain(pinned) {
         if let Some((_, points)) = paths.iter().find(|(other, _)| *other == edge) {

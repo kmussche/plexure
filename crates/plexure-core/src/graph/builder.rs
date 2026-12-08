@@ -233,7 +233,7 @@ impl Graph {
             metadata: self.metadata.clone(),
             index: Default::default(),
         };
-        let mut index = Index::new(&graph.nodes, &graph.parameters, false);
+        let mut index = Index::new(&graph.nodes, &graph.parameters, graph.metadata.len(), false);
         index
             .sort(&graph)
             .expect("the choice of a branch changes no order");
@@ -273,7 +273,7 @@ impl Graph {
             metadata: self.metadata.clone(),
             index: Default::default(),
         };
-        let mut index = Index::new(&graph.nodes, &graph.parameters, wide);
+        let mut index = Index::new(&graph.nodes, &graph.parameters, graph.metadata.len(), wide);
         index
             .sort(&graph)
             .expect("the choice of a branch changes no order");
@@ -317,7 +317,7 @@ impl Graph {
             self.check_references(node)?;
             self.check_browser(node)?;
         }
-        let mut index = Index::new(&self.nodes, &self.parameters, false);
+        let mut index = Index::new(&self.nodes, &self.parameters, self.metadata.len(), false);
         // The latest first: when one is added, it is the one to blame.
         for node in self.nodes.iter().rev() {
             check_targets(&index, node, &self.parameters)?;
@@ -343,7 +343,7 @@ impl Graph {
             return Ok(());
         }
         // What any choice of branches makes a node depend on.
-        let mut wide = Index::new(&self.nodes, &self.parameters, true);
+        let mut wide = Index::new(&self.nodes, &self.parameters, self.metadata.len(), true);
         wide.sort(self)?;
         for node in self.nodes.iter() {
             for input in node.inputs.iter().filter(|i| !i.overrides.is_empty()) {

@@ -599,7 +599,7 @@ impl Engine {
                         // Drawn on something in view.
                         EdgeKind::DisplayData => demanded(to),
                         // Neither waits for it.
-                        EdgeKind::Query(_) | EdgeKind::Table => false,
+                        EdgeKind::Query(_) | EdgeKind::Table | EdgeKind::Edits => false,
                         // Not between nodes.
                         EdgeKind::Argument
                         | EdgeKind::Definition

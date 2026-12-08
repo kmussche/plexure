@@ -21,6 +21,7 @@ pub enum Direction {
 pub enum ParamOrNode {
     Parameter(ParamKey),
     Node(NodeId),
+    Table(MetadataId),
 }
 
 /// The vertices reached from `starts` in one step or more over the edges `edges`
@@ -168,13 +169,14 @@ impl Graph {
         start: ParamOrNode,
         direction: Direction,
         chosen: &BTreeSet<EdgeGroup>,
-    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>) {
+    ) -> (BTreeSet<NodeId>, BTreeSet<ParamKey>, BTreeSet<MetadataId>) {
         let arguments = chosen.contains(&EdgeGroup::Parameter);
         let follows =
             |kind: EdgeKind, how| chosen.contains(&kind.group()) && kind.highlighted() == how;
         // Where to walk from, and what is found before doing so.
         let (start_vertex, mut found) = match start {
             ParamOrNode::Node(node) => (Some(Vertex::Node(node)), BTreeSet::new()),
+            ParamOrNode::Table(table) => (Some(Vertex::Table(table)), BTreeSet::new()),
             ParamOrNode::Parameter(ParamKey::Explicit { parameter }) => {
                 (Some(Vertex::Parameter(parameter)), BTreeSet::new())
             }
@@ -208,6 +210,7 @@ impl Graph {
             found.extend(last);
         }
         let reached = nodes(&found);
+        let tables = found.iter().filter_map(|v| v.table()).collect();
         let mut params: BTreeSet<ParamKey> = found
             .iter()
             .filter_map(|v| v.parameter())
@@ -226,6 +229,6 @@ impl Graph {
                 }));
             }
         }
-        (reached, params)
+        (reached, params, tables)
     }
 }

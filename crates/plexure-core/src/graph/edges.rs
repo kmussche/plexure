@@ -6,7 +6,7 @@
 //! one place which gives all of that. What each [`EdgeKind`] means is said by its methods
 //! and nowhere else, so that a new kind has to answer them.
 //!
-//! Every edge but [`EdgeKind::Feedback`] and [`EdgeKind::Table`] puts what it
+//! Every edge but [`EdgeKind::Feedback`], [`EdgeKind::Table`] and [`EdgeKind::Edits`] puts what it
 //! comes from before what it goes to ([`EdgeKind::orders`]): in the order of
 //! computing, in the layout, and for cycles.
 //!
@@ -15,30 +15,40 @@
 //! [`Node::select`]: super::Node::select
 //! [`Parameter::source`]: super::Parameter::source
 
-use super::{Binding, BranchSource, Graph, Input, Node, NodeId, ParamId, Parameter};
+use super::{Binding, BranchSource, Graph, Input, MetadataId, Node, NodeId, ParamId, Parameter};
 use crate::graph::Query;
 use serde::{Deserialize, Serialize};
 
 /// What an edge connects: the boxes of the graph view. Implicit parameters are
-/// part of their node, so no edge leads to or from one.
+/// part of their node, so no edge leads to or from one. The results a node
+/// keeps in the database are a row of its box, not a vertex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Vertex {
     Node(NodeId),
     Parameter(ParamId),
+    /// A table of metadata ([`Graph::table`]).
+    Table(MetadataId),
 }
 
 impl Vertex {
     pub fn node(self) -> Option<NodeId> {
         match self {
             Self::Node(node) => Some(node),
-            Self::Parameter(_) => None,
+            Self::Parameter(_) | Self::Table(_) => None,
         }
     }
 
     pub fn parameter(self) -> Option<ParamId> {
         match self {
             Self::Parameter(parameter) => Some(parameter),
-            Self::Node(_) => None,
+            Self::Node(_) | Self::Table(_) => None,
+        }
+    }
+
+    pub fn table(self) -> Option<MetadataId> {
+        match self {
+            Self::Table(table) => Some(table),
+            Self::Node(_) | Self::Parameter(_) => None,
         }
     }
 }
@@ -58,10 +68,15 @@ pub enum EdgeKind {
     Query(Query),
     /// An input gets the value of a parameter ([`Binding::Parameter`]).
     Argument,
-    /// An input gets what the user has put in a table of metadata which the
-    /// node it comes from edits ([`Binding::Table`]). It orders nothing: what
-    /// edits a table may take from what queries it.
+    /// An input gets the saved records of a table of metadata
+    /// ([`Binding::Table`]). It orders nothing: what edits a table may take
+    /// from what queries it.
     Table,
+    /// A node edits a table of metadata (`@image(annotate=...)`, [`Node::annotate`]).
+    /// It orders nothing either, and no result is passed.
+    ///
+    /// [`Node::annotate`]: super::Node::annotate
+    Edits,
     /// What a node computes is shown together with the result of another one,
     /// for its view only (shapes drawn on images today). The payload depends on
     /// the view of the node it goes to. It is no data dependency and not in any
@@ -109,12 +124,13 @@ pub enum Passes {
 
 impl EdgeKind {
     /// Every kind.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Data,
         Self::Override,
         Self::Query(Query::History),
         Self::Argument,
         Self::Table,
+        Self::Edits,
         Self::DisplayData,
         Self::Definition,
         Self::Setter,
@@ -147,7 +163,12 @@ impl EdgeKind {
             Self::Argument => ("argument", "`to` gets the value of the parameter `from`."),
             Self::Table => (
                 "metadata table",
-                "`to` gets the saved records of the table which `from` edits. It orders nothing.",
+                "`to` gets the saved records of the table `from`. It orders nothing.",
+            ),
+            Self::Edits => (
+                "edits",
+                "`from` shows the records of the table `to` and the user edits them there. \
+                 It orders nothing.",
             ),
             Self::DisplayData => (
                 "display data",
@@ -195,6 +216,7 @@ impl EdgeKind {
             Self::Data | Self::Override | Self::Decision => true,
             Self::Query(_)
             | Self::Table
+            | Self::Edits
             | Self::Argument
             | Self::DisplayData
             | Self::Definition
@@ -221,7 +243,7 @@ impl EdgeKind {
             | Self::Branch
             | Self::Condition
             | Self::Decision => true,
-            Self::Feedback | Self::Table => false,
+            Self::Feedback | Self::Table | Self::Edits => false,
         }
     }
 
@@ -232,7 +254,7 @@ impl EdgeKind {
             Self::Argument => EdgeGroup::Parameter,
             Self::Definition => EdgeGroup::Definition,
             Self::Query(Query::History) => EdgeGroup::History,
-            Self::Table => EdgeGroup::Annotations,
+            Self::Table | Self::Edits => EdgeGroup::Annotations,
             Self::DisplayData => EdgeGroup::Overlay,
             Self::Setter | Self::Feedback => EdgeGroup::Setter,
             Self::Select => EdgeGroup::Select,
@@ -247,6 +269,7 @@ impl EdgeKind {
             | Self::Override
             | Self::Query(_)
             | Self::Table
+            | Self::Edits
             | Self::Argument
             | Self::Definition
             | Self::Setter
@@ -267,6 +290,7 @@ impl EdgeKind {
             // The keys of a table are found from the binding, not the edge.
             Self::Query(Query::History)
             | Self::Table
+            | Self::Edits
             | Self::DisplayData
             | Self::Definition
             | Self::Setter
@@ -393,7 +417,7 @@ impl Binding {
                     });
                 return condition.into_iter().chain(branches).collect();
             }
-            // Between the nodes which edit the table and this one, see [`declared`].
+            // Between the table and this node, see [`declared`].
             Self::Table { .. } | Self::Progress | Self::Cancel | Self::Run | Self::Implicit => {
                 return Vec::new();
             }
@@ -471,7 +495,7 @@ pub(super) fn in_use(mut edge: Edge, parameters: &[Parameter], wide: bool) -> Ed
     edge
 }
 
-/// All relations: what the nodes declare, the editing of tables, then what
+/// All relations: what the nodes declare, the editing and querying of tables, then what
 /// defines parameters, as they are with the parameters in use ([`in_use`]).
 pub(super) fn declared<'a>(
     nodes: &'a [Node],
@@ -480,29 +504,26 @@ pub(super) fn declared<'a>(
 ) -> impl Iterator<Item = Edge> + 'a {
     let declared = nodes.iter().flat_map(move |n| n.edges_in(wide));
     let declared = declared.map(move |edge| in_use(edge, parameters, wide));
-    // Which nodes edit what a node queries.
-    let tabled = nodes.iter().flat_map(move |node| {
+    // Which nodes edit a table, and which query it.
+    let edits = nodes.iter().flat_map(|node| {
+        let tables = node.annotate.iter().flat_map(|a| a.tables.iter());
+        tables.map(|&table| Edge {
+            from: Vertex::Node(node.id),
+            to: Vertex::Table(table),
+            kind: EdgeKind::Edits,
+            input: None,
+        })
+    });
+    let tabled = nodes.iter().flat_map(|node| {
         let inputs = node.inputs.iter().enumerate();
-        inputs.flat_map(move |(input, i)| {
-            let table = match i.binding {
-                Binding::Table { table, .. } => Some(table),
-                _ => None,
-            };
-            let editors = nodes.iter().filter(move |editor| {
-                editor.id != node.id
-                    && table.is_some_and(|t| {
-                        editor
-                            .annotate
-                            .as_ref()
-                            .is_some_and(|a| a.tables.contains(&t))
-                    })
-            });
-            editors.map(move |editor| Edge {
-                from: Vertex::Node(editor.id),
+        inputs.filter_map(move |(input, i)| match i.binding {
+            Binding::Table { table, .. } => Some(Edge {
+                from: Vertex::Table(table),
                 to: Vertex::Node(node.id),
                 kind: EdgeKind::Table,
                 input: Some(input),
-            })
+            }),
+            _ => None,
         })
     });
     let defined = parameters.iter().filter_map(|p| {
@@ -513,7 +534,7 @@ pub(super) fn declared<'a>(
             input: None,
         })
     });
-    declared.chain(tabled).chain(defined)
+    declared.chain(edits).chain(tabled).chain(defined)
 }
 
 impl Graph {

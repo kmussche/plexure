@@ -106,7 +106,7 @@ impl Highlight {
                 (down, Direction::Downstream, Relation::Downstream),
             ];
             for (_, direction, relation) in ways.into_iter().filter(|way| way.0) {
-                let (nodes, params) = graph.related(start, direction, &settings.edges);
+                let (nodes, params, _) = graph.related(start, direction, &settings.edges);
                 highlight
                     .nodes
                     .extend(nodes.into_iter().map(|n| (n, relation)));

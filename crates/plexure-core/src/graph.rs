@@ -1030,6 +1030,8 @@ impl Graph {
                 .map(|edge| match edge.from {
                     Vertex::Node(from) => layers[from.0] + 1,
                     Vertex::Parameter(p) => self.parameter_layer(p, &layers) + 1,
+                    // As after the nodes editing it, but not the node itself.
+                    Vertex::Table(table) => self.table_layer_without(table, &layers, Some(id)),
                 })
                 .max()
                 .unwrap_or(0);
@@ -1047,6 +1049,24 @@ impl Graph {
             .filter_map(|e| e.from.node());
         let before = source.into_iter().chain(setting);
         before.map(|node| layers[node.0] + 1).max().unwrap_or(0)
+    }
+
+    /// The column of a table of metadata, given the layers of the nodes: after
+    /// the last node which edits it, the first if none does.
+    pub fn table_layer(&self, table: MetadataId, layers: &[usize]) -> usize {
+        self.table_layer_without(table, layers, None)
+    }
+
+    fn table_layer_without(
+        &self,
+        table: MetadataId,
+        layers: &[usize],
+        except: Option<NodeId>,
+    ) -> usize {
+        let editors = self.incoming(Vertex::Table(table));
+        let editors = editors.filter_map(|e| e.from.node());
+        let editors = editors.filter(|&n| Some(n) != except);
+        editors.map(|node| layers[node.0] + 1).max().unwrap_or(0)
     }
 
     /// Serializes to JSON (the transport format towards the UI).
@@ -1381,6 +1401,7 @@ mod tests {
         let g = g.build().unwrap();
         let (a, b) = (Vertex::Node(a), Vertex::Node(b));
         let (p, q) = (Vertex::Parameter(p), Vertex::Parameter(q));
+        let t = Vertex::Table(table);
         let found: Vec<_> = g.edges().map(|e| (e.from, e.to, e.kind, e.input)).collect();
         assert_eq!(
             found,
@@ -1391,8 +1412,9 @@ mod tests {
                 (b, q, EdgeKind::Setter, Some(4)),
                 (a, b, EdgeKind::DisplayData, None),
                 (b, q, EdgeKind::Select, None),
-                // The editor of a table, to what queries it.
-                (a, b, EdgeKind::Table, Some(2)),
+                // The editor of a table, and what queries it.
+                (a, t, EdgeKind::Edits, None),
+                (t, b, EdgeKind::Table, Some(2)),
                 (a, p, EdgeKind::Definition, None),
             ]
         );
@@ -1566,6 +1588,31 @@ mod tests {
     }
 
     #[test]
+    fn a_table_is_highlighted_with_its_editors_and_what_queries_it() {
+        let (mut g, table, _, image) = edited();
+        let own = Binding::Table { table, all: false };
+        let count = g
+            .add_node("count", None, vec![input("a", own)], "int")
+            .unwrap();
+        let g = g.build().unwrap();
+        let every = BTreeSet::from(EdgeGroup::ALL);
+        let (nodes, _, tables) = g.related(ParamOrNode::Table(table), Direction::Upstream, &every);
+        assert_eq!(nodes, BTreeSet::from([image]));
+        assert!(tables.is_empty());
+        let (nodes, _, _) = g.related(ParamOrNode::Table(table), Direction::Downstream, &every);
+        assert_eq!(nodes, BTreeSet::from([count]));
+        // From a node, the table is part of the way.
+        let (nodes, _, tables) = g.related(ParamOrNode::Node(count), Direction::Upstream, &every);
+        assert_eq!(nodes, BTreeSet::from([image]));
+        assert_eq!(tables, BTreeSet::from([table]));
+        // Where the editor is, the table is in the column after it, whatever
+        // queries it is still where it was.
+        let layers = g.layers();
+        assert_eq!(g.table_layer(table, &layers), layers[image.0] + 1);
+        assert_eq!(layers[count.0], layers[image.0] + 1);
+    }
+
+    #[test]
     fn what_queries_a_table_has_its_keys_as_parameters_and_no_cycle_with_its_editor() {
         let (mut g, table, k, image) = edited();
         let other = g.add_parameter("int", Some("other".into()));
@@ -1608,15 +1655,29 @@ mod tests {
         );
         assert_eq!(g.table_set(image), BTreeSet::from([(table, false)]));
         assert_eq!(g.table_set(every), BTreeSet::from([(table, true)]));
-        // `count` queries what `image` edits, not the other way: no edge from
-        // the node to itself, and none which orders.
-        let edges: Vec<_> = g.edges().filter(|e| e.kind == EdgeKind::Table).collect();
-        assert_eq!(edges.len(), 2);
+        // The editor goes to the table and the table to what queries it (the
+        // editor too), and none of that orders anything: no edge from the editor
+        // to what queries the table.
+        let table_vertex = Vertex::Table(table);
+        let edits: Vec<_> = g.edges().filter(|e| e.kind == EdgeKind::Edits).collect();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].from, Vertex::Node(image));
+        assert_eq!(edits[0].to, table_vertex);
+        let queries: Vec<_> = g.edges().filter(|e| e.kind == EdgeKind::Table).collect();
+        assert_eq!(queries.len(), 3);
+        assert!(queries.iter().all(|e| e.from == table_vertex));
+        let to: BTreeSet<_> = queries.iter().filter_map(|e| e.to.node()).collect();
+        assert_eq!(to, BTreeSet::from([count, every, image]));
         assert!(
-            edges
-                .iter()
-                .all(|e| e.from == Vertex::Node(image) && e.to != e.from)
+            !g.edges()
+                .any(|e| e.nodes() == Some((image, count)) && e.input == Some(0))
         );
+        // Over every kind, from the editor, the consumers are found through it.
+        let all = g.reach([Vertex::Node(image)], Direction::Downstream, |_| true);
+        assert!(all.contains(&table_vertex));
+        assert!(all.contains(&Vertex::Node(count)) && all.contains(&Vertex::Node(every)));
+        // And what is made of the data of nodes is as without the table.
+        assert_eq!(g.downstream_nodes(image), BTreeSet::new());
         assert!(
             g.topological_order().iter().position(|&n| n == count)
                 < g.topological_order().iter().position(|&n| n == image)
@@ -1824,10 +1885,10 @@ mod tests {
         assert!(g.downstream_nodes(load) == BTreeSet::from([bounds]));
         assert_eq!(g.layers(), [0, 1, 3]);
         let every = BTreeSet::from(EdgeGroup::ALL);
-        let (nodes, params) = g.related(ParamOrNode::Node(select), Direction::Upstream, &every);
+        let (nodes, params, _) = g.related(ParamOrNode::Node(select), Direction::Upstream, &every);
         assert_eq!(nodes, BTreeSet::from([load, bounds]));
         assert_eq!(params.len(), 2);
-        let (nodes, params) = g.related(ParamOrNode::Node(load), Direction::Downstream, &every);
+        let (nodes, params, _) = g.related(ParamOrNode::Node(load), Direction::Downstream, &every);
         assert_eq!(nodes, BTreeSet::from([bounds, select]));
         assert_eq!(params, BTreeSet::from([key]));
 
