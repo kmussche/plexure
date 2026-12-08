@@ -2853,6 +2853,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "tiff",
  "tokio",
  "tower",
 ]

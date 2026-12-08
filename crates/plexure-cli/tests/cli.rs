@@ -1392,7 +1392,7 @@ async fn jobs_are_only_saved_by_whom_may_change_the_root() {
         targets: vec!["compute".into()],
         ..Default::default()
     };
-    for action in [UiAction::SaveJob { job }, UiAction::DeleteJob { id: 1 }] {
+    for action in [UiAction::SaveJob { job, freeze: None }, UiAction::DeleteJob { id: 1 }] {
         let mut request = act(action);
         request
             .headers_mut()
@@ -3067,4 +3067,298 @@ fn saved_jobs_are_in_the_database_and_compute_what_is_missing_after_a_reload() {
     drop(session);
     let (_, session) = swept_at(path, false);
     assert!(session.snapshot().jobs.is_empty());
+}
+
+// --- Exports of jobs ------------------------------------------------------------
+
+/// Images and a plot of two parameters.
+const PICTURES: &str = "\
+import numpy as np
+import PIL.Image
+from matplotlib.figure import Figure
+from plexure import Parameter, bind, image, node
+
+level = Parameter[int]('level', min=0, max=255)
+tint = Parameter[int]('tint', min=0, max=255)
+
+
+@node()
+@bind(level=level, tint=tint)
+def shade(level: int, tint: int) -> PIL.Image.Image:
+    return PIL.Image.new('RGB', (4, 2), (level, tint, 0))
+
+
+@node()
+@image(dims='HxW', vmin=0, vmax=1000)
+@bind(level=level)
+def wide(level: int) -> np.ndarray:
+    return np.full((2, 3), level * 100, dtype='uint16')
+
+
+@node()
+@bind(level=level)
+def curve(level: int) -> Figure:
+    figure = Figure()
+    figure.subplots().plot([0, level])
+    return figure
+";
+
+/// A session of `source` which may write files below its directory, with a
+/// database beside it, or `None` if the libraries are missing.
+fn exporting_session(path: &std::path::Path) -> Option<Session> {
+    let root = path.parent().unwrap();
+    let source = source(path.to_owned())
+        .with_root(root)
+        .with_database(Some(root.join("results.sqlite3")));
+    let session = Session::new(source);
+    session.wait_loaded();
+    // Without the libraries there is nothing to test; the nix check has them.
+    let missing = session
+        .snapshot()
+        .error
+        .is_some_and(|e| e.contains("ModuleNotFoundError"));
+    (!missing).then_some(session)
+}
+
+fn export_of(node: &str, path: &str) -> plexure_core::Export {
+    plexure_core::Export {
+        node: node.into(),
+        path: path.into(),
+        plot: None,
+    }
+}
+
+fn values_of(label: &str, values: &[&str]) -> plexure_core::Axis {
+    plexure_core::Axis {
+        label: label.into(),
+        ty: "int".into(),
+        values: plexure_core::JobValues::List {
+            values: values.iter().map(|v| v.to_string()).collect(),
+        },
+    }
+}
+
+fn job_exporting(node: &str, path: &str, axes: Vec<plexure_core::Axis>) -> plexure_core::Job {
+    plexure_core::Job {
+        targets: vec![node.into()],
+        axes,
+        exports: vec![export_of(node, path)],
+        ..Default::default()
+    }
+}
+
+/// The parameter with this label.
+fn key_of(session: &Session, label: &str) -> plexure_core::ParamKey {
+    let graph = session.snapshot().graph;
+    let keys = graph.parameter_keys().into_iter();
+    keys.into_iter()
+        .find(|&key| graph.parameter_label(key) == label)
+        .unwrap()
+}
+
+/// Width, height, samples per pixel and the samples of a PNG.
+fn read_png(path: &std::path::Path) -> (u32, u32, usize, Vec<u8>) {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut buffer).unwrap();
+    let n = frame.color_type.samples();
+    buffer.truncate(frame.buffer_size());
+    (frame.width, frame.height, n, buffer)
+}
+
+fn export_status(snapshot: &Snapshot) -> plexure_core::ExportStatus {
+    snapshot.jobs[0].exports[0].clone()
+}
+
+/// The job has been over all its combinations, and written `files` of them.
+fn exported(files: u64) -> impl Fn(&Snapshot) -> bool {
+    move |s| {
+        let status = &s.jobs[0];
+        let written = &status.exports[0];
+        status.finished() && written.written + written.unchanged + written.failed == files
+    }
+}
+
+#[test]
+fn a_job_writes_a_file_for_every_combination_named_by_its_template() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    // `shade` keeps nothing: an export is a reason to compute it.
+    let job = job_exporting(
+        "shade",
+        "exports/{node}/l{level}_t{tint}.png",
+        vec![
+            values_of("level", &["10", "20"]),
+            values_of("tint", &["1", "2"]),
+        ],
+    );
+    session.start_job(job).unwrap();
+    let snapshot = wait_until(&session, exported(4));
+    let status = export_status(&snapshot);
+    assert_eq!((status.written, status.failed), (4, 0), "{snapshot:#?}");
+    let dir = path.parent().unwrap().join("exports/shade");
+    for (level, tint) in [(10, 1), (10, 2), (20, 1), (20, 2)] {
+        let (w, h, n, data) = read_png(&dir.join(format!("l{level}_t{tint}.png")));
+        assert_eq!((w, h, n), (4, 2, 3));
+        assert_eq!(data[..3], [level, tint, 0]);
+    }
+    // Two combinations with the same file are refused before anything is done.
+    let same = job_exporting("shade", "{node}_{tint}.png", vec![
+        values_of("level", &["10", "20"]),
+        values_of("tint", &["1"]),
+    ]);
+    let why = session.start_job(same).unwrap_err().join("\n");
+    assert!(why.contains("the same file"), "{why}");
+}
+
+#[test]
+fn png_and_tiff_of_a_16_bit_image_apply_vmin_and_vmax() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let mut job = job_exporting("wide", "wide_{level}.png", vec![values_of("level", &["5"])]);
+    job.exports.push(export_of("wide", "wide_{level}.tif"));
+    session.start_job(job).unwrap();
+    wait_until(&session, exported(1));
+    let dir = path.parent().unwrap();
+    // 500 of 0 to 1000 is half of the range.
+    let expected = (500.0f64 * 255.0 / 1000.0).round() as u8;
+    let (w, h, n, data) = read_png(&dir.join("wide_5.png"));
+    assert_eq!((w, h, n), (3, 2, 1));
+    assert!(data.iter().all(|&v| v == expected), "{data:?}");
+    let file = std::fs::File::open(dir.join("wide_5.tif")).unwrap();
+    let mut decoder = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).unwrap();
+    assert_eq!(decoder.colortype().unwrap(), tiff::ColorType::Gray(8));
+    match decoder.read_image().unwrap() {
+        tiff::decoder::DecodingResult::U8(data) => {
+            assert!(data.iter().all(|&v| v == expected), "{data:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_plot_is_written_as_svg_or_pixels() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let mut job = job_exporting("curve", "{node}.svg", vec![values_of("level", &["5"])]);
+    job.exports.push(export_of("curve", "{node}.png"));
+    session.start_job(job).unwrap();
+    let snapshot = wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| {
+            j.finished() && j.exports.iter().all(|e| e.written + e.failed == 1)
+        })
+    });
+    assert_eq!(snapshot.jobs[0].export_failures, []);
+    let dir = path.parent().unwrap();
+    let svg = std::fs::read_to_string(dir.join("curve.svg")).unwrap();
+    assert!(svg.contains("<svg") && svg.trim_end().ends_with("</svg>"), "{svg}");
+    let (w, h, _, _) = read_png(&dir.join("curve.png"));
+    assert!(w > 0 && h > 0);
+}
+
+#[test]
+fn an_unchanged_result_does_not_touch_its_file_and_changed_code_rewrites_it() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    // The combinations take the value of `tint` from the inputs.
+    let tint = key_of(&session, "tint");
+    session.set_parameter(tint, Some("3".into()));
+    let mut job = job_exporting("shade", "s_{level}.png", vec![values_of("level", &["7"])]);
+    job.automatic = true;
+    session.save_job(job).unwrap();
+    let wait = |written: u64, unchanged: u64| {
+        wait_until(&session, |s| {
+            s.jobs.first().is_some_and(|j| {
+                let e = &j.exports[0];
+                j.finished() && (e.written, e.unchanged) == (written, unchanged)
+            })
+        })
+    };
+    let file = path.parent().unwrap().join("s_7.png");
+    wait(1, 0);
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    session.reload();
+    session.wait_loaded();
+    wait(0, 1);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+    assert_eq!(read_png(&file).3[..3], [7, 3, 0]);
+    // The code gives another picture.
+    std::fs::write(&path, PICTURES.replace("(level, tint, 0)", "(level, tint, 9)")).unwrap();
+    session.reload();
+    session.wait_loaded();
+    wait(1, 0);
+    assert_eq!(read_png(&file).3[..3], [7, 3, 9]);
+}
+
+#[test]
+fn the_values_of_an_export_from_a_tab_stay_as_they_were() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let (level, tint) = (key_of(&session, "level"), key_of(&session, "tint"));
+    session.set_parameter(level, Some("5".into()));
+    session.set_parameter(tint, Some("6".into()));
+    // A tab which fixes `level`.
+    session
+        .set_context(0, 1, 0, vec![(level, Some("30".into()))])
+        .unwrap();
+    let job = job_exporting("shade", "tab_{level}_{tint}.png", Vec::new());
+    session.start_job_for(0, Some(1), false, job).unwrap();
+    // The inputs change at once; the file has what the tab showed.
+    session.set_parameter(level, Some("99".into()));
+    let snapshot = wait_until(&session, exported(1));
+    let axes = &snapshot.jobs[0].job.axes;
+    assert_eq!(axes.len(), 2, "{axes:?}");
+    let file = path.parent().unwrap().join("tab_30_6.png");
+    assert_eq!(read_png(&file).3[..3], [30, 6, 0]);
+    // Saved, it is an exporter: it is in the database for the next session.
+    let job = job_exporting("shade", "tab_{level}_{tint}.png", Vec::new());
+    let saved = session.save_job_for(0, Some(1), job).unwrap();
+    assert!(saved.automatic && saved.axes.len() == 2);
+    session.set_parameter(level, Some("98".into()));
+    wait_until(&session, |s| {
+        s.jobs.iter().any(|j| j.job.automatic && j.finished())
+    });
+    drop(session);
+    std::fs::remove_file(&file).unwrap();
+    let again = exporting_session(&path).unwrap();
+    again.restore(Restore::default());
+    again.set_parameter(key_of(&again, "level"), Some("1".into()));
+    wait_until(&again, |s| {
+        s.jobs.first().is_some_and(|j| j.job.automatic && j.finished())
+            && file.exists()
+    });
+    assert_eq!(read_png(&file).3[..3], [30, 6, 0]);
+}
+
+#[test]
+fn who_may_only_write_below_the_root_cannot_write_outside_it() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let axes = || vec![values_of("level", &["1"]), values_of("tint", &["1"])];
+    for outside in ["../escaped.png", "/tmp/escaped.png", "a/../../escaped.png"] {
+        let job = job_exporting("shade", outside, axes());
+        let why = session.start_job_for(0, None, true, job).unwrap_err().join("; ");
+        assert!(why.contains("outside"), "{outside}: {why}");
+    }
+    assert!(!path.parent().unwrap().join("../escaped.png").exists());
+    let job = job_exporting("shade", "inside/{level}.png", axes());
+    session.start_job_for(0, None, true, job).unwrap();
+    wait_until(&session, exported(1));
+    assert!(path.parent().unwrap().join("inside/1.png").exists());
 }

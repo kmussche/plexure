@@ -93,7 +93,10 @@ pub use state::{
     Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
-pub use job::{Axis, Job, JobFailure, JobId, JobStatus, Jobs, Values as JobValues};
+pub use job::{
+    Axis, Export, ExportStatus, ExportTask, Job, JobFailure, JobId, JobStatus, Jobs,
+    Values as JobValues, Written,
+};
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};
 pub use value::{Choices, DEFAULT_RECENT, Kind, Limits, PATH, PathType, ValueChoice, ValueType};

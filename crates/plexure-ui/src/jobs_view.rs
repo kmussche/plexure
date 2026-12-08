@@ -8,7 +8,7 @@ use crate::{PlexureApp, Request, icons};
 use egui::{RichText, Ui};
 use plexure_core::job::{self, CONFIRM_ABOVE, ResolvedJob};
 use plexure_core::{
-    Axis, Graph, Param, ParamKey, Job, JobId, JobStatus, JobValues, UiAction,
+    Axis, Export, Graph, Param, ParamKey, Job, JobId, JobStatus, JobValues, UiAction,
 };
 use std::collections::BTreeSet;
 
@@ -111,6 +111,8 @@ struct Editor {
     parallel: u32,
     /// The user said to run more than [`CONFIRM_ABOVE`] combinations.
     many: bool,
+    /// What is written to files.
+    exports: Vec<Export>,
 }
 
 impl Editor {
@@ -124,6 +126,7 @@ impl Editor {
             automatic: false,
             parallel: 1,
             many: false,
+            exports: Vec::new(),
         }
     }
 
@@ -137,6 +140,7 @@ impl Editor {
             automatic: job.automatic,
             parallel: job.parallel.max(1),
             many: false,
+            exports: job.exports.clone(),
         }
     }
 
@@ -149,6 +153,7 @@ impl Editor {
             axes: self.axes.iter().map(AxisDraft::axis).collect(),
             automatic: self.automatic,
             parallel: self.parallel.max(1),
+            exports: self.exports.clone(),
         }
     }
 }
@@ -459,7 +464,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                 // The session gives a new job its id.
                 let mut job = job.clone();
                 job.id = editor.editing.unwrap_or(0);
-                action = Some(UiAction::SaveJob { job });
+                action = Some(UiAction::SaveJob { job, freeze: None });
                 close = true;
             }
         } else {
@@ -476,6 +481,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                 }
                 action = Some(UiAction::StartJob {
                     job: job.clone(),
+                    freeze: None,
                 });
                 close = true;
             }

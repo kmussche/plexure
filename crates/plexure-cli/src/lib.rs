@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod control;
+pub mod export;
 pub mod results_db;
 pub mod session;
 pub mod source;

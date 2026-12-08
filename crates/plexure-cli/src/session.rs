@@ -1,6 +1,7 @@
 //! A session: the Python worker for a script, and the [`Engine`] deciding what it
 //! computes. Shared by the native app and the web server.
 
+use crate::export;
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
@@ -10,7 +11,7 @@ use plexure_core::database::{
 };
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::job::{Axis, CONFIRM_ABOVE};
+use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Rendered, Written, parse_template};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
@@ -293,6 +294,42 @@ impl State {
         }
     }
 
+    /// `job` with the values of context `freeze` of `client` if there is one (see
+    /// [`plexure_core::job::freeze`]).
+    fn frozen(&self, client: u64, freeze: Option<ContextId>, mut job: Job) -> Result<Job, String> {
+        let Some(context) = freeze else {
+            return Ok(job);
+        };
+        let engine = self
+            .shown
+            .contexts
+            .engine_id(client, context)
+            .ok_or("the values it was to fix are gone")?;
+        job.axes = plexure_core::job::freeze(self.shown.engine(), engine, &job.targets)?;
+        Ok(job)
+    }
+
+    /// Whether the files of the exports of `job` can be below the root.
+    fn check_confined(&self, job: &Job) -> Result<(), String> {
+        let file = self.shown.path().ok_or("no file is shown")?;
+        let base = file.parent().unwrap_or(Path::new("."));
+        for export in &job.exports {
+            // Whatever the names of parameters make of it.
+            let parts = parse_template(&export.path)?;
+            let any = Rendered::new(&parts, &export.node, |_| Some("x".into()));
+            export::place(base, &any.path(0), Some(self.source.root()))?;
+        }
+        Ok(())
+    }
+
+    /// The files kept, by file.
+    fn computed_of(&mut self, file: &Path) -> Option<&mut Computed> {
+        if self.shown.path().as_deref() == Some(file) {
+            return Some(&mut self.shown);
+        }
+        self.parked.get_mut(file).map(|p| &mut p.computed)
+    }
+
     /// The automatic jobs saved with the file at `path`, in its database.
     fn saved_jobs(&self, path: Option<&Path>) -> Vec<Job> {
         let Some(path) = path else {
@@ -454,6 +491,19 @@ struct Inner {
     revisions: watch::Sender<Option<u64>>,
     /// Counts the changes of the log, for subscribers, likewise.
     log_changes: watch::Sender<Option<u64>>,
+    /// To the thread which writes the files of exports, once there is one.
+    exports: Mutex<Option<Sender<ExportWork>>>,
+    /// Itself, for that thread, which does not keep it alive.
+    me: Weak<Inner>,
+}
+
+/// A file of an export to write.
+struct ExportWork {
+    /// The file whose job it is.
+    file: PathBuf,
+    /// Where files may go, if only below the root.
+    confine: Option<PathBuf>,
+    task: ExportTask,
 }
 
 /// Handle to a session; clones share it.
@@ -513,11 +563,13 @@ impl Session {
         state.shown.driver = Driver::new(state.new_engine());
         let session = Self {
             gpu: Gpu::default(),
-            inner: Arc::new(Inner {
+            inner: Arc::new_cyclic(|me| Inner {
                 state: Mutex::new(state),
                 changed: Condvar::new(),
                 revisions: watch::Sender::new(Some(0)),
                 log_changes: watch::Sender::new(Some(0)),
+                exports: Mutex::new(None),
+                me: me.clone(),
             }),
         };
         session.reload();
@@ -874,9 +926,24 @@ impl Session {
     /// whenever the session is idle; the job as saved (with the id it got), or
     /// why it could not be.
     pub fn save_job(&self, job: Job) -> Result<Job, String> {
+        self.save_job_for(NATIVE, None, job)
+    }
+
+    /// Like [`Self::save_job`] for `client`; with `freeze` the job's axes
+    /// are replaced by the values the context of the client has (see
+    /// [`plexure_core::job::freeze`]).
+    pub fn save_job_for(
+        &self,
+        client: u64,
+        freeze: Option<ContextId>,
+        job: Job,
+    ) -> Result<Job, String> {
         let mut state = self.lock();
         let location = state.shown.location()?;
+        let job = state.frozen(client, freeze, job)?;
         let Computed { driver, jobs, .. } = &mut state.shown;
+        job.resolve(driver.engine().graph(), &driver.engine().params())
+            .map_err(|problems| problems.join("\n"))?;
         let saved = jobs.save(driver.engine_mut(), job);
         self.inner.publish(&mut state);
         results_db::save_job(&location, &saved)?;
@@ -899,11 +966,28 @@ impl Session {
 
     /// Runs `job` once in the file shown; its id, or why it cannot.
     pub fn start_job(&self, job: Job) -> Result<JobId, Vec<String>> {
+        self.start_job_for(NATIVE, None, false, job)
+    }
+
+    /// Like [`Self::start_job`] for `client`, with the values of one of its
+    /// contexts if `freeze` says so (see [`Self::save_job_for`]). `confined`:
+    /// the client may only write files below the root.
+    pub fn start_job_for(
+        &self,
+        client: u64,
+        freeze: Option<ContextId>,
+        confined: bool,
+        job: Job,
+    ) -> Result<JobId, Vec<String>> {
         let mut state = self.lock();
         // Else nothing with parameters would run.
         state.release();
+        let job = state.frozen(client, freeze, job).map_err(|why| vec![why])?;
+        if confined {
+            state.check_confined(&job).map_err(|why| vec![why])?;
+        }
         let Computed { driver, jobs, .. } = &mut state.shown;
-        let started = jobs.start(driver.engine(), job);
+        let started = jobs.start_as(driver.engine(), job, confined);
         self.inner.publish(&mut state);
         started
     }
@@ -1810,6 +1894,12 @@ impl Session {
     /// call the methods above. The root is not checked for access here, as who
     /// may change it is for the frontend to say.
     pub fn apply(&self, request: ActionRequest) {
+        self.apply_confined(request, false);
+    }
+
+    /// Like [`Self::apply`]; `confined` says that the client may not change the
+    /// root, so that it also may only write files below it.
+    pub fn apply_confined(&self, request: ActionRequest, confined: bool) {
         let ActionRequest {
             graph_version,
             client,
@@ -1879,8 +1969,8 @@ impl Session {
                 }
             }
             UiAction::DropContext { id } => self.drop_context(client, id),
-            UiAction::SaveJob { job } => {
-                if let Err(why) = self.save_job(job) {
+            UiAction::SaveJob { job, freeze } => {
+                if let Err(why) = self.save_job_for(client, freeze, job) {
                     eprintln!("error: job: {why}");
                 }
             }
@@ -1889,9 +1979,9 @@ impl Session {
                     eprintln!("error: job {id}: {why}");
                 }
             }
-            UiAction::StartJob { job } => {
+            UiAction::StartJob { job, freeze } => {
                 // One which cannot run is not in the snapshots.
-                if let Err(problems) = self.start_job(job) {
+                if let Err(problems) = self.start_job_for(client, freeze, confined, job) {
                     eprintln!("error: job: {}", problems.join("; "));
                 }
             }
@@ -2143,6 +2233,114 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
 }
 
 impl Inner {
+    /// Hands the files the jobs want written to the thread which writes them.
+    fn send_exports(&self, state: &mut State) {
+        let root = state.source.root().to_owned();
+        let mut work = Vec::new();
+        for computed in state.all_computed() {
+            let file = computed.path();
+            for task in computed.jobs.take_exports() {
+                match &file {
+                    Some(file) => work.push(ExportWork {
+                        file: file.clone(),
+                        confine: task.confined.then(|| root.clone()),
+                        task,
+                    }),
+                    None => computed.jobs.exported(task.id, Err("there is no file".into())),
+                }
+            }
+        }
+        if work.is_empty() {
+            return;
+        }
+        let mut sender = self.exports.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.get_or_insert_with(|| {
+            let (sender, queue) = channel::<ExportWork>();
+            let me = self.me.clone();
+            std::thread::spawn(move || {
+                for work in queue {
+                    let Some(inner) = me.upgrade() else {
+                        return;
+                    };
+                    inner.write_export(work);
+                }
+            });
+            sender
+        });
+        for work in work {
+            let _ = sender.send(work);
+        }
+    }
+
+    /// Asks the worker of `file` for an image and waits for it.
+    fn fetch_image(&self, file: &Path, query: ImageQuery) -> Result<ImageData, String> {
+        let (reply, wait) = channel::<ImageData>();
+        let token: Token = Box::new(move |answer| {
+            if let driver::Answer::Image(image) = answer {
+                let _ = reply.send(image);
+            }
+        });
+        {
+            let mut state = self.lock();
+            let Some(computed) = state.computed_of(file) else {
+                return Err(GONE.into());
+            };
+            let worker = computed.worker.as_ref().map(|w| w.requests.clone());
+            let failed = computed.driver.ask(Asked::Image(query), token, |request| {
+                worker.is_some_and(|requests| requests.send(request).is_ok())
+            });
+            if let Some((answer, token)) = failed {
+                token(answer);
+            }
+        }
+        wait.recv_timeout(Duration::from_secs(600))
+            .map_err(|_| GONE.to_owned())
+    }
+
+    /// Writes the files of one export of one combination, and tells its job.
+    fn write_export(&self, work: ExportWork) {
+        let ExportWork {
+            file,
+            confine,
+            task,
+        } = work;
+        let result = self.export_images(&file, confine.as_deref(), &task);
+        let mut state = self.lock();
+        if let Some(computed) = state.computed_of(&file) {
+            computed.jobs.exported(task.id, result);
+        }
+        self.publish(&mut state);
+    }
+
+    fn export_images(
+        &self,
+        file: &Path,
+        confine: Option<&Path>,
+        task: &ExportTask,
+    ) -> Result<Written, String> {
+        if let Some(source) = &task.info.source {
+            return Err(format!("it is drawn by `{source}`: it cannot be written"));
+        }
+        let base = file.parent().unwrap_or(Path::new("."));
+        let mut total = Written::default();
+        for index in 0..task.info.batch.unwrap_or(1) {
+            let path = export::place(base, &task.path.path(index), confine)?;
+            let query = ImageQuery {
+                run: task.run,
+                path: Default::default(),
+                index,
+                plot: task.plot,
+                overlay: false,
+            };
+            let content = self.fetch_image(file, query)?.content?;
+            let bytes = export::encode(task.format, &content, &task.info)?;
+            let done = export::write(&path, &bytes, confine)?;
+            total.written += done.written;
+            total.unchanged += done.unchanged;
+        }
+        Ok(total)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -2150,6 +2348,7 @@ impl Inner {
     /// Sends what the engines want and tells everyone about the change.
     fn publish(&self, state: &mut State) {
         state.advance_jobs();
+        self.send_exports(state);
         state.describe_records();
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();

@@ -2032,10 +2032,12 @@ and ids of different UIs do not clash: the session maps them.
 
 ## Jobs
 A **job** computes nodes for many values of their parameters, to fill the memory cache
-and the database, in the background and without changing the values of the inputs.
+and the database or to write their images and plots to files (see "Exports of jobs"), in
+the background and without changing the values of the inputs.
 
 - **Targets**: one or more nodes, only among those with `cache` or `persist` (others would
-  drop their results). Nodes upstream of them are computed as needed whatever they keep.
+  drop their results), or those with an export (see "Exports of jobs"), which use their
+  result before that. Nodes upstream of them are computed as needed whatever they keep.
 - **Axes**: of the parameters the targets depend on, on any branch of their conditional
   bindings (a condition and the parameters of every branch), some are given values: a
   list, a range of numbers (`start + i * step` up to `stop`, which is included if hit,
@@ -2053,7 +2055,7 @@ and the database, in the background and without changing the values of the input
 - **Running**: each combination is a background context below the root (see "Contexts"),
   not below a scope the inputs may show, with the combination's values, the included
   nodes confirmed and the targets in view, dropped when every target is done, failed or
-  cannot be computed. At most `parallel` combinations (set in the editor, 1 by default)
+  cannot be computed, and its exports written. At most `parallel` combinations (set in the editor, 1 by default)
   are underway at a time. A combination already kept costs nothing; one equal to the
   values of the inputs shares their results. A failed combination is counted and told
   (its values and why), the job goes on.
@@ -2073,6 +2075,47 @@ and the database, in the background and without changing the values of the input
   combinations again, which computes only what is missing. A `confirm` node which
   becomes reachable after a reload stops it, with a problem shown, until it is included.
 - Jobs are per file. Those of a file which is not shown do not start combinations.
+
+### Exports of jobs
+Images and plots are written to files the user names, once or whenever they change. An
+**export** of a job (`{node, path, plot}`) names a target which returns an image or a
+plot (a `PIL.Image`, `plexure.Image`, an `@image` array, matplotlib, plotnine or a
+composition) and a path template; every combination writes its file. Results which are
+inside structured values, overlays drawn on images and plots drawn by plugins are not
+written; an interactive plot is written as the code draws it, not at the tab's zoom.
+
+- **Paths** are relative to the directory of the script, or absolute. `{node}` is the
+  node, `{label}` the value of the parameter with that label as entered, for each
+  parameter the job has an axis for (`{{` and `}}` are braces), and `{index}` the number
+  of an image in a batch: every image of a batch is written, and a path for a batch
+  needs `{index}`. In values `/`, `\`, `:` and control characters become `_`. Directories
+  are made as needed. The extension chooses the format: `.png`, `.tif` or `.tiff` for
+  images and plots, `.svg` for plots only. Images are written as the view shows them,
+  `vmin` and `vmax` applied, 8 bits per channel (one for gray, two with alpha, three,
+  four; TIFF has no gray with alpha, which is written as RGBA); plots are written as
+  the figure's own picture, or at `plot`'s size, or as SVG.
+- **Refused** when the job is saved or started, with the reason: a node which is no
+  target or returns no image or plot, an extension that does not fit the node (SVG of an
+  image), a placeholder that names nothing, no `{index}` for a batch, and two combinations
+  or exports with the same file.
+- **Writing**: when the targets of a combination are done, the session asks the worker for
+  the pictures (`ImageQuery`) like a tab would, encodes them (Rust, `png` and `tiff`) and
+  writes them; the combination's context, which keeps the results, is dropped after that.
+  A file already as it would be is left alone (its time does not change), a file is made
+  whole or not at all. A failure (the path, the encoding, the worker) fails that export of
+  that combination, not the job: the status has, for each export, how many files were
+  written, were unchanged and failed in this pass, and the latest failures.
+- **Automatic jobs** keep their files up to date: after a reload, a Recompute or a
+  Clear they go over their combinations again and rewrite what changed.
+- **From a tab** (see "Export from a tab"): an exporter is a job of one combination, which
+  fixes every parameter its node depends on in use, the conditions which choose its
+  branches included, to the value the tab shows. `StartJob` and `SaveJob` carry
+  `freeze`, the client's id of the context whose values are fixed (0 is the root's); the
+  session replaces the axes by one value each (parameters a node defines are not fixed:
+  they follow from the others). Changing the inputs afterwards changes nothing.
+- **Web clients** who may not change the root (see "Changing the root") may start jobs
+  but write only below the root: the paths are checked when it starts and again when a
+  file is written (links followed); saving and deleting jobs is refused.
 - **Jobs panel** (View menu, and "🔁 Job…" in the "…" menu of a node which keeps
   results, which opens the editor with that node): each job with its progress (done
   of total, failed), what is underway, its failures and problems; Pause/Resume,
@@ -2081,14 +2124,15 @@ and the database, in the background and without changing the values of the input
   values, the number of combinations, "At once", "Automatic", and Start or Save.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
   the combination; `plexure runs` adds `[job NAME: VALUES]`.
-- Actions: `save_job {job}` (an automatic job of the file shown: with the id of a saved
+- Actions: `save_job {job, freeze}` (an automatic job of the file shown: with the id of a saved
   one it replaces it, else the session gives it an id), `delete_job {id}`,
-  `start_job {job}` (once, with an id the session gives), `pause_job {id}`,
+  `start_job {job, freeze}` (once, with an id the session gives), `pause_job {id}`,
   `resume_job {id}`, `cancel_job {id}` (which also forgets an automatic job). A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
-  parallel}`. Snapshots have `jobs`, the status of each job of the file shown:
+  parallel, exports: [{node, path, plot}]}`. Snapshots have `jobs`, the status of each job of the file shown:
   the job, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
-  combinations underway), `problems` and `broken` (it cannot run).
+  combinations underway), `problems` and `broken` (it cannot run), `exports` (per export
+  of the job: `written`, `unchanged`, `failed`) and `export_failures`.
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

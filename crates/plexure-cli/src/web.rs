@@ -112,7 +112,9 @@ async fn action(
     }
     let answers = request.action.answers_with_snapshot();
     let client = request.client;
-    session.apply(request);
+    // Who may not change the root may only write files below it.
+    let confined = refusal(&session, access, &headers).is_some();
+    session.apply_confined(request, confined);
     if answers {
         snapshot_response(&session, Some(client))
     } else {

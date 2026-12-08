@@ -10,6 +10,12 @@
 //! by label and type), so that it can be saved with the file. [`Job::resolve`]
 //! finds them in a graph, [`Jobs`] runs those of a file in its engine.
 
+mod export;
+
+pub use export::{
+    Export, ExportStatus, ExportTask, Format, Part, Piece, Rendered, Written, parse_template, sanitize,
+};
+
 use crate::contexts::FIRST_SESSION_CONTEXT;
 use crate::engine::{ContextId, Engine, Flushes, NodeState, Param, Priority, ROOT};
 use crate::graph::{Graph, NodeId, ParamKey};
@@ -70,7 +76,8 @@ pub struct Job {
     /// What the user calls it; empty for the names of the targets.
     #[serde(default)]
     pub name: String,
-    /// The nodes to compute, by name: only nodes which keep results.
+    /// The nodes to compute, by name: only nodes which keep results, or whose
+    /// result is exported.
     pub targets: Vec<String>,
     /// The nodes with `confirm=True` the user included, by name: they run
     /// without asking in every combination.
@@ -86,6 +93,9 @@ pub struct Job {
     /// The most combinations computed at a time, at least 1.
     #[serde(default = "one")]
     pub parallel: u32,
+    /// Results of targets written to files, for every combination.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<Export>,
 }
 
 fn one() -> u32 {
@@ -102,6 +112,7 @@ impl Default for Job {
             axes: Vec::new(),
             automatic: false,
             parallel: 1,
+            exports: Vec::new(),
         }
     }
 }
@@ -138,6 +149,13 @@ pub struct JobStatus {
     /// Whether it cannot run at all (see `problems`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
+    /// What each export wrote in this pass, in the order of the job's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<ExportStatus>,
+    /// The latest failures of exports: the combination and why no file was
+    /// written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub export_failures: Vec<JobFailure>,
 }
 
 impl JobStatus {
@@ -184,9 +202,14 @@ impl Job {
         for name in &self.targets {
             match node_named(&wide, name) {
                 None => warnings.push(format!("the node `{name}` is gone")),
-                Some(id) if !wide.nodes()[id.0].storage.any() => warnings.push(format!(
-                    "`{name}` keeps no results (`cache` or `persist`) any more"
-                )),
+                Some(id)
+                    if !wide.nodes()[id.0].storage.any()
+                        && !self.exports.iter().any(|e| e.node == *name) =>
+                {
+                    warnings.push(format!(
+                        "`{name}` keeps no results (`cache` or `persist`) any more"
+                    ));
+                }
                 Some(id) if !targets.contains(&id) => targets.push(id),
                 Some(_) => {}
             }
@@ -231,19 +254,85 @@ impl Job {
                 Err(why) => errors.push(format!("{}: {why}", axis.label)),
             }
         }
+        let labels: Vec<String> = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
+        let mut exports = Vec::new();
+        for (index, export) in self.exports.iter().enumerate() {
+            let Some(node) = node_named(&wide, &export.node) else {
+                warnings.push(format!(
+                    "the node `{}` of an export is gone",
+                    export.node
+                ));
+                continue;
+            };
+            if !targets.contains(&node) {
+                errors.push(format!(
+                    "`{}` is exported but not computed: it has to be one of the targets",
+                    export.node
+                ));
+                continue;
+            }
+            let known = labels.iter().map(String::as_str).collect();
+            match export::check(export, wide.node(node), &known) {
+                Ok((format, parts)) => exports.push(ResolvedExport {
+                    index,
+                    node,
+                    parts,
+                    format,
+                }),
+                Err(why) => errors.push(why),
+            }
+        }
         if !errors.is_empty() {
             errors.extend(warnings);
             return Err(errors);
         }
-        let labels = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
-        Ok(ResolvedJob {
+        let resolved = ResolvedJob {
             targets,
             confirmed,
             axes,
             labels,
+            exports,
             warnings,
-        })
+        };
+        if let Err(why) = resolved.check_paths(&wide, &self.exports) {
+            return Err(vec![why]);
+        }
+        Ok(resolved)
     }
+}
+
+/// The axes of a job of `targets` which fix every parameter they depend on to
+/// the value it has in `context`: one value each, as that context has it, the
+/// conditions which choose branches included. A parameter a node defines is
+/// not fixed: it follows from the others.
+pub fn freeze(engine: &Engine, context: ContextId, targets: &[String]) -> Result<Vec<Axis>, String> {
+    let graph = engine
+        .graph_in(context)
+        .ok_or("the values it was to fix are gone")?;
+    let params = engine.params_in(context).unwrap_or_default();
+    let mut keys = BTreeSet::new();
+    for name in targets {
+        let node = node_named(graph, name).ok_or_else(|| format!("the node `{name}` is gone"))?;
+        keys.extend(graph.parameter_set(node).iter().copied());
+    }
+    let mut axes = Vec::new();
+    for key in graph.parameter_keys() {
+        if !keys.contains(&key) || graph.parameter_source(key).is_some() {
+            continue;
+        }
+        let label = graph.parameter_label(key);
+        let text = params
+            .iter()
+            .find(|p| p.key == key)
+            .and_then(|p| p.state.text.clone())
+            .ok_or_else(|| format!("`{label}` has no value"))?;
+        axes.push(Axis {
+            label,
+            ty: graph.parameter_type(key).to_owned(),
+            values: Values::List { values: vec![text] },
+        });
+    }
+    Ok(axes)
 }
 
 /// A [`Job`] as a graph has it.
@@ -256,8 +345,20 @@ pub struct ResolvedJob {
     pub axes: Vec<(ParamKey, Vec<String>)>,
     /// Of the parameters of `axes`.
     labels: Vec<String>,
+    /// The exports whose node is there, with what their paths make of it.
+    pub exports: Vec<ResolvedExport>,
     /// What was left out, as it is gone.
     pub warnings: Vec<String>,
+}
+
+/// An [`Export`] as a graph has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedExport {
+    /// Its place in [`Job::exports`].
+    pub index: usize,
+    pub node: NodeId,
+    pub parts: Vec<export::Part>,
+    pub format: Format,
 }
 
 impl ResolvedJob {
@@ -279,6 +380,51 @@ impl ResolvedJob {
             index /= n;
         }
         values.into_iter().flatten().collect()
+    }
+
+    /// Where combination `index` writes the result of export `export` of
+    /// `exports` (the job's), relative to the directory of the script.
+    pub fn path(&self, graph: &Graph, export: &ResolvedExport, index: usize) -> Rendered {
+        let values = self.combination(index);
+        let name = graph.node(export.node).map_or("", |n| n.name.as_str());
+        let value = |label: &str| {
+            let at = self.labels.iter().position(|l| l == label)?;
+            Some(values.get(at)?.1.clone())
+        };
+        Rendered::new(&export.parts, name, value)
+    }
+
+    /// Fails if two files of different combinations or exports would be the
+    /// same.
+    fn check_paths(&self, graph: &Graph, exports: &[Export]) -> Result<(), String> {
+        let mut seen: BTreeMap<Rendered, (usize, usize)> = BTreeMap::new();
+        for index in 0..self.count() {
+            for export in &self.exports {
+                let rendered = self.path(graph, export, index);
+                if let Some(&(other, which)) = seen.get(&rendered) {
+                    let given = &exports[export.index];
+                    let first = self.describe(other);
+                    let second = self.describe(index);
+                    return Err(if which == export.index {
+                        format!(
+                            "`{}` gives two combinations the same file, `{}` ({first} and \
+                             {second}): name the parameters which differ in it",
+                            given.path,
+                            rendered.path(0)
+                        )
+                    } else {
+                        format!(
+                            "the exports of `{}` and `{}` write the same file, `{}`",
+                            exports[which].node,
+                            given.node,
+                            rendered.path(0)
+                        )
+                    });
+                }
+                seen.insert(rendered, (index, export.index));
+            }
+        }
+        Ok(())
     }
 
     /// All combinations, in order.
@@ -503,13 +649,19 @@ pub fn range(ty: ValueType, start: &str, stop: &str, step: &str) -> Result<Vec<S
 }
 
 /// A combination being computed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Underway {
     context: ContextId,
     index: usize,
     /// Of the pass it was started in: one of an earlier pass counts for
     /// nothing.
     pass: u64,
+    /// Its targets are done, and the files of these exports are still to be
+    /// written (by [`ExportTask::id`]): until then the context, which keeps
+    /// the results, stays.
+    waiting: Vec<u64>,
+    /// The outcome of the combination, once it waits for its exports.
+    outcome: Option<Result<(), String>>,
 }
 
 /// A job and how far it is.
@@ -528,6 +680,11 @@ struct Running {
     failures: Vec<JobFailure>,
     paused: bool,
     underway: Vec<Underway>,
+    /// Started by someone who may only write below the root.
+    confined: bool,
+    /// What each of the job's exports wrote in this pass.
+    exports: Vec<ExportStatus>,
+    export_failures: Vec<JobFailure>,
 }
 
 impl Running {
@@ -544,7 +701,16 @@ impl Running {
             failures: Vec::new(),
             paused: false,
             underway: Vec::new(),
+            confined: false,
+            exports: Vec::new(),
+            export_failures: Vec::new(),
         }
+        .with_exports()
+    }
+
+    fn with_exports(mut self) -> Self {
+        self.exports = self.job.exports.iter().map(ExportStatus::new).collect();
+        self
     }
 
     /// Goes over the combinations from the start again. What is underway
@@ -556,6 +722,8 @@ impl Running {
         self.done = 0;
         self.failed = 0;
         self.failures.clear();
+        self.exports = self.job.exports.iter().map(ExportStatus::new).collect();
+        self.export_failures.clear();
     }
 
     fn total(&self) -> usize {
@@ -588,6 +756,17 @@ impl Running {
             if self.failures.len() > MAX_FAILURES {
                 self.failures.remove(0);
             }
+        }
+    }
+
+    /// Notes that an export of combination `underway` failed.
+    fn export_failed(&mut self, export: usize, values: String, message: String) {
+        if let Some(status) = self.exports.get_mut(export) {
+            status.failed += 1;
+        }
+        self.export_failures.push(JobFailure { values, message });
+        if self.export_failures.len() > MAX_FAILURES {
+            self.export_failures.remove(0);
         }
     }
 
@@ -659,19 +838,102 @@ pub struct Jobs {
     /// What the runs of each context were for, as the runs tab says it, of the
     /// latest contexts.
     labels: BTreeMap<ContextId, String>,
+    /// Files to write which the session has not taken yet.
+    outbox: Vec<ExportTask>,
+    /// The last id of an [`ExportTask`] given.
+    last_task: u64,
+    /// Where each task not reported is: job, combination's context and the
+    /// export in the job.
+    pending: BTreeMap<u64, (JobId, ContextId, usize)>,
+}
+
+/// Makes the files of the exports of a combination whose targets are done in
+/// `context` tasks, which `outbox` gets; an export which cannot be made fails
+/// at once. The ids of those given are returned.
+fn export_tasks(
+    engine: &Engine,
+    running: &mut Running,
+    each: &Underway,
+    outbox: &mut Vec<ExportTask>,
+    last_task: &mut u64,
+    pending: &mut BTreeMap<u64, (JobId, ContextId, usize)>,
+) -> Vec<u64> {
+    let Ok(resolved) = running.resolved.clone() else {
+        return Vec::new();
+    };
+    let Some(states) = engine.node_states_in(each.context) else {
+        return Vec::new();
+    };
+    let graph = engine.graph();
+    let values = resolved.describe(each.index);
+    let mut ids = Vec::new();
+    for export in &resolved.exports {
+        let given = &running.job.exports[export.index];
+        let image = match states.get(export.node.0) {
+            Some(NodeState::Done { run, output, .. }) => match &output.image {
+                Some(info) => Ok((*run, (**info).clone())),
+                None => Err(output
+                    .image_error
+                    .clone()
+                    .unwrap_or_else(|| "the result is no image".to_owned())),
+            },
+            _ => Err("it has no result".to_owned()),
+        };
+        match image {
+            Ok((run, info)) => {
+                *last_task += 1;
+                let plot = info
+                    .figure
+                    .then(|| export.format.plot_render(given.plot))
+                    .flatten();
+                outbox.push(ExportTask {
+                    id: *last_task,
+                    job: running.job.id,
+                    title: running.job.title(),
+                    node: given.node.clone(),
+                    run,
+                    info,
+                    path: resolved.path(graph, export, each.index),
+                    format: export.format,
+                    plot,
+                    confined: running.confined,
+                    values: values.clone(),
+                });
+                pending.insert(*last_task, (running.job.id, each.context, export.index));
+                ids.push(*last_task);
+            }
+            Err(why) => {
+                let message = format!("{}: {why}", given.node);
+                running.export_failed(export.index, values.clone(), message);
+            }
+        }
+    }
+    ids
 }
 
 impl Jobs {
     /// Runs `job` once (whatever its `automatic` says), with an id of its
     /// own, which is returned; or why it cannot.
-    pub fn start(&mut self, engine: &Engine, mut job: Job) -> Result<JobId, Vec<String>> {
+    pub fn start(&mut self, engine: &Engine, job: Job) -> Result<JobId, Vec<String>> {
+        self.start_as(engine, job, false)
+    }
+
+    /// Like [`Self::start`]; `confined` says that whoever asked may only
+    /// write files below the root, which the files are checked against.
+    pub fn start_as(
+        &mut self,
+        engine: &Engine,
+        mut job: Job,
+        confined: bool,
+    ) -> Result<JobId, Vec<String>> {
         job.automatic = false;
         job.parallel = job.parallel.max(1);
         job.id = self.list.iter().map(|r| r.job.id).max().unwrap_or(0) + 1;
-        let running = Running::new(job, engine);
+        let mut running = Running::new(job, engine);
         if let Err(problems) = &running.resolved {
             return Err(problems.clone());
         }
+        running.confined = confined;
         let id = running.job.id;
         self.list.push(running);
         Ok(id)
@@ -781,15 +1043,46 @@ impl Jobs {
             }
         }
         loop {
-            for running in &mut self.list {
+            let Self {
+                list,
+                outbox,
+                last_task,
+                pending,
+                ..
+            } = &mut *self;
+            for running in list.iter_mut() {
                 let targets = match &running.resolved {
                     Ok(resolved) => resolved.targets.clone(),
                     Err(_) => Vec::new(),
                 };
+                let exporting = running
+                    .resolved
+                    .as_ref()
+                    .is_ok_and(|resolved| !resolved.exports.is_empty());
                 let underway = std::mem::take(&mut running.underway);
-                for each in underway {
+                for mut each in underway {
+                    // Done, and waiting for its files.
+                    if let Some(outcome) = each.outcome.take() {
+                        if each.waiting.is_empty() {
+                            engine.drop_context(each.context);
+                            running.note(each, outcome);
+                        } else {
+                            each.outcome = Some(outcome);
+                            running.underway.push(each);
+                        }
+                        continue;
+                    }
                     match settled(engine, each.context, &targets) {
                         None => running.underway.push(each),
+                        Some(Ok(())) if exporting => {
+                            let ids = export_tasks(
+                                engine, running, &each, outbox, last_task, pending,
+                            );
+                            each.waiting = ids;
+                            each.outcome = Some(Ok(()));
+                            // Dropped by the next look, if nothing is waited for.
+                            running.underway.push(each);
+                        }
                         Some(outcome) => {
                             engine.drop_context(each.context);
                             running.note(each, outcome);
@@ -797,8 +1090,57 @@ impl Jobs {
                     }
                 }
             }
-            if !start || !self.start_next(engine) {
+            let released = self.list.iter().any(|r| {
+                r.underway
+                    .iter()
+                    .any(|u| u.outcome.is_some() && u.waiting.is_empty())
+            });
+            if !released && (!start || !self.start_next(engine)) {
                 break;
+            }
+        }
+    }
+
+    /// The files the jobs want written, which have not been asked for before.
+    /// Each is to be answered with [`Self::exported`].
+    pub fn take_exports(&mut self) -> Vec<ExportTask> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// Notes what came of task `task`: the combination which waited for it
+    /// goes on once all of its files are done. A file which was not written
+    /// fails that export of the combination, not the job.
+    pub fn exported(&mut self, task: u64, result: Result<Written, String>) {
+        let Some((job, context, export)) = self.pending.remove(&task) else {
+            return;
+        };
+        let Some(running) = self.list.iter_mut().find(|r| r.job.id == job) else {
+            return;
+        };
+        let pass = running.pass;
+        let Some(each) = running.underway.iter_mut().find(|u| u.context == context) else {
+            return;
+        };
+        each.waiting.retain(|&t| t != task);
+        if each.pass != pass {
+            return;
+        }
+        match result {
+            Ok(done) => {
+                if let Some(status) = running.exports.get_mut(export) {
+                    status.written += done.written;
+                    status.unchanged += done.unchanged;
+                }
+            }
+            Err(why) => {
+                let index = each.index;
+                let values = match &running.resolved {
+                    Ok(resolved) => resolved.describe(index),
+                    Err(_) => String::new(),
+                };
+                let node = running.job.exports.get(export).map_or("", |e| e.node.as_str());
+                let message = format!("{node}: {why}");
+                running.export_failed(export, values, message);
             }
         }
     }
@@ -828,6 +1170,8 @@ impl Jobs {
                     context,
                     index,
                     pass: running.pass,
+                    waiting: Vec::new(),
+                    outcome: None,
                 };
                 let confirmed = resolved.confirmed.clone();
                 match engine.set_context(context, ROOT, values, Priority::Background, confirmed) {
@@ -886,6 +1230,8 @@ impl Jobs {
                     current,
                     problems,
                     broken,
+                    exports: running.exports.clone(),
+                    export_failures: running.export_failures.clone(),
                 }
             })
             .collect()

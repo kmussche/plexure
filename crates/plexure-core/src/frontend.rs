@@ -135,6 +135,11 @@ pub enum UiAction {
     /// for clients who may not change the root.
     SaveJob {
         job: Job,
+        /// Fix every parameter its targets depend on to the value it has in
+        /// this context (the client's id of it, 0 for the root): the job's axes
+        /// are replaced by one value for each (see [`crate::job::freeze`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freeze: Option<ContextId>,
     },
     /// Forgets a saved job. Refused likewise.
     DeleteJob {
@@ -143,6 +148,9 @@ pub enum UiAction {
     /// Runs a job of the file shown once, with an id the session gives it.
     StartJob {
         job: Job,
+        /// As for [`Self::SaveJob`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freeze: Option<ContextId>,
     },
     /// Has a job start no more combinations until it is resumed.
     PauseJob {
@@ -670,8 +678,14 @@ mod tests {
                         },
                     }],
                     automatic: true,
+                    exports: vec![crate::job::Export {
+                        node: "f".into(),
+                        path: "out/{node}.png".into(),
+                        plot: None,
+                    }],
                     ..Default::default()
                 },
+                freeze: Some(2),
             },
             UiAction::DeleteJob { id: 3 },
             UiAction::StartJob {
@@ -680,6 +694,7 @@ mod tests {
                     parallel: 2,
                     ..Default::default()
                 },
+                freeze: None,
             },
             UiAction::PauseJob { id: 1 },
             UiAction::ResumeJob { id: 1 },

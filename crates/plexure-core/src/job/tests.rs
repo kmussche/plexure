@@ -1,5 +1,7 @@
 use super::*;
-use crate::graph::{Binding, Branch, BranchSource, Conditional, GraphBuilder, Input, ParamId};
+use crate::graph::{
+    Binding, Branch, BranchSource, Conditional, GraphBuilder, Input, ParamId, ViewKind,
+};
 use crate::protocol::{Output, Request, RunId};
 use crate::value::Choices;
 
@@ -527,4 +529,265 @@ fn runs_are_labelled_with_their_job_and_combination() {
     let ended = e.take_ended();
     let of_job: Vec<Option<&str>> = ended.iter().map(|r| jobs.label(r.context)).collect();
     assert_eq!(of_job, [Some("grid: p=2"), Some("grid: p=2")]);
+}
+
+// --- Exports --------------------------------------------------------------------
+
+/// `p: int`; `shot(p)` returns an image, `chart(p)` a plot, `frames(p)` a batch
+/// of images, `plain(p)` an int, and `kept(p)` an image which keeps its results.
+fn pictures() -> Graph {
+    let mut g = GraphBuilder::new();
+    let p = g.add_parameter("int", Some("p".into()));
+    let param = |name: &str, ty: &str, parameter| input(name, ty, Binding::Parameter { parameter });
+    let mut add = |name: &str, view: Option<ViewKind>| {
+        let id = g
+            .add_node(name, None, vec![param("p", "int", p)], "PIL.Image.Image")
+            .unwrap();
+        g.nodes[id.0].view = view;
+        id
+    };
+    add("shot", Some(ViewKind::Image));
+    add("chart", Some(ViewKind::Plot));
+    let frames = add("frames", Some(ViewKind::Image));
+    add("plain", None);
+    let kept = add("kept", Some(ViewKind::Image));
+    g.nodes[frames.0].image = Some(crate::image::ImageSpec::new("BxHxW", None, None).unwrap());
+    g.nodes[kept.0].storage.cache = true;
+    g.build().unwrap()
+}
+
+fn export(node: &str, path: &str) -> Export {
+    Export {
+        node: node.into(),
+        path: path.into(),
+        plot: None,
+    }
+}
+
+fn exporting(node: &str, path: &str) -> Job {
+    Job {
+        id: 1,
+        targets: texts(&[node]),
+        axes: vec![axis("p", "int", list(&["1", "2"]))],
+        exports: vec![export(node, path)],
+        ..Job::default()
+    }
+}
+
+fn resolved(job: &Job) -> Result<ResolvedJob, Vec<String>> {
+    job.resolve(&pictures(), &[])
+}
+
+fn refused(job: &Job) -> String {
+    resolved(job).expect_err("it is refused").join("; ")
+}
+
+#[test]
+fn exports_make_a_file_for_every_combination_by_the_template() {
+    let job = exporting("shot", "exports/{node}_p{p}.png");
+    let resolved = resolved(&job).unwrap();
+    let graph = pictures();
+    let paths: Vec<String> = (0..resolved.count())
+        .map(|i| resolved.path(&graph, &resolved.exports[0], i).path(0))
+        .collect();
+    assert_eq!(paths, ["exports/shot_p1.png", "exports/shot_p2.png"]);
+    // A plot may be an SVG; a result which keeps nothing may be a target.
+    let mut chart = exporting("chart", "{node}.svg");
+    chart.axes.clear();
+    assert!(resolved_ok(&chart));
+    assert!(resolved_ok(&exporting("shot", "{p}.TIFF")));
+}
+
+fn resolved_ok(job: &Job) -> bool {
+    match resolved(job) {
+        Ok(resolved) => resolved.warnings.is_empty(),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn what_an_export_cannot_be_is_refused_with_the_reason() {
+    assert!(refused(&exporting("shot", "{p}.svg")).contains("cannot be written as SVG"));
+    assert!(refused(&exporting("shot", "{p}.jpg")).contains("has to end in"));
+    assert!(refused(&exporting("shot", "{q}.png")).contains("`{q}`"));
+    assert!(refused(&exporting("plain", "{p}.png")).contains("returns no image or plot"));
+    assert!(refused(&exporting("frames", "{p}.png")).contains("`{index}`"));
+    assert!(resolved_ok(&exporting("frames", "{p}_{index}.png")));
+    // Two combinations would write the same file.
+    assert!(refused(&exporting("shot", "all.png")).contains("the same file"));
+    assert!(refused(&exporting("shot", "{p}.png").tap(|j| j.exports.push(export("shot", "{p}.png"))))
+        .contains("write the same file"));
+    // It is not computed.
+    let mut other = exporting("shot", "{p}.png");
+    other.targets = texts(&["kept"]);
+    assert!(refused(&other).contains("one of the targets"));
+    // A plot size is for plots.
+    let mut sized = exporting("shot", "{p}.png");
+    sized.exports[0].plot = Some(crate::image::PlotRender {
+        backend: crate::image::PlotBackend::Agg,
+        size: None,
+    });
+    assert!(refused(&sized).contains("no plot size"));
+}
+
+trait Tap: Sized {
+    fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+}
+impl Tap for Job {}
+
+#[test]
+fn targets_without_exports_still_have_to_keep_results() {
+    let job = Job {
+        targets: texts(&["shot"]),
+        ..Job::default()
+    };
+    let why = refused(&job);
+    assert!(why.contains("there is no node to compute"), "{why}");
+    let kept = Job {
+        targets: texts(&["kept"]),
+        ..Job::default()
+    };
+    assert!(resolved(&kept).is_ok());
+}
+
+fn picture(figure: bool) -> Output {
+    Output {
+        ty: "PIL.Image.Image".into(),
+        image: Some(Box::new(crate::image::ImageInfo {
+            dims: None,
+            batch: None,
+            width: 2,
+            height: 2,
+            channels: 3,
+            dtype: "uint8".into(),
+            note: None,
+            vmin: None,
+            vmax: None,
+            figure,
+            source: None,
+        })),
+        ..Output::default()
+    }
+}
+
+fn picture_engine() -> Engine {
+    let mut engine = Engine::default();
+    engine.set_graph(pictures());
+    engine.set_parameter(P, Some("1".into()));
+    engine
+}
+
+/// Finishes the runs of the engine with pictures; how many.
+fn finish_pictures(e: &mut Engine) -> usize {
+    let new = runs(e);
+    for &(run, _) in &new {
+        e.done(run, picture(false));
+    }
+    new.len()
+}
+
+#[test]
+fn a_combination_waits_for_its_files_before_its_context_goes() {
+    let mut e = picture_engine();
+    let mut jobs = Jobs::default();
+    finish_pictures(&mut e);
+    // The root has `p` 1 already.
+    let mut job = exporting("shot", "{node}_{p}.png");
+    job.axes = vec![axis("p", "int", list(&["2", "3"]))];
+    jobs.start(&e, job).unwrap();
+    jobs.advance(&mut e, true);
+    assert_eq!(finish_pictures(&mut e), 1);
+    jobs.advance(&mut e, true);
+    // The result is kept for the session to ask the worker for.
+    let tasks = jobs.take_exports();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!((task.node.as_str(), task.format), ("shot", Format::Png));
+    assert_eq!(task.path.path(0), "shot_2.png");
+    assert!(e.has_context(FIRST_SESSION_CONTEXT));
+    let waiting = status(&jobs);
+    assert_eq!(waiting.done, 0);
+    jobs.advance(&mut e, true);
+    assert!(e.has_context(FIRST_SESSION_CONTEXT), "it waits");
+    // Written, the next combination starts.
+    jobs.exported(task.id, Ok(Written { written: 1, unchanged: 0 }));
+    jobs.advance(&mut e, true);
+    assert!(!e.has_context(FIRST_SESSION_CONTEXT));
+    assert_eq!(status(&jobs).done, 1);
+    finish_pictures(&mut e);
+    jobs.advance(&mut e, true);
+    let tasks = jobs.take_exports();
+    assert_eq!(tasks[0].path.path(0), "shot_3.png");
+    jobs.exported(tasks[0].id, Err("disk full".into()));
+    jobs.advance(&mut e, true);
+    let status = status(&jobs);
+    assert!(status.finished(), "{status:?}");
+    // A failed file fails that export of that combination, not the job.
+    assert_eq!((status.total, status.done, status.failed), (2, 2, 0));
+    assert_eq!(
+        (status.exports[0].written, status.exports[0].failed),
+        (1, 1)
+    );
+    assert_eq!(status.export_failures.len(), 1);
+    assert!(status.export_failures[0].message.contains("disk full"));
+    assert_eq!(status.export_failures[0].values, "p=3");
+}
+
+#[test]
+fn a_result_which_is_no_image_fails_its_export_at_once() {
+    let mut e = picture_engine();
+    let mut jobs = Jobs::default();
+    finish_pictures(&mut e);
+    let mut job = exporting("shot", "{p}.png");
+    job.axes = vec![axis("p", "int", list(&["2"]))];
+    jobs.start(&e, job).unwrap();
+    jobs.advance(&mut e, true);
+    for (run, _) in runs(&mut e) {
+        e.done(
+            run,
+            Output {
+                image_error: Some("not an image".into()),
+                ..Output::default()
+            },
+        );
+    }
+    jobs.advance(&mut e, true);
+    jobs.advance(&mut e, true);
+    assert!(jobs.take_exports().is_empty());
+    let status = status(&jobs);
+    assert!(status.finished());
+    assert_eq!(status.exports[0].failed, 1);
+    assert!(status.export_failures[0].message.contains("not an image"));
+}
+
+#[test]
+fn plots_are_asked_for_as_the_extension_says() {
+    use crate::image::{PlotBackend, PlotRender, RenderSize};
+    let size = RenderSize {
+        width: 300,
+        height: 200,
+        dpi_percent: 100,
+    };
+    let wanted = Some(PlotRender {
+        backend: PlotBackend::Agg,
+        size: Some(size),
+    });
+    assert_eq!(Format::Png.plot_render(None), None);
+    assert_eq!(
+        Format::Tiff.plot_render(wanted),
+        Some(PlotRender {
+            backend: PlotBackend::Agg,
+            size: Some(size)
+        })
+    );
+    assert_eq!(
+        Format::Svg.plot_render(wanted),
+        Some(PlotRender {
+            backend: PlotBackend::Svg,
+            size: None
+        })
+    );
 }

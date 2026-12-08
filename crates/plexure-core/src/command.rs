@@ -172,6 +172,20 @@ pub fn render_jobs(jobs: &[JobStatus]) -> String {
         for failure in &status.failures {
             let _ = writeln!(out, "  failed {}: {}", failure.values, failure.message);
         }
+        for export in &status.exports {
+            let _ = writeln!(
+                out,
+                "  export {} to {}: {} written, {} unchanged, {} failed",
+                export.node, export.path, export.written, export.unchanged, export.failed
+            );
+        }
+        for failure in &status.export_failures {
+            let _ = writeln!(
+                out,
+                "  export failed {}: {}",
+                failure.values, failure.message
+            );
+        }
         for problem in &status.problems {
             let _ = writeln!(out, "  ! {problem}");
         }

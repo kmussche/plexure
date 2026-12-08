@@ -82,6 +82,18 @@ pub const SCALE: ParamKey = ParamKey::Explicit {
 #[derive(Clone, Default)]
 pub struct Mock(pub Rc<RefCell<MockState>>);
 
+impl MockState {
+    /// `job` with the values of context `freeze` fixed, as a session does.
+    fn frozen(&self, mut job: plexure_core::Job, freeze: Option<plexure_core::ContextId>) -> plexure_core::Job {
+        if let Some(context) = freeze.and_then(|c| self.contexts.engine_id(0, c))
+            && let Ok(axes) = plexure_core::job::freeze(&self.engine, context, &job.targets)
+        {
+            job.axes = axes;
+        }
+        job
+    }
+}
+
 #[derive(Default)]
 pub struct MockState {
     pub paths: Vec<PathListing>,
@@ -694,8 +706,10 @@ impl Backend for Mock {
                 } = s;
                 contexts.drop(engine, 0, id);
             }),
-            UiAction::SaveJob { job } => self.update(|s| {
-                s.calls.push(format!("save job of {}", job.targets.join(",")));
+            UiAction::SaveJob { job, freeze } => self.update(|s| {
+                s.calls
+                    .push(format!("save job of {} freeze {freeze:?}", job.targets.join(",")));
+                let job = s.frozen(job, freeze);
                 let MockState { engine, jobs, .. } = s;
                 jobs.save(engine, job);
             }),
@@ -704,9 +718,12 @@ impl Backend for Mock {
                 let MockState { engine, jobs, .. } = s;
                 jobs.cancel(engine, id);
             }),
-            UiAction::StartJob { job } => self.update(|s| {
-                s.calls
-                    .push(format!("start job of {}", job.targets.join(",")));
+            UiAction::StartJob { job, freeze } => self.update(|s| {
+                s.calls.push(format!(
+                    "start job of {} freeze {freeze:?}",
+                    job.targets.join(",")
+                ));
+                let job = s.frozen(job, freeze);
                 let MockState { engine, jobs, .. } = s;
                 if let Err(problems) = jobs.start(engine, job) {
                     s.calls.push(format!("refused: {}", problems.join("; ")));
