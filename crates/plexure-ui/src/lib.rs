@@ -15,6 +15,7 @@ mod dock;
 mod docs_view;
 mod file_view;
 mod folder_dialog;
+mod graph_preview;
 mod graph_view;
 mod help;
 mod highlight;
@@ -261,6 +262,8 @@ pub struct PlexureApp {
     choice_rects: Vec<(String, Rect)>,
     /// From graph coordinates to the screen, as of last frame.
     graph_to_screen: TSTransform,
+    /// The previews of results open in the graph, of this session only.
+    previews: graph_preview::Previews,
     /// How data frames are viewed.
     tables: BTreeMap<Target, table_view::TableView>,
     /// Where the "Show table" buttons were drawn, by label.
@@ -360,6 +363,7 @@ impl Default for PlexureApp {
             input_rects: Vec::new(),
             choice_rects: Vec::new(),
             graph_to_screen: TSTransform::IDENTITY,
+            previews: graph_preview::Previews::default(),
             tables: BTreeMap::new(),
             table_buttons: Vec::new(),
             images: BTreeMap::new(),
@@ -945,6 +949,9 @@ impl PlexureApp {
                 continue;
             }
             // Moved rather than copied: it can be large.
+            if self.previews.awaits(&image.query) {
+                self.previews.receive(ctx, &image);
+            }
             let mut views = self.images.values_mut();
             if let Some(view) = views.find(|v| v.awaits(&image.query)) {
                 view.receive(image);
@@ -1447,6 +1454,7 @@ impl PlexureApp {
         }
         let pinned = self.pinned_edge.map(|(_, edge)| edge);
         let marks = self.node_marks();
+        let previews = self.update_previews(ui.ctx());
         let Self {
             snapshot,
             layout,
@@ -1454,16 +1462,26 @@ impl PlexureApp {
             graph_to_screen,
             ..
         } = self;
-        let interaction = egui::Scene::new()
+        let (interaction, closed) = egui::Scene::new()
             .zoom_range(0.1..=3.0)
             .show(ui, scene_rect, |ui| {
                 *graph_to_screen = ui
                     .ctx()
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or(TSTransform::IDENTITY);
-                graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned, &marks)
+                let done =
+                    graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned, &marks);
+                (done, graph_preview::draw(ui, layout, &previews))
             })
             .inner;
+        let toggled = interaction
+            .preview_toggled
+            .and_then(|id| self.snapshot.graph.node(id))
+            .map(|node| node.name.clone());
+        for name in closed.iter().chain(&toggled) {
+            self.previews.toggle(name);
+            ui.ctx().request_repaint();
+        }
         if let Some(edge) = interaction.clicked_edge {
             self.pinned_edge = Some((version, edge));
         } else if interaction.clicked_elsewhere || interaction.clicked.is_some() {

@@ -414,11 +414,29 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
   They are those of the rows of the outputs (none for ⚡ and 🗄 while debug display is on; 🗄 crossed
   out where persistence is off, with the reason on hover). Hovering a mark says what it means. The
   values are those the Outputs show: the root, or the scope chosen in the inputs. A node with a
-  result for them (state done, whatever its origin) has a small filled dot at the left of its
-  header; ⚡ is drawn in the accent colour when that result came from the cache and 🗄 when it came
+  result for them (state done, whatever its origin) has an eye 👁 at the left of its
+  header (see "Previews of results in the graph" below); ⚡ is drawn in the accent colour when that result came from the cache and 🗄 when it came
   from the database, otherwise weak. A node nothing shows (lazy, idle) whose result for the values
   is in the memory cache also has the strong ⚡: showing it would cost nothing (`Snapshot::cached`,
   `ContextSnapshot::cached`; the database is not looked up for idle nodes).
+
+#### Previews of results in the graph
+Clicking the eye of a node (hover: "Click to show a preview of the result") opens a small preview
+next to the node box, to its right below the header, and clicking it again, or the ✖ of the
+preview, closes it. Not a click on the box: that selects the node. Several can be open; they are
+drawn in the scene over the graph, so they move and zoom with it. They are of the session of the UI
+(by node name, not saved) and close when their node is gone after a reload. What they show is of
+the result the Outputs show (the root, or the scope chosen in the inputs):
+- an image: a thumbnail, at most 200 points on its longest side (the whole image, index 0, asked
+  with an `ImageQuery` and shrunk in the UI);
+- a plot: its picture, asked for with a fixed small `PlotRender` (Agg, 320 × 240 pixels at the
+  figure's own dpi) and drawn at most 200 points wide, so that the worker does not draw a full-size
+  picture;
+- a data frame or array: its shape, `1 204 rows × 7 columns` (no query);
+- anything else: its text as in the Outputs, cut to a few lines.
+While the node is computed again, the previous preview stays under a spinner; without a result the
+preview says what the state is ("waiting for input", the failure). Nothing is asked of a run which
+is gone.
 
 ### Parameters defined by nodes
 A node can return a `Parameter`, so that what it is like depends on data:

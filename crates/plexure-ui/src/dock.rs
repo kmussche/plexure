@@ -663,9 +663,9 @@ impl TabViewer for Viewer<'_> {
             Tab::Docs => "Documentation".into(),
             // The icon of the button which opens it, the node and what the
             // values it fixes add.
-            Tab::Table(_) | Tab::Image(_) | Tab::Value(_) => {
-                tab_values::short_title(self.app, tab).unwrap_or_default().into()
-            }
+            Tab::Table(_) | Tab::Image(_) | Tab::Value(_) => tab_values::short_title(self.app, tab)
+                .unwrap_or_default()
+                .into(),
             Tab::Plugin { plugin, key } => self
                 .app
                 .plugins

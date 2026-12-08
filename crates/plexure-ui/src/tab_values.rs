@@ -1018,6 +1018,7 @@ impl PlexureApp {
                     confirm: node.confirm,
                     result,
                     cached_idle: cached.is_some_and(|set| set.contains(&node.id)),
+                    previewing: self.previews.is_open(&node.name),
                 }
             })
             .collect()

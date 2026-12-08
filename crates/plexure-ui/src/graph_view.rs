@@ -28,6 +28,8 @@ pub struct Interaction {
     pub clicked_edge: Option<Edge>,
     /// Something else was clicked, which ends that.
     pub clicked_elsewhere: bool,
+    /// The eye of a node was clicked: its preview opens or closes.
+    pub preview_toggled: Option<plexure_core::NodeId>,
 }
 
 /// How near the pointer has to be to an edge, in pixels of the screen.
@@ -201,6 +203,8 @@ pub(crate) struct NodeMarks {
     pub result: Option<Origin>,
     /// Idle, but its result is in the cache already.
     pub cached_idle: bool,
+    /// Its preview is open.
+    pub previewing: bool,
 }
 
 /// Side of a mark drawn as text.
@@ -299,22 +303,50 @@ fn declared_marks(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMa
     x - from
 }
 
-/// The dot of a node which has a result, at the left of its header.
-fn result_dot(ui: &mut Ui, header: Rect, x: f32, node: &Node, origin: Origin) {
-    let center = Pos2::new(x + 4.0, header.center().y);
-    ui.painter()
-        .circle_filled(center, 3.0, ui.visuals().text_color());
-    let rect = Rect::from_center_size(center, Vec2::splat(10.0));
+/// Width of the eye of a node which has a result.
+const EYE_WIDTH: f32 = 14.0;
+
+/// The eye of a node which has a result, at the left of its header: it opens the
+/// preview of the result. Whether it is clicked.
+fn result_eye(ui: &mut Ui, header: Rect, x: f32, node: &Node, marks: &NodeMarks) -> bool {
+    let Some(origin) = marks.result else {
+        return false;
+    };
+    let rect = Rect::from_min_size(
+        Pos2::new(x, header.top() + 3.0),
+        Vec2::new(EYE_WIDTH, header.height() - 6.0),
+    );
+    let visuals = ui.visuals();
+    let color = if marks.previewing {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        crate::icons::RESULT,
+        FontId::proportional(12.0),
+        color,
+    );
     let from = match origin {
         Origin::Computed => "was made by running the node",
         Origin::Cache => "came from the cache",
         Origin::Database => "came from the database",
     };
     let hover = format!("A result for the current values is there; it {from}");
-    let response = ui.interact(rect, Id::unique(("result-dot", node.id.0)), Sense::hover());
+    let id = ui.scope_id().with(("result-eye", node.id.0));
+    let response = ui.interact(rect, id, Sense::click());
     let label = format!("{}: {hover}", node.name);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-    response.on_hover_text(hover);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let action = if marks.previewing {
+        "Click to hide the preview"
+    } else {
+        "Click to show a preview of the result"
+    };
+    let clicked = response.clicked();
+    response.on_hover_text(format!("{hover}\n{action}"));
+    clicked
 }
 
 pub(crate) fn draw(
@@ -514,9 +546,11 @@ pub(crate) fn draw(
         // The mark of a browser node, at the left of the header.
         let marks = marks.get(node.id.0).cloned().unwrap_or_default();
         let mut x = header.left() + 8.0;
-        if let Some(origin) = marks.result {
-            result_dot(ui, header, x, node, origin);
-            x += 10.0;
+        if marks.result.is_some() {
+            if result_eye(ui, header, x, node, &marks) {
+                done.preview_toggled = Some(node.id);
+            }
+            x += EYE_WIDTH;
         }
         if node.browser {
             browser_mark(ui, header, x, node);

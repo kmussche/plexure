@@ -63,8 +63,8 @@ pub use history::{
 };
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,
-    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, PLOTNINE_COMPOSE, Pixels, PlotBackend, PlotRender,
-    PlotAspect, PlotLayout, PlotResolution, PlotSettings, RenderSize,
+    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, PLOTNINE_COMPOSE, Pixels, PlotAspect, PlotBackend,
+    PlotLayout, PlotRender, PlotResolution, PlotSettings, RenderSize,
 };
 pub use interact::{
     AxesArea, Drawn, Events, Frame, FrameData, InteractQuery, LEFT_BUTTON, PlotEvent, SCROLL_ZOOM,

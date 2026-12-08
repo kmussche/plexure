@@ -67,3 +67,15 @@ and zoom with the graph. What a preview shows:
 ## Later
 
 - Thumbnails made by the worker. Previews of the first rows of a table.
+
+## Done
+
+As planned, with these details:
+
+- `Previews` lives in `PlexureApp::previews`; `PlexureApp::update_previews` works out what is drawn and asks
+  for thumbnails before the scene is drawn (it needs the backend), and `graph_preview::draw` only paints in the
+  scene. The result mark is now the eye 👁 itself (the dot is gone), and its accessibility label is unchanged.
+- Plots are asked for at 320 x 240 pixels with `dpi_percent` 100, and drawn at most 200 points on the longest
+  side, like images. Images are never drawn more than 4 times larger than their pixels. Large images are
+  thinned (every nth pixel, at most 512 pixels on a side) before they become a texture.
+- No example in `examples/`: it is not a feature of the Python API, any node with a result has the eye.

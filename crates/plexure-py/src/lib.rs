@@ -13,9 +13,9 @@ use plexure_core::graph::{
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DEFAULT_RECENT, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
-    Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, PLOTNINE_COMPOSE,
-    ParamId, Parameter as GraphParameter, PathType, PersistMode, PlotSettings, PluginName,
-    ResultKind, Selector, Storage, ValueChoice, ValueType, ViewKind,
+    Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE,
+    PLOTNINE_COMPOSE, ParamId, Parameter as GraphParameter, PathType, PersistMode, PlotSettings,
+    PluginName, ResultKind, Selector, Storage, ValueChoice, ValueType, ViewKind,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -2714,7 +2714,9 @@ fn view_kind(
     }
     // Without having been imported there are no figures.
     let modules = annotation.py().import("sys")?.getattr("modules")?;
-    for (module, class) in [("matplotlib.figure", "Figure"), ("plotnine", "ggplot"),
+    for (module, class) in [
+        ("matplotlib.figure", "Figure"),
+        ("plotnine", "ggplot"),
         ("plotnine.composition", "Compose"),
     ] {
         let module = modules.call_method1("get", (module,))?;

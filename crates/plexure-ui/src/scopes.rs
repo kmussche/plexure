@@ -468,7 +468,8 @@ pub(crate) fn breadcrumb(app: &mut PlexureApp, ui: &mut Ui) {
             if let Some(id) = id {
                 // The colour of the tabs of the scope.
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 4.0, Scopes::color(id));
+                ui.painter()
+                    .circle_filled(rect.center(), 4.0, Scopes::color(id));
             }
             let name = app.scopes.name(id).to_owned();
             let on = id == current;

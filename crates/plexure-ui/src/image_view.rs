@@ -22,8 +22,8 @@ use egui::{
 use plexure_core::ItemState;
 use plexure_core::tree::Path;
 use plexure_core::{
-    Edit, ImageContent, ImageData, ImageInfo, ImageQuery, NodeId, PLOT_SIZES, Pixels, PlotBackend,
-    PlotAspect, PlotLayout, PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
+    Edit, ImageContent, ImageData, ImageInfo, ImageQuery, NodeId, PLOT_SIZES, Pixels, PlotAspect,
+    PlotBackend, PlotLayout, PlotRender, PlotResolution, PlotSettings, RenderSize, Shape,
 };
 use plexure_core::{UiAction, UiQuery};
 use resvg::{tiny_skia, usvg};
@@ -1306,6 +1306,51 @@ fn tile(
         egui::vec2(width as f32, height as f32),
     );
     (rect, ctx.load_texture("plexure-image", image, options))
+}
+
+/// The most pixels along a side that a thumbnail is made of.
+const THUMBNAIL_PIXELS: u32 = 512;
+
+/// A texture of the whole image, from every `n`th pixel only if it is large, and its
+/// size in pixels.
+pub(crate) fn thumbnail(
+    ctx: &Context,
+    pixels: &Pixels,
+    info: &ImageInfo,
+) -> Result<(TextureHandle, [u32; 2]), String> {
+    pixels.validate()?;
+    let range = info.range(pixels.dtype);
+    let step = pixels
+        .width
+        .max(pixels.height)
+        .div_ceil(THUMBNAIL_PIXELS)
+        .max(1);
+    let (width, height) = (pixels.width.div_ceil(step), pixels.height.div_ceil(step));
+    let small;
+    let pixels = if step == 1 {
+        pixels
+    } else {
+        let size = pixels.dtype.size() * pixels.channels as usize;
+        let mut data = Vec::with_capacity(size * (width * height) as usize);
+        for y in (0..pixels.height).step_by(step as usize) {
+            for x in (0..pixels.width).step_by(step as usize) {
+                let at = size * (y as usize * pixels.width as usize + x as usize);
+                data.extend_from_slice(&pixels.data[at..at + size]);
+            }
+        }
+        small = Pixels {
+            dtype: pixels.dtype,
+            width,
+            height,
+            channels: pixels.channels,
+            data,
+            shapes: Vec::new(),
+            texts: Vec::new(),
+        };
+        &small
+    };
+    let (_, texture) = tile(ctx, pixels, [0, 0], [width, height], range, info.figure);
+    Ok((texture, [width, height]))
 }
 
 /// The checkbox which turns the tooltip of the pixel under the pointer on or off,

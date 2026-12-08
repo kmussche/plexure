@@ -39,6 +39,8 @@ pub(crate) const STORED: &str = "💾";
 pub(crate) const CACHE: &str = "⚡";
 /// Results are kept in the database.
 pub(crate) const DATABASE: &str = "🗄";
+/// Shows a preview of a node's result in the graph.
+pub(crate) const RESULT: &str = "👁";
 /// What a node displays while debugging.
 pub(crate) const DEBUG: &str = "🐞";
 
@@ -96,6 +98,7 @@ pub(crate) const ALL: &[&str] = &[
     CACHE,
     DATABASE,
     DEBUG,
+    RESULT,
     HOME,
     BACK,
     FORWARD,

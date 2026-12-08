@@ -1543,7 +1543,9 @@ def answer(question: float) -> float:
   which define parameters. Drag boxes to rearrange the graph. Hover an edge to see what
   kind of relation it is and between what; click it to keep that shown. The header of a node
   has marks for `cache=True` (⚡), `persist=True` (🗄) and `confirm=True` (✔), strong when the
-  result the node has now came from the cache or the database, and a dot when it has a result.
+  result the node has now came from the cache or the database, and an eye (👁) when it has a result:
+  click it for a small preview of the result next to the node (a thumbnail of an image or plot, the
+  shape of a table, the text of a value), and again to close it.
 - The top right shows the memory used (hover for the parts) and the framerate.
 - When the web UI cannot reach its server, as while that restarts, the toolbar says
   "OFFLINE" and what needs the server is disabled; what the page already shows can still be

@@ -13,7 +13,9 @@ use plexure_core::{EdgeGroup, GraphBuilder};
 use plexure_core::{ImageInfo, ImageSpec, Shape};
 use plexure_core::{Limits, ValueChoice};
 use plexure_core::{Outcome, RunRecord};
-use plexure_core::{PlotAspect, PlotBackend, PlotLayout, PlotRender, PlotSettings, PyodideMode, RenderSize};
+use plexure_core::{
+    PlotAspect, PlotBackend, PlotLayout, PlotRender, PlotSettings, PyodideMode, RenderSize,
+};
 use plexure_core::{PlotEvent, ToolMode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -6500,4 +6502,203 @@ fn tabs_of_a_scope_are_tinted_alike() {
         crate::scopes::Scopes::color(1),
         crate::scopes::Scopes::color(2)
     );
+}
+
+/// Nodes `frame`, `value`, `img`, `plot` and `lonely`, the first four computed.
+fn previewed() -> (Mock, Harness<'static, PlexureApp>) {
+    let mut g = GraphBuilder::new();
+    g.add_node("frame", None, vec![], "polars.DataFrame")
+        .unwrap();
+    g.add_node("value", None, vec![], "str").unwrap();
+    let img = g.add_node("img", None, vec![], "ndarray").unwrap();
+    g.nodes[img.0].image = Some(ImageSpec::new("HxWx3", None, None).unwrap());
+    let plot = g
+        .add_node("plot", None, vec![], plexure_core::FIGURE)
+        .unwrap();
+    g.nodes[plot.0].plot = Some(PlotSettings::default());
+    g.add_node("lonely", None, vec![], "int").unwrap();
+    let (mock, mut harness) = connected(g.build().unwrap());
+    let column = |name: &str| Column {
+        name: name.into(),
+        dtype: "Int64".into(),
+    };
+    let image = |figure| {
+        Some(Box::new(ImageInfo {
+            dims: None,
+            batch: None,
+            figure,
+            ..batch_info()
+        }))
+    };
+    let outputs = [
+        Output {
+            text: "1204 rows × 3 columns".into(),
+            table: Some(TableInfo {
+                rows: 1204,
+                array: false,
+                columns: [column("a"), column("b"), column("c")].into(),
+            }),
+            ..Output::default()
+        },
+        Output {
+            text: "one\ntwo\nthree\nfour\nfive\nsix\nseven".into(),
+            ty: "str".into(),
+            ..Output::default()
+        },
+        Output {
+            text: "image".into(),
+            image: image(false),
+            ..Output::default()
+        },
+        Output {
+            text: "plot".into(),
+            image: image(true),
+            ..Output::default()
+        },
+    ];
+    let requests = mock.0.borrow_mut().engine.take_requests();
+    for (i, output) in outputs.into_iter().enumerate() {
+        let run = requests
+            .iter()
+            .find_map(|r| match r {
+                Request::Run { run, node, .. } if *node == i => Some(*run),
+                _ => None,
+            })
+            .unwrap();
+        mock.update(|s| s.engine.done(run, output));
+    }
+    show_room_for_previews(&mut harness);
+    (mock, harness)
+}
+
+/// The view of the graph with room to the right of the nodes.
+fn show_room_for_previews(harness: &mut Harness<'static, PlexureApp>) {
+    harness.state_mut().scene_rect =
+        Rect::from_min_max(egui::pos2(-10.0, -10.0), egui::pos2(520.0, 300.0));
+    steps(harness);
+}
+
+fn eye(_: &Harness<'static, PlexureApp>, node: &str) -> String {
+    format!("{node}: A result for the current values is there; it was made by running the node")
+}
+
+/// Presses and releases at what is in the graph (a plain click does not reach it).
+fn click_labelled(harness: &mut Harness<'static, PlexureApp>, label: &str) {
+    let bounds = harness
+        .get_by_label(label)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let center = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let pos = harness.state().graph_to_screen() * center;
+    harness.hover_at(pos);
+    harness.drag_at(pos);
+    harness.drop_at(pos);
+    steps(harness);
+}
+
+/// Clicks the eye in the header of the node, where the graph is drawn.
+fn click_eye(harness: &mut Harness<'static, PlexureApp>, node: usize) {
+    let rect = harness.state().layout().nodes[node];
+    let at = egui::pos2(rect.left() + 15.0, rect.top() + layout::HEADER_HEIGHT / 2.0);
+    let pos = harness.state().graph_to_screen() * at;
+    harness.hover_at(pos);
+    harness.drag_at(pos);
+    harness.drop_at(pos);
+    steps(harness);
+}
+
+#[test]
+fn the_eye_of_a_result_opens_and_closes_a_preview_of_it() {
+    let (_mock, mut harness) = previewed();
+    // Only where there is a result.
+    assert!(
+        harness
+            .query_by_label_contains("lonely: A result for the current values")
+            .is_none()
+    );
+    assert!(harness.query_by_label("preview of frame").is_none());
+    click_eye(&mut harness, 0);
+    harness.get_by_label("1 204 rows × 3 columns");
+    assert!(harness.state().node_marks()[0].previewing);
+    // Several at once.
+    click_eye(&mut harness, 1);
+    harness.get_by_label("1 204 rows × 3 columns");
+    harness.get_by_label("close the preview of value");
+    harness.get_by_label_contains("one\ntwo\nthree\nfour\nfive\n…");
+    click_eye(&mut harness, 0);
+    assert!(
+        harness
+            .query_by_label_contains("1 204 rows × 3 columns")
+            .is_none()
+    );
+    click_labelled(&mut harness, "close the preview of value");
+    assert!(
+        harness
+            .query_by_label("close the preview of value")
+            .is_none()
+    );
+    assert!(!harness.state().previews.is_open("value"));
+}
+
+#[test]
+fn the_preview_of_an_image_is_a_small_texture_asked_for_once() {
+    let (mock, mut harness) = previewed();
+    mock.0.borrow_mut().image_size = Some((1000, 500));
+    click_eye(&mut harness, 2);
+    harness.get_by_label("preview of img");
+    steps(&mut harness);
+    let queries = mock.0.borrow().image_queries.clone();
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert_eq!((queries[0].index, queries[0].plot), (0, None));
+    let size = harness
+        .get_by_label("preview of img")
+        .accesskit_node()
+        .raw_bounds();
+    let size = size.map(|b| (b.x1 - b.x0).max(b.y1 - b.y0)).unwrap();
+    // In points of the graph, which the accessibility tree has.
+    assert!((199.5..=200.5).contains(&size), "{size}");
+}
+
+#[test]
+fn the_preview_of_a_plot_asks_for_a_small_fixed_picture() {
+    let (mock, mut harness) = previewed();
+    click_eye(&mut harness, 3);
+    harness.get_by_label("preview of plot");
+    let queries = mock.0.borrow().image_queries.clone();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].plot, Some(crate::graph_preview::PLOT_RENDER));
+}
+
+#[test]
+fn a_preview_keeps_its_content_under_a_spinner_while_the_node_is_computed_again() {
+    let (mock, mut harness) = previewed();
+    click_eye(&mut harness, 1);
+    mock.update(|s| s.engine.recompute(NodeId(1)));
+    mock.0.borrow_mut().calls.clear();
+    steps(&mut harness);
+    // Computing again, no result: the preview stays, its eye is gone.
+    harness.get_by_label("close the preview of value");
+    assert!(harness.query_by_label(&eye(&harness, "value")).is_none());
+}
+
+#[test]
+fn previews_of_nodes_which_are_gone_are_closed() {
+    let mut harness = marked_app(vec![done_from(plexure_core::Origin::Computed); 3]);
+    show_room_for_previews(&mut harness);
+    click_eye(&mut harness, 0);
+    assert!(!harness.state().previews.is_empty());
+    let mut g = GraphBuilder::new();
+    g.add_node("other", None, vec![], "int").unwrap();
+    let graph = g.build().unwrap();
+    harness.state_mut().apply(Snapshot {
+        graph,
+        nodes: vec![NodeState::Waiting],
+        ..Snapshot::default()
+    });
+    steps(&mut harness);
+    assert!(harness.state().previews.is_empty());
 }
