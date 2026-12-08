@@ -71,3 +71,12 @@ def overview(data: pl.DataFrame) -> Compose:
 
 - Compositions inside structured values (dicts of plots) beyond what already works
   for ggplots there.
+
+## Done
+
+As planned. Details: the check for a composition is by `Compose` in the MRO of a class
+whose module starts with `plotnine` (`is_plotnine_composition` in `plexure-py`); the
+worker keeps `_is_ggplot` for ggplots only (a ggplot annotated `Compose`, or the other
+way round, is a mismatch) and has `_is_compose` and `_is_plotnine`; `_dark_geoms` is
+active if any plot in the composition has the dark theme. No change to
+`Theme._plotnine` was needed: plots of a composition use the current theme.

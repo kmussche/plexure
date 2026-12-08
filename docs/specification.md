@@ -2430,7 +2430,9 @@ changes is a row of it, which is written at once. A record which is not saved ha
 
 ## Plots
 A node can return a matplotlib figure, annotated `-> matplotlib.figure.Figure`, or a
-plotnine plot, annotated `-> plotnine.ggplot`. Neither can be a
+plotnine plot, annotated `-> plotnine.ggplot`, or a composition of plotnine plots (`p1 | p2`,
+`p1 / p2`), annotated `-> plotnine.composition.Compose` (or `Beside`, `Stack`: shown in the graph
+as `plotnine.Compose`). None can be a
 parameter. matplotlib and plotnine are optional dependencies (`plexure[plot]`,
 `plexure[plotnine]`). plotnine plots are drawn with matplotlib, and everything below holds
 for both, "figure" meaning either. Plot compositions (`p1 | p2`) are not supported. As
@@ -2520,7 +2522,7 @@ object itself instead.
 - Nodes whose return annotation is or contains a figure type run one at a time, so they
   can use `pyplot`'s global state. Other nodes still run in parallel and should not use
   `pyplot`.
-- Drawing a plotnine plot does not change the `ggplot` object, which is passed downstream.
+- Drawing a plotnine plot or composition does not change the object, which is passed downstream.
   If it cannot be drawn (such as naming a column that is not there), the node still
   succeeds, with a warning in the output table saying why.
 - A returned figure is closed in `pyplot` once drawn, so figures do not pile up. The

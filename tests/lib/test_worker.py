@@ -1181,6 +1181,79 @@ def test_plotnine_plots_are_drawn_in_the_theme(start):
     assert drawn(5, 0, False) == light
 
 
+COMPOSE = """
+import pandas as pd
+from plotnine import aes, geom_point, ggplot
+from plotnine.composition import Beside, Compose, Stack
+from plexure import bind, node
+
+DATA = pd.DataFrame({"x": [1, 2, 3], "y": [1, 4, 9]})
+
+def one():
+    return ggplot(DATA, aes("x", "y")) + geom_point()
+
+@node()
+def beside() -> Compose:
+    return one() | one()
+
+@node()
+def nested() -> Stack:
+    return (one() | one()) / one()
+
+@node()
+def side() -> Beside:
+    return one() | one()
+
+@node()
+def wrong() -> Compose:
+    return one()
+
+@node()
+@bind(plot=beside)
+def downstream(plot: Compose) -> str:
+    return f"{type(plot).__name__} {hasattr(plot, 'figure')}"
+"""
+
+
+def test_plotnine_compositions_are_drawn_like_plots(start):
+    require("plotnine")
+    worker, loaded = start(COMPOSE)
+    assert [n["returns"] for n in loaded["graph"]["nodes"][:3]] == [
+        "plotnine.Compose"
+    ] * 3
+
+    output = run(worker, 0, 1)
+    assert (output["text"], output["mismatch"]) == ("plot · 1280 × 960 pixels", False)
+    assert output["image"]["figure"] and output["figures"]
+    drawn = draw(worker, 1, 1, size=(400, 300, 100))["Ok"]
+    assert (drawn["width"], drawn["height"]) == (400, 300)
+    assert "<svg" in draw(worker, 2, 1, backend="svg")["Ok"]["svg"]
+    assert not run(worker, 1, 2)["mismatch"]
+    assert not run(worker, 2, 3)["mismatch"]
+    # A plot is not a composition.
+    assert run(worker, 3, 4)["mismatch"]
+    # Drawing does not change what goes downstream.
+    argument = {"kind": "result", "name": "plot", "run": 1}
+    assert run(worker, 4, 5, [argument])["text"] == "Beside False"
+
+
+def test_plotnine_compositions_are_drawn_in_the_theme(start):
+    require("plotnine")
+    worker, _ = start(COMPOSE)
+
+    def corner(run_id, dark):
+        send(worker, op="run", run=run_id, node=0, args=[], dark=dark)
+        assert receive(worker)["event"] == "done"
+        data = fetch(worker, run_id)["Ok"]["data"]
+        return list(base64.b64decode(data)[:3])
+
+    assert corner(1, False) == [255, 255, 255]
+    assert corner(2, True) == [0, 0, 0]
+    again = draw(worker, 3, 2, size=(300, 200, 100))["Ok"]["data"]
+    assert list(base64.b64decode(again)[:3]) == [0, 0, 0]
+    assert corner(4, False) == [255, 255, 255]
+
+
 LOGGING = """
 import logging
 import sys
@@ -1541,6 +1614,21 @@ def test_interactive_plots_run_callbacks_and_widgets(interactive):
     failed = interactive.interact(1, {**key, "key": "e"})[0]
     assert "ValueError: from a callback" in failed["error"]
     assert interactive.interact(1, key)[0]["error"] is None
+
+
+def test_plotnine_compositions_are_interactive(tmp_path):
+    require("plotnine")
+    worker = Interactive(tmp_path, COMPOSE)
+    try:
+        worker.run(0, 1)
+        first, drawn = worker.interact(1)
+        assert drawn and first["error"] is None and len(first["axes"]) == 2
+        left, top, right, bottom = first["axes"][0]["rect"]
+        middle = ((left + right) / 2, (top + bottom) / 2)
+        assert worker.interact(1, scroll(*middle, 2))[1] not in (b"", drawn)
+    finally:
+        worker.process.kill()
+        worker.process.wait()
 
 
 def test_animations_run_as_ticks_arrive(interactive):

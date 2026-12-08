@@ -74,6 +74,7 @@ def test_plots_example_declares_matplotlib_and_plotnine_plots():
     returns = {n["name"]: n["returns"] for n in nodes}
     assert returns["curves"] == "matplotlib.figure.Figure"
     assert returns["lines"] == returns["scatter"] == "plotnine.ggplot"
+    assert returns["overview"] == "plotnine.Compose"
 
 
 @pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")

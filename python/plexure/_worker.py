@@ -557,6 +557,12 @@ def _ggplot_class() -> type | None:
     return None if plotnine is None else plotnine.ggplot
 
 
+def _compose_class() -> type | None:
+    # A composition of plotnine plots (``p1 | p2``), which is no ggplot.
+    composition = sys.modules.get("plotnine.composition")
+    return None if composition is None else composition.Compose
+
+
 def _is_figure(value: Any) -> bool:
     cls = _figure_class()
     return cls is not None and isinstance(value, cls)
@@ -567,13 +573,25 @@ def _is_ggplot(value: Any) -> bool:
     return cls is not None and isinstance(value, cls)
 
 
+def _is_compose(value: Any) -> bool:
+    cls = _compose_class()
+    return cls is not None and isinstance(value, cls)
+
+
+def _is_plotnine(value: Any) -> bool:
+    """A ggplot or a composition of them."""
+    return _is_ggplot(value) or _is_compose(value)
+
+
 def _is_plot(value: Any) -> bool:
-    return _is_figure(value) or _is_ggplot(value)
+    return _is_figure(value) or _is_plotnine(value)
 
 
 def _makes_figures(annotation: object) -> bool:
     """Whether a return annotation is, or mentions, a plot."""
-    classes = tuple(c for c in (_figure_class(), _ggplot_class()) if c is not None)
+    classes = tuple(
+        c for c in (_figure_class(), _ggplot_class(), _compose_class()) if c is not None
+    )
     if not classes:
         return False
     if isinstance(annotation, type) and issubclass(annotation, classes):
@@ -657,11 +675,21 @@ class Theme:
             self.light_p9 = None
 
 
+def _ggplots(plot):
+    """The plots in a plotnine plot: itself, or those of a composition, however
+    deeply nested."""
+    if _is_compose(plot):
+        for part in plot:
+            yield from _ggplots(part)
+    else:
+        yield plot
+
+
 @contextlib.contextmanager
 def _dark_geoms(plot):
     """While drawing a plot with the dark theme, shapes get default colors that can
     be seen on it. Needs ``PLOT_LOCK``."""
-    if not getattr(plot.theme, DARK_MARK, False):
+    if not any(getattr(p.theme, DARK_MARK, False) for p in _ggplots(plot)):
         yield
         return
     from plotnine.geoms.geom import geom
@@ -685,14 +713,16 @@ def _dark_geoms(plot):
 
 
 def _draw_ggplot(plot, size: dict | None):
-    """The matplotlib figure of a plotnine plot, at its own size or ``size``."""
+    """The matplotlib figure of a plotnine plot or composition, at its own size or ``size``."""
     # Drawing changes the plot, which downstream nodes use.
     plot = copy.deepcopy(plot)
     if size is not None:
         from plotnine import theme
 
-        dpi = plot.theme.getp("dpi") * size["dpi_percent"] / 100
-        plot = plot + theme(figure_size=_inches(size, dpi), dpi=dpi)
+        dpi = _ggplots(plot).__next__().theme.getp("dpi") * size["dpi_percent"] / 100
+        sized = theme(figure_size=_inches(size, dpi), dpi=dpi)
+        # For all plots in a composition: it has the size of its last.
+        plot = plot & sized if _is_compose(plot) else plot + sized
     with _dark_geoms(plot):
         return plot.draw()
 
@@ -901,7 +931,7 @@ class FigureImage(PilImage):
 
     def __init__(self, value: Any) -> None:
         with PLOT_LOCK:
-            if _is_ggplot(value):
+            if _is_plotnine(value):
                 figure = _draw_ggplot(value, None)
             else:
                 figure = value
@@ -933,7 +963,7 @@ class FigureImage(PilImage):
         with PLOT_LOCK:
             if self.interaction is None:
                 figure = self.value
-                if _is_ggplot(figure):
+                if _is_plotnine(figure):
                     figure = _draw_ggplot(figure, None)
                     _close(figure)
                 self.interaction = _interact.Interaction(figure)
@@ -941,7 +971,7 @@ class FigureImage(PilImage):
             try:
                 with (
                     _dark_geoms(self.value)
-                    if _is_ggplot(self.value)
+                    if _is_plotnine(self.value)
                     else (contextlib.nullcontext())
                 ):
                     return self.interaction.handle(query)
@@ -956,7 +986,7 @@ class FigureImage(PilImage):
         with PLOT_LOCK:
             source = self.source
             value = pickle.loads(source) if isinstance(source, bytes) else source
-            if _is_ggplot(value):
+            if _is_plotnine(value):
                 figure = _draw_ggplot(value, size)
             else:
                 figure = value
@@ -968,7 +998,7 @@ class FigureImage(PilImage):
                     drawing = _png(figure, figure.dpi * FIGURE_SCALE)
                 else:
                     dpi = figure.dpi * size["dpi_percent"] / 100
-                    if not _is_ggplot(value):
+                    if not _is_plotnine(value):
                         figure.set_size_inches(_inches(size, dpi), forward=False)
                     else:
                         dpi = figure.dpi
@@ -1011,6 +1041,8 @@ def _mismatch(value: Any, annotation: str) -> bool:
         return not _is_figure(value)
     if annotation == "plotnine.ggplot":
         return not _is_ggplot(value)
+    if annotation == "plotnine.Compose":
+        return not _is_compose(value)
     return False
 
 

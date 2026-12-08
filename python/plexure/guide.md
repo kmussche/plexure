@@ -1089,7 +1089,7 @@ above, these are shown:
   a grid (see "Arrays as tables");
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
   zoom and pixel values;
-- `matplotlib.figure.Figure` and `plotnine.ggplot`: "Show plot" (📈);
+- `matplotlib.figure.Figure`, `plotnine.ggplot` and plotnine compositions: "Show plot" (📈);
 - `plexure.ext.imgui.ImGui`: "Show plot" too, a view drawn with Dear ImGui (see "ImGui views");
 - `dict`, `list`, `tuple`, named tuples and pydantic models: "Show value" (🔍), a tree in
   which data frames, arrays, images and figures can be opened too.
@@ -1140,6 +1140,23 @@ from plotnine import aes, geom_line, geom_point, ggplot, labs
 def squares(count: int = 20) -> ggplot:
     data = pd.DataFrame({"n": range(count), "square": [n * n for n in range(count)]})
     return ggplot(data, aes("n", "square")) + geom_line() + geom_point() + labs(title="n²")
+```
+
+A composition of plotnine plots (`p1 | p2` beside, `p1 / p2` stacked) is returned the same
+way, annotated `plotnine.composition.Compose`, and shown like a plot:
+
+```python
+import pandas as pd
+from plexure import node
+from plotnine import aes, geom_histogram, geom_point, ggplot
+from plotnine.composition import Compose
+
+@node()
+def overview(count: int = 50) -> Compose:
+    data = pd.DataFrame({"x": range(count), "y": [n % 7 for n in range(count)]})
+    scatter = ggplot(data, aes("x", "y")) + geom_point()
+    histogram = ggplot(data, aes("y")) + geom_histogram()
+    return scatter | histogram
 ```
 
 plotnine needs pyarrow to plot Polars data frames.

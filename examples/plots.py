@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import plotnine as p9
 from matplotlib.figure import Figure
+from plotnine.composition import Compose
 
 import plexure
 from plexure import bind, node, plot
@@ -83,6 +84,16 @@ def scatter(points: int = 200, groups: int = 3) -> p9.ggplot:
         }
     )
     return p9.ggplot(table, p9.aes("x", "y")) + p9.geom_point() + p9.facet_wrap("group")
+
+
+@node()
+@bind(data=waves)
+def overview(data: dict) -> Compose:
+    "A composition of plotnine plots: shown, drawn and themed like one plot"
+    table = pd.DataFrame(data)
+    sin = p9.ggplot(table, p9.aes("x", "sin")) + p9.geom_line()
+    histogram = p9.ggplot(table, p9.aes("cos")) + p9.geom_histogram(bins=20)
+    return sin | histogram
 
 
 if __name__ == "__main__":

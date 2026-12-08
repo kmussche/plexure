@@ -60,7 +60,7 @@ pub use graph::{
 pub use history::{MAX_RUN_ENTRIES, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord};
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,
-    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, Pixels, PlotBackend, PlotRender, PlotResolution,
+    PLEXURE_IMAGE, PLOT_SIZES, PLOTNINE, PLOTNINE_COMPOSE, Pixels, PlotBackend, PlotRender, PlotResolution,
     PlotSettings, RenderSize,
 };
 pub use interact::{

@@ -13,7 +13,7 @@ use plexure_core::graph::{
 use plexure_core::table::DATAFRAME;
 use plexure_core::{
     Binding, Choices, DEFAULT_RECENT, DefaultValue, FIGURE, GraphBuilder, GraphError, ImageSpec,
-    Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE,
+    Input, Kind, Limits, Node as GraphNode, NodeId, PATH, PIL_IMAGE, PLEXURE_IMAGE, PLOTNINE, PLOTNINE_COMPOSE,
     ParamId, Parameter as GraphParameter, PathType, PersistMode, PlotSettings, PluginName,
     ResultKind, Selector, Storage, ValueChoice, ValueType, ViewKind,
 };
@@ -259,6 +259,20 @@ fn path_text(value: &Bound<'_, PyAny>) -> Option<String> {
     value.str().ok()?.extract().ok()
 }
 
+/// Whether a class is `plotnine.composition.Compose` or a subclass (`Beside`,
+/// `Stack`): by its base classes, not its name.
+fn is_plotnine_composition(class: &Bound<'_, PyAny>) -> PyResult<bool> {
+    for base in class.getattr("__mro__")?.try_iter()? {
+        let base = base?;
+        let name: String = base.getattr("__qualname__")?.extract()?;
+        let module: String = base.getattr("__module__")?.extract()?;
+        if name == "Compose" && module.split('.').next() == Some("plotnine") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Renders a type annotation as text.
 fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     if obj.is_none() {
@@ -277,6 +291,9 @@ fn annotation_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
                 return Ok(claim.annotation.into());
             }
             let _ = claim;
+        }
+        if is_plotnine_composition(obj)? {
+            return Ok(PLOTNINE_COMPOSE.into());
         }
         if matches!(name.as_str(), "DataFrame" | "Image" | "Figure" | "ggplot") {
             let module: String = obj.getattr("__module__")?.extract()?;
@@ -2697,7 +2714,9 @@ fn view_kind(
     }
     // Without having been imported there are no figures.
     let modules = annotation.py().import("sys")?.getattr("modules")?;
-    for (module, class) in [("matplotlib.figure", "Figure"), ("plotnine", "ggplot")] {
+    for (module, class) in [("matplotlib.figure", "Figure"), ("plotnine", "ggplot"),
+        ("plotnine.composition", "Compose"),
+    ] {
         let module = modules.call_method1("get", (module,))?;
         if module.is_none() {
             continue;

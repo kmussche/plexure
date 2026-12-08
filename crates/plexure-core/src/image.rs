@@ -22,6 +22,11 @@ pub const FIGURE: &str = "matplotlib.figure.Figure";
 /// drawn with matplotlib and shown like figures.
 pub const PLOTNINE: &str = "plotnine.ggplot";
 
+/// How a return annotation of a composition of plotnine plots (`p1 | p2`, any
+/// subclass of `plotnine.composition.Compose`) appears in the graph. Its results are
+/// drawn like those of a plot.
+pub const PLOTNINE_COMPOSE: &str = "plotnine.Compose";
+
 /// Which matplotlib backend draws a plot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
