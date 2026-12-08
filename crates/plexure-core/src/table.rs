@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+mod temporal;
+pub use temporal::{
+    DateFormat, DatetimeFormat, DurationFormat, Temporal, TimeFormat, TimeFormats, TimeUnit,
+};
+
 /// How a return annotation of a Polars data frame appears in the graph.
 pub const DATAFRAME: &str = "polars.DataFrame";
 
@@ -43,6 +48,14 @@ impl Column {
             self.dtype.as_str(),
             "Float32" | "Float64" | "float16" | "float32" | "float64" | "longdouble" | "float128"
         )
+    }
+}
+
+impl Column {
+    /// What the column holds, if dates, times or durations: its cells are then
+    /// integers to be written with [`TimeFormats::apply`].
+    pub fn temporal(&self) -> Option<Temporal> {
+        Temporal::parse(&self.dtype)
     }
 }
 
@@ -155,6 +168,242 @@ mod tests {
         }
         assert_eq!(FloatFormat::Auto.apply("0.1"), "0.1");
         assert_eq!(FloatFormat::Fixed(0).apply("2.5"), "2");
+    }
+
+    fn written(temporal: &str, formats: TimeFormats, cell: &str) -> String {
+        formats
+            .apply(&Temporal::parse(temporal).unwrap(), cell)
+            .into_owned()
+    }
+
+    #[test]
+    fn datetimes_are_written_exactly_in_each_format() {
+        let ns = "Datetime(time_unit='ns', time_zone='Europe/Amsterdam')";
+        let value = "1709296496123456789";
+        let with = |datetime| TimeFormats {
+            datetime,
+            ..TimeFormats::default()
+        };
+        let at = |datetime, dtype: &str, cell: &str| written(dtype, with(datetime), cell);
+        assert_eq!(
+            at(DatetimeFormat::Default, ns, value),
+            "2024-03-01 13:34:56.123456789 CET"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Seconds, ns, value),
+            "2024-03-01 13:34:56 CET"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Iso, ns, value),
+            "2024-03-01T13:34:56.123456789+01:00"
+        );
+        assert_eq!(
+            at(DatetimeFormat::UnixSeconds, ns, value),
+            "1709296496.123456789"
+        );
+        assert_eq!(
+            at(DatetimeFormat::UnixMillis, ns, value),
+            "1709296496123.456789"
+        );
+        assert_eq!(
+            at(DatetimeFormat::UnixMicros, ns, value),
+            "1709296496123456.789"
+        );
+        assert_eq!(at(DatetimeFormat::UnixNanos, ns, value), value);
+        // Summer time.
+        assert_eq!(
+            at(DatetimeFormat::Default, ns, "1719792000000000000"),
+            "2024-07-01 02:00:00 CEST"
+        );
+        // In UTC, by the toggle and by the zone.
+        let utc = TimeFormats {
+            utc: true,
+            ..TimeFormats::default()
+        };
+        assert_eq!(written(ns, utc, value), "2024-03-01 12:34:56.123456789 UTC");
+        let own = "Datetime(time_unit='ms', time_zone='UTC')";
+        assert_eq!(
+            at(DatetimeFormat::Default, own, "1709296496123"),
+            "2024-03-01 12:34:56.123 UTC"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Iso, own, "1709296496123"),
+            "2024-03-01T12:34:56.123Z"
+        );
+        // No zone: no abbreviation or offset.
+        let naive = "Datetime(time_unit='us', time_zone=None)";
+        assert_eq!(
+            at(DatetimeFormat::Default, naive, "1709296496123456"),
+            "2024-03-01 12:34:56.123456"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Iso, naive, "1709296496000000"),
+            "2024-03-01T12:34:56"
+        );
+        // Before 1970.
+        assert_eq!(
+            at(DatetimeFormat::Default, "datetime64[s]", "-1"),
+            "1969-12-31 23:59:59"
+        );
+        assert_eq!(
+            at(DatetimeFormat::UnixMillis, "datetime64[ns]", "-1500000"),
+            "-1.5"
+        );
+        // numpy's coarse units.
+        assert_eq!(
+            at(DatetimeFormat::Default, "datetime64[D]", "19783"),
+            "2024-03-01 00:00:00"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Default, "datetime64[M]", "650"),
+            "2024-03-01 00:00:00"
+        );
+        assert_eq!(
+            at(DatetimeFormat::Default, "datetime64[Y]", "54"),
+            "2024-01-01 00:00:00"
+        );
+    }
+
+    #[test]
+    fn dates_times_and_durations_are_written_in_each_format() {
+        let date = |date, cell| {
+            written(
+                "Date",
+                TimeFormats {
+                    date,
+                    ..Default::default()
+                },
+                cell,
+            )
+        };
+        assert_eq!(date(DateFormat::Default, "19783"), "2024-03-01");
+        assert_eq!(date(DateFormat::Long, "19783"), "Fri 1 Mar 2024");
+        assert_eq!(date(DateFormat::UnixDays, "19783"), "19783");
+        assert_eq!(date(DateFormat::Default, "-1"), "1969-12-31");
+        let time = |time, cell| {
+            written(
+                "Time",
+                TimeFormats {
+                    time,
+                    ..Default::default()
+                },
+                cell,
+            )
+        };
+        let noon = "45296123456789";
+        assert_eq!(time(TimeFormat::Default, noon), "12:34:56.123456789");
+        assert_eq!(time(TimeFormat::Default, "45296000000000"), "12:34:56");
+        assert_eq!(time(TimeFormat::Seconds, noon), "12:34:56");
+        assert_eq!(
+            time(TimeFormat::SinceMidnightMillis, noon),
+            "45296123.456789"
+        );
+        assert_eq!(time(TimeFormat::SinceMidnightNanos, noon), noon);
+        assert_eq!(time(TimeFormat::Default, "0"), "00:00:00");
+        let duration = |duration, dtype, cell| {
+            written(
+                dtype,
+                TimeFormats {
+                    duration,
+                    ..Default::default()
+                },
+                cell,
+            )
+        };
+        let d = "Duration(time_unit='ms')";
+        let value = "93784500";
+        assert_eq!(duration(DurationFormat::Default, d, value), "1d 02:03:04.5");
+        assert_eq!(duration(DurationFormat::Words, d, value), "1d 2h 3m 4.5s");
+        assert_eq!(duration(DurationFormat::Iso, d, value), "P1DT2H3M4.5S");
+        assert_eq!(duration(DurationFormat::TotalSeconds, d, value), "93784.5");
+        assert_eq!(
+            duration(DurationFormat::TotalMicros, d, value),
+            "93784500000"
+        );
+        assert_eq!(duration(DurationFormat::Default, d, "-1500"), "-00:00:01.5");
+        assert_eq!(duration(DurationFormat::Words, d, "0"), "0s");
+        assert_eq!(duration(DurationFormat::Iso, d, "0"), "PT0S");
+        assert_eq!(duration(DurationFormat::Iso, d, "86400000"), "P1D");
+        assert_eq!(
+            duration(DurationFormat::Words, "timedelta64[s]", "3600"),
+            "1h"
+        );
+        assert_eq!(
+            duration(DurationFormat::Default, "timedelta64[ns]", "1"),
+            "00:00:00.000000001"
+        );
+    }
+
+    #[test]
+    fn what_is_no_temporal_value_is_shown_as_it_is() {
+        let formats = TimeFormats::default();
+        let datetime = "Datetime(time_unit='ns', time_zone='UTC')";
+        for (dtype, cell) in [
+            (datetime, "abc"),
+            (datetime, ""),
+            ("Date", "99999999"),
+            ("Time", "-5"),
+            ("Time", "86400000000000"),
+            ("Datetime(time_unit='ns', time_zone='Nowhere/None')", "0"),
+        ] {
+            assert_eq!(written(dtype, formats, cell), cell, "{dtype} {cell}");
+        }
+    }
+
+    #[test]
+    fn temporal_columns_are_found_by_their_dtype() {
+        let of = |dtype: &str| {
+            Column {
+                name: "x".into(),
+                dtype: dtype.into(),
+            }
+            .temporal()
+        };
+        assert_eq!(of("Date"), Some(Temporal::Date));
+        assert_eq!(of("Time"), Some(Temporal::Time));
+        assert_eq!(
+            of("Datetime(time_unit='ns', time_zone='Europe/Amsterdam')"),
+            Some(Temporal::Datetime {
+                unit: TimeUnit::Nano,
+                zone: Some("Europe/Amsterdam".into())
+            })
+        );
+        assert_eq!(
+            of("Datetime(time_unit='ms', time_zone=None)"),
+            Some(Temporal::Datetime {
+                unit: TimeUnit::Milli,
+                zone: None
+            })
+        );
+        assert_eq!(
+            of("Duration(time_unit='us')"),
+            Some(Temporal::Duration {
+                unit: TimeUnit::Micro
+            })
+        );
+        assert_eq!(
+            of("datetime64[ns]"),
+            Some(Temporal::Datetime {
+                unit: TimeUnit::Nano,
+                zone: None
+            })
+        );
+        assert_eq!(
+            of("timedelta64[s]"),
+            Some(Temporal::Duration {
+                unit: TimeUnit::Second
+            })
+        );
+        for other in [
+            "Int64",
+            "String",
+            "datetime64[ps]",
+            "timedelta64[M]",
+            "datetime64",
+            "Points",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
     }
 
     #[test]

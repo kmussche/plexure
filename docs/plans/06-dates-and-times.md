@@ -86,3 +86,26 @@ default format (`2024-03-01 12:34:56 CET`), and with a toggle "in UTC".
 
 - Formats chosen in code (`@node`), strftime patterns, the local time zone of the
   viewer, temporal values in structured values and as parameters.
+
+## Done
+
+As planned, with these differences:
+
+- Durations are formatted with integer arithmetic on nanoseconds, not `SignedDuration`
+  (jiff is used for dates, time zones and their abbreviations).
+- Unix formats (s, ms, µs) are exact decimals with the fraction as needed, not
+  truncated integers; ns is the integer. Fractions of seconds are trimmed of trailing
+  zeros everywhere (`.5`, `.123456`).
+- The code is in `plexure-core/src/table/temporal.rs` (`Temporal`, `TimeUnit`,
+  `TimeFormats` and the format enums); `Column::temporal` is in `table.rs`.
+- numpy `datetime64` of years and months are supported (not `timedelta64[Y|M]`, which
+  has no fixed length, nor units finer than nanoseconds); such columns stay as sent.
+- A datetime without a time zone is taken as UTC and shows none.
+- The jiff time zone database adds about 49 kB (gzip) of data to the wasm bundle, below
+  the 200 kB of the plan; `clippy` for `wasm32-unknown-unknown` passes.
+- `jiff` became a workspace dependency (`plexure-cli` uses it from there too), with
+  `tzdb-bundle-always`: the system's time zone database comes first, the bundled one is
+  there where there is none (the nix sandbox, slim containers).
+- The kittest mock has `cells`, to give the text of the cells; the save/restore of the
+  choice is a serialisation test in `table_view.rs`. `SCHEMA_VERSION` is 34.
+- Example `examples/times.py` (new, as the existing ones have tests of their nodes).

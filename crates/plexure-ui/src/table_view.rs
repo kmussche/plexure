@@ -13,7 +13,9 @@ use crate::value_view::{NotThere, Target, target_item};
 use crate::{PlexureApp, updating_overlay};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Align, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
-use plexure_core::table::FloatFormat;
+use plexure_core::table::{
+    DateFormat, DatetimeFormat, DurationFormat, FloatFormat, TimeFormat, TimeFormats,
+};
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
 use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery};
@@ -44,6 +46,8 @@ pub(crate) struct TableView {
     row_numbers_hidden: bool,
     /// How the float columns are written.
     float_format: FloatFormat,
+    /// How the dates, times and durations are written.
+    time_formats: TimeFormats,
     /// A click on a row, or on "Unselect", to be passed on.
     #[serde(skip)]
     clicked: Option<Clicked>,
@@ -297,6 +301,7 @@ fn fit_width(
     info: &TableInfo,
     column: usize,
     float: FloatFormat,
+    times: &TimeFormats,
     page: Option<&Page>,
 ) -> f32 {
     let measure = |text: &str, style: egui::TextStyle| {
@@ -311,10 +316,14 @@ fn fit_width(
     let mut width = measure(&column_info.name, egui::TextStyle::Button) * 1.1 + 22.0;
     width = width.max(measure(&column_info.dtype, egui::TextStyle::Small));
     let is_float = column_info.is_float() && float != FloatFormat::Auto;
+    let temporal = column_info.temporal();
     if let Some(Ok(rows)) = page.map(|p| &p.rows) {
         for cell in rows.iter().filter_map(|r| r.get(column)) {
             let text = match cell {
                 Some(text) if is_float => float.apply(text).into_owned(),
+                Some(text) if temporal.is_some() => {
+                    times.apply(temporal.as_ref().unwrap(), text).into_owned()
+                }
                 Some(text) => text.replace(['\n', '\r'], " "),
                 None => "null".to_owned(),
             };
@@ -369,6 +378,9 @@ fn contents(
         columns_menu(ui, view, &info);
         if info.columns.iter().any(|c| c.is_float()) {
             float_menu(ui, &mut view.float_format);
+        }
+        if info.columns.iter().any(|c| c.temporal().is_some()) {
+            times_menu(ui, &mut view.time_formats, &info);
         }
         if selectable {
             let enabled = mark.is_some() && connected;
@@ -524,6 +536,90 @@ fn float_menu(ui: &mut Ui, format: &mut FloatFormat) {
         });
 }
 
+/// A menu to choose how dates, times and durations are written, with a section for each
+/// kind the table has.
+fn times_menu(ui: &mut Ui, formats: &mut TimeFormats, info: &TableInfo) {
+    use plexure_core::table::Temporal;
+    let kinds: Vec<Temporal> = info.columns.iter().filter_map(|c| c.temporal()).collect();
+    let has = |f: fn(&Temporal) -> bool| kinds.iter().any(f);
+    let zoned = kinds
+        .iter()
+        .any(|k| matches!(k, Temporal::Datetime { zone: Some(_), .. }));
+    fn choose<T: Copy + PartialEq>(
+        ui: &mut Ui,
+        title: &str,
+        current: &mut T,
+        all: &[T],
+        name: fn(T) -> &'static str,
+    ) {
+        ui.label(egui::RichText::new(title).weak());
+        for &choice in all {
+            let response = ui.selectable_label(*current == choice, name(choice));
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    true,
+                    *current == choice,
+                    format!("{title} format {}", name(choice)),
+                )
+            });
+            if response.clicked() {
+                *current = choice;
+            }
+        }
+    }
+    MenuButton::new("Times")
+        .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, |ui| {
+            if has(|k| matches!(k, Temporal::Datetime { .. })) {
+                choose(
+                    ui,
+                    "Datetime",
+                    &mut formats.datetime,
+                    &DatetimeFormat::ALL,
+                    DatetimeFormat::name,
+                );
+                if zoned {
+                    ui.checkbox(&mut formats.utc, "in UTC").widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::CheckBox,
+                            true,
+                            formats.utc,
+                            "times in UTC",
+                        )
+                    });
+                }
+            }
+            if has(|k| matches!(k, Temporal::Date)) {
+                choose(
+                    ui,
+                    "Date",
+                    &mut formats.date,
+                    &DateFormat::ALL,
+                    DateFormat::name,
+                );
+            }
+            if has(|k| matches!(k, Temporal::Time)) {
+                choose(
+                    ui,
+                    "Time",
+                    &mut formats.time,
+                    &TimeFormat::ALL,
+                    TimeFormat::name,
+                );
+            }
+            if has(|k| matches!(k, Temporal::Duration { .. })) {
+                choose(
+                    ui,
+                    "Duration",
+                    &mut formats.duration,
+                    &DurationFormat::ALL,
+                    DurationFormat::name,
+                );
+            }
+        });
+}
+
 /// A menu to hide and unhide columns.
 fn columns_menu(ui: &mut Ui, view: &mut TableView, info: &TableInfo) {
     let hidden = info
@@ -544,7 +640,8 @@ fn columns_menu(ui: &mut Ui, view: &mut TableView, info: &TableInfo) {
                 let fitted: Vec<_> = (0..info.columns.len())
                     .filter(|&i| !view.hidden.contains(&info.columns[i].name))
                     .map(|i| {
-                        let width = fit_width(ui, info, i, view.float_format, page);
+                        let width =
+                            fit_width(ui, info, i, view.float_format, &view.time_formats, page);
                         (info.columns[i].name.clone(), width)
                     })
                     .collect();
@@ -693,6 +790,7 @@ fn grid(
         mark,
     } = drawn;
     let float_format = view.float_format;
+    let time_formats = view.time_formats;
     let number_width = if view.row_numbers_hidden {
         0.0
     } else {
@@ -804,6 +902,7 @@ fn grid(
                     .push((info.columns[column].name.clone(), width));
                 let table = info;
                 let info = &info.columns[column];
+                let temporal = info.temporal();
                 let header = Rect::from_min_size(
                     egui::pos2(left, area.top()),
                     egui::vec2(width, HEADER_HEIGHT),
@@ -864,7 +963,7 @@ fn grid(
                     )
                 });
                 if response.double_clicked() {
-                    let fit = fit_width(ui, table, column, float_format, page);
+                    let fit = fit_width(ui, table, column, float_format, &time_formats, page);
                     resized.push((info.name.clone(), fit));
                 } else if response.dragged() {
                     let wider =
@@ -879,8 +978,18 @@ fn grid(
                         cells.get(column)
                     });
                     let float = info.is_float() && float_format != FloatFormat::Auto;
+                    let numeric = float
+                        || temporal
+                            .as_ref()
+                            .is_some_and(|t| time_formats.is_numeric(t));
                     let (text, weak) = match value {
                         Some(Some(text)) if float => (float_format.apply(text).into_owned(), false),
+                        Some(Some(text)) if temporal.is_some() => (
+                            time_formats
+                                .apply(temporal.as_ref().unwrap(), text)
+                                .into_owned(),
+                            false,
+                        ),
                         Some(Some(text)) => (text.replace(['\n', '\r'], " "), false),
                         Some(None) => ("null".to_owned(), true),
                         None => ("…".to_owned(), true),
@@ -890,7 +999,7 @@ fn grid(
                         egui::pos2(left, row_top(i)),
                         egui::vec2(width, ROW_HEIGHT),
                     );
-                    let layout = if float {
+                    let layout = if numeric {
                         Layout::right_to_left(Align::Center)
                     } else {
                         Layout::left_to_right(Align::Center)
@@ -938,6 +1047,18 @@ fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_formats_are_saved() {
+        let mut view = TableView::default();
+        view.time_formats.datetime = DatetimeFormat::UnixMillis;
+        view.time_formats.utc = true;
+        let json = serde_json::to_string(&view).unwrap();
+        let back: TableView = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.time_formats, view.time_formats);
+        let old: TableView = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.time_formats, TimeFormats::default());
+    }
 
     #[test]
     fn widths_and_row_numbers_are_saved() {

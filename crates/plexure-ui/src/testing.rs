@@ -114,6 +114,8 @@ pub struct MockState {
     pub error: Option<String>,
     pub queries: Vec<PageQuery>,
     pub pages: Vec<Page>,
+    /// The text of a cell by column and row, instead of `c<column> r<row>`.
+    pub cells: Option<fn(usize, u64) -> String>,
     /// Requests of interactive plots, and the answers not taken yet.
     pub frame_queries: Vec<InteractQuery>,
     pub frames: Vec<FrameData>,
@@ -353,7 +355,15 @@ impl Mock {
                     Some(s) if s.descending => ROWS - 1 - i,
                     _ => i,
                 };
-                (0..2).map(|c| Some(format!("c{c} r{i}"))).collect()
+                (0..2)
+                    .map(|c| {
+                        Some(
+                            state
+                                .cells
+                                .map_or_else(|| format!("c{c} r{i}"), |f| f(c, i)),
+                        )
+                    })
+                    .collect()
             })
             .collect();
         let marked = query.mark.as_ref().and_then(|mark| {

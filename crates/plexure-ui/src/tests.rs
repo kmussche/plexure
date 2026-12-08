@@ -1077,15 +1077,25 @@ fn with_table() -> (Mock, Harness<'static, PlexureApp>) {
 
 /// Like [`with_table`], of an array if `array`.
 fn with_table_of(array: bool) -> (Mock, Harness<'static, PlexureApp>) {
+    with_columns_of(array, ["Int64", "Int64"], None)
+}
+
+/// A table with columns `a` and `b` of the dtypes, whose cells are `cells` if given.
+fn with_columns_of(
+    array: bool,
+    dtypes: [&str; 2],
+    cells: Option<fn(usize, u64) -> String>,
+) -> (Mock, Harness<'static, PlexureApp>) {
     let mut g = GraphBuilder::new();
     g.add_node("frame", None, vec![], "polars.DataFrame")
         .unwrap();
     let (mock, mut harness) = connected(g.build().unwrap());
     let run = mock.run_of(0);
-    let column = |name: &str| Column {
+    let column = |name: &str, dtype: &str| Column {
         name: name.into(),
-        dtype: "Int64".into(),
+        dtype: dtype.into(),
     };
+    mock.0.borrow_mut().cells = cells;
     mock.update(|s| {
         s.engine.done(
             run,
@@ -1096,7 +1106,7 @@ fn with_table_of(array: bool) -> (Mock, Harness<'static, PlexureApp>) {
                 table: Some(TableInfo {
                     rows: ROWS,
                     array,
-                    columns: [column("a"), column("b")].into(),
+                    columns: [column("a", dtypes[0]), column("b", dtypes[1])].into(),
                 }),
                 ..Output::default()
             },
@@ -1106,6 +1116,26 @@ fn with_table_of(array: bool) -> (Mock, Harness<'static, PlexureApp>) {
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
     (mock, harness)
+}
+
+#[test]
+fn dates_and_times_are_written_in_the_format_chosen_for_the_tab() {
+    let (_, mut harness) = with_columns_of(
+        false,
+        ["Datetime(time_unit='ms', time_zone='UTC')", "Int64"],
+        Some(|c, _| match c {
+            0 => "1709296496123".to_owned(),
+            _ => "7".to_owned(),
+        }),
+    );
+    let first =
+        |harness: &Harness<'static, PlexureApp>| harness.state().shown_tables()[0].rows[0].clone();
+    assert_eq!(first(&harness), ["2024-03-01 12:34:56.123 UTC", "7"]);
+    harness.get_by_label("Times").click();
+    steps(&mut harness);
+    harness.get_by_label("Datetime format Unix ms").click();
+    steps(&mut harness);
+    assert_eq!(first(&harness), ["1709296496123", "7"]);
 }
 
 #[test]
@@ -6358,8 +6388,8 @@ fn a_tab_is_renamed_through_its_menu_and_the_title_is_kept() {
 
     // Kept with the tab, which is saved with its values.
     let tab = Tab::Table(Target::result("curves"));
-    let saved = serde_json::to_string(&harness.state().tables[&Target::result("curves")].fixed)
-        .unwrap();
+    let saved =
+        serde_json::to_string(&harness.state().tables[&Target::result("curves")].fixed).unwrap();
     let back: crate::tab_values::Fixed = serde_json::from_str(&saved).unwrap();
     assert_eq!(back.title.as_deref(), Some("spectrum"));
 

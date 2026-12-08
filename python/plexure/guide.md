@@ -495,6 +495,14 @@ def shown(planes: list, picked: int | None) -> list:
   and used as soon as the node returns a `Parameter` again.
 - It cannot be the condition of a `conditional`.
 
+### Dates and times in tables
+
+Columns of dates, times, datetimes (with or without a time zone) and durations, and numpy
+`datetime64`/`timedelta64` arrays, are shown exactly, nanoseconds included. The "Times"
+menu of a table tab chooses a format for each kind: ISO 8601, Unix timestamps, the time
+zone's own time or UTC, durations as `1d 02:03:04.5`, in words or as a total. See
+`examples/times.py`.
+
 ### Arrays as tables
 
 An array without `@image` is shown as a table of its numbers, like a data frame but never

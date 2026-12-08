@@ -396,6 +396,75 @@ def test_arrays_of_one_or_two_axes_are_tables(start):
     assert page(worker, 4) == {"Ok": [["True", "False"]]}
 
 
+TEMPORAL = """
+import datetime as dt
+import numpy as np
+import polars as pl
+from plexure import node
+
+@node()
+def frame() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "d": [dt.date(2024, 3, 1), None],
+            "t": [dt.time(12, 34, 56, 123456), None],
+            "at": [dt.datetime(2024, 3, 1, 12, 34, 56, 123456), None],
+            "u": [1709296496123456789, None],
+            "k": [dt.timedelta(milliseconds=93784500), None],
+        },
+        schema={
+            "d": pl.Date,
+            "t": pl.Time,
+            "at": pl.Datetime("ns", "UTC"),
+            "u": pl.Datetime("ns"),
+            "k": pl.Duration("ms"),
+        },
+    )
+
+@node()
+def moments() -> np.ndarray:
+    return np.array(["2024-03-01T12:34:56.123456789", "NaT"], dtype="datetime64[ns]")
+
+@node()
+def spans() -> np.ndarray:
+    return np.array([[3600, "NaT"]], dtype="timedelta64[s]")
+"""
+
+
+def test_dates_and_times_are_sent_as_the_integers_the_data_keeps(start):
+    pytest.importorskip("polars")
+    require("numpy")
+    worker, _ = start(TEMPORAL)
+
+    output = run(worker, 0, 1)
+    assert [c["dtype"] for c in output["table"]["columns"]] == [
+        "Date",
+        "Time",
+        "Datetime(time_unit='ns', time_zone='UTC')",
+        "Datetime(time_unit='ns', time_zone=None)",
+        "Duration(time_unit='ms')",
+    ]
+    assert page(worker, 1) == {
+        "Ok": [
+            [
+                "19783",
+                "45296123456000",
+                "1709296496123456000",
+                "1709296496123456789",
+                "93784500",
+            ],
+            [None] * 5,
+        ]
+    }
+
+    output = run(worker, 1, 2)
+    assert output["table"]["columns"] == [{"name": "value", "dtype": "datetime64[ns]"}]
+    assert page(worker, 2) == {"Ok": [["1709296496123456789"], [None]]}
+
+    run(worker, 2, 3)
+    assert page(worker, 3) == {"Ok": [["3600", None]]}
+
+
 def test_other_arrays_are_not_tables(start):
     require("numpy")
     worker, _ = start(GRIDS)

@@ -2143,6 +2143,26 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   so it works the same for stored results; `nan`, `inf`, empty cells and text which is not
   a number stay as they are. Formatted columns are right aligned; copying copies what is
   shown. The choice is kept with the tab across restarts.
+- Dates, times and durations: columns of Polars `Date`, `Time`, `Datetime` (any unit, with
+  or without time zone) and `Duration`, and numpy `datetime64`/`timedelta64` (units from
+  years to nanoseconds, `NaT` is null), are shown exactly, nanoseconds included. The
+  worker sends the integer the data keeps (days, nanoseconds since midnight, counts of the
+  column's unit) and the dtype says how to read it; the UI writes it
+  (`Temporal`/`TimeFormats`, `plexure-core/src/table/temporal.rs`, with `jiff`, so
+  that stored results, the web UI and the native UI agree). A "Times" menu appears when a
+  column is temporal, with a section of presets for each kind present (no format patterns),
+  the first being the default: datetimes as `2024-03-01 12:34:56.123456` (digits as needed,
+  the zone's abbreviation after it, `CET`), to seconds, ISO 8601 / RFC 3339
+  (`2024-03-01T12:34:56.123+01:00`), Unix s, ms, µs or ns (exact decimals); dates as
+  `2024-03-01`, `Fri 1 Mar 2024` or Unix days; times as `12:34:56.123456`, to seconds or
+  since midnight in s, ms, µs or ns; durations as `1d 02:03:04.5`, `1d 2h 3m 4.5s`, ISO
+  8601 `P1DT2H3M4.5S` or the total in s, ms, µs or ns. A datetime with a time zone is
+  shown in its own zone (the time zone database is the system's, and bundled in the web
+  UI) or, with "in UTC", in UTC; one without is taken as UTC and shows no zone. A cell
+  which is no integer, or out of range (years -9999 to 9999), stays as the worker sent it.
+  Numeric formats are right aligned; copying copies what is shown; the choice is per tab
+  and kept across restarts. Sorting, selecting and the values a selected row sets are
+  those of the underlying data (the latter text).
 - Cells show the value as text, cut off after 200 characters; nulls show as `null`.
 - Sort order, hidden columns and widths are kept (by column name) when the node is recomputed or
   the file reloaded. They are per table tab, so each browser tab has its own.
@@ -2170,6 +2190,8 @@ makes the button there before there is a result.
 - One axis is one column, `value`; two axes make a column per column, named by its index.
   Only the first 1000 columns are shown (the node's text says so). Row numbers are those
   of the table. Each column has the data type of the array.
+- Dates and durations (`datetime64`, `timedelta64`) are sent as integers and written by
+  the "Times" menu, like those of data frames.
 - Cells are `str()` of the numpy value, so floats are shown with the digits they need for
   their own data type (a `float32` `0.1` is `0.1`), `nan` and `inf` as they are.
 - Sorting is not offered (`TableInfo::array`): the headers are not buttons. Neither can

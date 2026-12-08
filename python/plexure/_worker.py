@@ -287,6 +287,12 @@ def _cell(value: Any) -> str | None:
     return text if len(text) <= MAX_CELL else text[:MAX_CELL] + "…"
 
 
+def _physical(value: Any) -> str | None:
+    """A cell of a date, time, datetime or duration column: the integer which the data
+    keeps, which the UI writes in the format the user chose (``None`` is null)."""
+    return None if value is None else str(int(value))
+
+
 def _selected(value: Any) -> Any:
     """A cell of a selected row as it is sent: ``CellValue``."""
     if value is None or isinstance(value, bool):
@@ -411,7 +417,12 @@ class Table:
             order = self.order(sort["column"], sort["descending"])
             page = self.frame[order.slice(offset, limit)]
         # Column by column: unlike ``page.rows()`` this also works for no columns.
-        columns = [[_cell(v) for v in series.to_list()] for series in page]
+        columns = [
+            [_physical(v) for v in series.to_physical().to_list()]
+            if series.dtype.is_temporal()
+            else [_cell(v) for v in series.to_list()]
+            for series in page
+        ]
         return [list(row) for row in zip(*columns)]
 
 
@@ -479,6 +490,17 @@ class ArrayTable(Table):
     def rows(self, sort: dict | None, offset: int, limit: int) -> list:
         # Not sorted: the order of an array is what it says.
         page = self.array[offset : offset + min(limit, MAX_PAGE)]
+        if self.array.dtype.kind in "mM":
+            # The integers of the dates and durations, where ``NaT`` is null.
+            missing = sys.modules["numpy"].isnat(page)
+            ints = page.astype("int64").tolist()
+            nulls = missing.tolist()
+            if self.array.ndim == 1:
+                return [[None if n else _physical(v)] for v, n in zip(ints, nulls)]
+            return [
+                [None if n else _physical(v) for v, n in zip(r[: self.width], m)]
+                for r, m in zip(ints, nulls)
+            ]
         if self.array.ndim == 1:
             return [[_cell(v)] for v in page]
         return [[_cell(v) for v in row[: self.width]] for row in page]

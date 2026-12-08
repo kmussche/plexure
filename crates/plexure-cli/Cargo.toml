@@ -24,7 +24,7 @@ clap = { version = "4.6.9", features = ["derive"] }
 eframe = { version = "0.37.0", default-features = false, features = [ "default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard" ] }
 flate2 = "1.1.11"
 futures-util = "0.3.34"
-jiff = "1.0.3"
+jiff.workspace = true
 plexure-core.workspace = true
 plexure-ui.workspace = true
 plexure-ext = { workspace = true, features = [ "ui" ] }
