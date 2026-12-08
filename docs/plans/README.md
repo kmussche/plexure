@@ -29,7 +29,7 @@ While a set is underway, this file has its table (between sets, its one example 
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Table columns: resize, fit, hide the row numbers](01-table-columns.md) | S | – | ready |
+| 01 | [Table columns: resize, fit, hide the row numbers](01-table-columns.md) | S | – | done |
 | 02 | [Marks on the nodes of the graph](02-graph-node-marks.md) | S | – | ready |
 | 03 | [plotnine compositions](03-plotnine-compositions.md) | S | – | ready |
 | 04 | [Statistics of compute times per node](04-statistics-tab.md) | M | – | ready |

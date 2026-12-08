@@ -1161,7 +1161,7 @@ Kept per file (by its full path), also while another file is shown:
 - the scopes, with what each sets, and which one the inputs show (see "Scopes");
 - for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
-- what is viewed in them: sort order, hidden columns and first row of a table; index,
+- what is viewed in them: sort order, hidden columns, widths, row numbers and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
 
 Not kept (but for results of `persist` nodes, see "Caching and persistence"): results (also not
@@ -2087,7 +2087,13 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
 
 - Clicking a column header sorts by that column: ascending, then descending, then the
   original order again. Nulls come last. One column at a time.
-- The "Columns" menu hides and unhides columns, one by one or all at once.
+- The "Columns" menu hides and unhides columns, one by one or all at once. It also has
+  "Fit columns" and a checkbox "Hide row numbers" (the column of row numbers on the left;
+  rows are still selected by a click anywhere on them).
+- Dragging the right edge of a column header resizes the column (between 30 and 1000
+  points); a double click on that edge, or "Fit columns" for every column shown, fits it to
+  the header, the type and the cells of the rows loaded (not all rows). Widths are by column
+  name; a column without one has a width from its name and type.
 - A float menu appears when some column holds floats (Polars `Float32`/`Float64`, numpy
   floats, stored floats). It chooses, for this tab, "Auto" (the text of the worker), a
   fixed number of decimals or scientific notation with a number of decimals (0 to 15).
@@ -2096,7 +2102,7 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   a number stay as they are. Formatted columns are right aligned; copying copies what is
   shown. The choice is kept with the tab across restarts.
 - Cells show the value as text, cut off after 200 characters; nulls show as `null`.
-- Sort order and hidden columns are kept (by column name) when the node is recomputed or
+- Sort order, hidden columns and widths are kept (by column name) when the node is recomputed or
   the file reloaded. They are per table tab, so each browser tab has its own.
 
 The UI stays responsive however many rows there are: the data stays in the Python worker,

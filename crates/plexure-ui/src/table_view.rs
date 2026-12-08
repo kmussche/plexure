@@ -18,7 +18,7 @@ use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
 use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const HEADER_HEIGHT: f32 = 38.0;
 const ROW_HEIGHT: f32 = 20.0;
@@ -38,6 +38,10 @@ pub(crate) struct TableView {
     sort: Option<(String, bool)>,
     /// Names of the hidden columns.
     hidden: BTreeSet<String>,
+    /// Widths the user chose, by column name, in points.
+    widths: BTreeMap<String, f32>,
+    /// Whether the column of row numbers is hidden.
+    row_numbers_hidden: bool,
     /// How the float columns are written.
     float_format: FloatFormat,
     /// A click on a row, or on "Unselect", to be passed on.
@@ -81,6 +85,10 @@ pub struct ShownTable {
     pub selected: Option<usize>,
     /// Where the rows in view were drawn.
     pub row_rects: Vec<Rect>,
+    /// The widths of the columns in view, by column name.
+    pub widths: Vec<(String, f32)>,
+    /// Whether the column of row numbers was drawn.
+    pub row_numbers: bool,
     /// Where "Unselect" was drawn, if rows can be selected.
     pub unselect: Option<Rect>,
 }
@@ -266,6 +274,55 @@ fn selection(
 fn column_width(name: &str, dtype: &str) -> f32 {
     let chars = (name.chars().count() + 3).max(dtype.chars().count());
     (chars as f32 * 8.0).clamp(90.0, 240.0)
+}
+
+/// Widths the user can give a column.
+const WIDTHS: std::ops::RangeInclusive<f32> = 30.0..=1000.0;
+/// The width of the strip at the right edge of a header which resizes the column.
+const HANDLE_WIDTH: f32 = 6.0;
+
+impl TableView {
+    /// The width of a column: the user's, else a default from its name and type.
+    fn width_of(&self, name: &str, dtype: &str) -> f32 {
+        self.widths.get(name).map_or_else(
+            || column_width(name, dtype),
+            |w| w.clamp(*WIDTHS.start(), *WIDTHS.end()),
+        )
+    }
+}
+
+/// The width which shows the header and every cell of `page` in `column`.
+fn fit_width(
+    ui: &Ui,
+    info: &TableInfo,
+    column: usize,
+    float: FloatFormat,
+    page: Option<&Page>,
+) -> f32 {
+    let measure = |text: &str, style: egui::TextStyle| {
+        let font = style.resolve(ui.style());
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    let column_info = &info.columns[column];
+    // The name has its button's padding, and room for the sort arrow.
+    let mut width = measure(&column_info.name, egui::TextStyle::Button) * 1.1 + 22.0;
+    width = width.max(measure(&column_info.dtype, egui::TextStyle::Small));
+    let is_float = column_info.is_float() && float != FloatFormat::Auto;
+    if let Some(Ok(rows)) = page.map(|p| &p.rows) {
+        for cell in rows.iter().filter_map(|r| r.get(column)) {
+            let text = match cell {
+                Some(text) if is_float => float.apply(text).into_owned(),
+                Some(text) => text.replace(['\n', '\r'], " "),
+                None => "null".to_owned(),
+            };
+            width = width.max(measure(&text, egui::TextStyle::Body));
+        }
+    }
+    // The padding of a cell.
+    (width + 12.0).clamp(*WIDTHS.start(), *WIDTHS.end()).ceil()
 }
 
 /// `current` is the run and its data frame; `None` while there is none, when what
@@ -482,6 +539,26 @@ fn columns_menu(ui: &mut Ui, view: &mut TableView, info: &TableInfo) {
     MenuButton::new(label)
         .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
         .ui(ui, |ui| {
+            if ui.button("Fit columns").clicked() {
+                let page = view.page.as_ref().map(|(_, p)| p);
+                let fitted: Vec<_> = (0..info.columns.len())
+                    .filter(|&i| !view.hidden.contains(&info.columns[i].name))
+                    .map(|i| {
+                        let width = fit_width(ui, info, i, view.float_format, page);
+                        (info.columns[i].name.clone(), width)
+                    })
+                    .collect();
+                view.widths.extend(fitted);
+            }
+            ui.checkbox(&mut view.row_numbers_hidden, "Hide row numbers")
+                .widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::CheckBox,
+                        true,
+                        view.row_numbers_hidden,
+                        "hide row numbers",
+                    )
+                });
             ui.horizontal(|ui| {
                 if ui.button("Show all").clicked() {
                     view.hidden.clear();
@@ -616,10 +693,14 @@ fn grid(
         mark,
     } = drawn;
     let float_format = view.float_format;
-    let number_width = (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0);
+    let number_width = if view.row_numbers_hidden {
+        0.0
+    } else {
+        (info.rows.to_string().len() as f32 * 8.0 + 12.0).max(32.0)
+    };
     let widths: Vec<f32> = columns
         .iter()
-        .map(|&i| column_width(&info.columns[i].name, &info.columns[i].dtype))
+        .map(|&i| view.width_of(&info.columns[i].name, &info.columns[i].dtype))
         .collect();
     let size = Vec2::new(
         number_width + widths.iter().sum::<f32>(),
@@ -638,9 +719,13 @@ fn grid(
         rows: vec![Vec::new(); (rows.end - rows.start) as usize],
         selected: None,
         row_rects: Vec::new(),
+        widths: Vec::new(),
+        row_numbers: number_width > 0.0,
         unselect: None,
     };
     let mut clicked = None;
+    // Widths the user changed this frame.
+    let mut resized: Vec<(String, f32)> = Vec::new();
     // Where the selected row is, once a page was asked for with it.
     let marked = page
         .filter(|p| mark.is_some() && p.query.mark.as_ref() == mark)
@@ -697,10 +782,13 @@ fn grid(
                         picked = Some(row);
                     }
                 }
-                let number = Rect::from_min_size(line.min, egui::vec2(number_width, ROW_HEIGHT));
-                cell(ui, number, Layout::left_to_right(Align::Center), |ui| {
-                    ui.weak((row + 1).to_string());
-                });
+                if number_width > 0.0 {
+                    let number =
+                        Rect::from_min_size(line.min, egui::vec2(number_width, ROW_HEIGHT));
+                    cell(ui, number, Layout::left_to_right(Align::Center), |ui| {
+                        ui.weak((row + 1).to_string());
+                    });
+                }
             }
 
             let mut x = area.left() + number_width;
@@ -711,6 +799,10 @@ fn grid(
                 if x - area.left() < viewport.left() || left - area.left() > viewport.right() {
                     continue;
                 }
+                shown
+                    .widths
+                    .push((info.columns[column].name.clone(), width));
+                let table = info;
                 let info = &info.columns[column];
                 let header = Rect::from_min_size(
                     egui::pos2(left, area.top()),
@@ -752,6 +844,33 @@ fn grid(
                     }
                     ui.add(egui::Label::new(RichText::new(&info.dtype).weak().small()).truncate());
                 });
+
+                // The right edge of the header resizes the column; drawn after the
+                // cells of the header, so that it is on top and the scroll area
+                // does not take the drag.
+                let handle = Rect::from_min_size(
+                    egui::pos2(left + width - HANDLE_WIDTH / 2.0, area.top()),
+                    egui::vec2(HANDLE_WIDTH, HEADER_HEIGHT),
+                );
+                let id = Id::unique(("table-resize", node, &info.name));
+                let response = ui
+                    .interact(handle, id, Sense::click_and_drag())
+                    .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("resize column {}", info.name),
+                    )
+                });
+                if response.double_clicked() {
+                    let fit = fit_width(ui, table, column, float_format, page);
+                    resized.push((info.name.clone(), fit));
+                } else if response.dragged() {
+                    let wider =
+                        (width + response.drag_delta().x).clamp(*WIDTHS.start(), *WIDTHS.end());
+                    resized.push((info.name.clone(), wider));
+                }
 
                 for (i, row) in rows.clone().enumerate() {
                     let value = page.and_then(|p| {
@@ -798,6 +917,10 @@ fn grid(
         );
     }
     view.shown = Some(shown);
+    if !resized.is_empty() {
+        view.widths.extend(resized);
+        ui.ctx().request_repaint();
+    }
     if let Some(position) = picked {
         view.clicked = Some(Clicked::Row {
             run,
@@ -809,5 +932,28 @@ fn grid(
     if let Some(column) = clicked.filter(|_| !updating) {
         view.cycle_sort(&column);
         ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_and_row_numbers_are_saved() {
+        let mut view = TableView::default();
+        view.widths.insert("path".into(), 321.0);
+        view.row_numbers_hidden = true;
+        let json = serde_json::to_string(&view).unwrap();
+        let back: TableView = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.width_of("path", "String"), 321.0);
+        assert!(back.row_numbers_hidden);
+        // Older entries had neither.
+        let old: TableView = serde_json::from_str("{}").unwrap();
+        assert!(!old.row_numbers_hidden);
+        assert_eq!(
+            old.width_of("path", "String"),
+            column_width("path", "String")
+        );
     }
 }

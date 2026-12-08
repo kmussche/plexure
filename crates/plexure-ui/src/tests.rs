@@ -1116,6 +1116,79 @@ fn columns_can_be_hidden_and_unhidden() {
     harness.get_by_label("c1 r0");
 }
 
+fn widths_of(harness: &Harness<'static, PlexureApp>) -> Vec<f32> {
+    let shown = harness.state().shown_tables();
+    shown[0].widths.iter().map(|(_, w)| *w).collect()
+}
+
+/// Drags the right edge of the header of the column `name` by `dx`.
+fn drag_edge(harness: &mut Harness<'static, PlexureApp>, name: &str, dx: f32) {
+    let edge = harness
+        .get_by_label(&format!("resize column {name}"))
+        .rect()
+        .center();
+    harness.drag_at(edge);
+    harness.step();
+    harness.hover_at(edge + egui::vec2(dx / 2.0, 0.0));
+    harness.step();
+    harness.hover_at(edge + egui::vec2(dx, 0.0));
+    harness.step();
+    harness.drop_at(edge + egui::vec2(dx, 0.0));
+    steps(harness);
+}
+
+#[test]
+fn columns_are_resized_by_dragging_the_edge_of_the_header() {
+    let (_, mut harness) = with_table();
+    let before = widths_of(&harness);
+    drag_edge(&mut harness, "a", 60.0);
+    let after = widths_of(&harness);
+    assert!(
+        (after[0] - before[0] - 60.0).abs() < 2.0,
+        "{before:?} {after:?}"
+    );
+    assert_eq!(after[1], before[1]);
+    drag_edge(&mut harness, "a", -1000.0);
+    assert_eq!(widths_of(&harness)[0], 30.0);
+}
+
+#[test]
+fn columns_are_fitted_to_their_contents() {
+    let (_, mut harness) = with_table();
+    let before = widths_of(&harness);
+    drag_edge(&mut harness, "a", 300.0);
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness.get_by_label("Fit columns").click();
+    steps(&mut harness);
+    let fitted = widths_of(&harness);
+    // The short texts of the cells need less than the default.
+    assert!(
+        fitted[0] < before[0] && fitted[1] < before[1],
+        "{before:?} {fitted:?}"
+    );
+    assert!(fitted.iter().all(|w| *w >= 30.0));
+}
+
+#[test]
+fn row_numbers_can_be_hidden() {
+    let (mock, mut harness) = with_table();
+    let first = |harness: &Harness<'static, PlexureApp>| {
+        harness.state().shown_tables()[0].headers[0].1.left()
+    };
+    let with = first(&harness);
+    assert!(harness.state().shown_tables()[0].row_numbers);
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness.get_by_label("hide row numbers").click();
+    steps(&mut harness);
+    let shown = harness.state().shown_tables()[0].clone();
+    assert!(!shown.row_numbers);
+    assert!(shown.headers[0].1.left() < with - 20.0);
+    assert!(harness.query_by_label("1").is_none());
+    let _ = mock;
+}
+
 #[test]
 fn data_frame_parameters_are_unsupported() {
     let mut g = GraphBuilder::new();
@@ -5865,7 +5938,9 @@ fn a_new_scope_is_named_before_it_is_made() {
     // The field has the focus: Enter makes the scope with the name typed.
     harness.get_by_label("new scope").click();
     steps(&mut harness);
-    harness.get_by_label("name of new scope").type_text("tuning");
+    harness
+        .get_by_label("name of new scope")
+        .type_text("tuning");
     steps(&mut harness);
     harness.key_press(egui::Key::Enter);
     steps(&mut harness);
@@ -5873,16 +5948,26 @@ fn a_new_scope_is_named_before_it_is_made() {
     assert_eq!(scopes.list.len(), 1);
     assert_eq!(scopes.name(scopes.current), "tuning");
     harness.get_by_label("go to tuning");
-    assert_eq!(calls_starting(&mock, "set context"), ["set context 1 below 0"]);
+    assert_eq!(
+        calls_starting(&mock, "set context"),
+        ["set context 1 below 0"]
+    );
 
     // A name taken makes nothing.
     harness.get_by_label("scopes").click();
     steps(&mut harness);
     harness.get_by_label("new scope").click();
     steps(&mut harness);
-    harness.get_by_label("name of new scope").type_text("tuning");
+    harness
+        .get_by_label("name of new scope")
+        .type_text("tuning");
     steps(&mut harness);
-    assert!(harness.get_by_label("create scope").accesskit_node().is_disabled());
+    assert!(
+        harness
+            .get_by_label("create scope")
+            .accesskit_node()
+            .is_disabled()
+    );
     harness.get_by_label("name of new scope").type_text(" fine");
     steps(&mut harness);
     harness.get_by_label("create scope").click();

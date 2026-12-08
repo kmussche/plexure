@@ -64,3 +64,15 @@ double-click on the edge of its header widens it to the longest path in view.
 ## Out of scope
 
 - Reordering columns by dragging. Widths that follow a column after it is renamed.
+
+## Done
+
+As planned, except:
+
+- The "Row numbers" checkbox is labelled "Hide row numbers" (checked means hidden), like
+  the field `row_numbers_hidden`.
+- `ShownTable` also has `row_numbers` (whether the column was drawn), besides `widths`.
+- Tests: the double-click on a header edge is not tested with kittest (it does not
+  produce a double click with its simulated time steps); "Fit columns" uses the same
+  measuring. Persistence is tested by a serde round trip of `TableView`.
+- `SCHEMA_VERSION` is 32.
