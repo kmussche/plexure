@@ -8,7 +8,7 @@ use crate::{PlexureApp, Request, icons};
 use egui::{RichText, Ui};
 use plexure_core::job::{self, CONFIRM_ABOVE, ResolvedJob};
 use plexure_core::{
-    Axis, Export, Graph, Param, ParamKey, Job, JobId, JobStatus, JobValues, UiAction,
+    Axis, Export, Graph, Job, JobId, JobStatus, JobValues, Param, ParamKey, PendingFile, UiAction,
 };
 use std::collections::BTreeSet;
 
@@ -113,6 +113,8 @@ struct Editor {
     many: bool,
     /// What is written to files.
     exports: Vec<Export>,
+    /// What their paths are relative to: the root if `None`.
+    base: Option<String>,
 }
 
 impl Editor {
@@ -127,6 +129,7 @@ impl Editor {
             parallel: 1,
             many: false,
             exports: Vec::new(),
+            base: None,
         }
     }
 
@@ -141,6 +144,7 @@ impl Editor {
             parallel: job.parallel.max(1),
             many: false,
             exports: job.exports.clone(),
+            base: job.base.clone(),
         }
     }
 
@@ -154,6 +158,7 @@ impl Editor {
             automatic: self.automatic,
             parallel: self.parallel.max(1),
             exports: self.exports.clone(),
+            base: self.base.clone(),
         }
     }
 }
@@ -293,10 +298,16 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
             "{} to {}: {} written, {} unchanged",
             export.node, export.path, export.written, export.unchanged
         );
+        if export.pending > 0 {
+            text.push_str(&format!(", {} waiting", export.pending));
+        }
         if export.failed > 0 {
             text.push_str(&format!(", {} failed", export.failed));
         }
         ui.weak(text);
+    }
+    if action.is_none() {
+        action = pending_rows(app, ui, job.id, &status.pending);
     }
     if !status.failures.is_empty() {
         let id = ui.scope_id().with(("failures", job.id));
@@ -311,6 +322,214 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
     if let (Some(action), Some(backend)) = (action, &mut app.backend) {
         backend.send(ui.ctx(), action);
         ui.ctx().request_repaint();
+    }
+}
+
+/// The files of a job which exist with other contents and are not overwritten
+/// until the user says so: a row for each, with the buttons which confirm
+/// (like those of nodes asking to be confirmed) or discard it, and one for
+/// all. The action chosen, if one was.
+pub(crate) fn pending_rows(
+    app: &PlexureApp,
+    ui: &mut Ui,
+    job: JobId,
+    pending: &[PendingFile],
+) -> Option<UiAction> {
+    if pending.is_empty() {
+        return None;
+    }
+    let enabled = app.connected();
+    let mut action = None;
+    let warning = ui.visuals().warn_fg_color;
+    let count = pending.len();
+    let text = match count {
+        1 => "1 file exists with other contents and is not overwritten".to_owned(),
+        n => format!("{n} files exist with other contents and are not overwritten"),
+    };
+    ui.label(RichText::new(text).color(warning));
+    ui.horizontal(|ui| {
+        let all = egui::Button::new(format!("{} Confirm all ({count})", icons::CONFIRM));
+        let all = ui.add_enabled(enabled, all);
+        all.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, "confirm all files")
+        });
+        if all.on_hover_text("Overwrite all of them").clicked() {
+            action = Some(UiAction::ConfirmExports { job, paths: None });
+        }
+        let drop = egui::Button::new(format!("{} Discard all", icons::CLEAR)).small();
+        let drop = ui.add_enabled(enabled, drop);
+        drop.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, "discard all files")
+        });
+        if drop
+            .on_hover_text("Keep the files as they are, and forget the new ones")
+            .clicked()
+        {
+            action = Some(UiAction::DiscardExports { job, paths: None });
+        }
+    });
+    for file in pending {
+        ui.horizontal(|ui| {
+            let confirm = ui.add_enabled(enabled, egui::Button::new(icons::CONFIRM));
+            confirm.widget_info(|| {
+                let label = format!("confirm {}", file.path);
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+            });
+            if confirm
+                .on_hover_text("Confirm: overwrite this file")
+                .clicked()
+            {
+                let paths = Some(vec![file.path.clone()]);
+                action = Some(UiAction::ConfirmExports { job, paths });
+            }
+            let drop = ui.add_enabled(enabled, egui::Button::new(icons::CLEAR));
+            drop.widget_info(|| {
+                let label = format!("discard {}", file.path);
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+            });
+            if drop
+                .on_hover_text("Keep the file as it is, and forget the new one")
+                .clicked()
+            {
+                let paths = Some(vec![file.path.clone()]);
+                action = Some(UiAction::DiscardExports { job, paths });
+            }
+            ui.label(&file.path);
+            ui.weak(&file.combination);
+        });
+    }
+    action
+}
+
+/// What the base directory is, as a row: its path (the root, unless one was
+/// chosen), a button to choose a folder and one to go back to the root.
+/// `goes` says which editor the folder is for.
+pub(crate) fn base_row(app: &mut PlexureApp, ui: &mut Ui, base: &mut Option<String>, goes: BaseOf) {
+    let root = app.snapshot.root.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Base directory:");
+        match base.as_deref() {
+            Some(chosen) => {
+                let full = std::path::Path::new(&root).join(chosen);
+                ui.label(full.display().to_string())
+            }
+            None => ui.label(RichText::new(format!("the root {root}").trim_end()).weak()),
+        }
+        .on_hover_text("The paths of the files are relative to it");
+        let pick = ui.button("Folder…");
+        pick.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "choose base directory")
+        });
+        if pick
+            .on_hover_text("Choose the directory the files go below")
+            .clicked()
+        {
+            let start = match base.as_deref() {
+                Some(chosen) => std::path::Path::new(&root).join(chosen),
+                None => std::path::PathBuf::from(&root),
+            };
+            let start = start.display().to_string();
+            app.path_dialog = Some(crate::path_dialog::PathDialog::for_export_folder(
+                app.snapshot.graph_version,
+                start,
+                goes,
+            ));
+        }
+        let back = ui.add_enabled(base.is_some(), egui::Button::new("Root"));
+        back.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, base.is_some(), "base directory to root")
+        });
+        if back.on_hover_text("Use the root again").clicked() {
+            *base = None;
+        }
+    });
+}
+
+/// Which editor a folder picked is the base directory of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaseOf {
+    /// The job editor.
+    Job,
+    /// The window of "Export…" and "Add exporter…" of a tab.
+    Export,
+}
+
+/// The base a folder is: relative to the root if below it (`None` for the
+/// root itself), else the folder as it is.
+pub(crate) fn base_of(root: Option<&str>, folder: &str) -> Option<String> {
+    let folder = folder.trim_end_matches('/');
+    let below = root.and_then(|root| {
+        std::path::Path::new(folder)
+            .strip_prefix(root.trim_end_matches('/'))
+            .ok()
+    });
+    match below {
+        Some(rest) if rest.as_os_str().is_empty() => None,
+        Some(rest) => Some(rest.display().to_string()),
+        None => Some(folder.to_owned()),
+    }
+}
+
+/// The folder picked for the base directory of the job editor.
+pub(crate) fn base_chosen(app: &mut PlexureApp, folder: &str) {
+    let base = base_of(app.snapshot.root.as_deref(), folder);
+    if let Some(editor) = &mut app.jobs.editor {
+        editor.base = base;
+    }
+}
+
+/// Says whether `name` is exported (a checkbox) and by which pattern (a
+/// field, empty to use `default`, with the `reason` the pattern is refused
+/// under it).
+fn export_row(
+    ui: &mut Ui,
+    exports: &mut Vec<Export>,
+    name: &str,
+    at: Option<usize>,
+    default: &str,
+    reason: Option<&str>,
+) {
+    let mut on = at.is_some();
+    let check = ui.checkbox(&mut on, format!("Export {name}"));
+    check.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("export {name}"))
+    });
+    let check = check.on_hover_text("Write its image to a file for every combination");
+    if check.changed() {
+        match (on, at) {
+            (true, None) => exports.push(Export {
+                node: name.to_owned(),
+                path: String::new(),
+                plot: None,
+            }),
+            (false, Some(i)) => {
+                exports.remove(i);
+            }
+            _ => {}
+        }
+        return;
+    }
+    let Some(i) = at else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label("    Pattern:");
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut exports[i].path)
+                .hint_text(default)
+                .desired_width(280.0),
+        );
+        field.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("path of {name}"))
+        });
+        field.on_hover_text(
+            "Relative to the base directory; directories may have placeholders too. \
+             Empty: the pattern shown",
+        );
+    });
+    if let Some(reason) = reason {
+        let color = ui.visuals().error_fg_color;
+        ui.label(RichText::new(reason).color(color));
     }
 }
 
@@ -380,36 +599,21 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         .filter_map(|name| graph.nodes().iter().find(|n| &n.name == name).map(|n| n.id))
         .collect();
 
-    // Where the images and plots among them are written, if they are.
-    for name in &targets_named(&editor, &graph) {
-        let at = editor.exports.iter().position(|e| &e.node == name);
-        let mut path = at.map(|i| editor.exports[i].path.clone());
-        ui.horizontal(|ui| {
-            ui.label(format!("Write {name} to:"));
-            let mut text = path.clone().unwrap_or_default();
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .hint_text("exports/{node}_{index}.png, or empty")
-                    .desired_width(240.0),
-            );
-            field.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("path of {name}"))
-            });
-            if field.changed() {
-                path = Some(text);
-            }
-        });
-        match (at, path) {
-            (Some(i), Some(p)) if p.trim().is_empty() => {
-                editor.exports.remove(i);
-            }
-            (Some(i), Some(p)) => editor.exports[i].path = p,
-            (None, Some(p)) if !p.trim().is_empty() => editor.exports.push(job::Export {
-                node: name.clone(),
-                path: p,
-                plot: None,
-            }),
-            _ => {}
+    // The images and plots among them may be written to files.
+    let exportable = targets_named(&editor, &graph);
+    // Exports of targets which are not (or no longer) there do not count.
+    editor.exports.retain(|e| exportable.contains(&e.node));
+    if !exportable.is_empty() {
+        let mut base = editor.base.take();
+        base_row(app, ui, &mut base, BaseOf::Job);
+        editor.base = base;
+        let before = editor.job();
+        let problems = before.export_problems(&graph, &params);
+        for name in &exportable {
+            let at = editor.exports.iter().position(|e| &e.node == name);
+            let default = before.default_pattern(&graph, &params, name);
+            let reason = at.and_then(|i| problems.get(i).cloned().flatten());
+            export_row(ui, &mut editor.exports, name, at, &default, reason.as_deref());
         }
     }
     let confirm = job::confirm_nodes(&graph, &targets);

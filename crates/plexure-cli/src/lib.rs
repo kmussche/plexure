@@ -58,6 +58,35 @@ pub enum DatabaseCommand {
     },
 }
 
+/// What can be done to the files a job would write over others.
+#[derive(Debug, Subcommand)]
+pub enum JobFiles {
+    /// Write the files of a job which exist with other contents (`plexure job`
+    /// lists them as pending), replacing them: those named, else all. Ask the
+    /// user first.
+    Confirm {
+        /// The job.
+        id: u64,
+        /// Paths as `plexure job` lists them, relative to the job's base
+        /// directory.
+        paths: Vec<String>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Drop those files without writing them.
+    Discard {
+        /// The job.
+        id: u64,
+        paths: Vec<String>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print the user documentation: decorators, types and examples.
@@ -289,9 +318,12 @@ pub enum Command {
     /// combination of values of their parameters, in the background, without
     /// changing the values of the session: `plexure job fit p=1,2,3 q=0:1:0.25
     /// mode=*` (values separated by commas, `START:STOP:STEP`, or `*` for every
-    /// choice). Without nodes, list the jobs of the file.
-    #[command(alias = "sweep")]
+    /// choice). Without nodes, list the jobs of the file, with the files they
+    /// would not overwrite without asking (`plexure job confirm ID`).
+    #[command(alias = "sweep", args_conflicts_with_subcommands = true)]
     Job {
+        #[command(subcommand)]
+        files: Option<JobFiles>,
         /// The nodes to compute, separated by commas.
         nodes: Option<String>,
         /// The values of a parameter, as `NAME=VALUES`; parameters not given

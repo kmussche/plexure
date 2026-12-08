@@ -1392,7 +1392,13 @@ async fn jobs_are_only_saved_by_whom_may_change_the_root() {
         targets: vec!["compute".into()],
         ..Default::default()
     };
-    for action in [UiAction::SaveJob { job, freeze: None }, UiAction::DeleteJob { id: 1 }] {
+    let actions = [
+        UiAction::SaveJob { job, freeze: None },
+        UiAction::DeleteJob { id: 1 },
+        UiAction::ConfirmExports { job: 1, paths: None },
+        UiAction::DiscardExports { job: 1, paths: None },
+    ];
+    for action in actions {
         let mut request = act(action);
         request
             .headers_mut()
@@ -3266,7 +3272,7 @@ fn a_plot_is_written_as_svg_or_pixels() {
 }
 
 #[test]
-fn an_unchanged_result_does_not_touch_its_file_and_changed_code_rewrites_it() {
+fn an_unchanged_result_does_not_touch_its_file_and_changed_code_waits_to_rewrite_it() {
     let path = script(PICTURES);
     let Some(session) = exporting_session(&path) else {
         return;
@@ -3298,7 +3304,14 @@ fn an_unchanged_result_does_not_touch_its_file_and_changed_code_rewrites_it() {
     std::fs::write(&path, PICTURES.replace("(level, tint, 0)", "(level, tint, 9)")).unwrap();
     session.reload();
     session.wait_loaded();
-    wait(1, 0);
+    // It would change a file, which waits for the user.
+    let snapshot = wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| j.finished() && j.exports[0].pending == 1)
+    });
+    assert_eq!(read_png(&file).3[..3], [7, 3, 0]);
+    let status = &snapshot.jobs[0];
+    assert_eq!(status.pending[0].path, "s_7.png");
+    assert_eq!(session.confirm_exports(status.job.id, None), 1);
     assert_eq!(read_png(&file).3[..3], [7, 3, 9]);
 }
 
@@ -3342,6 +3355,142 @@ fn the_values_of_an_export_from_a_tab_stay_as_they_were() {
             && file.exists()
     });
     assert_eq!(read_png(&file).3[..3], [30, 6, 0]);
+}
+
+/// Over all its combinations, with `files` of them written, waiting or failed.
+fn settled(files: u64) -> impl Fn(&Snapshot) -> bool {
+    move |s| {
+        let Some(status) = s.jobs.first() else {
+            return false;
+        };
+        let e = &status.exports[0];
+        status.finished() && e.written + e.unchanged + e.pending + e.failed == files
+    }
+}
+
+#[test]
+fn a_file_which_exists_with_other_contents_waits_until_it_is_confirmed() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    for level in [1, 2, 3] {
+        std::fs::write(dir.join(format!("out/l{level}.png")), b"mine").unwrap();
+    }
+    let job = job_exporting(
+        "shade",
+        "out/l{level}.png",
+        vec![values_of("level", &["1", "2", "3", "4"]), values_of("tint", &["9"])],
+    );
+    session.start_job(job).unwrap();
+    let snapshot = wait_until(&session, settled(4));
+    let status = &snapshot.jobs[0];
+    let e = &status.exports[0];
+    assert_eq!((e.written, e.unchanged, e.pending, e.failed), (1, 0, 3, 0), "{status:#?}");
+    // The new file is written, the others are as they were.
+    assert_eq!(read_png(&dir.join("out/l4.png")).3[..1], [4]);
+    for level in [1, 2, 3] {
+        assert_eq!(std::fs::read(dir.join(format!("out/l{level}.png"))).unwrap(), b"mine");
+    }
+    let mut waiting: Vec<_> = status.pending.iter().map(|f| f.path.clone()).collect();
+    waiting.sort();
+    assert_eq!(waiting, ["out/l1.png", "out/l2.png", "out/l3.png"]);
+    assert!(status.pending[0].combination.starts_with("level="));
+    let id = status.job.id;
+    // One of them, by path.
+    assert_eq!(session.confirm_exports(id, Some(&["out/l2.png".to_owned()])), 1);
+    assert_eq!(read_png(&dir.join("out/l2.png")).3[..1], [2]);
+    assert_eq!(std::fs::read(dir.join("out/l1.png")).unwrap(), b"mine");
+    let now = session.snapshot();
+    assert_eq!((now.jobs[0].exports[0].written, now.jobs[0].exports[0].pending), (2, 2));
+    // Discarded, one stays as it is and is not asked about again.
+    assert_eq!(session.discard_exports(id, Some(&["out/l1.png".to_owned()])), 1);
+    assert_eq!(std::fs::read(dir.join("out/l1.png")).unwrap(), b"mine");
+    // The command line says the rest.
+    let answer = session
+        .job_command(&plexure_core::command::JobAction::ConfirmFiles {
+            id,
+            paths: Vec::new(),
+        })
+        .unwrap();
+    let plexure_core::command::Answer::Jobs(jobs) = answer else {
+        panic!("jobs")
+    };
+    assert!(jobs[0].pending.is_empty());
+    assert_eq!(read_png(&dir.join("out/l3.png")).3[..1], [3]);
+    assert_eq!(std::fs::read(dir.join("out/l1.png")).unwrap(), b"mine");
+    // Nothing is left to confirm.
+    let again = plexure_core::command::JobAction::DiscardFiles {
+        id,
+        paths: Vec::new(),
+    };
+    assert!(session.job_command(&again).is_err());
+}
+
+#[test]
+fn files_which_are_as_they_would_be_are_not_asked_about() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let axes = || vec![values_of("level", &["1"]), values_of("tint", &["1"])];
+    let job = || job_exporting("shade", "{level}.png", axes());
+    session.start_job(job()).unwrap();
+    wait_until(&session, settled(1));
+    session.cancel_job(1);
+    session.start_job(job()).unwrap();
+    let snapshot = wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| j.finished() && j.exports[0].unchanged == 1)
+    });
+    assert!(snapshot.jobs[0].pending.is_empty());
+}
+
+#[test]
+fn a_base_directory_holds_the_files_and_the_directories_of_the_pattern() {
+    let path = script(PICTURES);
+    let Some(session) = exporting_session(&path) else {
+        return;
+    };
+    let dir = path.parent().unwrap();
+    let mut job = job_exporting(
+        "shade",
+        "tint{tint}/level{level}.png",
+        vec![values_of("level", &["1", "2"]), values_of("tint", &["5"])],
+    );
+    job.base = Some("results/run".into());
+    session.start_job(job).unwrap();
+    wait_until(&session, settled(2));
+    for level in [1, 2] {
+        read_png(&dir.join(format!("results/run/tint5/level{level}.png")));
+    }
+    // An empty path is the default pattern, here with the level only.
+    session.cancel_job(1);
+    let axes = vec![values_of("level", &["7", "8"]), values_of("tint", &["1"])];
+    let mut job = job_exporting("shade", "", axes);
+    job.exports[0].path.clear();
+    session.start_job(job).unwrap();
+    let snapshot = wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| j.finished() && j.exports[0].written == 2)
+    });
+    assert_eq!(snapshot.jobs[0].exports[0].path, "{node}_{level}.png");
+    read_png(&dir.join("shade_7.png"));
+    // A base elsewhere is for those who may write anywhere only.
+    let outside = std::env::temp_dir().join(format!("plexure-base-{}", std::process::id()));
+    let axes = vec![values_of("level", &["1"]), values_of("tint", &["1"])];
+    let mut elsewhere = job_exporting("shade", "x.png", axes);
+    elsewhere.base = Some(outside.display().to_string());
+    let why = session.start_job_for(0, None, true, elsewhere.clone()).unwrap_err();
+    assert!(why.join("; ").contains("outside"), "{why:?}");
+    assert!(!outside.exists());
+    session.cancel_job(1);
+    session.start_job(elsewhere).unwrap();
+    wait_until(&session, |s| {
+        s.jobs.first().is_some_and(|j| j.finished() && j.exports[0].written == 1)
+    });
+    read_png(&outside.join("x.png"));
+    std::fs::remove_dir_all(outside).unwrap();
 }
 
 #[test]

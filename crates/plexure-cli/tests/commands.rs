@@ -980,6 +980,12 @@ fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     let (code, _, stderr) = project.run(&["job", "--cancel", "7"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("no job 7"), "{stderr}");
+    // Files waiting to be overwritten are confirmed or discarded by job and path.
+    for what in ["confirm", "discard"] {
+        let (code, _, stderr) = project.run(&["job", what, "2", "a/b.png"]);
+        assert_eq!(code, 1);
+        assert!(stderr.contains("job 2 has no such file waiting"), "{what}: {stderr}");
+    }
 
     // Saved, a job is an automatic one, in the database: a new session has it.
     let saved = project.ok(&["job", "total", "total.count=1,2", "--save"]);

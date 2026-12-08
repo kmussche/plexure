@@ -13,7 +13,8 @@
 mod export;
 
 pub use export::{
-    Export, ExportStatus, ExportTask, Format, Part, Piece, Rendered, Written, check as check_export, parse_template, sanitize,
+    Export, ExportStatus, ExportTask, Format, Held, Part, PendingFile, Piece, Rendered, Written,
+    check as check_export, default_pattern, parse_template, sanitize,
 };
 
 use crate::contexts::FIRST_SESSION_CONTEXT;
@@ -96,6 +97,11 @@ pub struct Job {
     /// Results of targets written to files, for every combination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exports: Vec<Export>,
+    /// The directory the paths of the exports are relative to: relative to the
+    /// root of the session, or absolute. `None` is the root, whichever it is
+    /// at the time of writing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 fn one() -> u32 {
@@ -113,6 +119,7 @@ impl Default for Job {
             automatic: false,
             parallel: 1,
             exports: Vec::new(),
+            base: None,
         }
     }
 }
@@ -156,6 +163,10 @@ pub struct JobStatus {
     /// written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub export_failures: Vec<JobFailure>,
+    /// Files which exist with other bytes and wait to be confirmed (or
+    /// discarded).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<PendingFile>,
 }
 
 impl JobStatus {
@@ -230,31 +241,14 @@ impl Job {
                 ));
             }
         }
-        let offered = offered_parameters(&wide, &targets);
-        let mut axes: Vec<(ParamKey, Vec<String>)> = Vec::new();
-        for axis in &self.axes {
-            let key = offered.iter().copied().find(|&key| {
-                wide.parameter_label(key) == axis.label && wide.parameter_type(key) == axis.ty
-            });
-            let Some(key) = key else {
-                if !targets.is_empty() {
-                    warnings.push(format!(
-                        "the parameter `{}` is gone, or no node computed depends on it",
-                        axis.label
-                    ));
-                }
-                continue;
-            };
-            if axes.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            let param = params.iter().find(|p| p.key == key);
-            match expand(&wide, key, param, &axis.values) {
-                Ok(values) => axes.push((key, values)),
-                Err(why) => errors.push(format!("{}: {why}", axis.label)),
-            }
-        }
+        let axes = self.expand_axes(&wide, params, &targets, &mut warnings, &mut errors);
         let labels: Vec<String> = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
+        let varying: Vec<(&str, usize)> = labels
+            .iter()
+            .zip(&axes)
+            .filter(|(_, (_, values))| values.len() > 1)
+            .map(|(label, (_, values))| (label.as_str(), values.len()))
+            .collect();
         let mut exports = Vec::new();
         for (index, export) in self.exports.iter().enumerate() {
             let Some(node) = node_named(&wide, &export.node) else {
@@ -272,12 +266,13 @@ impl Job {
                 continue;
             }
             let known = labels.iter().map(String::as_str).collect();
-            match export::check(export, wide.node(node), &known) {
-                Ok((format, parts)) => exports.push(ResolvedExport {
+            match export::check(export, wide.node(node), &known, &varying) {
+                Ok((format, parts, pattern)) => exports.push(ResolvedExport {
                     index,
                     node,
                     parts,
                     format,
+                    pattern,
                 }),
                 Err(why) => errors.push(why),
             }
@@ -298,6 +293,90 @@ impl Job {
             return Err(vec![why]);
         }
         Ok(resolved)
+    }
+}
+
+impl Job {
+    /// The values of the axes which `targets` depend on, as `graph` (all
+    /// branches) has them.
+    fn expand_axes(
+        &self,
+        wide: &Graph,
+        params: &[Param],
+        targets: &[NodeId],
+        warnings: &mut Vec<String>,
+        errors: &mut Vec<String>,
+    ) -> Vec<(ParamKey, Vec<String>)> {
+        let offered = offered_parameters(wide, targets);
+        let mut axes: Vec<(ParamKey, Vec<String>)> = Vec::new();
+        for axis in &self.axes {
+            let key = offered.iter().copied().find(|&key| {
+                wide.parameter_label(key) == axis.label && wide.parameter_type(key) == axis.ty
+            });
+            let Some(key) = key else {
+                if !targets.is_empty() {
+                    warnings.push(format!(
+                        "the parameter `{}` is gone, or no node computed depends on it",
+                        axis.label
+                    ));
+                }
+                continue;
+            };
+            if axes.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let param = params.iter().find(|p| p.key == key);
+            match expand(wide, key, param, &axis.values) {
+                Ok(values) => axes.push((key, values)),
+                Err(why) => errors.push(format!("{}: {why}", axis.label)),
+            }
+        }
+        axes
+    }
+
+    /// The labels of the axes of this job as they are now, and those with
+    /// more than one value, with how many (quietly: `resolve` tells what is
+    /// wrong with them).
+    fn quiet_axes(&self, wide: &Graph, params: &[Param]) -> (Vec<String>, Vec<(String, usize)>) {
+        let targets: Vec<NodeId> = self
+            .targets
+            .iter()
+            .filter_map(|name| node_named(wide, name))
+            .collect();
+        let axes = self.expand_axes(wide, params, &targets, &mut Vec::new(), &mut Vec::new());
+        let labels = axes.iter().map(|(k, _)| wide.parameter_label(*k)).collect();
+        let varying = axes
+            .iter()
+            .filter(|(_, values)| values.len() > 1)
+            .map(|(key, values)| (wide.parameter_label(*key), values.len()))
+            .collect();
+        (labels, varying)
+    }
+
+    /// The pattern the export of `node` has while its path is empty (see
+    /// [`default_pattern`]), for the axes of this job as they are now.
+    pub fn default_pattern(&self, graph: &Graph, params: &[Param], node: &str) -> String {
+        let wide = graph.all_branches();
+        let (_, varying) = self.quiet_axes(&wide, params);
+        let varying: Vec<&str> = varying.iter().map(|(label, _)| label.as_str()).collect();
+        let batch = node_named(&wide, node)
+            .and_then(|id| wide.node(id))
+            .is_some_and(|n| n.image.as_ref().is_some_and(|i| i.batch.is_some()));
+        default_pattern(batch, &varying)
+    }
+
+    /// Why each of the exports of this job is refused (`None`: it is fine), in
+    /// the order of [`Self::exports`], for the editor to say under its field.
+    pub fn export_problems(&self, graph: &Graph, params: &[Param]) -> Vec<Option<String>> {
+        let wide = graph.all_branches();
+        let (labels, varying) = self.quiet_axes(&wide, params);
+        let known: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+        let varying: Vec<(&str, usize)> = varying.iter().map(|(l, n)| (l.as_str(), *n)).collect();
+        let checked = |export: &Export| {
+            let node = node_named(&wide, &export.node).and_then(|id| wide.node(id));
+            export::check(export, node, &known, &varying).err()
+        };
+        self.exports.iter().map(checked).collect()
     }
 }
 
@@ -375,6 +454,8 @@ pub struct ResolvedExport {
     pub node: NodeId,
     pub parts: Vec<export::Part>,
     pub format: Format,
+    /// What it writes by: its path, or the default pattern if that is empty.
+    pub pattern: String,
 }
 
 impl ResolvedJob {
@@ -399,7 +480,7 @@ impl ResolvedJob {
     }
 
     /// Where combination `index` writes the result of export `export` of
-    /// `exports` (the job's), relative to the directory of the script.
+    /// `exports` (the job's), relative to the base directory.
     pub fn path(&self, graph: &Graph, export: &ResolvedExport, index: usize) -> Rendered {
         let values = self.combination(index);
         let name = graph.node(export.node).map_or("", |n| n.name.as_str());
@@ -711,6 +792,32 @@ struct Running {
     /// What each of the job's exports wrote in this pass.
     exports: Vec<ExportStatus>,
     export_failures: Vec<JobFailure>,
+    /// Files which exist with other bytes, kept until confirmed or discarded:
+    /// of this pass.
+    held: Vec<HeldFile>,
+}
+
+/// A file of a pass which waits for the user.
+#[derive(Debug)]
+struct HeldFile {
+    /// Its place in [`Job::exports`].
+    export: usize,
+    /// `label=value, …` of the combination.
+    combination: String,
+    file: Held,
+}
+
+/// A file the user confirmed, to be written: from [`Jobs::take_held`].
+#[derive(Debug)]
+pub struct Confirmed {
+    pub job: JobId,
+    /// Its place in the job's exports.
+    pub export: usize,
+    pub combination: String,
+    pub file: Held,
+    /// The job was started by someone who may only write below the root.
+    pub confined: bool,
+    pub base: Option<String>,
 }
 
 impl Running {
@@ -730,13 +837,30 @@ impl Running {
             confined: false,
             exports: Vec::new(),
             export_failures: Vec::new(),
+            held: Vec::new(),
         }
         .with_exports()
     }
 
     fn with_exports(mut self) -> Self {
-        self.exports = self.job.exports.iter().map(ExportStatus::new).collect();
+        self.exports = self.export_statuses();
         self
+    }
+
+    /// Nothing done yet, by what each export writes by.
+    fn export_statuses(&self) -> Vec<ExportStatus> {
+        let patterns = |index: usize, export: &Export| {
+            let resolved = self.resolved.as_ref().ok();
+            let found = resolved.and_then(|r| r.exports.iter().find(|e| e.index == index));
+            match found {
+                Some(found) => found.pattern.clone(),
+                None => export.path.clone(),
+            }
+        };
+        let exports = self.job.exports.iter().enumerate();
+        exports
+            .map(|(i, export)| ExportStatus::new(export, &patterns(i, export)))
+            .collect()
     }
 
     /// Goes over the combinations from the start again. What is underway
@@ -748,8 +872,9 @@ impl Running {
         self.done = 0;
         self.failed = 0;
         self.failures.clear();
-        self.exports = self.job.exports.iter().map(ExportStatus::new).collect();
+        self.exports = self.export_statuses();
         self.export_failures.clear();
+        self.held.clear();
     }
 
     fn total(&self) -> usize {
@@ -920,6 +1045,7 @@ fn export_tasks(
                     run,
                     info,
                     path: resolved.path(graph, export, each.index),
+                    base: running.job.base.clone(),
                     format: export.format,
                     plot,
                     confined: running.confined,
@@ -1136,7 +1262,7 @@ impl Jobs {
     /// Notes what came of task `task`: the combination which waited for it
     /// goes on once all of its files are done. A file which was not written
     /// fails that export of the combination, not the job.
-    pub fn exported(&mut self, task: u64, result: Result<Written, String>) {
+    pub fn exported(&mut self, task: u64, result: Result<Written, String>, held: Vec<Held>) {
         let Some((job, context, export)) = self.pending.remove(&task) else {
             return;
         };
@@ -1157,6 +1283,19 @@ impl Jobs {
                     status.written += done.written;
                     status.unchanged += done.unchanged;
                 }
+                let combination = match &running.resolved {
+                    Ok(resolved) => resolved.describe(each.index),
+                    Err(_) => String::new(),
+                };
+                for file in held {
+                    // A newer file for the same path replaces the older.
+                    running.held.retain(|h| h.file.target != file.target);
+                    running.held.push(HeldFile {
+                        export,
+                        combination: combination.clone(),
+                        file,
+                    });
+                }
             }
             Err(why) => {
                 let index = each.index;
@@ -1167,6 +1306,68 @@ impl Jobs {
                 let node = running.job.exports.get(export).map_or("", |e| e.node.as_str());
                 let message = format!("{node}: {why}");
                 running.export_failed(export, values, message);
+            }
+        }
+    }
+
+    /// The files of job `job` the user confirmed, taken out of the waiting
+    /// ones: those of `paths` (relative to the base directory), all if `None`.
+    /// Each is to be written and answered with [`Self::confirmed`].
+    pub fn take_held(&mut self, job: JobId, paths: Option<&[String]>) -> Vec<Confirmed> {
+        let Some(running) = self.list.iter_mut().find(|r| r.job.id == job) else {
+            return Vec::new();
+        };
+        let wanted = |h: &HeldFile| paths.is_none_or(|p| p.contains(&h.file.path));
+        let (taken, kept): (Vec<HeldFile>, Vec<HeldFile>) =
+            std::mem::take(&mut running.held).into_iter().partition(wanted);
+        running.held = kept;
+        taken
+            .into_iter()
+            .map(|h| Confirmed {
+                job,
+                export: h.export,
+                combination: h.combination,
+                file: h.file,
+                confined: running.confined,
+                base: running.job.base.clone(),
+            })
+            .collect()
+    }
+
+    /// Drops the waiting files of job `job` of `paths` (all if `None`); how
+    /// many.
+    pub fn discard_held(&mut self, job: JobId, paths: Option<&[String]>) -> usize {
+        let Some(running) = self.list.iter_mut().find(|r| r.job.id == job) else {
+            return 0;
+        };
+        let before = running.held.len();
+        running
+            .held
+            .retain(|h| !paths.is_none_or(|p| p.contains(&h.file.path)));
+        before - running.held.len()
+    }
+
+    /// Notes what came of writing a [`Confirmed`] file.
+    pub fn confirmed(&mut self, confirmed: &Confirmed, result: Result<Written, String>) {
+        let Some(running) = self.list.iter_mut().find(|r| r.job.id == confirmed.job) else {
+            return;
+        };
+        match result {
+            Ok(done) => {
+                if let Some(status) = running.exports.get_mut(confirmed.export) {
+                    status.written += done.written;
+                    status.unchanged += done.unchanged;
+                }
+            }
+            Err(why) => {
+                let node = running
+                    .job
+                    .exports
+                    .get(confirmed.export)
+                    .map_or("", |e| e.node.as_str());
+                let message = format!("{node}: {why}");
+                let combination = confirmed.combination.clone();
+                running.export_failed(confirmed.export, combination, message);
             }
         }
     }
@@ -1256,8 +1457,25 @@ impl Jobs {
                     current,
                     problems,
                     broken,
-                    exports: running.exports.clone(),
+                    exports: running
+                        .exports
+                        .iter()
+                        .enumerate()
+                        .map(|(i, status)| ExportStatus {
+                            pending: running.held.iter().filter(|h| h.export == i).count() as u64,
+                            ..status.clone()
+                        })
+                        .collect(),
                     export_failures: running.export_failures.clone(),
+                    pending: running
+                        .held
+                        .iter()
+                        .map(|h| PendingFile {
+                            node: running.job.exports[h.export].node.clone(),
+                            path: h.file.path.clone(),
+                            combination: h.combination.clone(),
+                        })
+                        .collect(),
                 }
             })
             .collect()

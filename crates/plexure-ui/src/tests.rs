@@ -6967,18 +6967,21 @@ fn the_export_window_shows_the_first_file_and_starts_a_job_of_the_values_shown()
     tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
     harness.get_by_label("Export…").click();
     steps(&mut harness);
-    assert!(has(&harness, "First file: exports/shot.png"));
+    // Below the root, by a default pattern which is the hint of the field.
+    assert!(has(&harness, "First file: shot.png"));
+    assert!(has(&harness, "the root"));
     // A path which makes no sense is told, and nothing is started.
+    type_in_field(&mut harness, "path of the export", "shot.pn");
+    assert!(has(&harness, "has to end in"));
+    assert!(!enabled(&harness, "export"));
     harness.get_by_label("path of the export").focus();
     steps(&mut harness);
-    for _ in 0..4 {
+    for _ in 0..7 {
         harness.key_press(egui::Key::Backspace);
     }
     steps(&mut harness);
-    assert!(has(&harness, "has to end in", ));
-    assert!(!enabled(&harness, "export"));
-    type_in_field(&mut harness, "path of the export", "_f{frequency}.png");
-    assert!(has(&harness, "First file: exports/shot_f1.png"));
+    type_in_field(&mut harness, "path of the export", "d/shot_f{frequency}.png");
+    assert!(has(&harness, "First file: d/shot_f1.png"));
     harness.get_by_label("export").click();
     steps(&mut harness);
     let state = mock.0.borrow();
@@ -6988,11 +6991,131 @@ fn the_export_window_shows_the_first_file_and_starts_a_job_of_the_values_shown()
         state.calls
     );
     let job = state.jobs.statuses().remove(0).job;
-    assert_eq!(job.exports[0].path, "exports/{node}_f{frequency}.png");
+    assert_eq!(job.exports[0].path, "d/shot_f{frequency}.png");
+    assert_eq!(job.base, None);
     assert!(!job.automatic);
     drop(state);
-    // The window closes.
-    assert!(harness.query_by_label("export").is_none());
+    // The window goes on with the job.
+    assert!(has(&harness, "shot: writing"));
+}
+
+#[test]
+fn a_pattern_without_the_parameter_which_varies_is_refused_in_the_job_editor() {
+    use plexure_core::ViewKind;
+    let mut g = GraphBuilder::new();
+    let frequency = g.add_parameter("int", Some("frequency".into()));
+    let param = input("f", "int", Binding::Parameter { parameter: frequency });
+    let shot = g.add_node("shot", None, vec![param], "PIL.Image.Image").unwrap();
+    g.nodes[shot.0].view = Some(ViewKind::Image);
+    g.nodes[shot.0].storage.cache = true;
+    let (_mock, mut harness) = connected(g.build().unwrap());
+    steps(&mut harness);
+    harness.get_by_label("details of shot").click();
+    steps(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "job shot")
+        .click();
+    steps(&mut harness);
+    // Base directory: the root by default.
+    assert!(has(&harness, "the root"));
+    assert!(!has(&harness, "path of shot"));
+    harness.get_by_label("export shot").click();
+    steps(&mut harness);
+    harness.get_by_label("vary frequency").click();
+    steps(&mut harness);
+    type_in_field(&mut harness, "values of frequency", "1, 2, 3");
+    assert!(has(&harness, "3 combinations"));
+    // Empty, the default is used, and it names what varies.
+    assert!(enabled(&harness, "start job"));
+    // A pattern which gives the combinations one file is refused, at the field.
+    type_in_field(&mut harness, "path of shot", "x.png");
+    assert!(has(&harness, "`{frequency}` is missing"));
+    assert!(has(&harness, "3 values of frequency"));
+    assert!(!enabled(&harness, "start job"));
+    // In a directory it counts.
+    harness.get_by_label("path of shot").focus();
+    steps(&mut harness);
+    for _ in 0..5 {
+        harness.key_press(egui::Key::Backspace);
+    }
+    steps(&mut harness);
+    type_in_field(&mut harness, "path of shot", "f{frequency}/x.png");
+    assert!(!has(&harness, "is missing"));
+    assert!(enabled(&harness, "start job"));
+    // Unticked, nothing is exported.
+    harness.get_by_label("export shot").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "path of shot"));
+}
+
+/// The "Export…" window of `shot` started a job, and the session found the
+/// picture done and a file in the way.
+fn export_with_a_file_in_the_way() -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = export_graph();
+    tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
+    harness.get_by_label("Export…").click();
+    steps(&mut harness);
+    harness.get_by_label("export").click();
+    steps(&mut harness);
+    mock.update(|s| {
+        for _ in 0..3 {
+            s.jobs.advance(&mut s.engine, true);
+        }
+        let task = s.jobs.take_exports().remove(0);
+        let held = plexure_core::Held {
+            path: "shot.png".into(),
+            target: "/srv/root/shot.png".into(),
+            bytes: std::sync::Arc::new(vec![1]),
+        };
+        let written = plexure_core::Written {
+            pending: 1,
+            ..Default::default()
+        };
+        s.jobs.exported(task.id, Ok(written), vec![held]);
+    });
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn count_of(harness: &Harness<'static, PlexureApp>, label: &str) -> usize {
+    harness.query_all_by_label(label).count()
+}
+
+#[test]
+fn files_which_would_be_overwritten_wait_for_a_click_which_can_discard_them() {
+    let (mock, mut harness) = export_with_a_file_in_the_way();
+    assert!(has(&harness, "1 file exists with other contents and is not overwritten"));
+    // The window and the panel both have the buttons.
+    assert_eq!(count_of(&harness, "confirm shot.png"), 2);
+    harness
+        .get_all_by_label("discard shot.png")
+        .next()
+        .unwrap()
+        .click();
+    steps(&mut harness);
+    let calls = mock.0.borrow().calls.clone();
+    assert!(
+        calls.contains(&"discard exports of 1: Some([\"shot.png\"])".to_owned()),
+        "{calls:?}"
+    );
+    assert_eq!(count_of(&harness, "confirm shot.png"), 0);
+}
+
+#[test]
+fn confirm_all_sends_every_path_of_the_job() {
+    let (mock, mut harness) = export_with_a_file_in_the_way();
+    harness
+        .get_all_by_label("confirm all files")
+        .next()
+        .unwrap()
+        .click();
+    steps(&mut harness);
+    let calls = mock.0.borrow().calls.clone();
+    assert!(
+        calls.contains(&"confirm exports of 1: None".to_owned()),
+        "{calls:?}"
+    );
+    assert_eq!(count_of(&harness, "confirm shot.png"), 0);
 }
 
 #[test]

@@ -115,6 +115,11 @@ pub enum JobAction {
     },
     /// Ends a job.
     Cancel { id: JobId },
+    /// Writes the files of a job which exist with other bytes: those of
+    /// `paths` (as `plexure job` lists them), all if there are none.
+    ConfirmFiles { id: JobId, paths: Vec<String> },
+    /// Drops those files instead of writing them.
+    DiscardFiles { id: JobId, paths: Vec<String> },
 }
 
 /// The values of an axis of `plexure job`: `*` is every choice, `A:B:S` the
@@ -175,8 +180,20 @@ pub fn render_jobs(jobs: &[JobStatus]) -> String {
         for export in &status.exports {
             let _ = writeln!(
                 out,
-                "  export {} to {}: {} written, {} unchanged, {} failed",
-                export.node, export.path, export.written, export.unchanged, export.failed
+                "  export {} to {}: {} written, {} unchanged, {} pending, {} failed",
+                export.node,
+                export.path,
+                export.written,
+                export.unchanged,
+                export.pending,
+                export.failed
+            );
+        }
+        for file in &status.pending {
+            let _ = writeln!(
+                out,
+                "  pending {} ({}, {}): exists with other contents; `plexure job confirm {}`",
+                file.path, file.node, file.combination, job.id
             );
         }
         for failure in &status.export_failures {

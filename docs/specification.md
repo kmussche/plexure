@@ -2080,29 +2080,51 @@ the background and without changing the values of the inputs.
 Images and plots are written to files the user names, once or whenever they change. An
 **export** of a job (`{node, path, plot}`) names a target which returns an image or a
 plot (a `PIL.Image`, `plexure.Image`, an `@image` array, matplotlib, plotnine or a
-composition) and a path template; every combination writes its file. Results which are
+composition) and a path pattern, which may be empty; every combination writes its file. Results which are
 inside structured values, overlays drawn on images and plots drawn by plugins are not
 written; an interactive plot is written as the code draws it, not at the tab's zoom.
 
-- **Paths** are relative to the directory of the script, or absolute. `{node}` is the
+- **Base directory**: `Job::base` (`base` in the JSON), by default the root of the session
+  (`None`: the directory the file browser shows, so it follows a change of root); a
+  chosen directory below the root is kept relative to it, one elsewhere absolute. Patterns
+  are relative to it. Web clients who may not change the root may only choose and write
+  below the root.
+- **Paths** (patterns) stay below the base directory: no `..`, no root or drive. `/`
+  separates directories, which may have placeholders (`{method}/f{frequency}/spectrum.png`)
+  and are made as needed. `{node}` is the
   node, `{label}` the value of the parameter with that label as entered, for each
   parameter the job has an axis for (`{{` and `}}` are braces), and `{index}` the number
   of an image in a batch: every image of a batch is written, and a path for a batch
-  needs `{index}`. In values `/`, `\`, `:` and control characters become `_`. Directories
-  are made as needed. The extension chooses the format: `.png`, `.tif` or `.tiff` for
+  needs `{index}`. In values `/`, `\`, `:` and control characters become `_`, and a
+  value which is `.` or `..` becomes `_`. An empty path means the **default pattern**,
+  which is not stored (so it follows the axes): `{node}`, then `_{label}` for each
+  parameter with more than one value in the job in the order of the axes, then `_{index}`
+  for a batch, then `.png`; `{node}.png` for a job of one combination. The extension chooses the format: `.png`, `.tif` or `.tiff` for
   images and plots, `.svg` for plots only. Images are written as the view shows them,
   `vmin` and `vmax` applied, 8 bits per channel (one for gray, two with alpha, three,
   four; TIFF has no gray with alpha, which is written as RGBA); plots are written as
   the figure's own picture, or at `plot`'s size, or as SVG.
 - **Refused** when the job is saved or started, with the reason: a node which is no
   target or returns no image or plot, an extension that does not fit the node (SVG of an
-  image), a placeholder that names nothing, no `{index}` for a batch, and two combinations
-  or exports with the same file.
+  image), a placeholder that names nothing, no `{index}` for a batch, a pattern which
+  leaves the base directory, a parameter which takes more than one value in the job and
+  has no placeholder in the pattern ("`{frequency}` is missing: the 5 values of frequency
+  would write the same file"; in a directory it counts), and, after that, two
+  combinations or exports with the same file (values which become the same once `/`, `:`
+  are replaced).
 - **Writing**: when the targets of a combination are done, the session asks the worker for
   the pictures (`ImageQuery`) like a tab would, encodes them (Rust, `png` and `tiff`) and
   writes them; the combination's context, which keeps the results, is dropped after that.
   A file already as it would be is left alone (its time does not change), a file is made
-  whole or not at all. A failure (the path, the encoding, the worker) fails that export of
+  whole or not at all. A file which **exists with other bytes is not overwritten**: it is
+  kept **pending** (path and encoded bytes, in the memory of the session, per job) until
+  the user confirms or discards it; a pending file is replaced by a newer one for the same
+  path (an automatic job going over its combinations again), and dropped with the pass
+  (Cancel, a new start, deleting the job) and when the session ends. The status has the
+  number pending per export and the list of pending files (path relative to the base,
+  node and combination). `confirm_exports {job, paths}` (`paths` absent: all of the job)
+  writes them, `discard_exports {job, paths}` drops them; both are refused to clients who
+  may not change the root. A failure (the path, the encoding, the worker) fails that export of
   that combination, not the job: the status has, for each export, how many files were
   written, were unchanged and failed in this pass, and the latest failures.
 - **Automatic jobs** keep their files up to date: after a reload, a Recompute or a
@@ -2114,23 +2136,34 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   session replaces the axes by one value each (parameters a node defines are not fixed:
   they follow from the others). Changing the inputs afterwards changes nothing.
 - **Web clients** who may not change the root (see "Changing the root") may start jobs
-  but write only below the root: the paths are checked when it starts and again when a
-  file is written (links followed); saving and deleting jobs is refused.
+  but write only below the root: the base directory and paths are checked when it starts
+  and again when a file is written (links followed); saving and deleting jobs and
+  confirming or discarding files is refused.
 - **Jobs panel** (View menu, and "🔁 Job…" in the "…" menu of a node which keeps
   results, which opens the editor with that node): each job with its progress (done
   of total, failed), what is underway, its failures and problems; Pause/Resume,
   Cancel (once) or Dismiss (finished), Edit and Delete (automatic). The editor has the
   targets, the nodes to be confirmed, the parameters the targets offer with their
-  values, the number of combinations, "At once", "Automatic", and Start or Save.
+  values, the number of combinations, "At once", "Automatic", and Start or Save. For the
+  targets which are images or plots it has the base directory (its path, "Folder…" and
+  "Root", the root by default) and for each a checkbox "Export", which shows a field for the
+  pattern, empty with the default pattern as its hint, and the reason under it if it is
+  refused (Save and Start are disabled meanwhile). A job with pending files shows a row
+  for each, with the confirm button (✔, like that of nodes asking to be confirmed) and a
+  discard button, and "Confirm all (N)" and "Discard all"; the export window of a tab, once
+  the job is sent, stays open with the same rows until the job has finished with nothing
+  waiting. `plexure job` lists pending files, `plexure job confirm ID [PATH…]` and
+  `plexure job discard ID [PATH…]` write or drop them (all of the job without paths).
 - **Export from a tab**: the context menu of an image or plot tab (not of tables, values
-  or plugin views) has "Export…" and "Add exporter…". The window has the path template
-  (default `exports/{node}.png`, `{index}` added for a batch), "Folder…" (a folder picker
-  which keeps a folder below the script's relative), for a plot its own size or a fixed one,
+  or plugin views) has "Export…" and "Add exporter…". The window has the base directory
+  (the root by default, "Folder…" picks another), the file pattern (empty, with the default
+  `{node}.png`, `{index}` added for a batch, as its hint), for a plot its own size or a fixed one,
   the `confirm` nodes the result needs (to be ticked), and the first file the path makes,
   or what is refused. "Export" starts a job once and "Add exporter" saves an automatic one,
   named like the tab, both with `freeze` set to the context the tab is shown from (its
   fixed values, its scope's or the root's) and the target's parameters fixed to what that
-  context has. The job editor has a path field for each target which is an image or plot.
+  context has. The job editor has a checkbox and pattern field for each target which is an
+  image or plot.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
   the combination; `plexure runs` adds `[job NAME: VALUES]`.
 - Actions: `save_job {job, freeze}` (an automatic job of the file shown: with the id of a saved
@@ -2138,10 +2171,11 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   `start_job {job, freeze}` (once, with an id the session gives), `pause_job {id}`,
   `resume_job {id}`, `cancel_job {id}` (which also forgets an automatic job). A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
-  parallel, exports: [{node, path, plot}]}`. Snapshots have `jobs`, the status of each job of the file shown:
+  parallel, exports: [{node, path, plot}], base}`. Snapshots have `jobs`, the status of each job of the file shown:
   the job, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
   combinations underway), `problems` and `broken` (it cannot run), `exports` (per export
-  of the job: `written`, `unchanged`, `failed`) and `export_failures`.
+  of the job: `written`, `unchanged`, `pending`, `failed`), `export_failures` and `pending`
+  (the files waiting for the user).
 
 ## Supported data types
 Only `float`, `int`, `bool`, `str`, `pathlib.Path` (see "Paths") and types with choices (see

@@ -11,7 +11,7 @@ use plexure_core::database::{
 };
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Rendered, Written, parse_template};
+use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Held, Rendered, Written, parse_template};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
@@ -311,13 +311,21 @@ impl State {
 
     /// Whether the files of the exports of `job` can be below the root.
     fn check_confined(&self, job: &Job) -> Result<(), String> {
-        let file = self.shown.path().ok_or("no file is shown")?;
-        let base = file.parent().unwrap_or(Path::new("."));
+        let root = self.source.root();
+        let base = export::base_dir(root, job.base.as_deref());
+        if job.base.is_some() {
+            export::place(root, job.base.as_deref().unwrap_or(""), Some(root))?;
+        }
         for export in &job.exports {
-            // Whatever the names of parameters make of it.
-            let parts = parse_template(&export.path)?;
+            // Whatever the names of parameters make of it, and the default
+            // pattern if there is none.
+            let pattern = match export.path.trim() {
+                "" => "x.png",
+                path => path,
+            };
+            let parts = parse_template(pattern)?;
             let any = Rendered::new(&parts, &export.node, |_| Some("x".into()));
-            export::place(base, &any.path(0), Some(self.source.root()))?;
+            export::place(&base, &any.path(0), Some(root))?;
         }
         Ok(())
     }
@@ -503,6 +511,8 @@ struct ExportWork {
     file: PathBuf,
     /// Where files may go, if only below the root.
     confine: Option<PathBuf>,
+    /// The base directory of the job, which its paths are relative to.
+    base: PathBuf,
     task: ExportTask,
 }
 
@@ -1012,6 +1022,31 @@ impl Session {
         }
     }
 
+    /// Writes the files of job `id` of the file shown which exist with other
+    /// bytes: those of `paths` (relative to its base directory), all if
+    /// `None`; how many were found.
+    pub fn confirm_exports(&self, id: JobId, paths: Option<&[String]>) -> usize {
+        let mut state = self.lock();
+        let root = state.source.root().to_owned();
+        let confirmed = state.shown.jobs.take_held(id, paths);
+        let count = confirmed.len();
+        for each in confirmed {
+            let confine = each.confined.then_some(root.as_path());
+            let result = export::write(&each.file.target, &each.file.bytes, confine, true);
+            state.shown.jobs.confirmed(&each, result);
+        }
+        self.inner.publish(&mut state);
+        count
+    }
+
+    /// Drops those files instead; how many were found.
+    pub fn discard_exports(&self, id: JobId, paths: Option<&[String]>) -> usize {
+        let mut state = self.lock();
+        let count = state.shown.jobs.discard_held(id, paths);
+        self.inner.publish(&mut state);
+        count
+    }
+
     /// How the jobs of the file shown stand.
     pub fn jobs(&self) -> Vec<JobStatus> {
         self.lock().shown.jobs.statuses()
@@ -1025,6 +1060,18 @@ impl Session {
             JobAction::Cancel { id } => {
                 if !self.cancel_job(*id) {
                     return Err(format!("there is no job {id}"));
+                }
+            }
+            JobAction::ConfirmFiles { id, paths } | JobAction::DiscardFiles { id, paths } => {
+                let paths = (!paths.is_empty()).then_some(paths.as_slice());
+                let confirm = matches!(action, JobAction::ConfirmFiles { .. });
+                let found = if confirm {
+                    self.confirm_exports(*id, paths)
+                } else {
+                    self.discard_exports(*id, paths)
+                };
+                if found == 0 {
+                    return Err(format!("job {id} has no such file waiting"));
                 }
             }
             JobAction::Start {
@@ -1990,6 +2037,12 @@ impl Session {
             UiAction::CancelJob { id } => {
                 self.cancel_job(id);
             }
+            UiAction::ConfirmExports { job, paths } => {
+                self.confirm_exports(job, paths.as_deref());
+            }
+            UiAction::DiscardExports { job, paths } => {
+                self.discard_exports(job, paths.as_deref());
+            }
             UiAction::SetTheme { dark } => self.set_theme(dark),
             UiAction::SetPyodide { mode } => self.set_pyodide(mode),
             UiAction::OpenFile { file } => self.open(&file),
@@ -2244,9 +2297,14 @@ impl Inner {
                     Some(file) => work.push(ExportWork {
                         file: file.clone(),
                         confine: task.confined.then(|| root.clone()),
+                        base: export::base_dir(&root, task.base.as_deref()),
                         task,
                     }),
-                    None => computed.jobs.exported(task.id, Err("there is no file".into())),
+                    None => {
+                        computed
+                            .jobs
+                            .exported(task.id, Err("there is no file".into()), Vec::new());
+                    }
                 }
             }
         }
@@ -2302,29 +2360,37 @@ impl Inner {
         let ExportWork {
             file,
             confine,
+            base,
             task,
         } = work;
-        let result = self.export_images(&file, confine.as_deref(), &task);
+        let (result, held) = match self.export_images(&file, &base, confine.as_deref(), &task) {
+            Ok((written, held)) => (Ok(written), held),
+            Err(why) => (Err(why), Vec::new()),
+        };
         let mut state = self.lock();
         if let Some(computed) = state.computed_of(&file) {
-            computed.jobs.exported(task.id, result);
+            computed.jobs.exported(task.id, result, held);
         }
         self.publish(&mut state);
     }
 
+    /// Writes the files of `task`, below `base`; those which exist with other
+    /// bytes are not written but returned, to wait for the user.
     fn export_images(
         &self,
         file: &Path,
+        base: &Path,
         confine: Option<&Path>,
         task: &ExportTask,
-    ) -> Result<Written, String> {
+    ) -> Result<(Written, Vec<Held>), String> {
         if let Some(source) = &task.info.source {
             return Err(format!("it is drawn by `{source}`: it cannot be written"));
         }
-        let base = file.parent().unwrap_or(Path::new("."));
         let mut total = Written::default();
+        let mut held = Vec::new();
         for index in 0..task.info.batch.unwrap_or(1) {
-            let path = export::place(base, &task.path.path(index), confine)?;
+            let relative = task.path.path(index);
+            let path = export::place(base, &relative, confine)?;
             let query = ImageQuery {
                 run: task.run,
                 path: Default::default(),
@@ -2334,11 +2400,19 @@ impl Inner {
             };
             let content = self.fetch_image(file, query)?.content?;
             let bytes = export::encode(task.format, &content, &task.info)?;
-            let done = export::write(&path, &bytes, confine)?;
+            let done = export::write(&path, &bytes, confine, false)?;
             total.written += done.written;
             total.unchanged += done.unchanged;
+            total.pending += done.pending;
+            if done.pending > 0 {
+                held.push(Held {
+                    path: relative,
+                    target: path,
+                    bytes: Arc::new(bytes),
+                });
+            }
         }
-        Ok(total)
+        Ok((total, held))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

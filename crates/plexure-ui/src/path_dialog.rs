@@ -2,6 +2,7 @@
 //! directories where the node functions run.
 
 use crate::spinner::spinner;
+use crate::jobs_view::BaseOf;
 use crate::tab_values::Dest;
 use crate::{PlexureApp, pick_list};
 use egui::{Context, Key};
@@ -13,8 +14,8 @@ use plexure_core::{Limits, ParamKey, PathListing, PathQuery, PathType};
 enum Goes {
     /// The value of a parameter: in the inputs or a tab.
     Parameter { dest: Dest, key: ParamKey },
-    /// The folder of the path of an export, as the full path of the folder.
-    ExportFolder,
+    /// The base directory of an export, as the full path of the folder.
+    ExportFolder(BaseOf),
 }
 
 #[derive(Debug)]
@@ -69,14 +70,13 @@ impl PathDialog {
         Self::starting(goes, graph_version, label, limits, dir)
     }
 
-    /// Picks the folder an export goes to, starting in `dir` (as the node
-    /// functions see it).
-    pub fn for_export_folder(graph_version: u64, dir: String) -> Self {
+    /// Picks the base directory of the exports of `goes`, starting in `dir`.
+    pub fn for_export_folder(graph_version: u64, dir: String, goes: BaseOf) -> Self {
         let limits = Limits {
             path_type: Some(PathType::Directory),
             ..Limits::default()
         };
-        let goes = Goes::ExportFolder;
+        let goes = Goes::ExportFolder(goes);
         Self::starting(goes, graph_version, "the folder".to_owned(), limits, dir)
     }
 
@@ -205,7 +205,7 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                     if ui.add_enabled(usable.is_some(), choose).clicked() {
                         chosen = usable.map(|f| match dialog.goes {
                             Goes::Parameter { .. } => folder_value(&f.prefix),
-                            Goes::ExportFolder => f.path.trim_end_matches('/').to_owned(),
+                            Goes::ExportFolder(_) => f.path.trim_end_matches('/').to_owned(),
                         });
                     }
                 }
@@ -294,7 +294,10 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 app.drafts.remove(&(dest.clone(), key));
                 app.enter(ctx, &dest, key, Some(value));
             }
-            Goes::ExportFolder => crate::export_dialog::folder_chosen(app, &value),
+            Goes::ExportFolder(BaseOf::Job) => crate::jobs_view::base_chosen(app, &value),
+            Goes::ExportFolder(BaseOf::Export) => {
+                crate::export_dialog::base_chosen(app, &value);
+            }
         }
         open = false;
     }

@@ -740,6 +740,14 @@ impl Backend for Mock {
                 let MockState { engine, jobs, .. } = s;
                 jobs.cancel(engine, id);
             }),
+            UiAction::ConfirmExports { job, paths } => self.update(|s| {
+                s.calls.push(format!("confirm exports of {job}: {paths:?}"));
+                s.jobs.take_held(job, paths.as_deref());
+            }),
+            UiAction::DiscardExports { job, paths } => self.update(|s| {
+                s.calls.push(format!("discard exports of {job}: {paths:?}"));
+                s.jobs.discard_held(job, paths.as_deref());
+            }),
             UiAction::SetTheme { dark } => self.update(|s| {
                 s.themes.push(dark);
                 s.dark = Some(dark);

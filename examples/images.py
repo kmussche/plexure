@@ -2,7 +2,9 @@
 
 Right-click the tab of an image and choose "Export…" to write it to a file, or
 "Add exporter…" to keep it written as it changes (see "Exporting images and plots"
-in the guide).
+in the guide). The files go below the base directory you choose (the root by default),
+by a pattern such as `{node}.png`; a file which exists is not overwritten until you
+confirm it.
 
 Run `python examples/images.py` to open it in the native UI, or
 `python examples/images.py --web` to serve it in the web UI.

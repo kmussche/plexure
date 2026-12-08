@@ -163,6 +163,20 @@ pub enum UiAction {
     CancelJob {
         id: JobId,
     },
+    /// Writes the files of a job which exist with other bytes and wait for
+    /// the user (`paths`, relative to the base directory of the job; `None`:
+    /// all of them). Refused for clients who may not change the root.
+    ConfirmExports {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paths: Option<Vec<String>>,
+    },
+    /// Drops waiting files of a job without writing them. Refused likewise.
+    DiscardExports {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paths: Option<Vec<String>>,
+    },
     /// Chooses the dark or light theme, which figures are drawn for.
     SetTheme {
         dark: bool,
@@ -683,6 +697,7 @@ mod tests {
                         path: "out/{node}.png".into(),
                         plot: None,
                     }],
+                    base: Some("results".into()),
                     ..Default::default()
                 },
                 freeze: Some(2),
@@ -699,6 +714,11 @@ mod tests {
             UiAction::PauseJob { id: 1 },
             UiAction::ResumeJob { id: 1 },
             UiAction::CancelJob { id: 1 },
+            UiAction::ConfirmExports { job: 1, paths: None },
+            UiAction::DiscardExports {
+                job: 1,
+                paths: Some(vec!["a/b.png".into()]),
+            },
             UiAction::SetTheme { dark: true },
             UiAction::SetPyodide {
                 mode: PyodideMode::Two,

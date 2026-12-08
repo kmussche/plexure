@@ -19,9 +19,10 @@ pub const INDEX: &str = "index";
 pub struct Export {
     /// The target whose result is written, by name.
     pub node: String,
-    /// Where, relative to the directory of the script, with `{node}`,
+    /// Where, relative to the base directory of the job, with `{node}`,
     /// `{index}` and `{label}` of the parameters of the axes of the job in it,
-    /// e.g. `exports/{node}_f{frequency}.png`.
+    /// e.g. `{method}/f{frequency}/{node}.png`. Empty: the
+    /// [`default_pattern`], which is not stored, so that it follows the axes.
     pub path: String,
     /// For plots: how to draw them, if not as the figure is. The format
     /// follows the extension of `path`, so only its size counts.
@@ -137,13 +138,45 @@ pub fn parse_template(template: &str) -> Result<Vec<Part>, String> {
     Ok(parts)
 }
 
+/// The pattern an export has while its path is empty: the node, the parameters
+/// which take more than one value in the job (`varying`, in the order of the
+/// axes), the number of the image of a batch, as PNG. A job of one
+/// combination has `{node}.png`.
+pub fn default_pattern(batch: bool, varying: &[&str]) -> String {
+    let mut pattern = format!("{{{NODE}}}");
+    for label in varying {
+        pattern.push_str(&format!("_{{{label}}}"));
+    }
+    if batch {
+        pattern.push_str(&format!("_{{{INDEX}}}"));
+    }
+    pattern.push_str(".png");
+    pattern
+}
+
 /// A value as part of a file name: what the file system or a path would take
-/// for something else is `_`.
+/// for something else is `_`, also a name which would leave a directory.
 pub fn sanitize(value: &str) -> String {
+    if matches!(value, "." | "..") {
+        return "_".into();
+    }
     value
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c })
         .collect()
+}
+
+/// Whether `pattern` could name a file outside its base directory: it has a
+/// root or drive, or a `..`.
+fn leaves_base(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    let (first, second) = (chars.next(), chars.next());
+    if matches!(first, Some('/' | '\\'))
+        || (first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':'))
+    {
+        return true;
+    }
+    pattern.split(['/', '\\']).any(|part| part == "..")
 }
 
 /// A path as a combination makes it: text, except for the image of a batch.
@@ -200,19 +233,28 @@ impl Rendered {
     }
 }
 
+/// The parameters which take more than one value in a job, with how many.
+pub type Varying<'a> = [(&'a str, usize)];
+
 /// What a template needs to be right for `node` and what the job has.
-/// `labels` are those of the parameters its axes give values. The format of
-/// the file, or why it is no good.
+/// `labels` are those of the parameters its axes give values, `varying`
+/// those of them with more than one value. The format of the file, what the
+/// path says (the default pattern if it is empty), or why it is no good.
 pub fn check(
     export: &Export,
     node: Option<&Node>,
     labels: &BTreeSet<&str>,
-) -> Result<(Format, Vec<Part>), String> {
+    varying: &Varying,
+) -> Result<(Format, Vec<Part>, String), String> {
     let name = &export.node;
-    let parts = parse_template(&export.path)?;
-    if parts.is_empty() || export.path.trim().is_empty() {
-        return Err(format!("the path of the export of `{name}` is empty"));
-    }
+    let batch = node.is_some_and(|n| n.image.as_ref().is_some_and(|i| i.batch.is_some()));
+    let pattern = if export.path.trim().is_empty() {
+        let names: Vec<&str> = varying.iter().map(|(label, _)| *label).collect();
+        default_pattern(batch, &names)
+    } else {
+        export.path.clone()
+    };
+    let parts = parse_template(&pattern)?;
     let Some(Part::Text(last)) = parts.last() else {
         return Err(format!(
             "the path of the export of `{name}` has to end in {}",
@@ -225,8 +267,21 @@ pub fn check(
             extensions()
         ));
     };
-    if export.path.contains('\0') {
+    if pattern.contains('\0') {
         return Err(format!("the path of the export of `{name}` has a NUL"));
+    }
+    let text: String = parts
+        .iter()
+        .map(|part| match part {
+            Part::Text(text) => text.as_str(),
+            _ => "x",
+        })
+        .collect();
+    if leaves_base(&text) {
+        return Err(format!(
+            "the path of the export of `{name}` has to stay inside the base directory: \
+             no root, no drive and no `..`"
+        ));
     }
     if let Some(node) = node {
         let plot = match node.view {
@@ -242,7 +297,6 @@ pub fn check(
         if export.plot.is_some() && !plot {
             return Err(format!("`{name}` returns an image: it has no plot size"));
         }
-        let batch = node.image.as_ref().is_some_and(|i| i.batch.is_some());
         if batch && !parts.contains(&Part::Index) {
             return Err(format!(
                 "`{name}` returns a batch of images: the path needs `{{index}}`"
@@ -264,7 +318,21 @@ pub fn check(
             ));
         }
     }
-    Ok((format, parts))
+    // Each combination its own file.
+    let missing: Vec<String> = varying
+        .iter()
+        .filter(|(label, _)| !parts.contains(&Part::Label((*label).to_owned())))
+        .map(|(label, count)| {
+            format!(
+                "`{{{label}}}` is missing: the {count} values of {label} would write the \
+                 same file"
+            )
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(missing.join("; "));
+    }
+    Ok((format, parts, pattern))
 }
 
 fn extensions() -> String {
@@ -288,9 +356,11 @@ pub struct ExportTask {
     /// written.
     pub run: RunId,
     pub info: ImageInfo,
-    /// Where, relative to the directory of the script; an image of a batch
+    /// Where, relative to the base directory of the job; an image of a batch
     /// has its number in it.
     pub path: Rendered,
+    /// The base directory of the job (see [`super::Job::base`]).
+    pub base: Option<String>,
     pub format: Format,
     /// How to draw a plot, as the session asks the worker for it (see
     /// [`Format::plot_render`]).
@@ -301,12 +371,36 @@ pub struct ExportTask {
     pub values: String,
 }
 
-/// What came of an [`ExportTask`]: how many files were written, and how many
-/// were already as they would be (every image of a batch is a file).
+/// What came of an [`ExportTask`]: how many files were written, how many
+/// were already as they would be (every image of a batch is a file), and how
+/// many exist with other bytes and wait to be confirmed (see [`Held`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     pub written: u64,
     pub unchanged: u64,
+    pub pending: u64,
+}
+
+/// A file which exists and would change: it is kept, with its bytes, until
+/// the user confirms or discards it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// Relative to the base directory, as shown.
+    pub path: String,
+    /// Where it goes, as the session worked it out.
+    pub target: std::path::PathBuf,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+/// A file of a job waiting to be confirmed, for [`super::JobStatus`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingFile {
+    /// The export's node.
+    pub node: String,
+    /// Relative to the base directory.
+    pub path: String,
+    /// The combination, `label=value, …`.
+    pub combination: String,
 }
 
 /// What an export of a job has done in this pass, for [`super::JobStatus`].
@@ -321,16 +415,21 @@ pub struct ExportStatus {
     pub unchanged: u64,
     #[serde(default)]
     pub failed: u64,
+    /// Files which exist with other bytes and wait for the user.
+    #[serde(default)]
+    pub pending: u64,
 }
 
 impl ExportStatus {
-    pub fn new(export: &Export) -> Self {
+    /// `pattern` is what the export writes by (the default if its path is empty).
+    pub fn new(export: &Export, pattern: &str) -> Self {
         Self {
             node: export.node.clone(),
-            path: export.path.clone(),
+            path: pattern.to_owned(),
             written: 0,
             unchanged: 0,
             failed: 0,
+            pending: 0,
         }
     }
 }
@@ -403,16 +502,66 @@ mod tests {
         assert_eq!(Format::of_path("b.jpg"), None);
         assert_eq!(Format::of_path("b"), None);
         let none = labels(&[]);
-        for path in ["x.jpg", "x", "{node}", ""] {
-            assert!(check(&export(path), None, &none).is_err(), "{path}");
+        for path in ["x.jpg", "x", "{node}"] {
+            assert!(check(&export(path), None, &none, &[]).is_err(), "{path}");
         }
     }
 
     #[test]
     fn placeholders_name_the_parameters_of_the_job() {
         let known = labels(&["p"]);
-        assert!(check(&export("{node}_{p}_{index}.png"), None, &known).is_ok());
-        let why = check(&export("{q}.png"), None, &known).unwrap_err();
+        assert!(check(&export("{node}_{p}_{index}.png"), None, &known, &[]).is_ok());
+        let why = check(&export("{q}.png"), None, &known, &[]).unwrap_err();
         assert!(why.contains("`{q}`") && why.contains("`{p}`"), "{why}");
+    }
+
+    #[test]
+    fn the_default_pattern_names_what_varies() {
+        assert_eq!(default_pattern(false, &[]), "{node}.png");
+        assert_eq!(default_pattern(false, &["a", "b"]), "{node}_{a}_{b}.png");
+        assert_eq!(default_pattern(true, &["a"]), "{node}_{a}_{index}.png");
+        assert_eq!(default_pattern(true, &[]), "{node}_{index}.png");
+        // An empty path means it, and it is right for the axes.
+        let known = labels(&["a", "b"]);
+        let varying = [("a", 3), ("b", 2)];
+        let (format, _, pattern) = check(&export(""), None, &known, &varying).unwrap();
+        assert_eq!((format, pattern.as_str()), (Format::Png, "{node}_{a}_{b}.png"));
+        let (_, _, pattern) = check(&export("  "), None, &known, &[]).unwrap();
+        assert_eq!(pattern, "{node}.png");
+    }
+
+    #[test]
+    fn every_varying_parameter_has_to_be_in_the_path() {
+        let known = labels(&["f", "m", "one"]);
+        let varying = [("f", 5), ("m", 2)];
+        let why = check(&export("{node}_{m}.png"), None, &known, &varying).unwrap_err();
+        assert!(why.contains("`{f}` is missing") && why.contains("5 values of f"), "{why}");
+        // In a directory it counts, and a parameter of one value needs none.
+        let path = "{m}/f{f}/spectrum.png";
+        assert!(check(&export(path), None, &known, &varying).is_ok());
+        let (_, parts, _) = check(&export(path), None, &known, &varying).unwrap();
+        assert!(parts.contains(&Part::Label("f".into())));
+        assert!(check(&export("{node}.png"), None, &known, &[]).is_ok());
+    }
+
+    #[test]
+    fn paths_stay_below_the_base() {
+        let known = labels(&["p"]);
+        for bad in [
+            "../x.png",
+            "a/../../x.png",
+            "/x.png",
+            "\\x.png",
+            "C:/x.png",
+            "a/{p}/../x.png",
+            "a\\..\\x.png",
+        ] {
+            let why = check(&export(bad), None, &known, &[]).unwrap_err();
+            assert!(why.contains("base directory"), "{bad}: {why}");
+        }
+        assert!(check(&export("a/b..c/{p}.png"), None, &known, &[]).is_ok());
+        // A value which is `..` cannot make a directory of it.
+        assert_eq!(sanitize(".."), "_");
+        assert_eq!(sanitize("."), "_");
     }
 }

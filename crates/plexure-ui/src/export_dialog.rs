@@ -4,12 +4,13 @@
 //! `plexure_core::job::freeze`).
 
 use crate::dock::Tab;
-use crate::{PlexureApp, image_view, path_dialog, tab_values};
+use crate::jobs_view::{BaseOf, base_of, base_row, pending_rows};
+use crate::{PlexureApp, image_view, tab_values};
 use egui::{Context, RichText};
 use plexure_core::job::{self, Export, Job, ResolvedJob};
 use plexure_core::{
-    ContextId, Graph, NodeId, PLOT_SIZES, PlotBackend, PlotRender, PlotResolution, ROOT_CONTEXT,
-    RenderSize, UiAction, ViewKind,
+    ContextId, Graph, JobId, NodeId, PLOT_SIZES, PlotBackend, PlotRender, PlotResolution,
+    ROOT_CONTEXT, RenderSize, UiAction, ViewKind,
 };
 use std::collections::BTreeSet;
 
@@ -28,8 +29,12 @@ pub(crate) struct ExportDialog {
     context: Option<ContextId>,
     /// "Add exporter…", saved with the file, else once.
     exporter: bool,
-    /// The template of the path.
+    /// The template of the path; empty is the default pattern.
     path: String,
+    /// What the path is relative to: the root if `None`.
+    base: Option<String>,
+    /// Once the job was sent: the jobs there were, to tell the one made.
+    sent: Option<Sent>,
     /// A plot, which may be drawn at a size.
     plot: bool,
     fixed_size: bool,
@@ -37,6 +42,15 @@ pub(crate) struct ExportDialog {
     height: u32,
     /// The `confirm` nodes the user included.
     confirmed: BTreeSet<String>,
+}
+
+/// What the window remembers of the job it started.
+#[derive(Debug)]
+struct Sent {
+    /// The jobs of the session before, by id.
+    before: BTreeSet<JobId>,
+    /// The revision of the snapshot the job was sent after.
+    revision: u64,
 }
 
 impl ExportDialog {
@@ -69,6 +83,7 @@ impl ExportDialog {
                 path: self.path.trim().to_owned(),
                 plot: self.render(),
             }],
+            base: self.base.clone(),
             ..Job::default()
         }
     }
@@ -99,9 +114,6 @@ impl PlexureApp {
         };
         let found = self.snapshot.graph.nodes().iter().find(|n| n.name == node);
         let plot = found.is_some_and(|n| n.view == Some(ViewKind::Plot));
-        let batch = found
-            .and_then(|n| n.image.as_ref())
-            .is_some_and(|i| i.batch.is_some());
         // As the tab draws plots, unless that follows its size.
         let settings = match tab {
             Tab::Image(target) => self
@@ -117,11 +129,9 @@ impl PlexureApp {
         self.export_dialog = Some(ExportDialog {
             graph_version: self.snapshot.graph_version,
             title: tab_values::short_title(self, tab).unwrap_or_else(|| node.clone()),
-            path: if batch {
-                "exports/{node}_{index}.png".to_owned()
-            } else {
-                "exports/{node}.png".to_owned()
-            },
+            path: String::new(),
+            base: None,
+            sent: None,
             node,
             context,
             exporter,
@@ -134,36 +144,13 @@ impl PlexureApp {
     }
 }
 
-/// The folder the user picked for the path: as a path relative to the folder of
-/// the script if it is below it.
-pub(crate) fn folder_chosen(app: &mut PlexureApp, folder: &str) {
-    let relative = script_folder(app)
-        .and_then(|script| {
-            std::path::Path::new(folder)
-                .strip_prefix(script)
-                .ok()
-                .map(|p| p.display().to_string())
-        })
-        .unwrap_or_else(|| folder.to_owned());
-    let Some(dialog) = &mut app.export_dialog else {
-        return;
-    };
-    let name = dialog.path.rsplit('/').next().unwrap_or("").to_owned();
-    let folder = relative.trim_end_matches('/');
-    dialog.path = match folder {
-        "" => name,
-        folder => format!("{folder}/{name}"),
-    };
-}
-
-/// The folder the script of the graph is in, as an absolute path.
-fn script_folder(app: &PlexureApp) -> Option<std::path::PathBuf> {
-    let root = app.snapshot.root.as_deref()?;
-    let file = app.snapshot.graph_file.as_deref()?;
-    std::path::Path::new(root)
-        .join(file)
-        .parent()
-        .map(std::path::Path::to_path_buf)
+/// The folder the user picked for the base directory: relative to the root if it
+/// is below it.
+pub(crate) fn base_chosen(app: &mut PlexureApp, folder: &str) {
+    let base = base_of(app.snapshot.root.as_deref(), folder);
+    if let Some(dialog) = &mut app.export_dialog {
+        dialog.base = base;
+    }
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
@@ -183,6 +170,8 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     let resolved = job.resolve(&graph, &params);
     let mut open = true;
     let mut send = None;
+    let mut action = None;
+    let mut finish = false;
     let title = if dialog.exporter {
         format!("Add exporter for {}", dialog.node)
     } else {
@@ -194,7 +183,14 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         .default_pos(ctx.content_rect().center() - egui::vec2(220.0, 160.0))
         .open(&mut open)
         .show(ctx, |ui| {
-            body(app, ui, &mut dialog, &graph, node, &resolved);
+            if let Some(sent) = &dialog.sent {
+                let (found, finished) = started(app, sent, &dialog.node, ui, &mut action);
+                if !found || finished || ui.button("Close").clicked() {
+                    finish = true;
+                }
+                return;
+            }
+            body(app, ui, &mut dialog, &graph, node, &resolved, &job, &params);
             let ready = resolved.is_ok() && app.connected();
             ui.horizontal(|ui| {
                 let (text, label, hint) = if dialog.exporter {
@@ -215,6 +211,12 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 }
             });
         });
+    if finish {
+        open = false;
+    }
+    if let (Some(action), Some(backend)) = (action, &mut app.backend) {
+        backend.send(ctx, action);
+    }
     if let Some(job) = send {
         let freeze = Some(dialog.context.unwrap_or(ROOT_CONTEXT));
         let action = if dialog.exporter {
@@ -228,7 +230,11 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         // Where it can be watched.
         app.requests
             .push(crate::Request::new(crate::dock::Tab::Jobs, false));
-        open = false;
+        // The window goes on with the job, for the files which wait for the user.
+        dialog.sent = Some(Sent {
+            before: app.snapshot.jobs.iter().map(|s| s.job.id).collect(),
+            revision: app.snapshot.revision,
+        });
     }
     if open {
         app.export_dialog = Some(dialog);
@@ -236,7 +242,44 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     ctx.request_repaint();
 }
 
+/// What the window says once the job is sent: how it stands, and the files
+/// which wait for the user. Whether the job is there, and whether it is
+/// finished with nothing waiting.
+fn started(
+    app: &PlexureApp,
+    sent: &Sent,
+    node: &str,
+    ui: &mut egui::Ui,
+    action: &mut Option<UiAction>,
+) -> (bool, bool) {
+    let found = app.snapshot.jobs.iter().find(|status| {
+        !sent.before.contains(&status.job.id) && status.job.exports.iter().any(|e| e.node == node)
+    });
+    let Some(status) = found else {
+        // Refused, if the session has answered.
+        let answered = app.snapshot.revision > sent.revision;
+        ui.label(format!("Exporting {node}…"));
+        return (!answered, false);
+    };
+    let state = if status.finished() { "done" } else { "writing" };
+    ui.label(format!("{node}: {state}"));
+    for export in &status.exports {
+        ui.weak(format!(
+            "{}: {} written, {} unchanged, {} failed",
+            export.path, export.written, export.unchanged, export.failed
+        ));
+    }
+    let warning = ui.visuals().error_fg_color;
+    for failure in &status.export_failures {
+        ui.label(RichText::new(format!("{}: {}", failure.values, failure.message)).color(warning));
+    }
+    *action = pending_rows(app, ui, status.job.id, &status.pending);
+    let quiet = status.pending.is_empty() && status.export_failures.is_empty();
+    (true, status.finished() && quiet)
+}
+
 /// What the window says and asks.
+#[allow(clippy::too_many_arguments)]
 fn body(
     app: &mut PlexureApp,
     ui: &mut egui::Ui,
@@ -244,31 +287,28 @@ fn body(
     graph: &Graph,
     node: NodeId,
     resolved: &Result<ResolvedJob, Vec<String>>,
+    job: &Job,
+    params: &[plexure_core::Param],
 ) {
     let what = if dialog.plot { "plot" } else { "image" };
     ui.label(format!(
         "Writes the {what} of {} with the values this tab shows now, which stay as they are.",
         dialog.node
     ));
+    let mut base = dialog.base.take();
+    base_row(app, ui, &mut base, BaseOf::Export);
+    dialog.base = base;
+    let default = job.default_pattern(graph, params, &dialog.node);
     ui.horizontal(|ui| {
         ui.label("File:");
         let edit = egui::TextEdit::singleline(&mut dialog.path)
-            .hint_text("exports/{node}.png")
+            .hint_text(default)
             .desired_width(280.0);
         let field = ui.add(edit);
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "path of the export")
         });
-        let pick = ui.button("Folder…");
-        if pick
-            .on_hover_text("Choose the folder, which stays below the folder of the script if it is")
-            .clicked()
-        {
-            app.path_dialog = Some(path_dialog::PathDialog::for_export_folder(
-                dialog.graph_version,
-                String::new(),
-            ));
-        }
+        field.on_hover_text("Empty: the pattern shown");
     });
     let wide = graph.all_branches();
     let labels: Vec<String> = job::freeze_axes(
@@ -288,7 +328,7 @@ fn body(
         .map(|n| format!("{{{n}}}"))
         .collect();
     ui.weak(format!(
-        "relative to the folder of the script; .png, .tif{} · {}",
+        "relative to the base directory, with directories if you like; .png, .tif{} · {}",
         if dialog.plot { ", .svg" } else { "" },
         all.join(" ")
     ))

@@ -104,7 +104,11 @@ async fn action(
     // root too.
     if matches!(
         request.action,
-        UiAction::ChangeRoot { .. } | UiAction::SaveJob { .. } | UiAction::DeleteJob { .. }
+        UiAction::ChangeRoot { .. }
+            | UiAction::SaveJob { .. }
+            | UiAction::DeleteJob { .. }
+            | UiAction::ConfirmExports { .. }
+            | UiAction::DiscardExports { .. }
     )
         && let Some(why) = refusal(&session, access, &headers)
     {

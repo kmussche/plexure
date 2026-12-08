@@ -2,7 +2,7 @@ use clap::Parser;
 use plexure_cli::client::Target;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_cli::source::Source;
-use plexure_cli::{Act, AgentCommand, Cli, Command, PyodideCommand, client, control, ui, web};
+use plexure_cli::{Act, AgentCommand, Cli, Command, JobFiles, PyodideCommand, client, control, ui, web};
 use plexure_core::agent;
 use plexure_core::command::{self, Assignment, ContentQuery, NodeCommand, JobAction};
 use std::io::Write;
@@ -279,6 +279,24 @@ fn on_session(command: Command) -> Result<u8, String> {
             output,
         } => client::runs(&target, tail, output.json),
         Command::Job {
+            files: Some(files),
+            ..
+        } => match files {
+            JobFiles::Confirm {
+                id,
+                paths,
+                target,
+                output,
+            } => client::job(&target, JobAction::ConfirmFiles { id, paths }, output.json),
+            JobFiles::Discard {
+                id,
+                paths,
+                target,
+                output,
+            } => client::job(&target, JobAction::DiscardFiles { id, paths }, output.json),
+        },
+        Command::Job {
+            files: None,
             nodes,
             values,
             confirm,

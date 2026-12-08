@@ -127,3 +127,28 @@ jobs bullet), the example's note in `examples/images.py` if it names paths.
 
 - Choosing per job whether to overwrite without asking.
 - Other formats than those of plan 10; exporting tables.
+
+## Done
+
+As planned, with these details:
+
+- The pending files (path, target and encoded bytes, `Held`) are kept by `Jobs` itself
+  (pure, in `plexure-core`) per pass, not in a table of the session: `Jobs::exported`
+  takes them with the answer of each task, `take_held`/`discard_held`/`confirmed` serve
+  the two actions, and `restart`, `cancel` and a new start drop them with the pass. The
+  session writes confirmed files at once, in the action (the bytes are in memory; the
+  worker is not needed).
+- `Job::default_pattern`, `Job::export_problems` (the reasons per export for the editor)
+  and `default_pattern` in `job/export.rs` are the one place of the default; `check`
+  gets the varying parameters with their number of values for the message.
+  `sanitize` also turns the values `.` and `..` into `_`.
+- The window of "Export…"/"Add exporter…" no longer closes when it sends the job: it
+  goes on with the job (found as the new job with an export of its node) so that it can
+  show the pending files, and closes when the job has finished with nothing waiting or
+  failed, or when the session refused it. It is a heuristic in the UI only.
+- `plexure job confirm|discard ID [PATH…]` are clap subcommands of `job`
+  (`args_conflicts_with_subcommands`), `JobAction::ConfirmFiles`/`DiscardFiles`; they
+  fail if no such file waits. The web server refuses the two actions to those who may
+  not change the root, like `SaveJob`.
+- No `SCHEMA_VERSION` bump: the UI saves nothing new; `Job::base` is in the job JSON of
+  the results database with `#[serde(default)]`.

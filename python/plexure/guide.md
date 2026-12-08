@@ -817,13 +817,25 @@ plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
 
 #### Exporting images and plots
 
-A job can also write the images and plots it computes to files. In the job editor,
-every ticked node which gives an image or plot has a path field: a template relative to
-the folder of the script, such as `exports/{node}_{threshold}.png`, where `{threshold}`
-is the value of the parameter with that label in the combination (`{{` and `}}` are
-braces) and `{index}` the number of an image of a batch (every image is written, so
-a batch needs it). The extension chooses the format: `.png`, `.tif`, and `.svg` for
-plots. Files already as they would be are not rewritten.
+A job can also write the images and plots it computes to files. In the job editor, the
+**base directory** is the root unless you choose another with "Folder…". Every ticked
+node which gives an image or plot has a checkbox "Export", and a field for the pattern
+of its files, relative to the base directory, such as
+`{node}/threshold_{threshold}.png`. `{threshold}` is the value of the parameter with that
+label in the combination (`{{` and `}}` are braces) and `{index}` the number of an image
+of a batch (every image is written, so a batch needs it). Leave the field empty to use
+the default, shown in grey: `{node}`, then `_{label}` for each parameter which has more
+than one value in the job. The pattern may have directories with placeholders
+(`{method}/f{frequency}/spectrum.png`), which are made as needed, but not `..`. Every
+parameter which takes more than one value in the job needs its placeholder, in the name
+or in a directory; the editor tells which one is missing. The extension chooses the
+format: `.png`, `.tif`, and `.svg` for plots.
+
+Files already as they would be are not rewritten, and a file which exists with other
+contents is **not overwritten** until you say so: the job lists it as waiting, with a
+confirm button (✔) for each file and "Confirm all", or a button to discard it. On the
+command line, `plexure job` lists them, and `plexure job confirm ID [PATH…]` or
+`plexure job discard ID [PATH…]` writes or drops them.
 
 For one picture, use the context menu of its tab: "Export…" writes it once and "Add
 exporter…" keeps an automatic job which rewrites it whenever it changes, both with the

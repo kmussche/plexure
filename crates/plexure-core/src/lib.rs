@@ -94,8 +94,8 @@ pub use state::{
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use job::{
-    Axis, Export, ExportStatus, ExportTask, Job, JobFailure, JobId, JobStatus, Jobs,
-    Values as JobValues, Written,
+    Axis, Confirmed, Export, ExportStatus, ExportTask, Held, Job, JobFailure, JobId, JobStatus,
+    Jobs, PendingFile, Values as JobValues, Written,
 };
 pub use table::{Column, Page, PageQuery, Sort, TableInfo, is_supported_output};
 pub use tree::{Item, ValueData, ValuePage, ValueQuery};

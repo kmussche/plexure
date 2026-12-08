@@ -713,7 +713,14 @@ fn a_combination_waits_for_its_files_before_its_context_goes() {
     jobs.advance(&mut e, true);
     assert!(e.has_context(FIRST_SESSION_CONTEXT), "it waits");
     // Written, the next combination starts.
-    jobs.exported(task.id, Ok(Written { written: 1, unchanged: 0 }));
+    jobs.exported(
+        task.id,
+        Ok(Written {
+            written: 1,
+            ..Written::default()
+        }),
+        Vec::new(),
+    );
     jobs.advance(&mut e, true);
     assert!(!e.has_context(FIRST_SESSION_CONTEXT));
     assert_eq!(status(&jobs).done, 1);
@@ -721,7 +728,7 @@ fn a_combination_waits_for_its_files_before_its_context_goes() {
     jobs.advance(&mut e, true);
     let tasks = jobs.take_exports();
     assert_eq!(tasks[0].path.path(0), "shot_3.png");
-    jobs.exported(tasks[0].id, Err("disk full".into()));
+    jobs.exported(tasks[0].id, Err("disk full".into()), Vec::new());
     jobs.advance(&mut e, true);
     let status = status(&jobs);
     assert!(status.finished(), "{status:?}");
@@ -790,4 +797,160 @@ fn plots_are_asked_for_as_the_extension_says() {
             size: None
         })
     );
+}
+
+#[test]
+fn an_empty_path_means_the_default_pattern_which_follows_the_axes() {
+    let graph = pictures();
+    let mut job = exporting("shot", "");
+    // Two values of `p`.
+    assert_eq!(job.default_pattern(&graph, &[], "shot"), "{node}_{p}.png");
+    let resolved = resolved(&job).unwrap();
+    assert_eq!(resolved.exports[0].pattern, "{node}_{p}.png");
+    assert_eq!(
+        resolved.path(&graph, &resolved.exports[0], 1).path(0),
+        "shot_2.png"
+    );
+    // One value, or none: nothing to tell apart.
+    job.axes = vec![axis("p", "int", list(&["7"]))];
+    assert_eq!(job.default_pattern(&graph, &[], "shot"), "{node}.png");
+    job.axes.clear();
+    assert_eq!(job.default_pattern(&graph, &[], "shot"), "{node}.png");
+    assert!(resolved_ok(&job));
+    // A batch has its images told apart too.
+    let mut batch = exporting("frames", "");
+    batch.axes.clear();
+    assert_eq!(batch.default_pattern(&graph, &[], "frames"), "{node}_{index}.png");
+    assert!(resolved_ok(&batch));
+    batch.axes = vec![axis("p", "int", list(&["1", "2"]))];
+    assert_eq!(
+        batch.default_pattern(&graph, &[], "frames"),
+        "{node}_{p}_{index}.png"
+    );
+}
+
+#[test]
+fn a_path_has_to_have_every_parameter_which_varies() {
+    let why = refused(&exporting("shot", "{node}.png"));
+    assert!(why.contains("`{p}` is missing") && why.contains("2 values of p"), "{why}");
+    // In a directory it does; directories are fine.
+    assert!(resolved_ok(&exporting("shot", "p{p}/{node}.png")));
+    // A parameter with one value needs none.
+    let mut one = exporting("shot", "{node}.png");
+    one.axes = vec![axis("p", "int", list(&["1"]))];
+    assert!(resolved_ok(&one));
+    for bad in ["../{p}.png", "/{p}.png", "a/../{p}.png"] {
+        let why = refused(&exporting("shot", bad));
+        assert!(why.contains("base directory"), "{bad}: {why}");
+    }
+}
+
+fn held(path: &str, bytes: &[u8]) -> Held {
+    Held {
+        path: path.into(),
+        target: std::path::PathBuf::from("/base").join(path),
+        bytes: std::sync::Arc::new(bytes.to_vec()),
+    }
+}
+
+/// A job writing `{node}_{p}.png` whose first file is reported as `held`.
+fn job_with_pending(held_files: Vec<Held>) -> (Engine, Jobs) {
+    let mut e = picture_engine();
+    let mut jobs = Jobs::default();
+    finish_pictures(&mut e);
+    let mut job = exporting("shot", "{node}_{p}.png");
+    job.axes = vec![axis("p", "int", list(&["2", "3"]))];
+    jobs.start(&e, job).unwrap();
+    jobs.advance(&mut e, true);
+    finish_pictures(&mut e);
+    jobs.advance(&mut e, true);
+    let task = jobs.take_exports().remove(0);
+    let result = Written {
+        pending: held_files.len() as u64,
+        ..Written::default()
+    };
+    jobs.exported(task.id, Ok(result), held_files);
+    jobs.advance(&mut e, true);
+    (e, jobs)
+}
+
+#[test]
+fn files_which_would_change_wait_until_confirmed_or_discarded() {
+    let (_, mut jobs) = job_with_pending(vec![held("shot_2.png", b"new")]);
+    let now = status(&jobs);
+    assert_eq!(now.exports[0].pending, 1);
+    assert_eq!(
+        now.pending,
+        [PendingFile {
+            node: "shot".into(),
+            path: "shot_2.png".into(),
+            combination: "p=2".into()
+        }]
+    );
+    // One of them, by path: others stay.
+    assert!(jobs.take_held(1, Some(&["other.png".into()])).is_empty());
+    let taken = jobs.take_held(1, Some(&["shot_2.png".into()]));
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].file.bytes.as_slice(), b"new");
+    assert!(status_pending(&jobs).is_empty());
+    jobs.confirmed(
+        &taken[0],
+        Ok(Written {
+            written: 1,
+            ..Written::default()
+        }),
+    );
+    let now = status(&jobs);
+    assert_eq!((now.exports[0].written, now.exports[0].pending), (1, 0));
+    // A failure is told like any other of the export.
+    jobs.confirmed(&taken[0], Err("read only".into()));
+    let now = status(&jobs);
+    assert_eq!(now.exports[0].failed, 1);
+    assert!(now.export_failures[0].message.contains("read only"));
+}
+
+fn status_pending(jobs: &Jobs) -> Vec<PendingFile> {
+    status(jobs).pending
+}
+
+#[test]
+fn a_newer_file_for_the_same_path_replaces_the_waiting_one() {
+    let (_, mut jobs) = job_with_pending(vec![held("shot_2.png", b"old")]);
+    // The same combination again, as an automatic job going over them.
+    let again = held("shot_2.png", b"newer");
+    let running = &mut jobs.list[0];
+    running.held.retain(|h| h.file.target != again.target);
+    running.held.push(HeldFile {
+        export: 0,
+        combination: "p=2".into(),
+        file: again,
+    });
+    assert_eq!(status_pending(&jobs).len(), 1);
+    let taken = jobs.take_held(1, None);
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].file.bytes.as_slice(), b"newer");
+}
+
+#[test]
+fn waiting_files_can_be_discarded_and_go_with_the_pass() {
+    let (mut e, mut jobs) = job_with_pending(vec![held("shot_2.png", b"x")]);
+    assert_eq!(jobs.discard_held(1, Some(&["nope".into()])), 0);
+    assert_eq!(jobs.discard_held(1, None), 1);
+    assert!(status_pending(&jobs).is_empty());
+    // A new pass.
+    jobs.list[0].held.push(HeldFile {
+        export: 0,
+        combination: "p=2".into(),
+        file: held("shot_2.png", b"x"),
+    });
+    jobs.list[0].restart();
+    assert!(status_pending(&jobs).is_empty());
+    // And when the job goes.
+    jobs.list[0].held.push(HeldFile {
+        export: 0,
+        combination: "p=2".into(),
+        file: held("shot_2.png", b"x"),
+    });
+    jobs.cancel(&mut e, 1);
+    assert!(jobs.take_held(1, None).is_empty());
 }

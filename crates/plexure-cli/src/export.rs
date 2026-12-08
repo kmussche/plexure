@@ -114,8 +114,17 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// Where the file of `template` goes: relative to `base` (the directory of
-/// the script), which a path may leave. With `confine` it may not leave that
+/// The base directory of a job (see `Job::base`): `base` relative to `root`
+/// (or absolute), the root itself if there is none.
+pub fn base_dir(root: &Path, base: Option<&str>) -> PathBuf {
+    match base.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(base) => normalized(&root.join(base)),
+        None => root.to_owned(),
+    }
+}
+
+/// Where the file of `template` goes: relative to `base`, which patterns do
+/// not leave (the session refuses `..`), nor with `confine` may it leave that
 /// directory, whatever `..` or links say.
 pub fn place(base: &Path, relative: &str, confine: Option<&Path>) -> Result<PathBuf, String> {
     let full = normalized(&std::path::absolute(base).map_err(|e| e.to_string())?.join(relative));
@@ -132,21 +141,34 @@ pub fn place(base: &Path, relative: &str, confine: Option<&Path>) -> Result<Path
 }
 
 /// Puts `bytes` in the file at `path`, making its directory, unless it is as
-/// it would be (then it is not touched). A file is made whole or not at all.
-pub fn write(path: &Path, bytes: &[u8], confine: Option<&Path>) -> Result<Written, String> {
+/// it would be (then it is not touched). A file which exists with other bytes
+/// is not replaced unless `overwrite` says so (the user confirmed it): it is
+/// counted as pending and left alone. A file is made whole or not at all.
+pub fn write(
+    path: &Path,
+    bytes: &[u8],
+    confine: Option<&Path>,
+    overwrite: bool,
+) -> Result<Written, String> {
     let failed = |e: &dyn std::fmt::Display| format!("cannot write {}: {e}", path.display());
-    if std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(Written {
-            written: 0,
-            unchanged: 1,
-        });
-    }
     // Links count too: checked before anything is made.
     if let Some(root) = confine {
         let root = resolved(&std::path::absolute(root).map_err(|e| e.to_string())?);
         if !resolved(path).starts_with(&root) {
             return Err(format!("{} is outside {}", path.display(), root.display()));
         }
+    }
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(Written {
+            unchanged: 1,
+            ..Written::default()
+        });
+    }
+    if !overwrite && path.exists() {
+        return Ok(Written {
+            pending: 1,
+            ..Written::default()
+        });
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| failed(&e))?;
@@ -162,7 +184,7 @@ pub fn write(path: &Path, bytes: &[u8], confine: Option<&Path>) -> Result<Writte
     })?;
     Ok(Written {
         written: 1,
-        unchanged: 0,
+        ..Written::default()
     })
 }
 
@@ -286,18 +308,41 @@ mod tests {
     fn a_file_which_is_as_it_would_be_is_not_touched() {
         let dir = scratch("untouched");
         let path = dir.join("a/b.png");
-        let first = write(&path, b"one", None).unwrap();
+        let first = write(&path, b"one", None, false).unwrap();
         assert_eq!((first.written, first.unchanged), (1, 0));
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let again = write(&path, b"one", None).unwrap();
+        let again = write(&path, b"one", None, false).unwrap();
         assert_eq!((again.written, again.unchanged), (0, 1));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
-        assert_eq!(write(&path, b"two", None).unwrap().written, 1);
+        // Other bytes are not written until the user says so.
+        let held = write(&path, b"two", None, false).unwrap();
+        assert_eq!((held.written, held.unchanged, held.pending), (0, 0, 1));
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        assert_eq!(write(&path, b"two", None, true).unwrap().written, 1);
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         // No half-written files are left.
         let names: Vec<_> = std::fs::read_dir(dir.join("a")).unwrap().collect();
         assert_eq!(names.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_base_is_the_root_unless_one_is_chosen() {
+        let root = Path::new("/srv/project");
+        assert_eq!(base_dir(root, None), root);
+        assert_eq!(base_dir(root, Some("")), root);
+        assert_eq!(base_dir(root, Some("out/a")), Path::new("/srv/project/out/a"));
+        assert_eq!(base_dir(root, Some("/elsewhere")), Path::new("/elsewhere"));
+        assert_eq!(base_dir(root, Some("../up")), Path::new("/srv/up"));
+    }
+
+    #[test]
+    fn directories_made_by_placeholders_are_made() {
+        let dir = scratch("directories");
+        let path = place(&dir, "m_a/f1/spectrum.png", None).unwrap();
+        assert_eq!(write(&path, b"x", None, false).unwrap().written, 1);
+        assert!(dir.join("m_a/f1/spectrum.png").is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -321,7 +366,8 @@ mod tests {
         let why = place(&root, "link/new/x.png", Some(&root)).unwrap_err();
         assert!(why.contains("outside"), "{why}");
         let path = elsewhere.join("x.png");
-        assert!(write(&path, b"x", Some(&root)).is_err());
+        assert!(write(&path, b"x", Some(&root), false).is_err());
+        assert!(write(&path, b"x", Some(&root), true).is_err());
         assert!(!path.exists());
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(elsewhere).unwrap();
