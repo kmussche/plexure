@@ -160,7 +160,7 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `database [drop TABLE]` | Lists the tables of the database of results of the file, as the Database panel does (see "Database explorer"); `drop` deletes one, where the panel may. |
-| `job [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--cancel ID]` | Runs a job once (see "Jobs"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the jobs of the file; `--cancel` ends one. Prints the jobs. `sweep` is an alias of `job` (the old name). |
+| `job [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--save] [--cancel ID]` | Runs a job once (see "Jobs"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the jobs of the file; `--cancel` ends one. Prints the jobs. `--save` keeps the job with the file as an automatic one instead of running it once. `sweep` is an alias of `job` (the old name). |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
@@ -1623,7 +1623,8 @@ names uppercase ASCII letters are written as `%` and their hexadecimal code, as 
 and `@` within a part.
 
 The values of `keep_recent` parameters (see "Recent values") are in a table of their own,
-`plexure_recent`, made when first needed; it does not change the format of the database.
+`plexure_recent`, made when first needed; it does not change the format of the database. Likewise
+the jobs of a script (see "Jobs") are in `plexure_jobs` (script, id, the job as JSON).
 
 "Upstream" does not go through a query: the parameters, versions and nodes above a queried
 node are not upstream of the nodes querying it.
@@ -1871,7 +1872,7 @@ columns:
 - **Archived metadata**: what `archive` put aside, `<table>@archived@<time>` and
   `<table>@archived@draft@<time>`;
 - **Recent values** (`plexure_recent`), **Bookkeeping** (`plexure_tables`,
-  `plexure_metadata`, `plexure_metadata_format`, SQLite's own) and **Other tables**,
+  `plexure_metadata`, `plexure_metadata_format`, `plexure_jobs`, SQLite's own) and **Other tables**,
   which something else made; these are left alone.
 
 The panel reads the database when it is shown, after a reload and after a change (🔄 reads
@@ -2060,9 +2061,12 @@ and the database, in the background and without changing the values of the input
   wants is running. When such work comes, it starts no new combinations, and none of
   their computations, until it is done; what was started finishes and is not cancelled.
 - **Once or automatic**: a job is run once (started from the panel or the command line;
-  it stays listed, finished, until dismissed) or automatic: saved with the file in the
-  UI's state, sent to the session with the values to restore (`Restore::jobs`) and
-  run whenever the session is idle. After a reload (nodes and parameters are found by
+  it stays listed, finished, until dismissed) or automatic: saved by the session
+  with the file, in the database of its results (the table `plexure_jobs`, made when the
+  first one is saved, also for a file without `persist` nodes; one row per job, as JSON),
+  so that it works from the command line and for every UI, and run whenever the session
+  is idle. A session loads the saved jobs when it first shows the file. Saving and deleting
+  are refused to web clients who may not change the root. After a reload (nodes and parameters are found by
   name, and by label and type; what is gone is left out with a warning in the panel),
   after a Recompute or a Clear of a target or of a node upstream of one, and after a
   restart, an automatic job goes over its
@@ -2077,9 +2081,10 @@ and the database, in the background and without changing the values of the input
   values, the number of combinations, "At once", "Automatic", and Start or Save.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
   the combination; `plexure runs` adds `[job NAME: VALUES]`.
-- Actions: `set_jobs {jobs}` (the automatic jobs of the file shown),
+- Actions: `save_job {job}` (an automatic job of the file shown: with the id of a saved
+  one it replaces it, else the session gives it an id), `delete_job {id}`,
   `start_job {job}` (once, with an id the session gives), `pause_job {id}`,
-  `resume_job {id}`, `cancel_job {id}`. A job is `{id, name, targets, confirmed,
+  `resume_job {id}`, `cancel_job {id}` (which also forgets an automatic job). A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
   parallel}`. Snapshots have `jobs`, the status of each job of the file shown:
   the job, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the

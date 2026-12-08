@@ -694,14 +694,15 @@ impl Backend for Mock {
                 } = s;
                 contexts.drop(engine, 0, id);
             }),
-            UiAction::SetJobs { jobs } => self.update(|s| {
-                s.calls.push(format!("set {} jobs", jobs.len()));
-                let MockState {
-                    engine,
-                    jobs: of_it,
-                    ..
-                } = s;
-                of_it.set_automatic(engine, jobs);
+            UiAction::SaveJob { job } => self.update(|s| {
+                s.calls.push(format!("save job of {}", job.targets.join(",")));
+                let MockState { engine, jobs, .. } = s;
+                jobs.save(engine, job);
+            }),
+            UiAction::DeleteJob { id } => self.update(|s| {
+                s.calls.push(format!("delete job {id}"));
+                let MockState { engine, jobs, .. } = s;
+                jobs.cancel(engine, id);
             }),
             UiAction::StartJob { job } => self.update(|s| {
                 s.calls

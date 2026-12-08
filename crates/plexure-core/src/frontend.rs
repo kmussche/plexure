@@ -129,10 +129,16 @@ pub enum UiAction {
     DropContext {
         id: ContextId,
     },
-    /// Makes these the automatic jobs of the file shown (see
-    /// [`crate::job`]): saved with it, run whenever the session is idle.
-    SetJobs {
-        jobs: Vec<Job>,
+    /// Saves an automatic job with the file shown (see [`crate::job`]), in its
+    /// database of results, and runs it whenever the session is idle. With the
+    /// id of a saved job it replaces that one, else it is a new job. Refused
+    /// for clients who may not change the root.
+    SaveJob {
+        job: Job,
+    },
+    /// Forgets a saved job. Refused likewise.
+    DeleteJob {
+        id: JobId,
     },
     /// Runs a job of the file shown once, with an id the session gives it.
     StartJob {
@@ -650,8 +656,8 @@ mod tests {
                 )],
             },
             UiAction::DropContext { id: 2 },
-            UiAction::SetJobs {
-                jobs: vec![crate::job::Job {
+            UiAction::SaveJob {
+                job: crate::job::Job {
                     id: 3,
                     targets: vec!["f".into()],
                     axes: vec![crate::job::Axis {
@@ -665,8 +671,9 @@ mod tests {
                     }],
                     automatic: true,
                     ..Default::default()
-                }],
+                },
             },
+            UiAction::DeleteJob { id: 3 },
             UiAction::StartJob {
                 job: crate::job::Job {
                     confirmed: vec!["g".into()],

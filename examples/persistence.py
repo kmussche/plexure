@@ -15,7 +15,7 @@ Run `python examples/persistence.py` to open it in the native UI, or
    `100, 1000, 10000` and start. They are computed in the background, and the
    database has them when `count` is set to one of them (or `plexure job
    measurements count=100,1000,10000`). Ticked "Automatic", the job is saved
-   with the file and fills the database again after a version changed.
+   with the file (in its database) and fills the database again after a version changed.
 
 Hovering ℹ in the output table says whether a result was computed or came from
 the database, and where that and the files are. 🔄 computes a node again, and 🗑

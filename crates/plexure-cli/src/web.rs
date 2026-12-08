@@ -93,14 +93,19 @@ async fn serve_asset(uri: Uri, headers: HeaderMap) -> Response {
 
 /// What the user did, as an [`ActionRequest`] says: answered with a snapshot, or
 /// with nothing if the action is one the UI does not wait for. Changing the root
-/// is only done for those who may.
+/// (and saving jobs) is only done for those who may.
 async fn action(
     State(session): State<Session>,
     Extension(access): Extension<Access>,
     headers: HeaderMap,
     Json(request): Json<ActionRequest>,
 ) -> Response {
-    if matches!(request.action, UiAction::ChangeRoot { .. })
+    // Saving jobs writes the database of the script: only for who may change the
+    // root too.
+    if matches!(
+        request.action,
+        UiAction::ChangeRoot { .. } | UiAction::SaveJob { .. } | UiAction::DeleteJob { .. }
+    )
         && let Some(why) = refusal(&session, access, &headers)
     {
         return (StatusCode::FORBIDDEN, why).into_response();

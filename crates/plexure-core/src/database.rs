@@ -37,6 +37,8 @@ pub const METADATA_TABLES: &str = "plexure_metadata";
 pub const METADATA_FORMATS: &str = "plexure_metadata_format";
 /// The table of the values used for parameters with `keep_recent`.
 pub const RECENT_TABLE: &str = "plexure_recent";
+/// The table of the jobs saved with a script (see [`crate::job`]).
+pub const JOBS_TABLE: &str = "plexure_jobs";
 
 /// A value as the database holds it.
 #[derive(Clone, Debug, PartialEq)]

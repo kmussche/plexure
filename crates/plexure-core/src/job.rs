@@ -702,7 +702,26 @@ impl Jobs {
         self.list = list;
     }
 
-    /// The automatic jobs, to be saved.
+    /// Makes `job` one of the automatic jobs: it replaces the automatic one of
+    /// its id if there is one (and starts over if it changed), else it gets
+    /// an id not used by any job. The job as it is now is returned.
+    pub fn save(&mut self, engine: &mut Engine, mut job: Job) -> Job {
+        job.automatic = true;
+        job.parallel = job.parallel.max(1);
+        let mut automatic = self.automatic();
+        match automatic.iter().position(|j| j.id == job.id) {
+            Some(i) if job.id != 0 => automatic[i] = job.clone(),
+            _ => {
+                let ids = self.list.iter().map(|r| r.job.id);
+                job.id = ids.max().unwrap_or(0) + 1;
+                automatic.push(job.clone());
+            }
+        }
+        self.set_automatic(engine, automatic);
+        job
+    }
+
+    /// The automatic jobs.
     pub fn automatic(&self) -> Vec<Job> {
         let automatic = self.list.iter().filter(|r| r.job.automatic);
         automatic.map(|r| r.job.clone()).collect()

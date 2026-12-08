@@ -5821,7 +5821,7 @@ fn the_job_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     steps(&mut harness);
     let state = mock.0.borrow();
     assert!(
-        state.calls.contains(&"set 1 jobs".to_owned()),
+        state.calls.contains(&"save job of fit".to_owned()),
         "{:?}",
         state.calls
     );

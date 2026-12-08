@@ -18,7 +18,7 @@ use crate::{BoxIdentity, BoxKind, HighlightSettings, OnChange, PlexureApp, Selec
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{
-    Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, Job, file_key,
+    Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -118,8 +118,6 @@ struct File<T, I, V> {
     plugins: BTreeMap<String, Vec<(String, serde_json::Value)>>,
     /// The docking layout.
     layout: Option<DockState<Tab>>,
-    /// The automatic jobs.
-    jobs: Vec<Job>,
     /// The scopes, and the one the inputs show.
     scopes: Scopes,
 }
@@ -138,7 +136,6 @@ impl<T, I, V> Default for File<T, I, V> {
             debug: Vec::new(),
             plugins: BTreeMap::new(),
             layout: None,
-            jobs: Vec::new(),
             scopes: Scopes::default(),
         }
     }
@@ -267,7 +264,6 @@ impl PlexureApp {
     pub(crate) fn restore_request(&self) -> Restore {
         let mut values = BTreeMap::new();
         let mut selections = BTreeMap::new();
-        let mut jobs = BTreeMap::new();
         for key in self.persistence.entries.keys() {
             let Some(file) = key.strip_prefix(FILE) else {
                 continue;
@@ -275,9 +271,6 @@ impl PlexureApp {
             if let Some(stored) = parse::<StoredFile>(&self.persistence.entries, key) {
                 values.insert(file.to_owned(), stored.values);
                 selections.insert(file.to_owned(), stored.selections);
-                if !stored.jobs.is_empty() {
-                    jobs.insert(file.to_owned(), stored.jobs);
-                }
             }
         }
         Restore {
@@ -292,7 +285,6 @@ impl PlexureApp {
                 .as_ref()
                 .is_some_and(|b| b.computes_in_browser())
                 .then_some(self.pyodide_mode),
-            jobs,
         }
     }
 
@@ -411,15 +403,6 @@ impl PlexureApp {
                     .map(|f| f.selections)
                     .unwrap_or_default()
             };
-            let jobs = if restored {
-                let statuses = self.snapshot.jobs.iter();
-                let automatic = statuses.filter(|s| s.job.automatic);
-                automatic.map(|s| s.job.clone()).collect()
-            } else {
-                parse::<StoredFile>(&self.persistence.entries, &key)
-                    .map(|f| f.jobs)
-                    .unwrap_or_default()
-            };
             let mut moved: Vec<_> = self
                 .moved
                 .iter()
@@ -446,7 +429,6 @@ impl PlexureApp {
                     .filter(|(_, entries)| !entries.is_empty())
                     .collect(),
                 layout: Some(self.docking.stored(true)),
-                jobs,
                 scopes: self.scopes.clone(),
             };
             entries.push((key, serde_json::to_string(&file)));

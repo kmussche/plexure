@@ -8,10 +8,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use plexure_core::annotations;
 use plexure_core::database::{
     self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
-    METADATA_TABLES, Mismatched, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
+    METADATA_TABLES, Mismatched, JOBS_TABLE as JOBS, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
     ResultType, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
-use plexure_core::{Database, Graph, MetadataId, RecentValues, Results};
+use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1833,6 +1833,77 @@ pub fn recent(script: &Path, explicit: Option<&Path>) -> Option<SqliteRecent> {
     locate(script, explicit, None).ok().map(SqliteRecent::new)
 }
 
+// The jobs of a script (`JOBS`) are kept in the same database, as JSON by id. The
+// table is made when the first one is saved, so a script without `persist`
+// nodes gets a database for them too; like `RECENT` it needs no format.
+
+fn jobs_connection(location: &Location, create: bool) -> Result<Option<Connection>, String> {
+    if !create && !location.path.exists() {
+        return Ok(None);
+    }
+    let sql = |e: rusqlite::Error| e.to_string();
+    let results = SqliteResults::open(&location.path)?;
+    results
+        .connection
+        .execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {JOBS} (script TEXT NOT NULL, id INTEGER NOT NULL, \
+             job TEXT NOT NULL, PRIMARY KEY (script, id))"
+        ))
+        .map_err(sql)?;
+    Ok(Some(results.connection))
+}
+
+/// The jobs saved for the script of `location`, by id. Those which do not read
+/// (another version wrote them) are left out, with a message on stderr.
+pub fn load_jobs(location: &Location) -> Result<Vec<Job>, String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let Some(connection) = jobs_connection(location, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection
+        .prepare(&format!("SELECT job FROM {JOBS} WHERE script = ?1 ORDER BY id"))
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([location.script.as_str()], |row| row.get::<_, String>(0))
+        .map_err(sql)?;
+    let mut jobs = Vec::new();
+    for text in rows {
+        match serde_json::from_str::<Job>(&text.map_err(sql)?) {
+            Ok(job) => jobs.push(job),
+            Err(e) => eprintln!("warning: a saved job cannot be read: {e}"),
+        }
+    }
+    Ok(jobs)
+}
+
+/// Saves `job` for the script of `location`, replacing the one of its id.
+pub fn save_job(location: &Location, job: &Job) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let text = serde_json::to_string(job).map_err(|e| e.to_string())?;
+    let connection = jobs_connection(location, true)?.ok_or("no database")?;
+    connection
+        .execute(
+            &format!("INSERT OR REPLACE INTO {JOBS} (script, id, job) VALUES (?1, ?2, ?3)"),
+            rusqlite::params![location.script, job.id as i64, text],
+        )
+        .map(|_| ())
+        .map_err(sql)
+}
+
+/// Forgets the saved job `id` of the script of `location`.
+pub fn delete_job(location: &Location, id: u64) -> Result<(), String> {
+    let Some(connection) = jobs_connection(location, false)? else {
+        return Ok(());
+    };
+    connection
+        .execute(
+            &format!("DELETE FROM {JOBS} WHERE script = ?1 AND id = ?2"),
+            rusqlite::params![location.script, id as i64],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1873,6 +1944,43 @@ mod tests {
         assert!(of("b.py").values("p", "str").unwrap().is_empty());
         recent.forget("p", "str", "1").unwrap();
         assert_eq!(of("a.py").values("p", "str").unwrap(), ["3"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn jobs_are_kept_by_script_in_a_table_made_when_one_is_saved() {
+        let dir = scratch("jobs");
+        let path = dir.join("db.sqlite3");
+        let at = |script: &str| Location {
+            path: path.clone(),
+            script: script.into(),
+            data: Err("none".into()),
+        };
+        let job = |id: u64, name: &str| Job {
+            id,
+            name: name.into(),
+            targets: vec!["f".into()],
+            automatic: true,
+            ..Job::default()
+        };
+        assert!(load_jobs(&at("a.py")).unwrap().is_empty());
+        assert!(!path.exists(), "reading makes nothing");
+        save_job(&at("a.py"), &job(1, "one")).unwrap();
+        save_job(&at("a.py"), &job(2, "two")).unwrap();
+        save_job(&at("b.py"), &job(1, "other")).unwrap();
+        save_job(&at("a.py"), &job(1, "renamed")).unwrap();
+        let names = |script: &str| -> Vec<String> {
+            load_jobs(&at(script)).unwrap().into_iter().map(|j| j.name).collect()
+        };
+        assert_eq!(names("a.py"), ["renamed", "two"]);
+        assert_eq!(names("b.py"), ["other"]);
+        delete_job(&at("a.py"), 1).unwrap();
+        assert_eq!(names("a.py"), ["two"]);
+        // The table is bookkeeping of the database.
+        let listed = inventory(&path, None, None).unwrap();
+        let entry = listed.tables.iter().find(|t| t.name == JOBS).unwrap();
+        assert_eq!(entry.kind, TableKind::Internal);
+        assert!(entry.actions().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

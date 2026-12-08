@@ -308,6 +308,11 @@ pub enum Command {
         /// Also with more than 1000 combinations.
         #[arg(long)]
         yes: bool,
+        /// Keep the job with the file, in its database of results, as an
+        /// automatic one which runs whenever the session is idle, instead of
+        /// running it once.
+        #[arg(long, requires = "nodes")]
+        save: bool,
         /// End the job with this id instead.
         #[arg(long, value_name = "ID", conflicts_with = "nodes")]
         cancel: Option<u64>,

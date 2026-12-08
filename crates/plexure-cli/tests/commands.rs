@@ -934,7 +934,9 @@ fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
          @node(cache=True)\n@bind(value=risky)\n\
          def kept(value: int) -> int:\n    return value\n",
     );
-    project.ok(&["start", "model.py"]);
+    let database = project.dir.join("jobs.sqlite3");
+    let database = database.to_str().unwrap();
+    project.ok(&["start", "model.py", "--database", database]);
     assert_eq!(project.ok(&["job"]), "no jobs\n");
     // The old name of the command still works.
     assert_eq!(project.ok(&["sweep"]), "no jobs\n");
@@ -978,4 +980,17 @@ fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     let (code, _, stderr) = project.run(&["job", "--cancel", "7"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("no job 7"), "{stderr}");
+
+    // Saved, a job is an automatic one, in the database: a new session has it.
+    let saved = project.ok(&["job", "total", "total.count=1,2", "--save"]);
+    assert!(saved.contains("(automatic"), "{saved}");
+    project.ok(&["stop"]);
+    project.ok(&["start", "model.py", "--database", database]);
+    let listed = project.ok(&["job"]);
+    assert!(listed.contains("(automatic"), "{listed}");
+    let id = listed.strip_prefix("job ").unwrap().split(' ').next().unwrap();
+    project.ok(&["job", "--cancel", id]);
+    project.ok(&["stop"]);
+    project.ok(&["start", "model.py", "--database", database]);
+    assert_eq!(project.ok(&["job"]), "no jobs\n");
 }

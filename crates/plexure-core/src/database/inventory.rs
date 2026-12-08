@@ -4,7 +4,7 @@
 //! here from its name and the bookkeeping tables, never from its columns.
 
 use super::{
-    METADATA_FORMATS, METADATA_TABLES, RECENT_TABLE, RESULT_TABLES, decode, folder_name, table_name,
+    JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, RECENT_TABLE, RESULT_TABLES, decode, folder_name, table_name,
 };
 use crate::annotations;
 use crate::graph::Graph;
@@ -260,7 +260,7 @@ pub fn classify(name: &str, known: &Bookkeeping, shown: Option<&Shown>) -> Table
         (None, _) => Usage::OtherScript,
         _ => Usage::Unused,
     };
-    let bookkeeping = [RESULT_TABLES, METADATA_TABLES, METADATA_FORMATS];
+    let bookkeeping = [RESULT_TABLES, METADATA_TABLES, METADATA_FORMATS, JOBS_TABLE];
     if name.starts_with("sqlite_") || bookkeeping.contains(&name) {
         entry.kind = TableKind::Internal;
         entry.usage = Usage::Current;
@@ -440,7 +440,12 @@ mod tests {
         let drafts = "b.py@metadata@%42ox@archived@draft@20260101T000000-2";
         assert_eq!(of(drafts), (Archived, OtherScript));
         assert_eq!(of("plexure_recent"), (Recent, Current));
-        for internal in ["plexure_tables", "plexure_metadata", "sqlite_sequence"] {
+        for internal in [
+            "plexure_tables",
+            "plexure_metadata",
+            "plexure_jobs",
+            "sqlite_sequence",
+        ] {
             assert_eq!(of(internal), (Internal, Current));
         }
         // Not Plexure's, though it looks like it.

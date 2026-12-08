@@ -1182,7 +1182,6 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         values: [(key, vec![value])].into(),
         dark: None,
         pyodide: None,
-        jobs: Default::default(),
     }
 }
 
@@ -1381,6 +1380,25 @@ async fn the_root_is_only_changed_by_whom_it_is_allowed() {
 
     session.set_root_access(RootAccess::Anyone);
     assert_eq!(status(from("example.com")).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn jobs_are_only_saved_by_whom_may_change_the_root() {
+    let root = project();
+    let session = Session::for_web(source(root.join("a.py")).with_root(&root));
+    session.wait_loaded();
+    let router = web::router(session.clone());
+    let job = plexure_core::Job {
+        targets: vec!["compute".into()],
+        ..Default::default()
+    };
+    for action in [UiAction::SaveJob { job }, UiAction::DeleteJob { id: 1 }] {
+        let mut request = act(action);
+        request
+            .headers_mut()
+            .insert(header::HOST, "localhost:8080".parse().unwrap());
+        assert_eq!(send(&router, request).await.0, StatusCode::FORBIDDEN);
+    }
 }
 
 /// A node which keeps its results in the database.
@@ -2922,7 +2940,11 @@ fn job_of(values: &[(&str, &[&str])], parallel: u32, automatic: bool) -> plexure
 
 /// A session of [`SWEPT`] with a database of its own.
 fn swept(awaiting_restore: bool) -> (PathBuf, Session) {
-    let path = script(SWEPT);
+    swept_at(script(SWEPT), awaiting_restore)
+}
+
+/// A session of the script at `path`, with the database beside it.
+fn swept_at(path: PathBuf, awaiting_restore: bool) -> (PathBuf, Session) {
     let database = path.with_file_name("results.sqlite3");
     let source = source(path.clone()).with_database(Some(database));
     let session = if awaiting_restore {
@@ -3009,14 +3031,11 @@ fn a_job_stores_every_combination_without_asking_at_most_parallel_at_once() {
 }
 
 #[test]
-fn automatic_jobs_are_restored_and_compute_what_is_missing_after_a_reload() {
-    let (path, session) = swept(true);
+fn saved_jobs_are_in_the_database_and_compute_what_is_missing_after_a_reload() {
+    let (path, session) = swept(false);
     let job = job_of(&[("load.a", &["1"]), ("fit.b", &["1", "2"])], 1, true);
-    let key = file_key(None, &path.display().to_string());
-    session.restore(Restore {
-        jobs: [(key, vec![job.clone()])].into(),
-        ..Restore::default()
-    });
+    let saved = session.save_job(plexure_core::Job { id: 0, ..job.clone() }).unwrap();
+    assert_eq!(saved.id, 1);
     wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 2);
     assert_eq!(fits(&session), 2);
     assert_eq!(session.snapshot().jobs[0].job, job);
@@ -3026,10 +3045,26 @@ fn automatic_jobs_are_restored_and_compute_what_is_missing_after_a_reload() {
     session.wait_loaded();
     wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 2);
     assert_eq!(fits(&session), 2);
-    // Another value: only that is computed.
+    // Another value: only that is computed. The id replaces the job.
     let more = job_of(&[("load.a", &["1"]), ("fit.b", &["1", "2", "3"])], 1, true);
-    session.set_jobs(vec![more]);
+    session.save_job(more.clone()).unwrap();
     wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 3);
     assert_eq!(fits(&session), 3);
     assert_eq!(stored_rows(&session.snapshot()), 3);
+    assert_eq!(session.snapshot().jobs.len(), 1);
+    drop(session);
+
+    // A new session of the file has it again, and finds all stored.
+    let (path, session) = swept_at(path, true);
+    session.restore(Restore::default());
+    let snapshot = wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 3);
+    assert_eq!(snapshot.jobs[0].job, more);
+    assert_eq!(fits(&session), 0);
+
+    // Deleted, it stays away.
+    assert!(session.delete_job(1).unwrap());
+    assert!(session.snapshot().jobs.is_empty());
+    drop(session);
+    let (_, session) = swept_at(path, false);
+    assert!(session.snapshot().jobs.is_empty());
 }

@@ -284,6 +284,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             confirm,
             parallel,
             yes,
+            save,
             cancel,
             target,
             output,
@@ -307,6 +308,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                         confirmed: confirm,
                         parallel,
                         yes,
+                        save,
                     }
                 }
             };

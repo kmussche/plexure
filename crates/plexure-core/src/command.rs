@@ -96,7 +96,7 @@ pub enum Command {
 pub enum JobAction {
     /// Tells what there is.
     List,
-    /// Runs a job once: the nodes `targets` for every combination of the
+    /// Runs a job once (or saves it): the nodes `targets` for every combination of the
     /// values of `axes`, by name as `plexure set` names them.
     Start {
         targets: Vec<String>,
@@ -108,6 +108,10 @@ pub enum JobAction {
         /// Also with more than [`crate::job::CONFIRM_ABOVE`] combinations.
         #[serde(default)]
         yes: bool,
+        /// Saves it with the file as an automatic job instead of running it
+        /// once.
+        #[serde(default)]
+        save: bool,
     },
     /// Ends a job.
     Cancel { id: JobId },

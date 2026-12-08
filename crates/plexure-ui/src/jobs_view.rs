@@ -232,10 +232,7 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
                 .on_hover_text("Forget this automatic job")
                 .clicked()
             {
-                let kept = automatic(app).into_iter().filter(|s| s.id != job.id);
-                action = Some(UiAction::SetJobs {
-                    jobs: kept.collect(),
-                });
+                action = Some(UiAction::DeleteJob { id: job.id });
             }
         } else {
             let (text, hint) = if status.finished() || status.broken {
@@ -300,13 +297,6 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
         backend.send(ui.ctx(), action);
         ui.ctx().request_repaint();
     }
-}
-
-/// The automatic jobs of the file shown.
-fn automatic(app: &PlexureApp) -> Vec<Job> {
-    let statuses = app.snapshot.jobs.iter();
-    let automatic = statuses.filter(|s| s.job.automatic);
-    automatic.map(|s| s.job.clone()).collect()
 }
 
 /// The parameter of the graph a draft names.
@@ -466,16 +456,10 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                 .on_hover_text("Keep it with the file and run it")
                 .clicked()
             {
-                let mut jobs = automatic(app);
+                // The session gives a new job its id.
                 let mut job = job.clone();
-                if let Some(i) = jobs.iter().position(|s| Some(s.id) == editor.editing) {
-                    jobs[i] = job;
-                } else {
-                    let ids = app.snapshot.jobs.iter().map(|s| s.job.id);
-                    job.id = ids.max().unwrap_or(0) + 1;
-                    jobs.push(job);
-                }
-                action = Some(UiAction::SetJobs { jobs });
+                job.id = editor.editing.unwrap_or(0);
+                action = Some(UiAction::SaveJob { job });
                 close = true;
             }
         } else {
@@ -485,16 +469,10 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
             });
             if start.on_hover_text("Run it once").clicked() {
                 // Run once, it is no longer one of the automatic ones.
-                if let Some(id) = editor.editing {
-                    let kept = automatic(app).into_iter().filter(|s| s.id != id);
-                    if let Some(backend) = &mut app.backend {
-                        backend.send(
-                            ui.ctx(),
-                            UiAction::SetJobs {
-                                jobs: kept.collect(),
-                            },
-                        );
-                    }
+                if let Some(id) = editor.editing
+                    && let Some(backend) = &mut app.backend
+                {
+                    backend.send(ui.ctx(), UiAction::DeleteJob { id });
                 }
                 action = Some(UiAction::StartJob {
                     job: job.clone(),

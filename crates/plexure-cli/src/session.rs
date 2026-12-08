@@ -99,6 +99,13 @@ impl Computed {
         self.source.as_ref()?.file()
     }
 
+    /// Where the database of its results is, which also keeps its jobs.
+    fn location(&self) -> Result<results_db::Location, String> {
+        let path = self.path().ok_or("no file is shown")?;
+        let source = self.source.as_ref().ok_or("no file is shown")?;
+        results_db::locate(&path, source.database(), source.data_storage())
+    }
+
     /// The runs which ended since the last call, as of `now`.
     fn ended(&mut self, now: f64) -> Vec<RunRecord> {
         let jobs = &self.jobs;
@@ -188,8 +195,6 @@ struct State {
     values: BTreeMap<String, Vec<SavedValue>>,
     /// Their selected rows, likewise.
     selections: BTreeMap<String, Vec<SavedSelection>>,
-    /// Their automatic jobs, likewise.
-    jobs: BTreeMap<String, Vec<Job>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
     /// The last context the command line made.
@@ -285,20 +290,21 @@ impl State {
             let selections = self.recalled_selections(path.as_deref());
             self.shown.engine_mut().release(&values);
             self.shown.engine_mut().restore_selections(&selections);
-            let jobs = self.recalled_jobs(path.as_deref());
-            let Computed {
-                driver,
-                jobs: of_it,
-                ..
-            } = &mut self.shown;
-            of_it.set_automatic(driver.engine_mut(), jobs);
         }
     }
 
-    /// The automatic jobs of the file at `path`.
-    fn recalled_jobs(&self, path: Option<&Path>) -> Vec<Job> {
-        path.and_then(|path| self.jobs.get(&key_of(path)).cloned())
-            .unwrap_or_default()
+    /// The automatic jobs saved with the file at `path`, in its database.
+    fn saved_jobs(&self, path: Option<&Path>) -> Vec<Job> {
+        let Some(path) = path else {
+            return Vec::new();
+        };
+        let source = &self.source;
+        let found = results_db::locate(path, source.database(), source.data_storage())
+            .and_then(|location| results_db::load_jobs(&location));
+        found.unwrap_or_else(|why| {
+            eprintln!("error: the saved jobs cannot be read: {why}");
+            Vec::new()
+        })
     }
 
     /// Notes which jobs are done with and starts the next ones, of the file
@@ -527,7 +533,6 @@ impl Session {
         }
         state.values = restore.values;
         state.selections = restore.selections;
-        state.jobs = restore.jobs;
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
@@ -865,16 +870,31 @@ impl Session {
         self.inner.publish(&mut state);
     }
 
-    /// Makes `jobs` the automatic jobs of the file shown.
-    pub fn set_jobs(&self, jobs: Vec<Job>) {
+    /// Saves `job` with the file shown, in its database of results, and runs it
+    /// whenever the session is idle; the job as saved (with the id it got), or
+    /// why it could not be.
+    pub fn save_job(&self, job: Job) -> Result<Job, String> {
         let mut state = self.lock();
-        let Computed {
-            driver,
-            jobs: of_it,
-            ..
-        } = &mut state.shown;
-        of_it.set_automatic(driver.engine_mut(), jobs);
+        let location = state.shown.location()?;
+        let Computed { driver, jobs, .. } = &mut state.shown;
+        let saved = jobs.save(driver.engine_mut(), job);
         self.inner.publish(&mut state);
+        results_db::save_job(&location, &saved)?;
+        Ok(saved)
+    }
+
+    /// Forgets the automatic job `id` of the file shown, also in its database;
+    /// whether there was one.
+    pub fn delete_job(&self, id: JobId) -> Result<bool, String> {
+        let mut state = self.lock();
+        let Computed { driver, jobs, .. } = &mut state.shown;
+        let automatic = jobs.statuses().iter().any(|s| s.job.id == id && s.job.automatic);
+        let cancelled = jobs.cancel(driver.engine_mut(), id);
+        self.inner.publish(&mut state);
+        if automatic {
+            results_db::delete_job(&state.shown.location()?, id)?;
+        }
+        Ok(cancelled)
     }
 
     /// Runs `job` once in the file shown; its id, or why it cannot.
@@ -896,13 +916,16 @@ impl Session {
         }
     }
 
-    /// Ends a job of the file shown; whether there was one.
+    /// Ends a job of the file shown; whether there was one. An automatic one
+    /// is forgotten (see [`Self::delete_job`]).
     pub fn cancel_job(&self, id: JobId) -> bool {
-        let mut state = self.lock();
-        let Computed { driver, jobs, .. } = &mut state.shown;
-        let cancelled = jobs.cancel(driver.engine_mut(), id);
-        self.inner.publish(&mut state);
-        cancelled
+        match self.delete_job(id) {
+            Ok(found) => found,
+            Err(why) => {
+                eprintln!("error: job {id}: {why}");
+                true
+            }
+        }
     }
 
     /// How the jobs of the file shown stand.
@@ -926,6 +949,7 @@ impl Session {
                 confirmed,
                 parallel,
                 yes,
+                save,
             } => {
                 let job = {
                     let state = self.lock();
@@ -963,8 +987,12 @@ impl Session {
                     }
                     job
                 };
-                self.start_job(job)
-                    .map_err(|problems| problems.join("\n"))?;
+                if *save {
+                    self.save_job(job)?;
+                } else {
+                    self.start_job(job)
+                        .map_err(|problems| problems.join("\n"))?;
+                }
             }
         }
         Ok(Answer::Jobs(self.jobs()))
@@ -1851,7 +1879,16 @@ impl Session {
                 }
             }
             UiAction::DropContext { id } => self.drop_context(client, id),
-            UiAction::SetJobs { jobs } => self.set_jobs(jobs),
+            UiAction::SaveJob { job } => {
+                if let Err(why) = self.save_job(job) {
+                    eprintln!("error: job: {why}");
+                }
+            }
+            UiAction::DeleteJob { id } => {
+                if let Err(why) = self.delete_job(id) {
+                    eprintln!("error: job {id}: {why}");
+                }
+            }
             UiAction::StartJob { job } => {
                 // One which cannot run is not in the snapshots.
                 if let Err(problems) = self.start_job(job) {
@@ -2117,7 +2154,6 @@ impl Inner {
         // Remembered for when another file is shown and this one again later.
         let mut values = Vec::new();
         let mut selections = Vec::new();
-        let mut jobs = Vec::new();
         let mut ended = Vec::new();
         let now = state.now();
         let parked = state.parked.values_mut().map(|p| &mut p.computed);
@@ -2135,12 +2171,10 @@ impl Inner {
             {
                 values.push((key_of(&path), computed.engine().saved_values()));
                 selections.push((key_of(&path), computed.engine().saved_selections()));
-                jobs.push((key_of(&path), computed.jobs.automatic()));
             }
         }
         state.values.extend(values);
         state.selections.extend(selections);
-        state.jobs.extend(jobs);
         let any_ended = !ended.is_empty();
         for (path, run) in ended {
             state.runs_of(path).1.push(run);
@@ -2234,7 +2268,7 @@ impl Inner {
             engine.set_graph_with(graph, &state.recalled(path.as_deref()));
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.driver = Driver::new(engine);
-            let jobs = state.recalled_jobs(path.as_deref());
+            let jobs = state.saved_jobs(path.as_deref());
             let Computed {
                 driver,
                 jobs: of_it,

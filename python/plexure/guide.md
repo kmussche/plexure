@@ -794,7 +794,8 @@ node, or "New job" in the **Jobs** panel (View menu):
   conditional binding, is listed: tick it to have it run in every combination without
   asking. A job does not start before all are ticked;
 - "At once" is how many combinations are computed at the same time (1);
-- "Start" runs it once. Ticked "Automatic", "Save" keeps it with the file instead: it
+- "Start" runs it once. Ticked "Automatic", "Save" keeps it with the file instead (in
+  its database of results, so the command line has it too): it
   runs whenever the session is idle, again after a reload, a 🔄 or 🗑 of what it
   computes, and after a restart, computing only what is missing.
 
@@ -807,7 +808,8 @@ edits or deletes them; the Runs panel marks the runs of jobs with 🔁.
 From the command line, `plexure job NODE[,NODE] NAME=VALUES...` runs one once, with
 values separated by commas, `START:STOP:STEP`, or `*` for every choice (`--parallel N`,
 `--confirm NODE` for each node to be confirmed, after asking the user; `--yes` for more
-than 1000 combinations). `plexure job` lists the jobs, `--cancel ID` ends one.
+than 1000 combinations). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
+with the file as an automatic one.
 
 ```sh
 plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
