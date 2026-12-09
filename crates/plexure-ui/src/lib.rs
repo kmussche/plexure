@@ -43,6 +43,7 @@ mod status;
 mod jobs_view;
 mod tab_values;
 mod table_view;
+mod table_widget;
 mod value_view;
 
 use dock::{Docking, PANELS, Tab};

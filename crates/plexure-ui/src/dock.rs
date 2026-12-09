@@ -86,11 +86,7 @@ impl Tab {
     }
 
     fn belongs_in_main(&self) -> bool {
-        self.is_document()
-            || matches!(
-                self,
-                Self::Graph | Self::Docs | Self::Database | Self::Jobs
-            )
+        self.is_document() || matches!(self, Self::Graph | Self::Docs | Self::Database | Self::Jobs)
     }
 }
 
@@ -767,12 +763,10 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
-            Tab::Runs | Tab::Statistics | Tab::Jobs | Tab::Database | Tab::Panel { .. } => {
-                [true, true]
-            }
+            Tab::Runs | Tab::Jobs | Tab::Database | Tab::Panel { .. } => [true, true],
             // Its text wraps.
             Tab::Docs => [false, true],
-            // The others scroll themselves.
+            // The others scroll themselves, as do the tables.
             _ => [false, false],
         }
     }

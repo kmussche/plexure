@@ -1567,8 +1567,10 @@ def answer(question: float) -> float:
   (the inputs, a scope or a tab). A run marked "lost" was not known to the worker, though it had
   been sent to it: Plexure noticed and computed it again. It is not kept across restarts. The Statistics tab (📊, in the
   View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
-  mean, median, minimum, maximum and total time of those which finished. Click a header to
-  sort, a name to select the node; "Reset" starts counting again.
+  mean, median, minimum, maximum and total time of those which finished. It is a table like
+  those of data frames: click a header to sort, hide columns in the "Columns" menu, drag the
+  edge of a header to change a width, choose how durations are written in "Times"; click a
+  row to select its node; "Reset" starts counting again.
 - The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
   table show what it depends on and what depends on it, with 🔗 also through the nodes

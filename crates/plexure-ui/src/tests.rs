@@ -504,6 +504,8 @@ fn statistics_row(harness: &Harness<'static, PlexureApp>, node: &str) -> f32 {
 fn statistics_list_what_runs_took_per_node() {
     let (mock, mut harness) = connected(sample());
     toggle_view(&mut harness, "Statistics");
+    harness.state_mut().docking.fullscreen = Some(crate::dock::Tab::Statistics);
+    steps(&mut harness);
     harness.get_by_label("no runs yet");
     let run = |node: &str, secs: f64| RunRecord {
         node: node.into(),
@@ -525,18 +527,26 @@ fn statistics_list_what_runs_took_per_node() {
         ])
     });
     steps(&mut harness);
-    // Compute: two runs, 1 and 3 s.
-    assert!(has(&harness, "2.0 s"));
-    assert!(has(&harness, "4.0 s"));
-    assert!(has(&harness, "5.0 s"));
+    // Compute: two runs, 1 and 3 s, in the table's duration format.
+    let formats = plexure_core::table::TimeFormats::default();
+    let duration = plexure_core::table::Temporal::Duration {
+        unit: plexure_core::table::TimeUnit::Micro,
+    };
+    for micros in ["2000000", "4000000", "5000000"] {
+        assert!(has(&harness, &formats.apply(&duration, micros)));
+    }
     assert!(!has(&harness, "Discarded"));
-    // By name, then by the mean, the largest first, then the least.
+    // By name, then by the mean, the least first, then the largest.
     assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "compute"));
     harness.get_by_label("sort by Mean").click();
     steps(&mut harness);
+    assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "compute"));
+    assert!(statistics_row(&harness, "compute") < statistics_row(&harness, "gone"));
+    harness.get_by_label("sort by Mean (ascending)").click();
+    steps(&mut harness);
     assert!(statistics_row(&harness, "gone") < statistics_row(&harness, "compute"));
     assert!(statistics_row(&harness, "compute") < statistics_row(&harness, "answer"));
-    harness.get_by_label("sort by Mean").click();
+    harness.get_by_label("sort by Mean (descending)").click();
     steps(&mut harness);
     assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "gone"));
 
@@ -544,17 +554,23 @@ fn statistics_list_what_runs_took_per_node() {
     harness.get_by_label("select compute").click();
     steps(&mut harness);
     assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(0))));
+    harness.state_mut().docking.fullscreen = None;
+    steps(&mut harness);
     harness
         .get_by_role_and_label(Role::Button, "answer")
         .click();
     steps(&mut harness);
     assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
+    harness.state_mut().docking.fullscreen = Some(crate::dock::Tab::Statistics);
+    steps(&mut harness);
     // Not one which is no longer in the graph.
     harness.get_by_label("select gone").click();
     steps(&mut harness);
     assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
 
     // Forgetting the runs listed does not change them.
+    harness.state_mut().docking.fullscreen = None;
+    steps(&mut harness);
     let tab = |harness: &mut Harness<'static, PlexureApp>, title: &str| {
         let title = titled(title);
         harness.get_by_role_and_label(Role::Tab, &title).click();
@@ -564,10 +580,138 @@ fn statistics_list_what_runs_took_per_node() {
     harness.get_by_label("Clear the runs").click();
     steps(&mut harness);
     tab(&mut harness, "Statistics");
+    harness.state_mut().docking.fullscreen = Some(crate::dock::Tab::Statistics);
+    steps(&mut harness);
     assert!(has(&harness, "select compute"));
     harness.get_by_label("Reset statistics").click();
     steps(&mut harness);
     harness.get_by_label("no runs yet");
+}
+
+/// Statistics with runs of two nodes, shown.
+fn with_statistics() -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = connected(sample());
+    toggle_view(&mut harness, "Statistics");
+    // The panel is small; the table is scrolled by row.
+    harness.state_mut().docking.fullscreen = Some(crate::dock::Tab::Statistics);
+    let run = |node: &str, secs: f64| RunRecord {
+        node: node.into(),
+        duration_secs: secs,
+        outcome: Outcome::Done,
+        ..RunRecord::default()
+    };
+    mock.update(|s| {
+        s.runs
+            .extend([run("compute", 1.0), run("compute", 3.0), run("answer", 1.0)])
+    });
+    steps(&mut harness);
+    (mock, harness)
+}
+
+fn statistics_widths(harness: &Harness<'static, PlexureApp>) -> Vec<(String, f32)> {
+    harness.state().statistics.shown().unwrap().widths.clone()
+}
+
+#[test]
+fn statistics_columns_can_be_hidden_and_the_last_is_no_wider_than_its_contents() {
+    let (_, mut harness) = with_statistics();
+    let widths = statistics_widths(&harness);
+    let names: Vec<&str> = widths.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Node",
+            "Done",
+            "Failed",
+            "Cancelled",
+            "Last",
+            "Mean",
+            "Median",
+            "Min",
+            "Max",
+            "Total"
+        ]
+    );
+    // Where the old table gave the last column all the space left.
+    assert!(widths.last().unwrap().1 < 130.0, "{widths:?}");
+    // The widths are those of the contents, not of one default.
+    assert!(widths.iter().any(|w| w.1 != widths[0].1), "{widths:?}");
+
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness.get_by_label("column Failed").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("sort by Failed").is_none());
+    harness.get_by_label("sort by Done");
+    harness.get_by_label_contains("Columns (1 hidden)");
+    assert_eq!(statistics_widths(&harness).len(), 9);
+    // The row numbers are not asked for.
+    assert!(!harness.state().statistics.shown().unwrap().row_numbers);
+}
+
+#[test]
+fn statistics_are_sorted_by_a_header_both_ways() {
+    let (_, mut harness) = with_statistics();
+    harness.get_by_label("sort by Done").click();
+    steps(&mut harness);
+    // One run against two.
+    assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "compute"));
+    harness.get_by_label("sort by Done (ascending)").click();
+    steps(&mut harness);
+    assert!(statistics_row(&harness, "compute") < statistics_row(&harness, "answer"));
+    // A third click is the order of the names again.
+    harness.get_by_label("sort by Done (descending)").click();
+    steps(&mut harness);
+    assert!(statistics_row(&harness, "answer") < statistics_row(&harness, "compute"));
+    assert_eq!(harness.state().statistics.settings.sort, None);
+}
+
+#[test]
+fn a_selected_node_is_a_selected_row_of_the_statistics() {
+    let (_, mut harness) = with_statistics();
+    let selected = |harness: &Harness<'static, PlexureApp>| {
+        harness.state().statistics.shown().unwrap().selected
+    };
+    assert_eq!(selected(&harness), None);
+    harness.get_by_label("select compute").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(0))));
+    // Rows are in the order of the names: answer, compute.
+    assert_eq!(selected(&harness), Some(1));
+    harness.get_by_label("select compute").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().selection, None);
+    assert_eq!(selected(&harness), None);
+}
+
+#[test]
+fn the_statistics_settings_survive_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    toggle_view(&mut harness, "Statistics");
+    mock.update(|s| {
+        s.runs.push(RunRecord {
+            node: "compute".into(),
+            duration_secs: 2.0,
+            outcome: Outcome::Done,
+            ..RunRecord::default()
+        })
+    });
+    steps(&mut harness);
+    harness.get_by_label("sort by Mean").click();
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness.get_by_label("column Failed").click();
+    steps(&mut harness);
+    let settings = harness.state().statistics.settings.clone();
+    assert_eq!(settings.sort, Some(("Mean".into(), false)));
+    assert!(settings.hidden.contains("Failed"));
+    harness.state_mut().save();
+    drop(harness);
+
+    let harness = started(&mock, &memory);
+    assert_eq!(harness.state().statistics.settings, settings);
 }
 
 #[test]
@@ -5838,7 +5982,9 @@ fn the_job_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     steps(&mut harness);
     let state = mock.0.borrow();
     assert!(
-        state.calls.contains(&"save job of fit freeze None".to_owned()),
+        state
+            .calls
+            .contains(&"save job of fit freeze None".to_owned()),
         "{:?}",
         state.calls
     );
@@ -6933,7 +7079,9 @@ fn export_graph() -> (Mock, Harness<'static, PlexureApp>) {
     };
     g.add_node("curves", None, param(), "polars.DataFrame")
         .unwrap();
-    let shot = g.add_node("shot", None, param(), "PIL.Image.Image").unwrap();
+    let shot = g
+        .add_node("shot", None, param(), "PIL.Image.Image")
+        .unwrap();
     g.nodes[shot.0].view = Some(ViewKind::Image);
     let (mock, mut harness) = connected(g.build().unwrap());
     mock.update(|s| s.engine.set_parameter(FREQUENCY, Some("1".into())));
@@ -7002,13 +7150,19 @@ fn the_export_window_shows_the_first_file_and_starts_a_job_of_the_values_shown()
         harness.key_press(egui::Key::Backspace);
     }
     steps(&mut harness);
-    type_in_field(&mut harness, "path of the export", "d/shot_f{frequency}.png");
+    type_in_field(
+        &mut harness,
+        "path of the export",
+        "d/shot_f{frequency}.png",
+    );
     assert!(has(&harness, "First file: d/shot_f1.png"));
     harness.get_by_label("export").click();
     steps(&mut harness);
     let state = mock.0.borrow();
     assert!(
-        state.calls.contains(&"start job of shot freeze Some(0)".to_owned()),
+        state
+            .calls
+            .contains(&"start job of shot freeze Some(0)".to_owned()),
         "{:?}",
         state.calls
     );
@@ -7026,8 +7180,16 @@ fn a_pattern_without_the_parameter_which_varies_is_refused_in_the_job_editor() {
     use plexure_core::ViewKind;
     let mut g = GraphBuilder::new();
     let frequency = g.add_parameter("int", Some("frequency".into()));
-    let param = input("f", "int", Binding::Parameter { parameter: frequency });
-    let shot = g.add_node("shot", None, vec![param], "PIL.Image.Image").unwrap();
+    let param = input(
+        "f",
+        "int",
+        Binding::Parameter {
+            parameter: frequency,
+        },
+    );
+    let shot = g
+        .add_node("shot", None, vec![param], "PIL.Image.Image")
+        .unwrap();
     g.nodes[shot.0].view = Some(ViewKind::Image);
     g.nodes[shot.0].storage.cache = true;
     let (_mock, mut harness) = connected(g.build().unwrap());
@@ -7106,7 +7268,10 @@ fn count_of(harness: &Harness<'static, PlexureApp>, label: &str) -> usize {
 #[test]
 fn files_which_would_be_overwritten_wait_for_a_click_which_can_discard_them() {
     let (mock, mut harness) = export_with_a_file_in_the_way();
-    assert!(has(&harness, "1 file exists with other contents and is not overwritten"));
+    assert!(has(
+        &harness,
+        "1 file exists with other contents and is not overwritten"
+    ));
     // The window and the panel both have the buttons.
     assert_eq!(count_of(&harness, "confirm shot.png"), 2);
     harness

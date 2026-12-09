@@ -1067,10 +1067,17 @@ has had runs, counting what the Runs view receives: how many ended **Done**, **F
 and **Cancelled** (and **Discarded**, a column only while there are some), and, of the
 runs which were done or discarded (those which took the time of a result), the **Last**,
 mean, **Median**, **Min**, **Max** and **Total** time. Runs of jobs and of browser nodes
-count. A click on a header sorts by that column, again reverses (by node name at first). A
-click on the name of a node selects it, as in the outputs and the graph, with the same
-tints for what is upstream and downstream; selecting a node elsewhere scrolls to its row.
-Nodes which are no longer in the graph stay, greyed, and cannot be selected.
+count. The rows are drawn by the same table widget as the data frames: the "Columns" menu
+hides and shows columns (and fits their widths), a click on a header sorts by that column,
+again reverses, a third time gives the order of the node names (which it has at first), a
+column is as wide as what is in view until its edge is dragged (a double click fits it
+again), and the "Times" menu says how the durations are written (the same formats as the
+durations of data frames, `1d 02:03:04.5` at first). The columns are as wide as their
+contents and no column takes the space left; there are no row numbers and no data types in
+the headers. The settings (hidden columns, order, widths, time formats) are the same for
+every file and kept across restarts. A click on a row selects its node, as in the outputs
+and the graph, with the same tints for what is upstream and downstream; selecting a node
+elsewhere scrolls to its row. Nodes which are no longer in the graph stay, greyed, and cannot be selected.
 
 The numbers are kept per file by the UI since it started: they continue when "Clear" in
 Runs or its limit of 300 drops records, are not counted twice when a record is told again

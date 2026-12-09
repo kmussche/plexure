@@ -79,3 +79,23 @@ settings are kept across restarts.
 
 ## Later
 Runs, Database, Jobs and the other hand-drawn grids on the same widget.
+
+## Done
+As planned, with these details:
+- The widget is `plexure-ui/src/table_widget.rs` (not a subdirectory of `table_view`):
+  `Rows`, `Cell`, `RowState`, `TableSettings` (flattened into `TableView`, the JSON
+  of data frames is unchanged), `Look` (data types in headers, row numbers, fitted
+  default widths: the hook for the later setting that hides the data types, header drawing
+  is only in `Table::show`), `allocate` (scrolling by row, shared) and `menus`. A decision
+  record (0027) says it.
+- Sorting cycles ascending, descending, none for both tables (Statistics started
+  with the largest first and only reversed); none is the order of the node names.
+- "Discarded" is left out of the columns (so also of the Columns menu) while it is zero
+  everywhere, instead of being hidden.
+- The widget fits a column without a width of the user's to the rows in view only where
+  `Look::fit_unset` (Statistics); data frames keep the width from name and type. "Fit
+  columns" and a double click on an edge fit to the rows in view, not to the whole page
+  loaded.
+- The Statistics tab no longer has the dock's scroll area (the table scrolls itself),
+  so tests of it put the tab in fullscreen: the panel is small in the test layout.
+- `SCHEMA_VERSION` is 39 (`Global::statistics`).

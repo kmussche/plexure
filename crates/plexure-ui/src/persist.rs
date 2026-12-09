@@ -13,6 +13,7 @@ use crate::log_view::LogFilter;
 use crate::row_items::RowItem;
 use crate::scopes::Scopes;
 use crate::table_view::TableView;
+use crate::table_widget::TableSettings;
 use crate::value_view::{Target, TreeKey, ValueView};
 use crate::{BoxIdentity, BoxKind, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
@@ -67,6 +68,8 @@ struct Global {
     hide_pixel_tooltip: bool,
     /// What the log panel shows.
     log: LogFilter,
+    /// How the Statistics tab is viewed.
+    statistics: TableSettings,
     /// The roots there were, the latest first.
     recent_roots: Vec<String>,
     /// Whether the dark theme was chosen; `None` follows the system.
@@ -216,6 +219,7 @@ impl PlexureApp {
             }
             self.hide_pixel_tooltip = global.hide_pixel_tooltip;
             self.log.filter = global.log;
+            self.statistics.settings = global.statistics;
             self.recent_roots = global.recent_roots;
             self.note_root();
             // A session that has a theme already knows better.
@@ -344,6 +348,7 @@ impl PlexureApp {
             row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
             log: self.log.filter.clone(),
+            statistics: self.statistics.settings.clone(),
             recent_roots: self.recent_roots.clone(),
             dark: self.theme,
             layout: Some(self.docking.stored(false)),
