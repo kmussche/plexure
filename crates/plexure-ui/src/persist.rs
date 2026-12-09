@@ -108,8 +108,8 @@ struct File<T, I, V> {
     selections: Vec<SavedSelection>,
     /// Where boxes were moved to.
     moved: Vec<(BoxIdentity, [f32; 2])>,
-    /// The visible part of the graph.
-    view: Option<[f32; 4]>,
+    /// Top-left corner of the graph in view (graph units) and the zoom.
+    view: Option<[f32; 3]>,
     /// What it is, and its name or the label of the parameter.
     selection: Option<(BoxKind, String)>,
     tables: Vec<(Target, T)>,
@@ -305,9 +305,8 @@ impl PlexureApp {
             .into_iter()
             .map(|(identity, [x, y])| (identity, pos2(x, y)))
             .collect();
-        self.scene_rect = stored.view.map_or(Rect::ZERO, |[x0, y0, x1, y1]| {
-            Rect::from_min_max(pos2(x0, y0), pos2(x1, y1))
-        });
+        self.scene_rect = Rect::ZERO;
+        self.restored_view = stored.view;
         self.selection = stored
             .selection
             .and_then(|s| find_selection(&self.snapshot.graph, &s));
@@ -420,8 +419,8 @@ impl PlexureApp {
                 values,
                 selections,
                 moved,
-                view: (view != Rect::ZERO && view.is_finite())
-                    .then_some([view.min.x, view.min.y, view.max.x, view.max.y]),
+                view: (view != Rect::ZERO && view.is_finite() && view.width() > 0.0)
+                    .then_some([view.min.x, view.min.y, self.graph_to_screen.scaling]),
                 selection: self.selection.and_then(|s| selection_identity(graph, s)),
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),

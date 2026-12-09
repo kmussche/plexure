@@ -876,6 +876,47 @@ fn what_is_drawn_as_highlighted_follows_the_selection_toggles_and_graph() {
 }
 
 #[test]
+fn resizing_the_graph_keeps_the_zoom_and_the_top_left_corner() {
+    let (_, mut harness) = connected(sample());
+    harness.set_size(egui::vec2(1000.0, 700.0));
+    steps(&mut harness);
+    harness.state_mut().scene_rect =
+        Rect::from_min_max(egui::pos2(-20.0, -30.0), egui::pos2(400.0, 300.0));
+    steps(&mut harness);
+    let scale = harness.state().graph_to_screen().scaling;
+    let corner = harness.state().scene_rect.min;
+    let wide = harness.state().scene_rect.width();
+
+    harness.set_size(egui::vec2(1400.0, 900.0));
+    steps(&mut harness);
+    let app = harness.state();
+    assert!((app.graph_to_screen().scaling - scale).abs() < 1e-3);
+    assert!((app.scene_rect.min - corner).length() < 1e-2);
+    assert!(app.scene_rect.width() > wide);
+
+    harness.set_size(egui::vec2(800.0, 500.0));
+    steps(&mut harness);
+    let app = harness.state();
+    assert!((app.graph_to_screen().scaling - scale).abs() < 1e-3);
+    assert!((app.scene_rect.min - corner).length() < 1e-2);
+    assert!(app.scene_rect.width() < wide);
+
+    // A saved view is a corner and a zoom: in another window it is the same.
+    let app = harness.state_mut();
+    app.restored_view = Some([corner.x, corner.y, scale]);
+    app.keep_top_left(egui::vec2(1200.0, 800.0));
+    assert!((app.scene_rect.width() * scale - 1200.0).abs() < 1e-2);
+    assert_eq!(app.scene_rect.min, corner);
+
+    // Reset view fits the whole graph again after a resize.
+    harness.state_mut().scene_rect = Rect::ZERO;
+    steps(&mut harness);
+    let first = harness.state().layout().nodes[0].min;
+    let shown = harness.state().scene_rect;
+    assert!(shown != Rect::ZERO && shown.contains(first));
+}
+
+#[test]
 fn the_view_of_the_graph_is_reset_below_it() {
     let (_, mut harness) = connected(sample());
     steps(&mut harness);
@@ -3637,7 +3678,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     assert!(app.highlight_settings().edges.contains(&EdgeGroup::Overlay));
     assert_eq!(app.highlight(), before);
     assert_eq!(app.layout().nodes[0].min, egui::pos2(-40.0, 300.0));
-    assert_eq!(app.graph_to_screen(), view);
+    assert!((app.graph_to_screen().scaling - view.scaling).abs() < 1e-3);
 
     let restore = mock.0.borrow().restores[0].clone();
     assert_eq!(restore.file.as_deref(), Some("a.py"));

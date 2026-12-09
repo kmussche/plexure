@@ -49,7 +49,7 @@ mod value_view;
 use dock::{Docking, PANELS, Tab};
 pub use docs_view::GUIDE;
 use egui::emath::TSTransform;
-use egui::{Context, Rect, Ui};
+use egui::{Context, Rect, Ui, Vec2, pos2, vec2};
 use graph_view::Dragged;
 pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selection};
 pub use image_view::ShownImage;
@@ -237,6 +237,10 @@ pub struct PlexureApp {
     moved: HashMap<BoxIdentity, egui::Pos2>,
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
+    /// The size of the graph's tab when it was last drawn (not saved).
+    scene_size: Vec2,
+    /// A saved view (top-left, zoom) waiting for the size of the tab.
+    restored_view: Option<[f32; 3]>,
     /// The edge of the graph the user clicked, and the version of the graph it
     /// belongs to; an edge has no identity across graphs.
     pinned_edge: Option<(u64, plexure_core::Edge)>,
@@ -356,6 +360,8 @@ impl Default for PlexureApp {
             layout: Layout::default(),
             moved: HashMap::new(),
             scene_rect: Rect::ZERO,
+            scene_size: Vec2::ZERO,
+            restored_view: None,
             pinned_edge: None,
             hide_parameter_nodes: false,
             row_items: row_items::RowItem::defaults(),
@@ -1474,6 +1480,33 @@ impl PlexureApp {
         }
     }
 
+    /// A tab of another size shows more or less of the graph at the same zoom,
+    /// from the same top-left corner.
+    fn keep_top_left(&mut self, size: Vec2) {
+        if let Some([x, y, zoom]) = self.restored_view.take()
+            && zoom > 0.0
+            && zoom.is_finite()
+        {
+            self.scene_rect = Rect::from_min_size(pos2(x, y), size / zoom);
+        } else if self.scene_rect != Rect::ZERO
+            && self.scene_size.x > 0.0
+            && self.scene_size.y > 0.0
+            && size != self.scene_size
+            && size.x > 0.0
+            && size.y > 0.0
+        {
+            let factor = size / self.scene_size;
+            self.scene_rect = Rect::from_min_size(
+                self.scene_rect.min,
+                vec2(
+                    self.scene_rect.width() * factor.x,
+                    self.scene_rect.height() * factor.y,
+                ),
+            );
+        }
+        self.scene_size = size;
+    }
+
     fn show_graph(&mut self, ui: &mut Ui) {
         let highlight = self.current_highlight();
         let version = self.snapshot.graph_version;
@@ -1485,6 +1518,7 @@ impl PlexureApp {
         let pinned = self.pinned_edge.map(|(_, edge)| edge);
         let marks = self.node_marks();
         let previews = self.update_previews(ui.ctx());
+        self.keep_top_left(ui.available_size());
         let Self {
             snapshot,
             layout,

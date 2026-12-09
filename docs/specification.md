@@ -811,7 +811,8 @@ downstream, and a node's highlighting passes through the tables on the way. The 
 places of moved boxes are kept per file.
 
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
-again after panning or zooming.
+again after panning or zooming. Resizing the tab, or restarting in a window of another size, keeps the
+zoom and the top-left corner of the graph; more or less of it comes into view on the right and below.
 
 The settings are:
 - **Direction**: "Upstream" (green), everything the selection depends on, directly or

@@ -52,3 +52,6 @@ window size changes the zoom too.
 ## Docs
 One sentence in the spec's graph section: resizing keeps the zoom and the top-left
 corner.
+
+## Done
+As planned. `PlexureApp::keep_top_left` does the adjustment before `Scene::show` and applies a pending `restored_view` (saved view is now `[x, y, zoom]`, zoom computed from `scene_size`). `SCHEMA_VERSION` is 40.
