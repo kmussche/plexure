@@ -1,6 +1,6 @@
 # 0010 Sweeps are background contexts of the session
 
-- Status: accepted
+- Status: replaced by 0024
 - Date: 2026-12-08
 - Commit: feat: parameter sweeps, in the background, configured in the UI
 

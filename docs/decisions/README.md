@@ -50,8 +50,19 @@ with what changed while building them, are recorded here.
 | [0007](0007-an-unused-parameter-is-a-branch-not-chosen.md) | An unused optional parameter is a branch not chosen |
 | [0008](0008-the-database-explorer-decides-from-names.md) | The database explorer decides from names and bookkeeping only |
 | [0009](0009-contexts-with-results-shared-by-instance.md) | Contexts: one engine, results shared by instance |
-| [0010](0010-sweeps-are-background-contexts.md) | Sweeps are background contexts of the session |
+| [0010](0010-sweeps-are-background-contexts.md) | Sweeps are background contexts of the session (replaced by 0024) |
 | [0011](0011-the-ui-derives-its-contexts-every-frame.md) | The UI derives its contexts every frame |
 | [0012](0012-overrides-are-hidden-contexts.md) | Overrides in bindings are hidden contexts |
 | [0013](0013-scopes-are-contexts-of-the-ui.md) | Scopes are named contexts of the UI, not of the session |
 | [0014](0014-the-name-is-plexure-in-text.md) | The name is written Plexure in text |
+| [0015](0015-column-widths-are-fitted-to-the-rows-in-view.md) | Column widths are kept per tab and fitted to the rows in view |
+| [0016](0016-graph-marks-show-the-values-of-the-outputs.md) | Marks on graph nodes show the values of the Outputs |
+| [0017](0017-plotnine-compositions-have-an-annotation-of-their-own.md) | plotnine compositions have an annotation of their own |
+| [0018](0018-statistics-are-counted-by-the-ui.md) | Statistics of compute times are counted by the UI from run records |
+| [0019](0019-tab-titles-are-short-with-details-on-hover.md) | Result tabs have short titles, details on hover, colours by scope |
+| [0020](0020-temporal-values-are-formatted-in-rust-with-jiff.md) | Temporal values travel as integers and are formatted in Rust with jiff |
+| [0021](0021-plot-overrides-apply-to-interactive-plots-only.md) | Layout and aspect overrides apply to interactive plots only |
+| [0022](0022-graph-previews-are-opened-by-their-own-button.md) | Previews in the graph are opened by their own button |
+| [0023](0023-metadata-tables-are-vertices-of-the-graph.md) | Metadata tables are vertices of the graph; stored results a row of their node |
+| [0024](0024-jobs-are-background-contexts-and-write-exports.md) | Jobs are background contexts, kept in the database, and write exports (replaces 0010) |
+| [0025](0025-exports-never-overwrite-silently.md) | Exports are relative to a base directory, unique by placeholders, never overwrite silently |
