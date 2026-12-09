@@ -51,6 +51,8 @@ pub(crate) const RECENT: &str = "🕘";
 /// Parameter values a tab fixes.
 pub(crate) const PIN: &str = "📌";
 pub(crate) const DUPLICATE: &str = "🗐";
+/// A title of its own.
+pub(crate) const RENAME: &str = "✏";
 /// Named sets of parameter values.
 pub(crate) const SCOPE: &str = "📑";
 

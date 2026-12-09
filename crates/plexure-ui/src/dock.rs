@@ -17,7 +17,8 @@ use crate::{
     table_view, value_view,
 };
 use crate::{database_view, runs_view, statistics_view, jobs_view};
-use egui::{Id, Pos2, Rect, Ui, Vec2, WidgetText};
+use egui::containers::menu::{MenuConfig, SubMenuButton};
+use egui::{Id, PopupCloseBehavior, Pos2, Rect, Ui, Vec2, WidgetText};
 use egui_dock::{
     AllowedSplits, DockArea, DockState, Node, NodeIndex, NodePath, Split, Style, SurfaceIndex,
     TabInteractionStyle, TabPath, TabStyle, TabViewer, Tree,
@@ -584,45 +585,63 @@ impl Viewer<'_> {
 }
 
 impl Viewer<'_> {
-    /// In the menu of a result tab: a field to give it a title, and a button
-    /// to take it back.
+    /// In the menu of a result tab: a submenu with a field to give it a
+    /// title, and a button to take it back. A submenu, as egui closes a
+    /// context menu (which `egui_dock` makes) on any click, also into a field
+    /// of it; this one only closes on clicks outside.
     fn rename_entry(&mut self, ui: &mut Ui, tab: &Tab) {
         let current = self.app.fixed(tab).and_then(|f| f.title.clone());
         let id = ui.scope_id().with("rename");
-        let now = ui.ctx().cumulative_frame_nr();
-        // The text is kept while the menu is drawn, and starts again when it
-        // is opened again.
-        let (seen, mut text): (u64, String) = ui
-            .data_mut(|d| d.get_temp(id))
-            .filter(|(seen, _)| now <= seen + 1)
-            .unwrap_or_else(|| (now, current.clone().unwrap_or_default()));
-        let mut apply = false;
-        ui.horizontal(|ui| {
-            ui.label("Title");
-            let edit = egui::TextEdit::singleline(&mut text)
-                .hint_text("name of the node")
-                .desired_width(140.0);
-            let field = ui.add(edit);
-            field.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "rename tab")
+        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let button = egui::Button::new(format!("{} Title", icons::RENAME))
+            .right_text(SubMenuButton::arrow_atom(None));
+        let (_, inner) = SubMenuButton::from_button(button)
+            .config(config)
+            .ui(ui, |ui| {
+                let now = ui.ctx().cumulative_frame_nr();
+                // The text is kept while the submenu is drawn, and starts
+                // again when it is opened again.
+                let kept = ui
+                    .data_mut(|d| d.get_temp::<(u64, String)>(id))
+                    .filter(|(seen, _)| now <= seen + 1);
+                let opened = kept.is_none();
+                let (seen, mut text) =
+                    kept.unwrap_or_else(|| (now, current.clone().unwrap_or_default()));
+                let mut apply = false;
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .hint_text("name of the node")
+                        .desired_width(140.0);
+                    let field = ui.add(edit);
+                    field.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "rename tab")
+                    });
+                    if opened {
+                        field.request_focus();
+                    }
+                    apply = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    apply |= ui.button("Set").clicked();
+                });
+                let reset = ui
+                    .add_enabled(current.is_some(), egui::Button::new("Reset title"))
+                    .on_hover_text("The name of the node again")
+                    .clicked();
+                if apply || reset {
+                    ui.data_mut(|d| d.remove::<(u64, String)>(id));
+                    ui.close();
+                } else {
+                    ui.data_mut(|d| d.insert_temp(id, (now.max(seen), text.clone())));
+                }
+                (apply.then_some(text), reset)
             });
-            apply = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        });
-        let reset = ui
-            .add_enabled(current.is_some(), egui::Button::new("Reset title"))
-            .on_hover_text("The name of the node again")
-            .clicked();
-        if apply {
-            self.app.set_title(tab, Some(text.clone()));
+        let Some((apply, reset)) = inner.map(|r| r.inner) else {
+            return;
+        };
+        if let Some(text) = apply {
+            self.app.set_title(tab, Some(text));
         }
         if reset {
             self.app.set_title(tab, None);
-        }
-        if apply || reset {
-            ui.data_mut(|d| d.remove::<(u64, String)>(id));
-            ui.close();
-        } else {
-            ui.data_mut(|d| d.insert_temp(id, (now.max(seen), text)));
         }
     }
 }

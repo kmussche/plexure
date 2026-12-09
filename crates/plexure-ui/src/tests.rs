@@ -6443,7 +6443,10 @@ fn a_tab_is_renamed_through_its_menu_and_the_title_is_kept() {
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
     tab_menu(&mut harness, "📋 curves");
-    harness.get_by_label("rename tab").focus();
+    harness.get_by_label_contains("Title").click();
+    steps(&mut harness);
+    // A click into the field leaves the menu open.
+    harness.get_by_label("rename tab").click();
     steps(&mut harness);
     harness.get_by_label("rename tab").type_text("spectrum");
     steps(&mut harness);
@@ -6469,6 +6472,8 @@ fn a_tab_is_renamed_through_its_menu_and_the_title_is_kept() {
     assert!(has_tab(&harness, "📋 curves 📌1"));
 
     tab_menu(&mut harness, "📋 spectrum 📌1");
+    harness.get_by_label_contains("Title").click();
+    steps(&mut harness);
     harness.get_by_label("Reset title").click();
     steps(&mut harness);
     assert!(!has_tab(&harness, "📋 spectrum 📌1"));
