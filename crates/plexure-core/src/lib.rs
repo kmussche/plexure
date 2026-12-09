@@ -58,8 +58,8 @@ pub use graph::{
     Parameter, Passes, PersistMode, Query, Region, ResultKind, Selector, Storage, Vertex, ViewKind,
 };
 pub use history::{
-    MAX_RUN_ENTRIES, NodeStatistics, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunParam, RunRecord,
-    RunStatistics,
+    MAX_RUN_ENTRIES, NodeStatistics, Outcome, RUNS_EVENT, RunBatch, RunBuffer, RunContext, RunParam,
+    RunRecord, RunStatistics,
 };
 pub use image::{
     Dtype, FIGURE, ImageContent, ImageData, ImageInfo, ImageQuery, ImageSpec, PIL_IMAGE,

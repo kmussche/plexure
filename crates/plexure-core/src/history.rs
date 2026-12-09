@@ -33,8 +33,42 @@ pub enum Outcome {
     Cancelled,
     /// An input changed, or it was computed again: the result is not shown.
     Discarded,
-    /// The file was reloaded before it was over.
+    /// The file was reloaded, or its worker replaced, before it was over.
     Interrupted,
+    /// The worker did not know the run any more, though it had been sent to it:
+    /// a request or an answer was lost. It is computed again.
+    Lost,
+}
+
+/// The context a run was for, as the client which is told sees it (see
+/// [`crate::engine::ContextId`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunContext {
+    /// The inputs of the user.
+    #[default]
+    Root,
+    /// A context the client made, by the id it gave it.
+    Own(crate::engine::ContextId),
+    /// One of the session itself, such as a combination of a job, or of
+    /// another client.
+    Other,
+}
+
+impl RunContext {
+    /// In words, for a list of runs: where it ran, and with `hidden` that it
+    /// computed what an input overriding parameters takes.
+    pub fn describe(self, hidden: bool) -> String {
+        let place = match self {
+            Self::Root => "the inputs".to_owned(),
+            Self::Own(id) => format!("context {id}"),
+            Self::Other => "another context".to_owned(),
+        };
+        match hidden {
+            true => format!("an override of {place}"),
+            false => place,
+        }
+    }
 }
 
 /// A run which has ended.
@@ -52,6 +86,16 @@ pub struct RunRecord {
     /// The job and combination it was of, as `job: label=value, …`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// The context it was for.
+    #[serde(default)]
+    pub context: RunContext,
+    /// It was computed for an input overriding parameters, in a context of the
+    /// engine's which nobody sees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The worker it was sent to, counted up with every reload.
+    #[serde(default)]
+    pub worker: u64,
 }
 
 pub type RunBatch = Batch<RunRecord>;
@@ -59,7 +103,7 @@ pub type RunBuffer = Buffer<RunRecord, MAX_RUN_ENTRIES>;
 
 /// What the runs of one node took, as the "Statistics" tab lists it. Times are
 /// of the runs which were `Done` or `Discarded` (a discarded run took the time
-/// of a result); failed, cancelled and interrupted runs are only counted.
+/// of a result); failed, cancelled, interrupted and lost runs are only counted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeStatistics {
     pub node: String,
@@ -68,6 +112,7 @@ pub struct NodeStatistics {
     pub cancelled: usize,
     pub discarded: usize,
     pub interrupted: usize,
+    pub lost: usize,
     /// The time of the latest run which has one.
     pub last: Option<f64>,
     pub mean: Option<f64>,
@@ -85,6 +130,7 @@ struct Counts {
     cancelled: usize,
     discarded: usize,
     interrupted: usize,
+    lost: usize,
     times: Vec<f64>,
 }
 
@@ -103,6 +149,7 @@ impl RunStatistics {
             Outcome::Cancelled => counts.cancelled += 1,
             Outcome::Discarded => counts.discarded += 1,
             Outcome::Interrupted => counts.interrupted += 1,
+            Outcome::Lost => counts.lost += 1,
         }
         if matches!(record.outcome, Outcome::Done | Outcome::Discarded) {
             counts.times.push(record.duration_secs);
@@ -136,6 +183,7 @@ impl RunStatistics {
                 cancelled: counts.cancelled,
                 discarded: counts.discarded,
                 interrupted: counts.interrupted,
+                lost: counts.lost,
                 last: counts.times.last().copied(),
                 mean: (n > 0).then(|| total / n as f64),
                 median,

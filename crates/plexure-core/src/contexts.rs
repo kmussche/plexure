@@ -58,6 +58,16 @@ impl ClientContexts {
         found.map(|(&engine_id, _)| engine_id)
     }
 
+    /// What `client` calls the engine's context `engine_id`, if it made it; the
+    /// root is the root of every client.
+    pub fn client_id(&self, client: u64, engine_id: ContextId) -> Option<ContextId> {
+        if engine_id == ROOT {
+            return Some(ROOT);
+        }
+        let made = self.made.get(&engine_id)?;
+        (made.client == client).then_some(made.id)
+    }
+
     /// Makes context `id` of `client` below `parent` (the root, or another of its
     /// contexts), or replaces it, with `values` set there (as text; `None` is no
     /// value). Returns the engine's id of it.

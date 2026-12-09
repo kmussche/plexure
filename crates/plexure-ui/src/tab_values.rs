@@ -24,6 +24,7 @@ use crate::value_view::{Target, split_key};
 use crate::{PlexureApp, Request, icons, live_view};
 use egui::{Context, Ui};
 use plexure_core::{
+    RunContext,
     ContextId, Graph, NodeId, NodeState, Param, ParamKey, ParamState, ROOT_CONTEXT, Snapshot,
     UiAction,
 };
@@ -375,6 +376,33 @@ fn parents_first(wanted: &BTreeMap<ContextId, Wanted>) -> Vec<ContextId> {
 }
 
 impl PlexureApp {
+    /// What a run was for, in words: the inputs, a scope, a tab with values of
+    /// its own, or what an input overriding parameters takes in one of them.
+    pub(crate) fn run_context_name(&self, context: RunContext, hidden: bool) -> String {
+        let place = match context {
+            RunContext::Root => "the inputs".to_owned(),
+            RunContext::Other => "another context".to_owned(),
+            RunContext::Own(id) => {
+                let scope = self.scopes.list.iter().find(|s| s.context == Some(id));
+                let of_tab = |fixed: &Fixed| fixed.id == Some(id);
+                let tab = (self.tables.iter())
+                    .map(|(target, view)| (&target.node, &view.fixed))
+                    .chain(self.images.iter().map(|(t, v)| (&t.node, &v.fixed)))
+                    .chain(self.trees.iter().map(|(key, v)| (&key.0, &v.fixed)))
+                    .find(|(_, fixed)| of_tab(fixed));
+                match (scope, tab) {
+                    (Some(scope), _) => format!("the scope \"{}\"", self.scopes.name(Some(scope.id))),
+                    (None, Some((node, _))) => format!("a tab of `{node}` with values of its own"),
+                    (None, None) => format!("context {id}"),
+                }
+            }
+        };
+        match hidden {
+            true => format!("an override of {place}"),
+            false => place,
+        }
+    }
+
     /// The state of node `id` in a context of the app, `None` for the root. A
     /// context the session has not made yet is about to compute.
     pub(crate) fn state_in(&self, id: NodeId, context: Option<ContextId>) -> Option<&NodeState> {

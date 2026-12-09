@@ -73,6 +73,7 @@ impl Connection {
         for run in &mut snapshot.running {
             let waited = (now - self.arrived).max(0.0);
             run.elapsed_secs += waited;
+            run.sent_secs = run.sent_secs.map(|sent| sent + waited);
             if let Some(progress) = &mut run.progress {
                 progress.remaining_secs = progress.remaining_secs.map(|r| (r - waited).max(0.0));
             }
@@ -176,6 +177,10 @@ mod tests {
                 params: Vec::new(),
                 started: String::new(),
                 job: None,
+                context: Default::default(),
+                hidden: false,
+                worker: 0,
+                sent_secs: Some(2.0),
             }],
             ..snapshot(1, 1)
         };

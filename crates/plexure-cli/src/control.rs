@@ -471,6 +471,7 @@ fn runs(session: &Session, tail: usize) -> Answer {
             progress: run.progress.map(|p| p.describe(0.0)),
             stale: run.stale,
             job: run.job.clone(),
+            whereabouts: command::whereabouts(run),
         })
         .collect();
     Answer::Runs { running, ended }

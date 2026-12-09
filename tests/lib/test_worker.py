@@ -103,6 +103,71 @@ def test_runs_nodes_and_passes_results_on(start):
     assert worker.wait(timeout=10) == 0
 
 
+SLOW = """
+import time
+
+import plexure
+from plexure import node
+
+@node()
+def slow(seconds: float) -> float:
+    time.sleep(seconds)
+    return seconds
+
+@node()
+def quick() -> int:
+    return 1
+"""
+
+
+def test_the_runs_it_has_are_those_received_and_not_yet_reported(start):
+    worker, loaded = start(SLOW)
+    assert loaded["event"] == "loaded"
+    seconds = {"kind": "value", "name": "seconds", "ty": "float", "text": "1.5"}
+    send(worker, op="run", run=1, node=0, args=[seconds])
+    send(worker, op="run", run=2, node=1, args=[])
+    # What was received is there, whether it computes or waits; the one which
+    # was reported is not. Events come in the order they were written, so the
+    # answer which leaves out run 2 comes after its result.
+    events = []
+    while True:
+        send(worker, op="underway", id=len(events) + 10)
+        events.append(receive(worker))
+        while events[-1]["event"] != "underway":
+            events.append(receive(worker))
+        if 2 not in events[-1]["runs"]:
+            break
+    assert events[-1]["runs"] == [1]
+    assert any(e["event"] == "done" and e["run"] == 2 for e in events)
+    # Once reported, a run is gone from the answer.
+    assert receive(worker)["run"] == 1
+    send(worker, op="underway", id=99)
+    assert receive(worker) == {"event": "underway", "id": 99, "runs": []}
+
+    # Also runs which only take a result, and which fail, are accounted for.
+    send(worker, op="run", run=3, node=0, args=[])
+    assert receive(worker)["event"] == "failed"
+    send(worker, op="underway", id=100)
+    assert receive(worker)["runs"] == []
+
+
+def test_a_result_which_cannot_be_described_in_json_fails_instead_of_never_arriving():
+    # The server reads no NaN: a line with one is never answered.
+    from plexure._worker import Worker
+
+    worker = Worker(None)
+    done = {"event": "done", "run": 4, "output": {"text": "", "min": float("nan")}}
+    line = json.loads(worker.encode(done))
+    assert line["event"] == "failed" and line["run"] == 4
+    assert "cannot be described" in line["failure"]["message"]
+    # What can be sent is.
+    assert json.loads(worker.encode({"event": "progress", "run": 4, "n": 1.5})) == {
+        "event": "progress",
+        "run": 4,
+        "n": 1.5,
+    }
+
+
 FRAMES = """
 import polars as pl
 from plexure import bind, node

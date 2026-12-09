@@ -3,7 +3,7 @@
 use crate::annotations::NodeAnnotations;
 use crate::engine::{ContextId, Display, Flushes, NodeState, Param};
 use crate::graph::{Graph, GraphError, NodeId, ParamKey};
-use crate::history::RunParam;
+use crate::history::{RunContext, RunParam};
 use crate::progress::Progress;
 use crate::select::Selected;
 use crate::table::TableInfo;
@@ -37,6 +37,20 @@ pub struct Run {
     /// The job and combination it is of, as `job: label=value, …`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// The context it is for.
+    #[serde(default)]
+    pub context: RunContext,
+    /// It is computed for an input overriding parameters, in a context of the
+    /// engine's which nobody sees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The worker it was sent to, counted up with every reload.
+    #[serde(default)]
+    pub worker: u64,
+    /// How long ago it was sent to the worker; `None` while that is still to
+    /// happen.
+    #[serde(default)]
+    pub sent_secs: Option<f64>,
 }
 
 /// Something to do with a node of the graph shown: what
@@ -290,6 +304,10 @@ mod tests {
                 params: Vec::new(),
                 started: String::new(),
                 job: None,
+                context: RunContext::Root,
+                hidden: false,
+                worker: 0,
+                sent_secs: Some(1.5),
             }],
             flushes: Flushes {
                 recomputed: [(NodeId(0), 1)].into(),

@@ -57,7 +57,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
                 }
             }
             for record in app.runs.iter().rev() {
-                ended_row(ui, record);
+                ended_row(app, ui, record);
             }
         });
     if let Some(backend) = &mut app.backend {
@@ -97,17 +97,31 @@ fn node_name(app: &PlexureApp, node: NodeId) -> &str {
 }
 
 /// The name of the node of a row, which also says how it stands to those not
-/// seeing the row.
-fn name_cell(ui: &mut Ui, name: &str, state: &str) {
+/// seeing the row. Hovering it says where the run was: what to look at if it
+/// does not end.
+fn name_cell(ui: &mut Ui, name: &str, state: &str, details: &str) {
     let label = format!("{name}: {state}");
-    ui.label(name)
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    let response = ui.label(name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    if !details.is_empty() {
+        response.on_hover_text(details);
+    }
+}
+
+/// Which worker a run was sent to, for which context, and when.
+fn whereabouts(app: &PlexureApp, run: &Run, since: f64) -> String {
+    let sent = match run.sent_secs {
+        Some(secs) => format!("sent {} ago", duration_text(secs + since)),
+        None => "not sent yet".to_owned(),
+    };
+    let place = app.run_context_name(run.context, run.hidden);
+    format!("Run {}, worker {}, {sent}, for {place}", run.id, run.worker)
 }
 
 /// A call waiting to be confirmed; whether it was.
 fn blocked_row(app: &PlexureApp, ui: &mut Ui, node: NodeId, run: u64) -> bool {
     let name = node_name(app, node);
-    name_cell(ui, name, "blocked");
+    name_cell(ui, name, "blocked", "");
     let enabled = app.reaches(run);
     let button = ui.add_enabled(enabled, egui::Button::new("Confirm").small());
     button.widget_info(|| {
@@ -144,7 +158,7 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
     let since = since(app, ui);
     let mut cancel = false;
     let state = if run.stale { "stale" } else { "running" };
-    name_cell(ui, name, state);
+    name_cell(ui, name, state, &whereabouts(app, run, since));
     ui.horizontal(|ui| {
         spinner(ui);
         if let Some(progress) = &run.progress {
@@ -173,15 +187,18 @@ fn running_row(app: &PlexureApp, ui: &mut Ui, run: &Run) -> bool {
     cancel
 }
 
-fn ended_row(ui: &mut Ui, record: &RunRecord) {
+fn ended_row(app: &PlexureApp, ui: &mut Ui, record: &RunRecord) {
     let state = match record.outcome {
         Outcome::Done => "done",
         Outcome::Failed { .. } => "failed",
         Outcome::Cancelled => "cancelled",
         Outcome::Discarded => "discarded",
         Outcome::Interrupted => "interrupted",
+        Outcome::Lost => "lost",
     };
-    name_cell(ui, &record.node, state);
+    let place = app.run_context_name(record.context, record.hidden);
+    let details = format!("Worker {}, for {place}", record.worker);
+    name_cell(ui, &record.node, state, &details);
     let (color, hint) = match &record.outcome {
         Outcome::Done => (None, None),
         Outcome::Failed { message, details } => {
@@ -197,6 +214,11 @@ fn ended_row(ui: &mut Ui, record: &RunRecord) {
         Outcome::Interrupted => {
             let hint = "The file was reloaded before it was over";
             (Some(ui.visuals().weak_text_color()), Some(hint.into()))
+        }
+        Outcome::Lost => {
+            let hint = "The worker did not know this run, though it had been sent to it, \
+                        so it was computed again";
+            (Some(ui.visuals().warn_fg_color), Some(hint.into()))
         }
     };
     let mut text = RichText::new(state);

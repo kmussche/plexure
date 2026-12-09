@@ -26,12 +26,14 @@ class BrowserWorker(Worker):
 
     def send(self, event: dict, data: bytes = b"") -> None:
         if not data:
-            self.post(json.dumps(event))
-            return
-        # As an array of JavaScript, which is passed on without copying it again.
-        from pyodide.ffi import to_js  # pyright: ignore[reportMissingImports]
+            self.post(self.encode(event))
+        else:
+            # As an array of JavaScript, which is passed on without copying it
+            # again.
+            from pyodide.ffi import to_js  # pyright: ignore[reportMissingImports]
 
-        self.post(json.dumps(event), to_js(data))
+            self.post(self.encode(event), to_js(data))
+        self.sent(event)
 
     def spawn(self, target, *args) -> None:
         target(*args)

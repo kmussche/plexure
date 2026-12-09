@@ -1733,6 +1733,9 @@ class Worker:
         # Of the unfinished runs which can be told to stop.
         self.cancellers: dict[int, Canceller] = {}
         self.finished = threading.Condition()
+        # The runs received and not yet reported as done, failed or cancelled,
+        # which the server asks for (``underway``) to find those it lost.
+        self.underway: set[int] = set()
 
     def spawn(self, target, *args) -> None:
         """Calls ``target`` without waiting for it, so that requests go on being
@@ -1741,8 +1744,13 @@ class Worker:
 
     def handle(self, request: dict) -> None:
         op = request["op"]
+        if op in ("run", "load"):
+            # Before anything can end it.
+            self.underway.add(request["run"])
         if op == "run":
             self.start(request)
+        elif op == "underway":
+            self.report_underway(request["id"])
         elif op == "load":
             self.load_result(
                 request["run"],
@@ -1852,17 +1860,51 @@ class Worker:
             _logging.node.name = None
         self.report(run, result, *shown)
 
+    def encode(self, event: dict) -> str:
+        """The line of JSON an event is sent as. The server reads no ``NaN`` or
+        ``Infinity``, which would make an answer which never arrives: a result
+        which describes itself with one fails instead."""
+        try:
+            return json.dumps(event, allow_nan=False)
+        except ValueError as error:
+            if event.get("event") != "done":
+                raise
+            failure = _failure(error)
+            failure["message"] = (
+                f"the result cannot be described to the server: {failure['message']}"
+            )
+            return json.dumps(
+                {"event": "failed", "run": event["run"], "failure": failure}
+            )
+
+    def sent(self, event: dict) -> None:
+        """Notes that an event was written: from now on the run it ends is no
+        longer underway."""
+        if event["event"] in ("done", "failed", "cancelled"):
+            self.underway.discard(event["run"])
+
+    def report_underway(self, id: int) -> None:
+        """Answers ``underway``. A run is only missing once the event which
+        ended it was written, which is before this answer. The set is read under
+        the lock of ``send``, which only lets go of it once the run is taken out:
+        an event the server has read is never followed by an answer still
+        listing its run."""
+        with self.lock:
+            runs = sorted(self.underway)
+        self.send({"event": "underway", "id": id, "runs": runs})
+
     def send(self, event: dict, data: bytes = b"") -> None:
         """A line of JSON, followed by ``data`` if the line says how much."""
         if data:
             event = {**event, "bytes": len(data)}
-        line = json.dumps(event)
+        line = self.encode(event)
         with self.lock:
             self.out.write(line + "\n")
             self.out.flush()
             if data:
                 self.out.buffer.write(data)
                 self.out.buffer.flush()
+            self.sent(event)
 
     def load(self, script: Path) -> bool:
         try:
@@ -2027,20 +2069,29 @@ class Worker:
         _display.current.displays = displays
         canceller = self.cancellers.get(run)
         try:
-            with lock:
-                # Cancelled while waiting to start.
-                if canceller is not None and canceller.requested:
-                    self.send({"event": "cancelled", "run": run})
-                else:
-                    self.compute(
-                        run,
-                        node,
-                        function,
-                        values,
-                        transforms,
-                        store,
-                        reporter,
-                        displays,
+            try:
+                with lock:
+                    # Cancelled while waiting to start.
+                    if canceller is not None and canceller.requested:
+                        self.send({"event": "cancelled", "run": run})
+                    else:
+                        self.compute(
+                            run,
+                            node,
+                            function,
+                            values,
+                            transforms,
+                            store,
+                            reporter,
+                            displays,
+                        )
+            except BaseException as error:
+                # Whatever went wrong around the call, the server is told: a run
+                # which says nothing is one it waits for for good.
+                traceback.print_exc()
+                if run in self.underway:
+                    self.send(
+                        {"event": "failed", "run": run, "failure": _failure(error)}
                     )
         finally:
             _logging.node.name = None

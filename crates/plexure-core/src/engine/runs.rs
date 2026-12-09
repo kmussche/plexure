@@ -41,8 +41,14 @@ pub struct Active {
     pub(super) ending: bool,
     /// Only background contexts want it (see [`super::Priority`]).
     pub background: bool,
-    /// The context which started it.
+    /// The context which started it: a context of a client, or the root; for
+    /// what an input overriding parameters takes, the one it is computed for.
     pub context: ContextId,
+    /// It is computed in a hidden context, for an input overriding parameters.
+    pub hidden: bool,
+    /// The worker it is for: which one the engine had when it was started (see
+    /// [`super::Engine::worker_replaced`]).
+    pub worker: u64,
 }
 
 /// A run which has ended, as [`super::Engine::take_ended`] tells.
@@ -51,6 +57,10 @@ pub struct Ended {
     pub run: RunId,
     /// The context which started it.
     pub context: ContextId,
+    /// It was computed in a hidden context, for an input overriding parameters.
+    pub hidden: bool,
+    /// The worker it was for.
+    pub worker: u64,
     pub node: String,
     pub params: Vec<RunParam>,
     pub outcome: Outcome,
@@ -102,6 +112,7 @@ impl Runs {
         debugged: bool,
         name: String,
         params: Vec<RunParam>,
+        worker: u64,
     ) -> RunId {
         let run = self.reserve();
         let debug = debugged.then(|| self.reserve());
@@ -124,6 +135,8 @@ impl Runs {
                 ending: false,
                 background: false,
                 context: super::ROOT,
+                hidden: false,
+                worker,
             },
         );
         run
@@ -152,6 +165,16 @@ impl Runs {
         self.active.values().filter(|a| !a.loading)
     }
 
+    pub(super) fn active_mut(&mut self) -> impl Iterator<Item = &mut Active> {
+        self.active.values_mut()
+    }
+
+    /// Every unfinished run, also those which only take a result from the
+    /// database: what a worker is to know of.
+    pub(super) fn underway(&self) -> impl Iterator<Item = &Active> {
+        self.active.values()
+    }
+
     /// Its result will be discarded, as its inputs changed.
     pub(super) fn make_stale(&mut self, run: RunId) {
         if let Some(active) = self.active.get_mut(&run) {
@@ -168,10 +191,12 @@ impl Runs {
         }
     }
 
-    /// Notes which context started a run.
-    pub(super) fn started_in(&mut self, run: RunId, context: ContextId) {
+    /// Notes which context started a run, and whether that is a hidden one,
+    /// which computes for `context`.
+    pub(super) fn started_in(&mut self, run: RunId, context: ContextId, hidden: bool) {
         if let Some(active) = self.active.get_mut(&run) {
             active.context = context;
+            active.hidden = hidden;
         }
     }
 
@@ -260,9 +285,12 @@ impl Runs {
             self.ended.push(Ended {
                 run: active.run,
                 context: active.context,
+                hidden: active.hidden,
+                worker: active.worker,
                 node: active.name,
                 params: active.params,
-                outcome: if active.stale {
+                // A lost run says more than that its result is not wanted.
+                outcome: if active.stale && outcome != Outcome::Lost {
                     Outcome::Discarded
                 } else {
                     outcome

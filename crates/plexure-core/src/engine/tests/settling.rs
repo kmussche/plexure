@@ -1,0 +1,621 @@
+//! Computation always settles: whatever the user and the worker do, in any
+//! order, once the worker has answered all it was sent, nothing is left
+//! running or waiting for a run which is gone.
+//!
+//! The worker is scripted: it takes the requests of the engine as a session
+//! hands them over, and answers in any order. A reload replaces it, as the
+//! session does it (what the old one says while it winds down still counts,
+//! what it says after the swap is lost).
+
+use super::*;
+use crate::contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
+use crate::driver::Driver;
+use crate::graph::Override;
+use crate::protocol::Event;
+use std::collections::VecDeque;
+
+const METHOD: ParamKey = ParamKey::Explicit {
+    parameter: ParamId(0),
+};
+const TOLERANCE: ParamKey = ParamKey::Explicit {
+    parameter: ParamId(1),
+};
+const FREQUENCY: ParamKey = ParamKey::Explicit {
+    parameter: ParamId(2),
+};
+const CLIENT: u64 = 1;
+
+/// A generator of numbers which depends on its seed only.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len())]
+    }
+}
+
+/// `solve(method, tolerance, stop)`, `wave(frequency, stop)` (both can be
+/// stopped), `scale(tolerance)`,
+/// `compare(exact=override(solve, method="exact"), fast=solve, scale)` and
+/// `mix(compare, wave)`, `solve` and `wave` with `cache` if `cache`.
+fn graph(cache: bool) -> Graph {
+    let mut g = GraphBuilder::new();
+    let method = g.add_parameter("str", Some("method".into()));
+    let tolerance = g.add_parameter("float", Some("tolerance".into()));
+    let frequency = g.add_parameter("float", Some("frequency".into()));
+    let one = |name: &str, parameter| input(name, "float", Binding::Parameter { parameter });
+    let stop = || input("stop", "object", Binding::Cancel);
+    let solve = g
+        .add_node(
+            "solve",
+            None,
+            vec![one("method", method), one("tolerance", tolerance), stop()],
+            "float",
+        )
+        .unwrap();
+    let wave = g
+        .add_node("wave", None, vec![one("f", frequency), stop()], "float")
+        .unwrap();
+    let scale = g
+        .add_node("scale", None, vec![one("t", tolerance)], "float")
+        .unwrap();
+    g.nodes[solve.0].storage.cache = cache;
+    g.nodes[wave.0].storage.cache = cache;
+    let from = |name: &str, node| input(name, "float", Binding::Node { node });
+    let mut exact = from("exact", solve);
+    exact.overrides = vec![Override {
+        key: METHOD,
+        value: "exact".into(),
+    }];
+    let compare = g
+        .add_node(
+            "compare",
+            None,
+            vec![exact, from("fast", solve), from("s", scale)],
+            "float",
+        )
+        .unwrap();
+    let mix = g
+        .add_node(
+            "mix",
+            None,
+            vec![from("c", compare), from("w", wave)],
+            "float",
+        )
+        .unwrap();
+    // To be confirmed, and one nothing needs until it is asked for.
+    let ask = g
+        .add_node("ask", None, vec![from("m", mix)], "float")
+        .unwrap();
+    g.nodes[ask.0].confirm = true;
+    let view = g
+        .add_node("view", None, vec![from("c", compare)], "float")
+        .unwrap();
+    g.nodes[view.0].lazy = true;
+    g.build().unwrap()
+}
+
+/// What the scripted worker has been sent and not answered.
+#[derive(Default)]
+struct Worker {
+    runs: BTreeMap<RunId, usize>,
+    /// The results it keeps.
+    results: BTreeSet<RunId>,
+    /// Told to stop.
+    told: BTreeSet<RunId>,
+}
+
+struct World {
+    driver: Driver<()>,
+    contexts: ClientContexts,
+    graph: Graph,
+    worker: Worker,
+    /// What the worker wrote and the engine has not heard yet, in order.
+    pipe: VecDeque<Event>,
+    dice: Dice,
+    /// The clock of the driver, in seconds.
+    now: f64,
+    /// How often a request or an answer is lost on the way; 0 for never.
+    loss: usize,
+    /// Runs the engine asked for, and the worker they were sent to.
+    generation: u32,
+    sent_to: BTreeMap<RunId, u32>,
+    log: Vec<String>,
+}
+
+impl World {
+    fn new(seed: u64, cache: bool, loss: usize) -> Self {
+        let graph = graph(cache);
+        let mut engine = Engine::default();
+        engine.set_graph(graph.clone());
+        let mut world = Self {
+            driver: Driver::new(engine),
+            contexts: ClientContexts::default(),
+            graph,
+            worker: Worker::default(),
+            pipe: VecDeque::new(),
+            dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            now: 0.0,
+            loss,
+            generation: 0,
+            sent_to: BTreeMap::new(),
+            log: Vec::new(),
+        };
+        world.set_value(METHOD, "fast");
+        world.set_value(TOLERANCE, "1");
+        world.set_value(FREQUENCY, "1");
+        world
+    }
+
+    fn engine(&mut self) -> &mut Engine {
+        self.driver.engine_mut()
+    }
+
+    fn note(&mut self, what: impl Into<String>) {
+        self.log.push(what.into());
+    }
+
+    fn set_value(&mut self, key: ParamKey, text: &str) {
+        self.engine().set_parameter(key, Some(text.into()));
+        self.flush();
+    }
+
+    /// Whether something is lost on the way now.
+    fn lost(&mut self) -> bool {
+        self.loss > 0 && self.dice.below(self.loss) == 0
+    }
+
+    /// The worker writes an event: the engine hears it in its turn, unless it
+    /// is lost.
+    fn write(&mut self, event: Event) {
+        if !self.lost() {
+            self.pipe.push_back(event);
+        }
+    }
+
+    /// The engine hears the next of what the worker wrote.
+    fn hear(&mut self) -> bool {
+        let Some(event) = self.pipe.pop_front() else {
+            return false;
+        };
+        self.driver.event(event, self.now);
+        self.flush();
+        true
+    }
+
+    /// Hands what the engine wants to the worker.
+    fn flush(&mut self) {
+        for request in self.driver.take_requests(self.now) {
+            match request {
+                Request::Run {
+                    run, node, args, ..
+                } => {
+                    assert!(
+                        self.sent_to.insert(run, self.generation).is_none(),
+                        "run {run} was sent twice\n{:#?}",
+                        self.log
+                    );
+                    // Lost on the way.
+                    if self.lost() {
+                        continue;
+                    }
+                    for arg in args {
+                        if let Arg::Result { name, run: of } = arg {
+                            assert!(
+                                self.worker.results.contains(&of),
+                                "run {run} is given `{name}` of run {of}, which the worker does not have\n{:#?}",
+                                self.log
+                            );
+                        }
+                    }
+                    self.worker.runs.insert(run, node);
+                }
+                Request::Cancel { runs } => {
+                    for run in runs {
+                        if self.worker.runs.contains_key(&run) {
+                            self.worker.told.insert(run);
+                        }
+                    }
+                }
+                Request::Load { run, node, .. } => {
+                    self.sent_to.insert(run, self.generation);
+                    self.worker.runs.insert(run, node);
+                }
+                Request::Forget { runs } => {
+                    for run in runs {
+                        self.worker.results.remove(&run);
+                    }
+                }
+                Request::Underway { id } => {
+                    let runs = self.worker.runs.keys().copied().collect();
+                    self.write(Event::Underway { id, runs });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The worker answers one of the runs it has, if it has any.
+    fn answer(&mut self) -> bool {
+        if self.worker.runs.is_empty() {
+            return false;
+        }
+        let at = self.dice.below(self.worker.runs.len());
+        let (&run, &node) = self.worker.runs.iter().nth(at).unwrap();
+        self.worker.runs.remove(&run);
+        let told = self.worker.told.remove(&run);
+        // Only what has a way to stop does.
+        let stops = told && self.driver.engine().is_cancellable(run);
+        match (stops, self.dice.below(10)) {
+            (true, 0..=7) => {
+                self.note(format!("cancelled {run} (node {node})"));
+                self.write(Event::Cancelled { run });
+            }
+            (_, 0) => {
+                self.note(format!("failed {run} (node {node})"));
+                self.write(Event::Failed {
+                    run,
+                    failure: failure(),
+                });
+            }
+            _ => {
+                self.note(format!("done {run} (node {node})"));
+                self.worker.results.insert(run);
+                self.write(Event::Done {
+                    run,
+                    output: output(&run.to_string()),
+                });
+            }
+        }
+        true
+    }
+
+    fn values(&mut self) -> Vec<(ParamKey, Option<String>)> {
+        let keys = [METHOD, TOLERANCE, FREQUENCY];
+        let texts = [["fast", "exact", "slow"], ["1", "2", "3"], ["1", "2", "3"]];
+        let mut values = Vec::new();
+        for (key, texts) in keys.into_iter().zip(texts) {
+            if self.dice.below(2) == 0 {
+                values.push((key, Some(self.dice.pick(&texts).to_string())));
+            }
+        }
+        values
+    }
+
+    /// Asks for what is waiting to be confirmed, in the contexts it is in.
+    fn confirm(&mut self) {
+        for context in self.driver.engine().contexts.ids() {
+            if self.driver.engine().contexts.is_hidden(context) {
+                continue;
+            }
+            let states = self.driver.engine_mut().node_states_in(context).unwrap();
+            for state in states {
+                if let NodeState::Blocked { run, .. } = state {
+                    self.note(format!("confirm {run} in {context}"));
+                    self.driver.engine_mut().confirm_in(context, run);
+                }
+            }
+        }
+        self.flush();
+    }
+
+    fn step(&mut self) {
+        match self.dice.below(22) {
+            14 => self.confirm(),
+            15 => {
+                let node = NodeId(self.dice.below(7));
+                let ids: Vec<_> = self.driver.engine().contexts.ids();
+                let context = *self.dice.pick(&ids);
+                if !self.driver.engine().contexts.is_hidden(context) {
+                    self.note(format!("resume {node:?} in {context}"));
+                    self.driver.engine_mut().resume_in(context, node);
+                    self.flush();
+                }
+            }
+            16 => {
+                let dark = self.dice.below(2) == 0;
+                self.note(format!("dark {dark}"));
+                self.driver.engine_mut().set_dark(dark);
+                self.flush();
+            }
+            17 => {
+                let id = 1 + self.dice.below(4) as ContextId;
+                let key = *self.dice.pick(&[METHOD, TOLERANCE, FREQUENCY]);
+                self.note(format!("unset {key:?} in {id}"));
+                if let Some(engine_id) = self.contexts.engine_id(CLIENT, id) {
+                    self.driver.engine_mut().unset_parameter(engine_id, key);
+                    self.flush();
+                }
+            }
+            18 => {
+                let node = NodeId(self.dice.below(7));
+                self.note(format!("clear {node:?}"));
+                self.driver.engine_mut().clear_results(node);
+                self.flush();
+            }
+            19 => {
+                let id = 1 + self.dice.below(4) as ContextId;
+                let key = *self.dice.pick(&[METHOD, TOLERANCE, FREQUENCY]);
+                let text = self.dice.pick(&["1", "2", "3"]).to_string();
+                if let Some(engine_id) = self.contexts.engine_id(CLIENT, id)
+                    && key != METHOD
+                {
+                    self.note(format!("set {key:?} = {text} in {id}"));
+                    self.driver.engine_mut().set_parameter_in(engine_id, key, Some(text));
+                    self.flush();
+                }
+            }
+            20 => {
+                // What a job makes: a context of the session, in the background.
+                let id = FIRST_SESSION_CONTEXT + self.dice.below(2) as ContextId;
+                let values = self.values().into_iter().collect();
+                let confirmed = if self.dice.below(2) == 0 {
+                    BTreeSet::from([NodeId(5)])
+                } else {
+                    BTreeSet::new()
+                };
+                self.note(format!("job context {id}: {values:?} {confirmed:?}"));
+                let _ = self.driver.engine_mut().set_context(
+                    id,
+                    ROOT,
+                    values,
+                    Priority::Background,
+                    confirmed,
+                );
+                let shown: BTreeSet<String> = ["mix".to_owned()].into();
+                self.driver.engine_mut().set_demand_in(id, &shown);
+                self.flush();
+            }
+            21 => {
+                let id = FIRST_SESSION_CONTEXT + self.dice.below(2) as ContextId;
+                self.note(format!("drop job context {id}"));
+                self.driver.engine_mut().drop_context(id);
+                self.flush();
+            }
+            _ => self.step_basic(),
+        }
+    }
+
+    fn step_basic(&mut self) {
+        match self.dice.below(14) {
+            0 => {
+                let (key, text) = match self.dice.below(3) {
+                    0 => (METHOD, *self.dice.pick(&["fast", "exact", "slow"])),
+                    1 => (TOLERANCE, *self.dice.pick(&["1", "2", "3"])),
+                    _ => (FREQUENCY, *self.dice.pick(&["1", "2", "3"])),
+                };
+                self.note(format!("root {key:?} = {text}"));
+                self.set_value(key, text);
+            }
+            1..=3 => {
+                let id = 1 + self.dice.below(4) as ContextId;
+                let parent = match self.dice.below(3) {
+                    0 if id > 1 => 1 + self.dice.below(id as usize - 1) as ContextId,
+                    _ => ROOT,
+                };
+                let values = self.values();
+                self.note(format!("context {id} below {parent}: {values:?}"));
+                let _ = self.contexts.set(
+                    self.driver.engine_mut(),
+                    CLIENT,
+                    id,
+                    parent,
+                    values,
+                );
+                let nodes = ["mix", "compare", "wave", "solve"];
+                let shown = nodes[..1 + self.dice.below(nodes.len())]
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect();
+                self.contexts
+                    .demand(self.driver.engine_mut(), CLIENT, id, shown);
+                self.flush();
+            }
+            4 => {
+                let id = 1 + self.dice.below(4) as ContextId;
+                self.note(format!("drop context {id}"));
+                self.contexts.drop(self.driver.engine_mut(), CLIENT, id);
+                self.flush();
+            }
+            5 => {
+                let node = NodeId(self.dice.below(7));
+                self.note(format!("recompute {node:?}"));
+                self.driver.engine_mut().recompute(node);
+                self.flush();
+            }
+            6 => self.reload(),
+            7 | 8 => {
+                self.hear();
+            }
+            9 => {
+                // Time passes, so that the engine asks the worker what it has.
+                self.now += self.dice.below(8) as f64;
+                self.flush();
+            }
+            _ => {
+                self.answer();
+            }
+        }
+    }
+
+    /// As the session does: the runs which can be are told to stop, the old
+    /// worker answers for a while (the engine hears everything it says, and
+    /// what it wants then goes to it), then the graph is replaced, and what the
+    /// engine wants goes to the new worker.
+    fn reload(&mut self) {
+        self.note("reload");
+        let abandoned = self.dice.below(4) == 0;
+        if self.driver.engine_mut().cancel_all() {
+            self.flush();
+            for _ in 0..self.dice.below(6) {
+                if !self.answer() {
+                    break;
+                }
+                self.hear();
+            }
+            if abandoned {
+                // The load failed or another file was shown: the worker stays.
+                self.note("reload abandoned");
+                self.driver.engine_mut().reload_abandoned();
+                self.flush();
+                return;
+            }
+        }
+        // What the old worker wrote is heard before it is replaced.
+        while self.hear() {}
+        self.contexts
+            .set_graph(self.driver.engine_mut(), self.graph.clone());
+        self.generation += 1;
+        self.worker = Worker::default();
+        self.pipe.clear();
+        self.flush();
+    }
+
+    /// The worker answers everything and is heard; nothing may be left undone.
+    /// With answers or requests lost on the way, the engine finds out by asking
+    /// what the worker has.
+    fn settle(&mut self) {
+        let mut rounds = 0;
+        loop {
+            let moved = self.answer() | self.hear();
+            if !moved {
+                if self.driver.engine().active().next().is_none() {
+                    break;
+                }
+                // Nothing moves: time must pass for the engine to ask.
+                self.now += 10.0;
+                self.flush();
+            }
+            rounds += 1;
+            assert!(rounds < 10_000, "never ends\n{:#?}", self.log);
+        }
+        let engine = self.driver.engine();
+        let active: Vec<_> = engine.active().map(|a| (a.run, a.node)).collect();
+        let sent: Vec<_> = active.iter().map(|(r, _)| self.sent_to.get(r)).collect();
+        assert!(
+            active.is_empty(),
+            "runs counted as underway which the worker never heard of: {active:?} {sent:?}\n{:#?}",
+            self.log
+        );
+        for context in engine.contexts.ids() {
+            if engine.contexts.is_hidden(context) {
+                continue;
+            }
+            for (i, state) in engine.node_states_in(context).unwrap().iter().enumerate() {
+                assert!(
+                    !matches!(state, NodeState::Running { .. } | NodeState::Pending),
+                    "node {i} of context {context} is {state:?}\n{:#?}",
+                    self.log
+                );
+            }
+        }
+    }
+}
+
+fn explore(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize) {
+    for seed in seeds {
+        let mut world = World::new(seed, cache, loss);
+        for _ in 0..steps {
+            world.step();
+        }
+        world.worker.told.clear();
+        world.settle();
+        // And once more after a reload which comes late.
+        world.reload();
+        world.settle();
+    }
+}
+
+#[test]
+fn computation_settles_whatever_the_order_of_answers_and_reloads() {
+    explore(0..150, 60, false, 0);
+}
+
+#[test]
+fn computation_settles_with_results_kept_in_memory_too() {
+    explore(1000..1100, 60, true, 0);
+}
+
+#[test]
+fn computation_settles_when_requests_and_answers_are_lost_on_the_way() {
+    explore(2000..2150, 60, false, 8);
+}
+
+#[test]
+fn computation_settles_with_results_kept_when_things_are_lost_too() {
+    explore(3000..3100, 60, true, 8);
+}
+
+#[test]
+fn an_abandoned_reload_does_not_leave_the_engine_winding_down() {
+    let mut world = World::new(7, false, 0);
+    // Whatever can be told to stop is, as a reload starts.
+    assert!(world.driver.engine_mut().cancel_all());
+    world.flush();
+    while world.answer() {
+        world.hear();
+    }
+    // The new graph never comes: the old worker stays, and computes again.
+    world.driver.engine_mut().reload_abandoned();
+    world.flush();
+    world.settle();
+    let states = world.driver.engine().node_states().to_vec();
+    assert!(
+        states
+            .iter()
+            .all(|s| !matches!(s, NodeState::Cancelled { .. } | NodeState::Waiting)),
+        "{states:?}"
+    );
+}
+
+#[test]
+fn runs_know_their_worker_and_a_new_worker_ends_those_of_the_old_one() {
+    let mut world = World::new(3, false, 0);
+    let before = world.driver.engine().worker();
+    let runs: Vec<_> = world.driver.engine().active().map(|a| a.run).collect();
+    assert!(!runs.is_empty());
+    assert!(world.driver.engine().active().all(|a| a.worker == before));
+    world.driver.engine_mut().worker_replaced();
+    assert_ne!(world.driver.engine().worker(), before);
+    // What the old one was doing is over, and what it computed is not lost for
+    // good: it is asked for again of the new one.
+    assert!(
+        world
+            .driver
+            .engine()
+            .active()
+            .all(|a| !runs.contains(&a.run))
+    );
+    world.flush();
+    world.worker = Worker::default();
+    world.settle();
+}
+
+#[test]
+fn a_lost_run_ends_as_lost_and_is_computed_again() {
+    let mut world = World::new(5, false, 0);
+    let run = world.driver.engine().active().next().expect("a run").run;
+    world.driver.engine_mut().lost(run);
+    let ended = world.driver.engine_mut().take_ended();
+    assert!(
+        ended
+            .iter()
+            .any(|e| e.run == run && e.outcome == crate::history::Outcome::Lost)
+    );
+    // The worker never ran it; once the engine asks again, it does.
+    world.worker.runs.remove(&run);
+    world.flush();
+    world.settle();
+}

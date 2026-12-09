@@ -254,6 +254,14 @@ impl Mock {
                     params: a.params.clone(),
                     started: "13:05:09".into(),
                     job: None,
+                    context: match state.contexts.client_id(0, a.context) {
+                        Some(0) => plexure_core::RunContext::Root,
+                        Some(id) => plexure_core::RunContext::Own(id),
+                        None => plexure_core::RunContext::Other,
+                    },
+                    hidden: a.hidden,
+                    worker: a.worker,
+                    sent_secs: Some(2.0),
                 })
                 .collect(),
             contexts: state.contexts.snapshots(&state.engine, 0),
@@ -282,6 +290,12 @@ impl Mock {
                 duration_secs: 1.5,
                 outcome: ended.outcome,
                 job: None,
+                context: match ended.context {
+                    0 => plexure_core::RunContext::Root,
+                    _ => plexure_core::RunContext::Other,
+                },
+                hidden: ended.hidden,
+                worker: ended.worker,
             })
             .collect();
         state.runs.extend(records);

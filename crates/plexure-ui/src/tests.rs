@@ -478,6 +478,23 @@ fn runs_which_ended_stay_listed_until_cleared() {
     assert_eq!(mock.calls(), ["clear runs"]);
 }
 
+#[test]
+fn a_lost_run_is_listed_as_lost() {
+    let (mock, mut harness) = connected(sample());
+    mock.update(|s| {
+        s.runs.push(RunRecord {
+            node: "compute".into(),
+            outcome: Outcome::Lost,
+            worker: 2,
+            ..RunRecord::default()
+        })
+    });
+    steps(&mut harness);
+    harness.get_by_label("compute: lost");
+    // Where it was, for whoever looks into why it never ended.
+    assert!(has(&harness, "lost"));
+}
+
 /// The height of the row of a node in the Statistics tab.
 fn statistics_row(harness: &Harness<'static, PlexureApp>, node: &str) -> f32 {
     harness.get_by_label(&format!("select {node}")).rect().top()

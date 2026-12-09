@@ -14,7 +14,7 @@ use crate::history::{Outcome, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
 use crate::protocol::Output;
-use crate::state::Snapshot;
+use crate::state::{Run, Snapshot};
 use crate::job::{JobId, JobStatus, Values};
 use crate::table::{Column, Rows};
 use crate::tree::{Item, ValuePage};
@@ -377,6 +377,10 @@ pub struct RunningReport {
     /// The job and combination it is of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// Where it runs and which worker it was sent to, as `worker 2, sent 12 s
+    /// ago, for the inputs`: what to look at if it never ends.
+    #[serde(default)]
+    pub whereabouts: String,
 }
 
 /// A [`Command`] as sent.
@@ -487,6 +491,9 @@ pub enum Status {
     Running {
         elapsed_secs: f64,
         progress: Option<String>,
+        /// Where it runs, see [`RunningReport::whereabouts`].
+        #[serde(default)]
+        whereabouts: String,
     },
     Cancelled {
         node: String,
@@ -772,6 +779,7 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
             Status::Running {
                 elapsed_secs: run.map_or(0.0, |r| r.elapsed_secs),
                 progress: run.and_then(|r| r.progress).map(|p| p.describe(0.0)),
+                whereabouts: run.map(whereabouts).unwrap_or_default(),
             }
         }
         Some(NodeState::Cancelled { node }) => Status::Cancelled {
@@ -924,11 +932,16 @@ fn summary(status: &Status) -> String {
         Status::Running {
             elapsed_secs,
             progress,
+            whereabouts,
         } => {
             let progress = progress
                 .as_ref()
                 .map_or_else(String::new, |p| format!(", {p}"));
-            format!("running for {elapsed_secs:.0} s{progress}")
+            let whereabouts = match whereabouts.is_empty() {
+                true => String::new(),
+                false => format!(" ({whereabouts})"),
+            };
+            format!("running for {elapsed_secs:.0} s{progress}{whereabouts}")
         }
         Status::Cancelled { node } => format!("cancelled: `{node}` was stopped"),
         Status::Blocked { node } => {
@@ -1310,6 +1323,17 @@ pub fn render_database(inventory: &Inventory) -> String {
     text
 }
 
+/// Where a run underway is, to find out why it does not end: the worker it was
+/// sent to (counted up with every reload), how long ago, and the context.
+pub fn whereabouts(run: &Run) -> String {
+    let sent = match run.sent_secs {
+        Some(secs) => format!("sent {secs:.0} s ago"),
+        None => "not sent yet".to_owned(),
+    };
+    let context = run.context.describe(run.hidden);
+    format!("worker {}, {sent}, for {context}", run.worker)
+}
+
 /// The runs, those underway last.
 pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
     let mut text = String::new();
@@ -1320,6 +1344,7 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
             Outcome::Cancelled => "cancelled".into(),
             Outcome::Discarded => "discarded".into(),
             Outcome::Interrupted => "interrupted".into(),
+            Outcome::Lost => "lost: the worker did not know it, it was computed again".into(),
         };
         let job = run
             .job
@@ -1344,9 +1369,13 @@ pub fn render_runs(running: &[RunningReport], ended: &[RunRecord]) -> String {
             .job
             .as_ref()
             .map_or_else(String::new, |s| format!("  [job {s}]"));
+        let whereabouts = match run.whereabouts.is_empty() {
+            true => String::new(),
+            false => format!("  ({})", run.whereabouts),
+        };
         let _ = writeln!(
             text,
-            "underway  {}  for {:.0} s{progress}{stale}{job}",
+            "underway  {}  for {:.0} s{progress}{stale}{job}{whereabouts}",
             run.node, run.elapsed_secs
         );
     }

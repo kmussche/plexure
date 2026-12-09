@@ -1563,7 +1563,9 @@ def answer(question: float) -> float:
   The choice is kept.
 - Runs lists what waits for confirmation, what is running and what has run, each with the
   parameter values, the time it started and how long it took. Results found in the cache
-  or database are no runs. It is not kept across restarts. The Statistics tab (📊, in the
+  or database are no runs. Hover a node to see which worker a run was sent to and for what
+  (the inputs, a scope or a tab). A run marked "lost" was not known to the worker, though it had
+  been sent to it: Plexure noticed and computed it again. It is not kept across restarts. The Statistics tab (📊, in the
   View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
   mean, median, minimum, maximum and total time of those which finished. Click a header to
   sort, a name to select the node; "Reset" starts counting again.

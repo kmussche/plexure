@@ -1031,14 +1031,28 @@ the values as they were entered when it started (`unset` without one; long value
 off, and hovering shows all of them). First come the calls waiting to be confirmed (with a
 "Confirm" button), then the runs underway and then those which ended, each with the latest
 first. A run underway has a spinner, for some a progress bar and a "Cancel" button, and
-says if it is stale or "cancelling…".
+says if it is stale or "cancelling…". Hovering its node says where it is: which worker it
+was sent to, how long ago, and for which context: the inputs, a scope, a tab with values
+of its own, a context of the command line or a job, or an override of one of those (so
+that a run which never ends can be traced to what asked for it). `plexure runs` and
+`plexure status` say the same in a parenthesis.
+
+A reload gives the file a new worker, and what was underway for the old one is over: it is
+ended as interrupted and computed again by the new one, so a reload always starts from
+nothing in flight. While runs are underway the session now and then (every few seconds)
+asks the worker which runs it has. A run which was sent before the question and which the
+worker does not know is **lost**: its request or its answer went missing. It is ended with
+a warning in the log and computed again, so a node does not stay running for good. There
+is no timeout: a node may run for hours, and a worker which is alive but stuck shows in the
+hover above, not as a lost run.
 
 A run which ended is
 - **done**;
 - **failed**: hovering shows the error;
 - **cancelled**, as the user asked;
 - **discarded**: an input changed, or it was computed again, while it ran;
-- **interrupted**: the file was reloaded before it was over.
+- **interrupted**: the file was reloaded before it was over;
+- **lost**: the worker did not know it, though it was sent to it; it is computed again.
 
 The runs of jobs (see "Jobs") are marked with 🔁; hovering names the job and the
 combination. Only calls of functions are runs: a result found in memory or in the database adds no row.

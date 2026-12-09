@@ -125,3 +125,40 @@ Read in `plexure-cli/src/session.rs` (`wind_down`, `loaded`, `retired`, `event`)
 ## Out of scope
 A timeout or heartbeat for runs which hang inside the worker; a way to kill a single run
 of a worker without replacing it.
+
+## Done
+Built as planned, except that the cause of the hang was not found, so the status is
+`partial`.
+
+- **Reproduction**: not achieved. A seeded property test (`engine/tests/settling.rs`,
+  `Engine` + `Driver` + `ClientContexts` with a scripted worker: answers in any order,
+  reloads at any point including abandoned ones, contexts, hidden contexts of overrides,
+  jobs, confirmations, lazy nodes, caches, lost requests and answers) and a session test
+  with a real worker (`computation_settles_after_reloads_with_overrides_and_contexts` in
+  `plexure-cli/tests/cli.rs`, `PLEXURE_SEEDS` for more seeds) settle every time. Suspects
+  of the plan ruled out: grace period of `wind_down` (events of the old worker are
+  heard, what is queued is interrupted by `worker_replaced`), order of `set_graph` and
+  the contexts set again, requests queued across the swap, events of a retired worker,
+  shared instances of overrides and tabs.
+- **Defects found and fixed** (regression tests): a reload abandoned while winding down
+  left the engine in `winding` (`Engine::reload_abandoned`, test
+  `an_abandoned_reload_does_not_leave_the_engine_winding_down`); the session built the
+  graph after stopping runs, so a load which fails stopped them for nothing (now built
+  first); an event line which could not be parsed was dropped silently (now logged); a
+  worker thread which ended without an event, or an output with NaN the server cannot
+  read, left a run unanswered (now `failed`).
+- **Safety net**: `Active::worker`, `Engine::worker_replaced`, `Request::Underway` /
+  `Event::Underway`, `Outcome::Lost`, in the driver, `_worker.py` and the Pyodide
+  `Follower` (`Driver::queuing`, `sent_now`). The property test fails (`never ends`)
+  with the question switched off.
+- **Diagnostic**: `Run::context/hidden/worker/sent_secs`, `RunRecord::context/hidden/worker`
+  in the Runs tab (hover of the node, the `lost` outcome), `plexure runs` and `status`.
+  The context is named per client (`ClientContexts::client_id`); no screenshot was taken
+  (a tooltip and a rare state, tested with `egui_kittest`).
+- Decision 0026, spec, architecture, guide and AGENTS.md updated.
+
+## Open
+The hang the maintainer saw is not explained. If it happens again the Runs tab names the
+worker, context and age of the run, and a run the worker does not know is found within
+seconds; a worker which is alive but stuck is not handled (out of scope). The property
+tests are slow (about 25 s together); shorten them if that matters.

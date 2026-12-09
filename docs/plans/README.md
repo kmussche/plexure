@@ -43,7 +43,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 
 | # | Plan | Size | Needs | Status |
 |---|------|------|-------|--------|
-| 01 | [Nodes sometimes never finish computing](01-computation-hangs.md) | L | – | hold |
+| 01 | [Nodes sometimes never finish computing](01-computation-hangs.md) | L | – | partial |
 | 02 | [GStreamer: properties show up, pipeline control follows the pipeline](02-gstreamer-enum-and-pipeline-control.md) | M | – | hold |
 | 03 | [The Statistics tab uses the table machinery](03-statistics-on-the-table-machinery.md) | M | – | hold |
 | 04 | [The graph keeps its top-left corner when the tab is resized](04-graph-zoom-is-top-left-fixed.md) | S | – | hold |

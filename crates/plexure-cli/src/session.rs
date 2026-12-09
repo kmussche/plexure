@@ -15,10 +15,10 @@ use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Held, Rendered, Written
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
-    ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, NodeAction, NodeState, OpenSession,
+    ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, LogRecord, Outcome, NodeAction, NodeState, OpenSession,
     Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
     PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
-    RunRecord, SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
+    RunContext, RunRecord, SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
     Stats, Storing, Job, JobId, JobStatus, Jobs, UiAction, UiQuery, UiReply, Unselect,
     ValueData, ValueQuery, doc, file_key, files, search,
 };
@@ -110,9 +110,16 @@ impl Computed {
     /// The runs which ended since the last call, as of `now`.
     fn ended(&mut self, now: f64) -> Vec<RunRecord> {
         let jobs = &self.jobs;
-        let mut ended = self
-            .driver
-            .ended_marked(now, |context| jobs.label(context).map(str::to_owned));
+        // Kept for every client: only the root can be told apart.
+        let place = |context| match context {
+            ROOT_CONTEXT => RunContext::Root,
+            _ => RunContext::Other,
+        };
+        let mut ended = self.driver.ended_marked(
+            now,
+            |context| jobs.label(context).map(str::to_owned),
+            place,
+        );
         for run in &mut ended {
             run.started = time_of_day(run.duration_secs);
         }
@@ -2269,9 +2276,18 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         },
         running: shown
             .driver
-            .running_marked(now, |context| {
-                shown.jobs.label(context).map(str::to_owned)
-            })
+            .running_marked(
+                now,
+                |context| shown.jobs.label(context).map(str::to_owned),
+                |context| {
+                    let own = client.and_then(|c| shown.contexts.client_id(c, context));
+                    match (context, own) {
+                        (ROOT_CONTEXT, _) => RunContext::Root,
+                        (_, Some(id)) => RunContext::Own(id),
+                        _ => RunContext::Other,
+                    }
+                },
+            )
             .into_iter()
             .map(|mut run| {
                 run.started = time_of_day(run.elapsed_secs);
@@ -2450,6 +2466,13 @@ impl Inner {
         state.selections.extend(selections);
         let any_ended = !ended.is_empty();
         for (path, run) in ended {
+            if run.outcome == Outcome::Lost {
+                let message = format!(
+                    "the run of `{}` was lost: the worker did not know it, so it is computed again",
+                    run.node
+                );
+                warn(&mut state.log_of(path.clone()).1, &message, Some(run.node.clone()));
+            }
             state.runs_of(path).1.push(run);
         }
         state.revision += 1;
@@ -2567,25 +2590,37 @@ impl Inner {
     }
 
     /// Before the graph shown is replaced by that of worker `id`: gives the runs
-    /// of the old one which can be told to stop [`RELOAD_GRACE`] to do so.
-    fn wind_down<'a>(&self, mut state: MutexGuard<'a, State>, id: u64) -> MutexGuard<'a, State> {
+    /// of the old one which can be told to stop [`RELOAD_GRACE`] to do so. Says
+    /// whether the graph is to be replaced still: not if the load was abandoned
+    /// or another file shown meanwhile, when the old worker goes on and what was
+    /// stopped for it is computed again.
+    fn wind_down<'a>(
+        &self,
+        mut state: MutexGuard<'a, State>,
+        id: u64,
+    ) -> (MutexGuard<'a, State>, bool) {
         let reload = state.source.file() == state.shown.path();
         if !reload || state.shown.worker.is_none() || !state.shown.engine_mut().cancel_all() {
-            return state;
+            return (state, true);
         }
         self.publish(&mut state);
         // Unless the load is abandoned or another file shown meanwhile.
         let old = state.shown.worker.as_ref().map(|w| w.id);
-        let waiting = |s: &mut State| {
+        let still = move |s: &State| {
             s.loading.as_ref().is_some_and(|w| w.id == id)
                 && s.shown.worker.as_ref().map(|w| w.id) == old
-                && s.shown.engine().stopping()
         };
-        let (state, _) = self
+        let waiting = |s: &mut State| still(s) && s.shown.engine().stopping();
+        let (mut state, _) = self
             .changed
             .wait_timeout_while(state, RELOAD_GRACE, waiting)
             .unwrap_or_else(|e| e.into_inner());
-        state
+        let go_on = still(&state);
+        if !go_on && state.shown.worker.as_ref().map(|w| w.id) == old {
+            state.shown.engine_mut().reload_abandoned();
+            self.publish(&mut state);
+        }
+        (state, go_on)
     }
 
     /// What a retired worker says: only that its runs are over matters.
@@ -2612,10 +2647,31 @@ impl Inner {
     /// what it wrote to stderr if it never said anything.
     fn event(&self, id: u64, event: Option<Result<Event, String>>, stderr: &str) {
         let mut state = self.lock();
+        // Only a graph which is going to be shown stops what is underway: a
+        // reload which fails leaves the old one as it was.
         if matches!(event, Some(Ok(Event::Loaded { .. })))
             && state.loading.as_ref().is_some_and(|w| w.id == id)
         {
-            state = self.wind_down(state, id);
+            let Some(Ok(Event::Loaded {
+                graph,
+                browser,
+                sources,
+            })) = event
+            else {
+                return;
+            };
+            match graph.build() {
+                Ok(graph) => {
+                    let (back, go_on) = self.wind_down(state, id);
+                    state = back;
+                    if go_on {
+                        self.loaded(&mut state, graph, browser, sources);
+                    }
+                }
+                Err(e) => self.load_failed(&mut state, e.to_string()),
+            }
+            self.publish(&mut state);
+            return;
         }
         if state
             .retiring
@@ -2651,14 +2707,6 @@ impl Inner {
                 self.logs_changed(&state);
                 return;
             }
-            Some(Ok(Event::Loaded {
-                graph,
-                browser,
-                sources,
-            })) if loading => match graph.build() {
-                Ok(graph) => self.loaded(&mut state, graph, browser, sources),
-                Err(e) => self.load_failed(&mut state, e.to_string()),
-            },
             Some(Ok(Event::LoadError { error })) if loading => {
                 self.load_failed(&mut state, error);
             }
@@ -2682,6 +2730,15 @@ impl Inner {
                 }
             }
             Some(Err(error)) if loading => self.load_failed(&mut state, error),
+            // A line which cannot be read is an answer which never comes: the
+            // run it was of is found lost, and computed again.
+            Some(Err(error)) if running => {
+                eprintln!("error: {error}");
+                let path = computed(&mut state, &parked).path();
+                error_log(&mut state.log_of(path).1, &error);
+                self.logs_changed(&state);
+                return;
+            }
             None if loading => {
                 let status = state
                     .loading
@@ -2718,6 +2775,29 @@ impl Inner {
         }
         self.publish(&mut state);
     }
+}
+
+/// A record of the session itself, as the worker's logging has them.
+fn session_record(level: u32, level_name: &str, message: &str, node: Option<String>) -> LogRecord {
+    LogRecord {
+        time: time_of_day(0.0),
+        level,
+        level_name: level_name.into(),
+        logger: "plexure".into(),
+        message: message.into(),
+        node,
+    }
+}
+
+/// Notes a warning of the session in a log.
+fn warn(log: &mut LogBuffer, message: &str, node: Option<String>) {
+    eprintln!("warning: {message}");
+    log.push(session_record(30, "WARNING", message, node));
+}
+
+/// Notes an error of the session in a log.
+fn error_log(log: &mut LogBuffer, message: &str) {
+    log.push(session_record(40, "ERROR", message, None));
 }
 
 /// How much of a worker's stderr is kept for error messages.

@@ -3511,3 +3511,179 @@ fn who_may_only_write_below_the_root_cannot_write_outside_it() {
     wait_until(&session, exported(1));
     assert!(path.parent().unwrap().join("inside/1.png").exists());
 }
+
+/// What is cancellable, overridden and cached, for settling after reloads.
+const SETTLING: &str = r#"
+import time
+from typing import Literal
+
+import numpy as np
+import plexure
+from plexure import Parameter, Run, bind, node, override
+
+method = Parameter[Literal["fast", "exact"]]("method", default="fast")
+size = Parameter[int]("size", min=1, max=1_000_000, default=200)
+
+
+@node(cache=True)
+@bind(method=method, size=size)
+def solve(run: Run, method: Literal["fast", "exact"], size: int) -> float:
+    total = 0.0
+    for _ in run.track(range(10)):
+        time.sleep(0.02)
+        total += float(np.arange(size).sum())
+    return total + (1 if method == "exact" else 0)
+
+
+@node()
+@bind(size=size)
+def series(size: int) -> float:
+    return float(np.linspace(0, 1, size).sum())
+
+
+@node()
+@bind(exact=override(solve, method="exact"), approximate=solve)
+def error(exact: float, approximate: float) -> float:
+    return abs(exact - approximate)
+
+
+@node()
+@bind(e=error, s=series)
+def report(e: float, s: float) -> float:
+    return e + s
+
+
+@node()
+@bind(r=report)
+def final(r: float) -> float:
+    return float(np.sqrt(r))
+"#;
+
+/// A node and a parameter before `series`.
+const EXTRA: &str = "
+extra = Parameter[float](\"extra\", default=1.5)
+
+
+@node()
+@bind(x=extra)
+def first(x: float) -> float:
+    return x * 2
+
+
+@node()
+@bind(size=size)
+def series";
+
+/// Whether nothing is underway or waiting for what is, in the root and in the
+/// contexts of `client`.
+fn idle(snapshot: &Snapshot) -> bool {
+    let waiting =
+        |s: &NodeState| matches!(s, NodeState::Running { .. } | NodeState::Pending);
+    snapshot.running.is_empty()
+        && !snapshot.loading
+        && !snapshot.nodes.iter().any(waiting)
+        && snapshot
+            .contexts
+            .iter()
+            .all(|c| !c.nodes.iter().any(waiting))
+}
+
+/// Numbers which depend on the seed only.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) % n
+    }
+}
+
+/// Reloads while runs are underway, with contexts of tabs below the root, one
+/// input overriding a parameter, and values changing, at random times.
+fn reload_while_computing(seed: u64) {
+    let path = script(SETTLING);
+    let session = session(&path);
+    let size = key(&session.snapshot(), "size");
+    let method = key(&session.snapshot(), "method");
+    let shown: std::collections::BTreeSet<String> =
+        ["final".to_owned(), "error".to_owned()].into();
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for round in 0..60 {
+        std::thread::sleep(Duration::from_millis(dice.below(120)));
+        match dice.below(8) {
+            0..=1 => session.reload(),
+            2 => {
+                // Another version of the file, which changes what the graph is.
+                let changed = match dice.below(3) {
+                    0 => SETTLING.to_owned(),
+                    1 => SETTLING.replace("@node()\n@bind(size=size)\ndef series", EXTRA),
+                    _ => SETTLING.replace(
+                        "default=200",
+                        &format!("default={}", 100 + dice.below(4) * 50),
+                    ),
+                };
+                std::fs::write(&path, changed).unwrap();
+                session.reload_if_changed();
+            }
+            3 => set(&session, "size", &format!("{}", 100 + dice.below(5) * 100)),
+            4 => {
+                let version = session.snapshot().graph_version;
+                let action = NodeAction {
+                    graph_version: version,
+                    node: NodeId(dice.below(5) as usize),
+                };
+                session.recompute(action);
+            }
+            _ => {
+                let id = 1 + dice.below(3) as u32;
+                let mut values = Vec::new();
+                if dice.below(2) == 0 {
+                    values.push((size, Some(format!("{}", 100 + dice.below(5) * 100))));
+                }
+                if dice.below(2) == 0 {
+                    let text = ["fast", "exact"][dice.below(2) as usize];
+                    values.push((method, Some(text.into())));
+                }
+                let _ = session.set_context(0, id, ROOT_CONTEXT, values);
+                session.demand_in(0, id, shown.clone());
+            }
+        }
+        if round % 10 == 9 {
+            session.wait_loaded();
+        }
+    }
+    session.wait_loaded();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snapshot = session.snapshot_for(0);
+        if idle(&snapshot) {
+            let mut counts = std::collections::BTreeMap::new();
+            for entry in session.runs(0).entries {
+                let outcome = format!("{:?}", entry.record.outcome);
+                let outcome = outcome.split(' ').next().unwrap().to_owned();
+                *counts.entry(outcome).or_insert(0) += 1;
+            }
+            eprintln!("seed {seed}: {counts:?}");
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "seed {seed}: still computing: {:#?}\n{:#?}\n{:#?}",
+            snapshot.running,
+            snapshot.nodes,
+            snapshot.contexts.iter().map(|c| &c.nodes).collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn computation_settles_after_reloads_with_overrides_and_contexts() {
+    let seeds = std::env::var("PLEXURE_SEEDS").ok();
+    let seeds = seeds.and_then(|s| s.parse().ok()).unwrap_or(6);
+    for seed in 0..seeds {
+        reload_while_computing(seed);
+    }
+}

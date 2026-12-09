@@ -16,7 +16,7 @@ use crate::annotations::{Describe, NodeAnnotations};
 use crate::browser::DataReply;
 use crate::engine::{ContextId, Engine, ROOT};
 use crate::graph::NodeId;
-use crate::history::RunRecord;
+use crate::history::{RunContext, RunRecord};
 use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
 use crate::plugin::{PluginData, PluginQuery, PluginReply};
@@ -26,7 +26,7 @@ use crate::state::Run;
 use crate::table::{Page, PageQuery};
 use crate::tree::{ValueData, ValueQuery};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What a worker is asked for the caller.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +112,14 @@ impl Asked {
     }
 }
 
+/// What a context is to a client which made it itself, or is the root.
+fn own_context(context: ContextId) -> RunContext {
+    match context {
+        ROOT => RunContext::Root,
+        context => RunContext::Own(context),
+    }
+}
+
 /// A query which awaits its answer.
 enum Pending<T> {
     Asked(Asked, T),
@@ -141,11 +149,33 @@ pub enum Handled<T> {
     Unhandled(Event),
 }
 
+/// How often, in seconds, a worker is asked which runs it has while some are
+/// underway (see [`Request::Underway`]).
+pub const UNDERWAY_EVERY: f64 = 5.0;
+
+/// How many questions about the runs of a worker may be unanswered: the oldest
+/// is given up. A worker which does not answer is not one to be told apart from
+/// one which is busy, which is for the user to see.
+const ASKED_AT_MOST: usize = 8;
+
 /// An engine and the run times, queries and record texts of its worker.
 pub struct Driver<T> {
     engine: Engine,
     /// When the runs which have not been taken by [`Self::ended`] started.
     started: HashMap<RunId, f64>,
+    /// The runs which were sent to the worker and are still underway in the
+    /// engine, also those which only take a result from the database.
+    sent: BTreeSet<RunId>,
+    /// The caller keeps runs back and says when it sends them
+    /// ([`Self::sent_now`]), as a browser does: one at a time.
+    queues: bool,
+    /// The time of the last call of [`Self::take_requests`].
+    clock: f64,
+    /// The questions about the runs of the worker which are not answered, by
+    /// id, with the runs which had been sent before it.
+    asked: BTreeMap<u64, Vec<RunId>>,
+    /// When the worker was asked last.
+    asked_at: Option<f64>,
     queries: HashMap<u64, Pending<T>>,
     next_query: u64,
     /// What `str()` of the instance of each record says, by table and the key of
@@ -174,11 +204,35 @@ impl<T> Driver<T> {
         Self {
             engine,
             started: HashMap::new(),
+            sent: BTreeSet::new(),
+            queues: false,
+            clock: 0.0,
+            asked: BTreeMap::new(),
+            asked_at: None,
             queries: HashMap::new(),
             next_query: 0,
             texts: HashMap::new(),
             described: HashSet::new(),
         }
+    }
+
+    /// A driver whose caller does not send the runs it takes at once, but says
+    /// when it does ([`Self::sent_now`]): until it does, the worker is not
+    /// expected to know them.
+    pub fn queuing(engine: Engine) -> Self {
+        Self {
+            queues: true,
+            ..Self::new(engine)
+        }
+    }
+
+    /// The caller sends `run` to the worker now, see [`Self::queuing`].
+    pub fn sent_now(&mut self, run: RunId) {
+        // The first of a time of work is no reason to ask at once.
+        if self.sent.is_empty() && self.asked_at.is_none_or(|at| at + UNDERWAY_EVERY < self.clock) {
+            self.asked_at = Some(self.clock);
+        }
+        self.sent.insert(run);
     }
 
     pub fn engine(&self) -> &Engine {
@@ -189,15 +243,67 @@ impl<T> Driver<T> {
         &mut self.engine
     }
 
-    /// What the worker is to be sent now; notes when runs start (`now`).
+    /// What the worker is to be sent now; notes when runs start (`now`). Now and
+    /// then, while runs are underway, the worker is asked which it has: see
+    /// [`Event::Underway`].
     pub fn take_requests(&mut self, now: f64) -> Vec<Request> {
-        let requests = self.engine.take_requests();
+        self.clock = now;
+        let mut requests = self.engine.take_requests();
         for request in &requests {
-            if let Request::Run { run, .. } = request {
-                self.started.insert(*run, now);
+            match request {
+                Request::Run { run, .. } => {
+                    self.started.insert(*run, now);
+                    if !self.queues {
+                        self.sent_now(*run);
+                    }
+                }
+                Request::Load { run, .. } => self.sent_now(*run),
+                _ => {}
             }
         }
+        // What ended is no longer to be found by anyone.
+        let underway: BTreeSet<RunId> = self.engine.underway().into_iter().collect();
+        self.sent.retain(|run| underway.contains(run));
+        if let Some(ask) = self.ask_underway(now) {
+            requests.push(ask);
+        }
         requests
+    }
+
+    /// The question to send, if it is time to ask the worker which runs it has.
+    fn ask_underway(&mut self, now: f64) -> Option<Request> {
+        if self.sent.is_empty() || self.asked_at.is_some_and(|at| now - at < UNDERWAY_EVERY) {
+            return None;
+        }
+        let id = self.next_id();
+        self.asked_at = Some(now);
+        self.asked.insert(id, self.sent.iter().copied().collect());
+        while self.asked.len() > ASKED_AT_MOST {
+            self.asked.pop_first();
+        }
+        Some(Request::Underway { id })
+    }
+
+    /// The worker says which runs it has: those which were sent to it before it
+    /// was asked, and are not among them, are lost.
+    fn underway(&mut self, id: u64, has: &[RunId]) -> Handled<T> {
+        let Some(sent) = self.asked.remove(&id) else {
+            return Handled::Nothing;
+        };
+        let has: BTreeSet<RunId> = has.iter().copied().collect();
+        let underway: BTreeSet<RunId> = self.engine.underway().into_iter().collect();
+        let mut found = false;
+        for run in sent {
+            if underway.contains(&run) && !has.contains(&run) {
+                self.engine.lost(run);
+                self.sent.remove(&run);
+                found = true;
+            }
+        }
+        match found {
+            true => Handled::Changed,
+            false => Handled::Nothing,
+        }
     }
 
     /// A run which is not sent after all.
@@ -338,15 +444,16 @@ impl<T> Driver<T> {
     /// The runs which ended since the last call, as of `now`. `started`, the time
     /// of day, is left empty.
     pub fn ended(&mut self, now: f64) -> Vec<RunRecord> {
-        self.ended_marked(now, |_| None)
+        self.ended_marked(now, |_| None, own_context)
     }
 
     /// Like [`Self::ended`], with what `job` says the context which
-    /// started each was for.
+    /// started each was for, and what `context` makes of it for the client.
     pub fn ended_marked(
         &mut self,
         now: f64,
         job: impl Fn(ContextId) -> Option<String>,
+        context: impl Fn(ContextId) -> RunContext,
     ) -> Vec<RunRecord> {
         let ended = self.engine.take_ended().into_iter();
         ended
@@ -360,6 +467,9 @@ impl<T> Driver<T> {
                     duration_secs: (now - started).max(0.0),
                     outcome: ended.outcome,
                     job: job(ended.context),
+                    context: context(ended.context),
+                    hidden: ended.hidden,
+                    worker: ended.worker,
                 })
             })
             .collect()
@@ -368,15 +478,16 @@ impl<T> Driver<T> {
     /// The runs underway, as of `now`, for [`crate::Snapshot::running`]. `started`,
     /// the time of day, is left empty.
     pub fn running(&self, now: f64) -> Vec<Run> {
-        self.running_marked(now, |_| None)
+        self.running_marked(now, |_| None, own_context)
     }
 
     /// Like [`Self::running`], with what `job` says the context which
-    /// started each is for.
+    /// started each is for, and what `context` makes of it for the client.
     pub fn running_marked(
         &self,
         now: f64,
         job: impl Fn(ContextId) -> Option<String>,
+        context: impl Fn(ContextId) -> RunContext,
     ) -> Vec<Run> {
         self.engine
             .active()
@@ -394,6 +505,10 @@ impl<T> Driver<T> {
                     params: a.params.clone(),
                     started: String::new(),
                     job: job(a.context),
+                    context: context(a.context),
+                    hidden: a.hidden,
+                    worker: a.worker,
+                    sent_secs: started.map(|_| elapsed_secs),
                 }
             })
             .collect()
@@ -433,6 +548,7 @@ impl<T> Driver<T> {
                 self.engine.cancelled(run);
                 Handled::Changed
             }
+            Event::Underway { id, runs } => self.underway(id, &runs),
             Event::Debug { run, shown } => {
                 self.engine.displayed(run, shown);
                 Handled::Changed
@@ -1102,6 +1218,80 @@ mod tests {
         assert_eq!(text(driver.engine().params()), None);
         let there = driver.engine().params_in(context).unwrap();
         assert_eq!(text(there).as_deref(), Some("3"));
+    }
+
+    fn underway_id(requests: &[Request]) -> Option<u64> {
+        requests.iter().find_map(|r| match r {
+            Request::Underway { id } => Some(*id),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_run_the_worker_does_not_know_is_lost_and_computed_again() {
+        let (mut driver, run) = running();
+        // The run was sent with the first requests; nothing is asked at once.
+        let first = driver.take_requests(0.0);
+        assert!(first.iter().any(|r| matches!(r, Request::Run { .. })));
+        assert_eq!(underway_id(&first), None);
+        // Later the worker is asked which runs it has, and is not asked again
+        // before it had its time.
+        let asked = driver.take_requests(UNDERWAY_EVERY + 1.0);
+        let id = underway_id(&asked).expect("asked");
+        assert_eq!(underway_id(&driver.take_requests(UNDERWAY_EVERY + 2.0)), None);
+        // It has nothing: the run is lost, and computed again.
+        driver.event(Event::Underway { id, runs: vec![] }, UNDERWAY_EVERY + 3.0);
+        let ended = driver.ended(UNDERWAY_EVERY + 3.0);
+        assert!(
+            ended
+                .iter()
+                .any(|r| r.node == "data" && r.outcome == crate::history::Outcome::Lost)
+        );
+        let again = driver.take_requests(UNDERWAY_EVERY + 3.0);
+        assert!(
+            again
+                .iter()
+                .any(|r| matches!(r, Request::Run { run: new, .. } if *new != run))
+        );
+    }
+
+    #[test]
+    fn a_run_the_worker_has_is_left_alone() {
+        let (mut driver, run) = running();
+        driver.take_requests(0.0);
+        let id = underway_id(&driver.take_requests(UNDERWAY_EVERY + 1.0)).unwrap();
+        driver.event(Event::Underway { id, runs: vec![run] }, UNDERWAY_EVERY + 1.5);
+        assert!(driver.engine().underway().contains(&run));
+        assert!(driver.ended(UNDERWAY_EVERY + 2.0).is_empty());
+    }
+
+    #[test]
+    fn a_run_sent_after_the_question_is_not_judged_by_its_answer() {
+        let (mut driver, _) = running();
+        driver.take_requests(0.0);
+        let id = underway_id(&driver.take_requests(UNDERWAY_EVERY + 1.0)).unwrap();
+        // The parameter changes while the question is on its way: the new run
+        // is sent after it, so the answer cannot have it.
+        driver.engine_mut().set_parameter(P, Some("2".into()));
+        let sent = driver.take_requests(UNDERWAY_EVERY + 1.5);
+        let new = sent
+            .iter()
+            .find_map(|r| match r {
+                Request::Run { run, .. } => Some(*run),
+                _ => None,
+            })
+            .expect("a new run");
+        driver.event(Event::Underway { id, runs: vec![] }, UNDERWAY_EVERY + 2.0);
+        assert!(driver.engine().underway().contains(&new));
+    }
+
+    #[test]
+    fn nothing_is_asked_while_nothing_is_underway() {
+        let mut engine = Engine::new(Place::All);
+        engine.set_graph(graph());
+        let mut driver: Driver<u32> = Driver::new(engine);
+        assert_eq!(underway_id(&driver.take_requests(100.0)), None);
+        assert_eq!(underway_id(&driver.take_requests(200.0)), None);
     }
 
     #[test]

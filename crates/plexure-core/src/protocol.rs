@@ -191,6 +191,9 @@ pub enum Request {
     },
     /// Fetch part of a structured result; answered with [`Event::Value`].
     Value { id: u64, query: ValueQuery },
+    /// Say which runs you have, see [`Event::Underway`]: how the engine finds
+    /// a run which was sent to a worker and which that has no trace of.
+    Underway { id: u64 },
 }
 
 /// What a successful run returned.
@@ -374,6 +377,12 @@ pub enum Event {
         id: u64,
         page: Result<ValuePage, String>,
     },
+    /// The answer to [`Request::Underway`]: the runs (of [`Request::Run`] and
+    /// [`Request::Load`]) it has received and not yet reported as done, failed
+    /// or cancelled, whether they wait or are computed. A run is only left out
+    /// after the event which ends it was written, so that what is missing is
+    /// either ended already (that event came before this one) or lost.
+    Underway { id: u64, runs: Vec<RunId> },
 }
 
 impl Event {

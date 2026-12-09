@@ -426,7 +426,7 @@ impl Follower {
             graph: self.server.graph.clone(),
             history,
             runs,
-            driver: Driver::new(Engine::follower(self.server.graph.clone(), first_run)),
+            driver: Driver::queuing(Engine::follower(self.server.graph.clone(), first_run)),
             interpreter: Interpreter::Starting,
             queue: VecDeque::new(),
             busy: None,
@@ -516,9 +516,17 @@ impl Follower {
                 {
                     following.busy = following.busy.filter(|b| b != run);
                 }
+                let lost = matches!(event, Event::Underway { .. });
                 // Browsers have no use for the answers of plugins, rows or records.
                 if let Handled::Answer { answer, .. } = following.driver.event(event, now) {
                     self.replies.extend(reply_of(answer));
+                }
+                // A run it did not know is not what it is busy with.
+                if lost && let Some(run) = following.busy {
+                    let engine = following.driver.engine();
+                    if !engine.underway().contains(&run) {
+                        following.busy = None;
+                    }
                 }
             }
         }
@@ -669,6 +677,7 @@ impl Follower {
             });
             let Some((name, input)) = missing else {
                 following.busy = Some(run);
+                following.driver.sent_now(run);
                 if let Some(request) = following.queue.pop_front() {
                     self.actions.push(Action::Send {
                         generation,
@@ -741,6 +750,7 @@ impl Follower {
         for run in &mut snapshot.running {
             let since = (now - self.received).max(0.0);
             run.elapsed_secs += since;
+            run.sent_secs = run.sent_secs.map(|sent| sent + since);
             if let Some(progress) = &mut run.progress {
                 progress.remaining_secs = progress.remaining_secs.map(|r| (r - since).max(0.0));
             }

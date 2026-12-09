@@ -228,6 +228,12 @@ pub struct Engine {
     /// The instance whose call was just confirmed.
     confirmed: Option<Instance>,
     requests: Vec<Request>,
+    /// Which worker the requests are for: counted up whenever one replaces
+    /// another (see [`Self::worker_replaced`]).
+    worker: u64,
+    /// The runs were asked to stop, as the worker is about to be given up:
+    /// nothing new is started meanwhile.
+    winding: bool,
     /// Set when there is no worker to run anything: the reason.
     broken: Option<Failure>,
     /// Nodes with parameters are not run yet.
@@ -347,7 +353,20 @@ impl Engine {
     pub fn cancel_all(&mut self) -> bool {
         let requests = self.runs.cancel_all(&self.graph, self.place);
         self.requests.extend(requests);
+        self.winding = true;
         self.stopping()
+    }
+
+    /// The worker is not given up after all (the graph which was to replace it
+    /// could not be loaded): what was stopped for that is computed again.
+    pub fn reload_abandoned(&mut self) {
+        if !std::mem::take(&mut self.winding) {
+            return;
+        }
+        for active in self.runs.active_mut() {
+            active.ending = false;
+        }
+        self.schedule();
     }
 
     /// Whether a run which was asked to stop has not finished yet.
@@ -368,12 +387,18 @@ impl Engine {
             } else {
                 Outcome::Cancelled
             };
-            let (instance, stale) = (active.instance.clone(), active.stale);
+            let (instance, stale, ending) =
+                (active.instance.clone(), active.stale, active.ending);
             self.end(active, outcome);
             if !stale {
                 let node = instance.node;
-                self.instances
-                    .set_of(&instance, NodeState::Cancelled { node });
+                // What was stopped as the worker goes is not what the user
+                // stopped: it is computed again, by the next worker.
+                let state = match ending {
+                    true => NodeState::Waiting,
+                    false => NodeState::Cancelled { node },
+                };
+                self.instances.set_of(&instance, state);
             }
         }
         self.schedule();
@@ -390,6 +415,56 @@ impl Engine {
         for active in self.runs.take_all() {
             self.end(active, Outcome::Interrupted);
         }
+    }
+
+    /// Another worker replaces the one the requests were for: what it was doing
+    /// is over ([`Outcome::Interrupted`]) and what it kept is gone. The requests
+    /// not yet taken were for the one which goes, and are dropped. No run
+    /// started before is counted as underway any more: whatever the engine
+    /// wants of the new one it asks anew, so that a request lost on the way
+    /// cannot leave a node computing for good.
+    fn new_worker(&mut self) {
+        self.worker += 1;
+        self.winding = false;
+        self.interrupt();
+        self.requests.clear();
+    }
+
+    /// Another worker replaces the one the requests were for, for the same
+    /// graph: every run underway is ended, and every node whose result the old
+    /// worker kept is computed again, by the new one.
+    pub fn worker_replaced(&mut self) {
+        self.new_worker();
+        self.broken = None;
+        self.forget_stored();
+        self.invalidate_everywhere(|graph| graph.nodes().iter().map(|n| n.id).collect());
+        self.requests.clear();
+        self.schedule();
+    }
+
+    /// Which worker the runs started now are for, see [`Self::worker_replaced`].
+    pub fn worker(&self) -> u64 {
+        self.worker
+    }
+
+    /// Every run which is underway, with those which only take a result from
+    /// the database, which a worker is to know of.
+    pub fn underway(&self) -> Vec<RunId> {
+        self.runs.underway().map(|a| a.run).collect()
+    }
+
+    /// A run the worker was sent does not know: its request or its answer was
+    /// lost. It ends as [`Outcome::Lost`] and what it computed is computed again.
+    pub fn lost(&mut self, run: RunId) {
+        let Some(active) = self.runs.remove(run) else {
+            return;
+        };
+        let (instance, stale) = (active.instance.clone(), active.stale);
+        self.end(active, Outcome::Lost);
+        if !stale {
+            self.instances.set_of(&instance, NodeState::Waiting);
+        }
+        self.schedule();
     }
 
     /// Notes how a run ended. That of a stale one does not matter: its result
@@ -1119,9 +1194,8 @@ impl Engine {
         self.chosen = Chosen::new(&graph);
         self.graph = graph;
         self.demand.clear_wanted();
-        self.interrupt();
+        self.new_worker();
         self.demand.clear_displays();
-        self.requests.clear();
         self.broken = None;
         self.params.load_all_recent(self.chosen.graph(ROOT));
         self.forget_stored();
@@ -2302,6 +2376,10 @@ impl Engine {
     /// foreground contexts, then, while none of them has work, for the
     /// background ones.
     fn schedule(&mut self) {
+        // The worker is going: what it would be given is for the next one.
+        if self.winding {
+            return;
+        }
         let contexts = self.contexts.ids();
         for &context in &contexts {
             self.use_branches(context);
@@ -2592,14 +2670,22 @@ impl Engine {
             let name = self.graph.nodes()[node.0].name.clone();
             (name, self.run_params_in(context, node))
         };
-        let run = self
-            .runs
-            .start(instance, key, loading, self.dark, debugged, name, params);
+        let run = self.runs.start(
+            instance,
+            key,
+            loading,
+            self.dark,
+            debugged,
+            name,
+            params,
+            self.worker,
+        );
         // Until a foreground context needs it.
         self.runs
             .set_background(run, self.contexts.is_background(context));
         // That of a hidden context is the work of the one it computes for.
-        self.runs.started_in(run, self.contexts.visible(context));
+        self.runs
+            .started_in(run, self.contexts.visible(context), self.contexts.is_hidden(context));
         run
     }
 
