@@ -2848,11 +2848,19 @@ from PyPI.
   pads) under it. Clicking a pad opens the tab of the buffers there. While the list is
   in view the pipeline is asked about like in a tab, so the state in the header is
   current; nothing is asked of one whose row is not drawn.
+  If the question fails, the header shows a warning sign with the error as its tooltip
+  and the state "unknown" instead of a spinner; the buttons stay usable and the next
+  poll asks again, so it recovers by itself.
 - The result has a button opening a tab with the elements and their pads, and the links
   between them, through the ghost pads of bins. Elements inside bins are named
   `bin/element`; bins have no boxes of their own. A link shows what was negotiated, in
   short, and all of the caps on hovering; there are none before the pipeline is paused or
   playing.
+- **Properties.** The sidebar lists those of the selected element. The choices of an
+  enumeration are read from whatever the installed PyGObject makes of it (a Python enum
+  class or the struct `GObject.EnumClass`). A property which cannot be read or
+  described is read-only text with the error as its tooltip; the others and the inputs
+  still show.
 - **Negotiation.** A link without caps says why. Its status is `negotiated` (caps were
   settled on), `pending` or `incompatible`, which comes from asking both pads what they
   can do (`query_caps`, so what the element would accept now, not only its template):

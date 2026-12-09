@@ -1,6 +1,8 @@
 # GStreamer and its Python bindings, for nodes returning pipelines. It
 # comes from nixpkgs, not from PyPI: the bindings need the libraries and plugins
-# they were built with.
+# they were built with. It is the version of the nixpkgs of the flake: nixpkgs never
+# had 1.28.1 (it went from 1.26.11 to 1.28.4), so versions of PyGObject which differ
+# are covered by tests with fakes, not by pinning.
 { pkgs }:
 let
   gst = pkgs.gst_all_1;

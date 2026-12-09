@@ -25,6 +25,8 @@ struct Fake {
     incompatible: Cell<bool>,
     /// Its change of state has hung for 3 s, waiting for the sink.
     stuck: Cell<bool>,
+    /// Its queries about a pipeline fail.
+    failing: Cell<bool>,
 }
 
 impl Fake {
@@ -236,6 +238,7 @@ fn connected(graph: plexure_core::Graph) -> (Mock, Rc<Fake>, Harness<'static, Pl
             data: Vec::new(),
         };
         match query.op.as_str() {
+            "pipeline" if pipelines.failing.get() => PluginReply::failed("the worker is gone"),
             "pipeline" => {
                 let asked = serde_json::from_value(query.payload.clone()).unwrap();
                 reply(serde_json::to_value(pipelines.pipeline(&asked)).unwrap())
@@ -564,6 +567,39 @@ fn outputs_list_a_pipeline_as_a_tree_of_elements_and_pads() {
         pad: "src".into(),
     };
     assert!(is_open(&harness, &tap_key(&target)));
+}
+
+#[test]
+fn the_outline_says_when_the_pipeline_cannot_be_asked_about_and_recovers() {
+    let mut g = GraphBuilder::new();
+    g.add_node("video", None, vec![], "str").unwrap();
+    let (mock, fake, mut harness) = connected(g.build().unwrap());
+    fake.failing.set(true);
+    let run = mock.run_of(0);
+    mock.update(|s| {
+        let output = Output {
+            text: "pipeline of 2 elements".into(),
+            ty: "str".into(),
+            plugin: info(2),
+            ..Output::default()
+        };
+        s.engine.done(run, output);
+    });
+    for _ in 0..4 {
+        steps(&mut harness);
+    }
+    harness.get_by_label("unknown");
+    harness.get_by_label("\u{26a0}");
+    // The buttons do not wait for a state.
+    assert!(!harness.get_by_label("play video in outputs").accesskit_node().is_disabled());
+    // It asks again, and a good answer shows the state.
+    fake.failing.set(false);
+    for _ in 0..6 {
+        harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    harness.get_by_label("stopped");
+    assert!(harness.query_by_label("unknown").is_none());
 }
 
 #[test]

@@ -750,3 +750,83 @@ def test_what_a_wrong_description_leaves_is_a_pipeline_to_look_at(start):
     answer = ask(worker, 3)["Ok"]
     assert len(answer["elements"]) == 2 and answer["links"] == []
     assert any("media type" in f["message"] for f in answer["findings"])
+
+
+class _Nick:
+    def __init__(self, nick):
+        self.value_nick = nick
+
+
+class _Spec:
+    def __init__(self, enum_class, value_type):
+        self.enum_class = enum_class
+        self.value_type = value_type
+
+
+def test_enumeration_choices_of_both_shapes_of_enum_class():
+    gi = pytest.importorskip("gi")
+    gi.require_version("GObject", "2.0")
+    from gi.repository import GObject  # pyright: ignore[reportAttributeAccessIssue]
+
+    from plexure.ext.gstreamer import _pipeline
+
+    class Struct:
+        """Shaped like the struct `GObject.EnumClass`."""
+
+        def __init__(self):
+            self.values = [_Nick("a"), _Nick("b"), _Nick("beyond")]
+            self.n_values = 2
+
+    kind = _pipeline._kind(_Spec(Struct(), GObject.TYPE_ENUM))
+    assert kind == ("choice", ["a", "b"])
+
+    class Members:
+        def __init__(self):
+            self.__enum_values__ = {0: _Nick("x"), 1: _Nick("y")}
+
+    kind = _pipeline._kind(_Spec(Members(), GObject.TYPE_ENUM))
+    assert kind == ("choice", ["x", "y"])
+    assert _pipeline._kind(_Spec(None, GObject.TYPE_ENUM)) == ("text", [])
+
+
+def test_a_property_which_cannot_be_described_spoils_only_itself():
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst  # pyright: ignore[reportAttributeAccessIssue]
+
+    from plexure.ext.gstreamer import _pipeline
+
+    Gst.init(None)
+    element = Gst.ElementFactory.make("videotestsrc", "source")
+    assert element is not None
+    good = {p["name"] for p in _pipeline._properties(element)}
+    assert {"pattern", "is-live"} <= good
+    assert all("error" not in p for p in _pipeline._properties(element))
+
+    class Broken:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def list_properties(self):
+            return self.inner.list_properties()
+
+        def get_property(self, name):
+            if name == "pattern":
+                raise RuntimeError("cannot read")
+            return self.inner.get_property(name)
+
+    original = _pipeline._kind
+
+    def kind(spec):
+        if spec.name == "pattern":
+            raise AttributeError("no choices")
+        return original(spec)
+
+    _pipeline._kind = kind
+    try:
+        found = {p["name"]: p for p in _pipeline._properties(Broken(element))}
+    finally:
+        _pipeline._kind = original
+    assert found["pattern"]["error"] == "RuntimeError: cannot read"
+    assert found["pattern"]["kind"] == "text" and not found["pattern"]["writable"]
+    assert "error" not in found["is-live"]

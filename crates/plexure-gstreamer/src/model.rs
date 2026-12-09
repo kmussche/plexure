@@ -249,6 +249,9 @@ pub struct Property {
     /// What it is for, said by the element.
     #[serde(default)]
     pub blurb: String,
+    /// Why it could not be read or described; it is then shown as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -741,16 +741,34 @@ def _value_text(value: Any) -> str | None:
     return str(value)
 
 
+def _enum_nicks(enum_class: Any) -> list[str] | None:
+    """The nicks of an enumeration. Depending on PyGObject, a property's
+    ``enum_class`` is a Python enum class (iterable, with ``__enum_values__``) or
+    the struct ``GObject.EnumClass`` (``values`` and ``n_values``)."""
+    if enum_class is None:
+        return None
+    if hasattr(enum_class, "values") and hasattr(enum_class, "n_values"):
+        members = list(enum_class.values)[: enum_class.n_values]
+        return [member.value_nick for member in members]
+    try:
+        return [member.value_nick for member in enum_class]
+    except TypeError:
+        pass
+    values = getattr(enum_class, "__enum_values__", None)
+    if values is not None:
+        return [member.value_nick for member in values.values()]
+    return None
+
+
 def _kind(spec: Any) -> tuple[str, list[str]]:
     """How a property is entered, and its choices."""
     GObject = _repository("GObject")
     if spec.value_type == GObject.TYPE_BOOLEAN:
         return "bool", []
     if GObject.type_is_a(spec.value_type, GObject.TYPE_ENUM):
-        values = getattr(spec, "enum_class", None)
-        if values is not None:
-            members = values.__enum_values__.values()
-            return "choice", [member.value_nick for member in members]
+        choices = _enum_nicks(getattr(spec, "enum_class", None))
+        if choices is not None:
+            return "choice", choices
     return "text", []
 
 
@@ -761,32 +779,46 @@ def _properties(element: Any) -> list[dict]:
         if spec.name in HIDDEN:
             continue
         value = None
-        if spec.flags & GObject.ParamFlags.READABLE:
-            try:
-                value = _value_text(element.get_property(spec.name))
-            except Exception:  # Types without a Python counterpart.
-                value = None
-        kind, choices = _kind(spec)
-        writable = bool(spec.flags & GObject.ParamFlags.WRITABLE) and not (
-            spec.flags & GObject.ParamFlags.CONSTRUCT_ONLY
-        )
-        # Objects and the like cannot be given as text, and elements are known by
-        # their names.
-        if spec.name == "name" or GObject.type_is_a(
-            spec.value_type, GObject.TYPE_OBJECT
-        ):
-            writable = False
-        found.append(
-            {
-                "name": spec.name,
-                "ty": spec.value_type.name,
-                "value": value,
-                "writable": writable,
-                "kind": kind,
-                "choices": choices,
-                "blurb": spec.blurb or "",
-            }
-        )
+        try:
+            if spec.flags & GObject.ParamFlags.READABLE:
+                try:
+                    value = _value_text(element.get_property(spec.name))
+                except TypeError:  # Types without a Python counterpart.
+                    value = None
+            kind, choices = _kind(spec)
+            writable = bool(spec.flags & GObject.ParamFlags.WRITABLE) and not (
+                spec.flags & GObject.ParamFlags.CONSTRUCT_ONLY
+            )
+            # Objects and the like cannot be given as text, and elements are known
+            # by their names.
+            if spec.name == "name" or GObject.type_is_a(
+                spec.value_type, GObject.TYPE_OBJECT
+            ):
+                writable = False
+            found.append(
+                {
+                    "name": spec.name,
+                    "ty": spec.value_type.name,
+                    "value": value,
+                    "writable": writable,
+                    "kind": kind,
+                    "choices": choices,
+                    "blurb": spec.blurb or "",
+                }
+            )
+        except Exception as error:  # One property must not spoil the others.
+            found.append(
+                {
+                    "name": spec.name,
+                    "ty": "",
+                    "value": value,
+                    "writable": False,
+                    "kind": "text",
+                    "choices": [],
+                    "blurb": "",
+                    "error": f"{type(error).__name__}: {error}",
+                }
+            )
     return found
 
 

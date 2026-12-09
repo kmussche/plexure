@@ -88,3 +88,25 @@ waiting for ever. The Pipelines tab already works.
 
 ## Out of scope
 Supporting several GStreamer versions in CI at once.
+
+## Done
+- Step 2 and 3 as planned: `_enum_nicks` in `_pipeline.py` takes the struct
+  `GObject.EnumClass` (`values`, `n_values`), an iterable enum class, or
+  `__enum_values__` (last, as it is deprecated in PyGObject 3.58); `_properties` makes a
+  property whose reading or description raises read-only text with `error`
+  (`Property::error`, a tooltip with a warning sign in the sidebar); the outline shows a
+  warning sign with the error and "unknown" while there is no pipeline and an error.
+  Polling continued after an error already, and the transport buttons are enabled
+  without a state. Tests: `tests/lib/test_pipeline.py` (fake struct, a raising
+  property), `plexure-gstreamer` UI test with a failing and then a good answer.
+- Spec and AGENTS.md updated.
+
+## Open
+- Step 1 (GStreamer 1.28.1 in the flake) could not be done: nixpkgs never had 1.28.1.
+  The history of `pkgs/development/libraries/gstreamer/core/default.nix` goes
+  1.26.5, 1.26.11 (2026-03-16), 1.28.4 (2026-06-22), 1.28.5 ..., and NixHub lists the
+  same, so neither nixpkgs-multiverse nor a second pinned nixpkgs can give 1.28.1.
+  Overriding the source of the whole `gst_all_1` set would build GStreamer locally.
+  Options: accept the nixpkgs version (the flake's 1.28.8 has the enum class shape, the
+  struct shape is tested with a fake), or pin to 1.28.4 (the first 1.28) if the
+  maintainer wants an older one. The comment of `nix/ext/gstreamer.nix` says so.

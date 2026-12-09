@@ -373,9 +373,16 @@ pub(crate) fn outline(
                     }
                     ui.weak(state);
                 }
-                None => {
-                    spinner(ui);
-                }
+                None => match &view.error {
+                    Some(error) => {
+                        ui.colored_label(ui.visuals().warn_fg_color, "\u{26a0}")
+                            .on_hover_text(error);
+                        ui.weak("unknown");
+                    }
+                    None => {
+                        spinner(ui);
+                    }
+                },
             }
         })
         .response;
@@ -1240,6 +1247,11 @@ fn entry(
     reachable: bool,
 ) -> Option<String> {
     let value = property.value.clone().unwrap_or_default();
+    if let Some(error) = &property.error {
+        ui.add(egui::Label::new(RichText::new(format!("\u{26a0} {value}")).weak()).truncate())
+            .on_hover_text(error);
+        return None;
+    }
     if !property.writable {
         ui.add(egui::Label::new(RichText::new(value).weak()).truncate());
         return None;
