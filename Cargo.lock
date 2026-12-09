@@ -2833,7 +2833,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plexure-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_cmd",
  "axum",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "jiff",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-ext"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "plexure-core",
  "plexure-gstreamer",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-gstreamer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-imgui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "plexure-core",
  "plexure-ext",
@@ -2914,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "plexure-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "js-sys",
