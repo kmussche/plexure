@@ -1,6 +1,6 @@
 # 0011 The UI derives its contexts every frame
 
-- Status: accepted
+- Status: accepted; in part replaced by 0031 (fixed values of tabs, scopes of the UI)
 - Date: 2026-12-08
 - Commit: feat: parameter values fixed per tab
 

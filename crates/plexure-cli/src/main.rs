@@ -2,9 +2,13 @@ use clap::Parser;
 use plexure_cli::client::Target;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_cli::source::Source;
-use plexure_cli::{Act, AgentCommand, Cli, Command, JobFiles, PyodideCommand, client, control, ui, web};
+use plexure_cli::{
+    Act, AgentCommand, Cli, Command, JobFiles, PyodideCommand, ScopeCommand, client, control, ui, web,
+};
 use plexure_core::agent;
-use plexure_core::command::{self, Assignment, ContentQuery, NodeCommand, JobAction};
+use plexure_core::command::{
+    self, Assignment, ContentQuery, JobAction, NodeCommand, ScopeAction,
+};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -31,6 +35,7 @@ async fn main() -> ExitCode {
         | Command::Database { .. }
         | Command::Runs { .. }
         | Command::Job { .. }
+        | Command::Scope { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -94,6 +99,7 @@ async fn main() -> ExitCode {
         | Command::Database { .. }
         | Command::Runs { .. }
         | Command::Job { .. }
+        | Command::Scope { .. }
         | Command::Status { .. }
         | Command::Sessions { .. }
         | Command::Reload { .. }
@@ -185,6 +191,7 @@ fn on_session(command: Command) -> Result<u8, String> {
         Command::Set {
             mut values,
             unset,
+            scope,
             target,
             wait,
             output,
@@ -194,7 +201,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                     .into_iter()
                     .map(|name| Assignment { name, value: None }),
             );
-            client::set(&target, values, wait.timeout, output.json)
+            client::set(&target, values, scope, wait.timeout, output.json)
         }
         Command::Show {
             node,
@@ -209,6 +216,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             png,
             options,
             with,
+            scope,
             target,
             wait,
             output,
@@ -230,6 +238,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                 png,
                 wait: wait.timeout,
                 with,
+                scope,
             };
             client::show(&target, &options, output.json)
         }
@@ -274,6 +283,20 @@ fn on_session(command: Command) -> Result<u8, String> {
             target,
             output,
         } => client::database(&target, action, output.json),
+        Command::Scope {
+            action,
+            target,
+            output,
+        } => {
+            let action = match action {
+                None => ScopeAction::List,
+                Some(ScopeCommand::Create { path }) => ScopeAction::Create { path },
+                Some(ScopeCommand::Rename { path, name }) => ScopeAction::Rename { path, name },
+                Some(ScopeCommand::Move { path, to }) => ScopeAction::Move { path, to },
+                Some(ScopeCommand::Delete { path }) => ScopeAction::Delete { path },
+            };
+            client::scope(&target, action, output.json)
+        }
         Command::Logs {
             node,
             level,
@@ -307,6 +330,7 @@ fn on_session(command: Command) -> Result<u8, String> {
             files: None,
             nodes,
             values,
+            scope,
             confirm,
             parallel,
             yes,
@@ -335,6 +359,7 @@ fn on_session(command: Command) -> Result<u8, String> {
                         parallel,
                         yes,
                         save,
+                        scope,
                     }
                 }
             };

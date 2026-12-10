@@ -1,6 +1,6 @@
 # 0013 Scopes are named contexts of the UI, not of the session
 
-- Status: accepted
+- Status: replaced by 0031
 - Date: 2026-12-08
 - Commit: feat: parameter scopes in the inputs and outputs
 

@@ -16,7 +16,7 @@ use egui::{Align, Layout, Rect, Ui, UiBuilder};
 use plexure_core::table::Column;
 use plexure_core::tree::Path;
 use plexure_core::{Mark, Page, PageQuery, RowQuery, Sort, TableInfo, TableRef, select};
-use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery};
+use plexure_core::{ContextId, ROOT_CONTEXT, UiAction, UiQuery};
 use serde::{Deserialize, Serialize};
 
 /// About a stored result which restoring would not find again.
@@ -206,7 +206,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, target: &Target) {
                     context: context.unwrap_or(ROOT_CONTEXT),
                 },
             ),
-            Clicked::Unselect => backend.send(ui.ctx(), UiAction::Unselect(table)),
+            Clicked::Unselect => backend.send(
+                ui.ctx(),
+                UiAction::Unselect {
+                    table,
+                    context: context.unwrap_or(ROOT_CONTEXT),
+                },
+            ),
         }
     }
 }
@@ -223,12 +229,12 @@ fn table_ref(app: &PlexureApp, target: &Target) -> Option<TableRef> {
 }
 
 /// Of a data frame with these columns: `None` if its rows cannot be selected,
-/// else which one is, if any. Which one is selected is only known in the root.
+/// else which one is, if any, in `context` (`None`: the main scope).
 fn selection(
     app: &PlexureApp,
     target: &Target,
     info: &TableInfo,
-    root: bool,
+    context: Option<ContextId>,
 ) -> Option<Option<Mark>> {
     let table = table_ref(app, target)?;
     let graph = &app.snapshot.graph;
@@ -242,7 +248,7 @@ fn selection(
     if !selectable {
         return None;
     }
-    let mut selected = app.snapshot.selected.iter().filter(|_| root);
+    let mut selected = app.selected_in(context).iter();
     Some(selected.find(|s| s.table == table).map(|s| s.mark.clone()))
 }
 
@@ -281,7 +287,7 @@ fn contents(
     };
     // Selecting sets parameters, whatever computed the result.
     let connected = app.connected();
-    let selection = selection(app, target, &info, view.fixed.context().is_none());
+    let selection = selection(app, target, &info, view.fixed.context());
     let selectable = selection.is_some();
     let mark = selection.flatten();
     // What is being computed anew is not to be selected in, nor sorted.

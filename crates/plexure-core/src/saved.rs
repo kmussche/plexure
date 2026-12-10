@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 43;
+pub const SCHEMA_VERSION: u32 = 45;
 
-/// The value of one parameter, identified such that it survives restarts.
+/// The value of one parameter, identified such that it survives restarts, as
+/// an engine saves and restores them (see `Engine::saved_values`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedValue {
     pub label: String,
@@ -35,9 +36,9 @@ pub struct Restore {
     /// The file that was chosen, relative to the root. Ignored if the session was
     /// given a file.
     pub file: Option<String>,
-    /// The parameter values of files, by [`file_key`].
-    pub values: BTreeMap<String, Vec<SavedValue>>,
-    /// The selected rows of files, likewise.
+    /// The selected rows of files, by [`file_key`]. The values of parameters
+    /// are the session's: it keeps them in the scopes of the file (see
+    /// [`crate::scopes`]).
     #[serde(default)]
     pub selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Whether the UI is dark.

@@ -50,7 +50,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 05 | [At most a few runs at once, what is visible first](05-visible-results-first.md) | M | 01 | done |
 | 06 | [A better graph layout](06-graph-layout.md) | L | – | done |
 | 07 | [Graph editing: lock, multi-select](07-graph-editing.md) | M | 06 | done |
-| 08 | [Scopes: a tree of directories of values, owned by the session; tabs are leaves](08-scope-tree.md) | L | – | hold |
+| 08 | [Scopes: a tree of directories of values, owned by the session; tabs are leaves](08-scope-tree.md) | L | – | done |
 | 09 | [A Control tab with Scopes, Parameters and Nodes](09-control-tab.md) | M | 08 | hold |
 | 10 | [The recompute button on every result tab](10-recompute-button-on-every-tab.md) | S | 08 | hold |
 | 11 | [Jobs and exporters defined in code](11-jobs-in-code.md) | L | 08 | hold |

@@ -9,9 +9,9 @@ use plexure_core::annotations;
 use plexure_core::database::{
     self, ARCHIVED, Bookkeeping, Cell, FORMAT as FORMAT_COLUMN, Inventory, METADATA_FORMATS,
     METADATA_TABLES, Mismatched, JOBS_TABLE as JOBS, RECENT_TABLE as RECENT, RESULT, RESULT_TABLES as TABLES,
-    ResultType, Shown, Stored, Table, TableAction, TableEntry, TableKind,
+    ResultType, SCOPES_TABLE as SCOPES, Shown, Stored, Table, TableAction, TableEntry, TableKind,
 };
-use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results};
+use plexure_core::{Database, Graph, Job, MetadataId, RecentValues, Results, SavedScopes};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1904,6 +1904,70 @@ pub fn delete_job(location: &Location, id: u64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+// The scopes of a script (`SCOPES`) are kept in the same database, as one JSON
+// document by script. The table is made when the first tree which is not
+// the one a session makes itself is saved; like `JOBS` it needs no format.
+
+/// The scopes saved for the script of `location`; `None` if there are none.
+/// Nothing is made by looking. A document which does not read (another
+/// version wrote it) is left out, with a message on stderr.
+pub fn load_scopes(location: &Location) -> Result<Option<SavedScopes>, String> {
+    if !location.path.exists() {
+        return Ok(None);
+    }
+    let sql = |e: rusqlite::Error| e.to_string();
+    let results = SqliteResults::open(&location.path)?;
+    let connection = results.connection;
+    let exists: Option<String> = connection
+        .query_row(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+            [SCOPES],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    let text: Option<String> = connection
+        .query_row(
+            &format!("SELECT scopes FROM {SCOPES} WHERE script = ?1"),
+            [location.script.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    Ok(text.and_then(|text| match serde_json::from_str(&text) {
+        Ok(scopes) => Some(scopes),
+        Err(e) => {
+            eprintln!("warning: the saved scopes cannot be read: {e}");
+            None
+        }
+    }))
+}
+
+/// Saves the scopes of the script of `location`, replacing those there were.
+pub fn save_scopes(location: &Location, scopes: &SavedScopes) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let text = serde_json::to_string(scopes).map_err(|e| e.to_string())?;
+    let results = SqliteResults::open(&location.path)?;
+    results
+        .connection
+        .execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {SCOPES} (script TEXT NOT NULL PRIMARY KEY, \
+             scopes TEXT NOT NULL)"
+        ))
+        .map_err(sql)?;
+    results
+        .connection
+        .execute(
+            &format!("INSERT OR REPLACE INTO {SCOPES} (script, scopes) VALUES (?1, ?2)"),
+            rusqlite::params![location.script, text],
+        )
+        .map(|_| ())
+        .map_err(sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1981,6 +2045,42 @@ mod tests {
         let entry = listed.tables.iter().find(|t| t.name == JOBS).unwrap();
         assert_eq!(entry.kind, TableKind::Internal);
         assert!(entry.actions().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scopes_are_kept_by_script_in_a_table_made_when_they_are_saved() {
+        use plexure_core::ScopeTree;
+        let dir = scratch("scopes");
+        let path = dir.join("db.sqlite3");
+        let at = |script: &str| Location {
+            path: path.clone(),
+            script: script.into(),
+            data: Err("none".into()),
+        };
+        assert_eq!(load_scopes(&at("a.py")).unwrap(), None);
+        assert!(!path.exists(), "reading makes nothing");
+        let mut tree = ScopeTree::default();
+        let default = tree.ensure_default();
+        tree.create(Some(default), "tuning").unwrap();
+        let deleted = tree.create(None, "gone").unwrap();
+        tree.delete(deleted, &[]).unwrap();
+        tree.set_value(default, ("method".into(), "str".into()), Some("fft".into()))
+            .unwrap();
+        save_scopes(&at("a.py"), &tree.saved()).unwrap();
+        assert_eq!(load_scopes(&at("b.py")).unwrap(), None);
+        let mut other = ScopeTree::default();
+        other.create(None, "Other").unwrap();
+        save_scopes(&at("b.py"), &other.saved()).unwrap();
+        let saved = load_scopes(&at("a.py")).unwrap().unwrap();
+        assert_eq!(saved, tree.saved());
+        // The id of what was deleted is not given again.
+        let mut back = ScopeTree::from_saved(saved);
+        assert!(back.create(None, "new").unwrap() > deleted);
+        // The table is bookkeeping of the database.
+        let listed = inventory(&path, None, None).unwrap();
+        let entry = listed.tables.iter().find(|t| t.name == SCOPES).unwrap();
+        assert_eq!(entry.kind, TableKind::Internal);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

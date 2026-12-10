@@ -287,7 +287,8 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         | Command::Annotations { .. }
         | Command::Metadata { .. }
         | Command::Database { .. }
-        | Command::Job { .. } => ANSWER_WAIT,
+        | Command::Job { .. }
+        | Command::Scope { .. } => ANSWER_WAIT,
         Command::Hello
         | Command::Stop
         | Command::Serve { .. }
@@ -334,6 +335,10 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
         still_shows(session, file)?;
         return session.job_command(action);
     }
+    if let Command::Scope { action } = &command {
+        still_shows(session, file)?;
+        return session.scope_command(action);
+    }
     let node = match &command {
         Command::Show { node, .. } => Some(node),
         Command::Wait { node, .. } => node.as_ref(),
@@ -350,7 +355,7 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
     ) = (&command, node)
     {
         still_shows(session, file)?;
-        let context = session.open_context(&with.values, name)?;
+        let context = session.open_context(with.scope.as_deref(), &with.values, name)?;
         let shown = show_with(session, context, node, with, left());
         session.close_context(context);
         still_shows(session, file)?;
@@ -362,9 +367,17 @@ fn answer(session: &Session, file: Option<&str>, command: Command) -> Result<Ans
             content: content.map(Box::new),
         });
     }
-    if let Command::Set { changes, .. } = &command {
+    if let Command::Set { changes, scope, .. } = &command {
         still_shows(session, file)?;
-        session.assign(changes)?;
+        let context = session.assign(changes, scope.as_deref())?;
+        // Only what is in view in a scope computes there: say how it is.
+        if let Some(snapshot) = session.scope_snapshot(context) {
+            return Ok(Answer::Report(command::report(
+                &snapshot,
+                name_of(session),
+                None,
+            )));
+        }
     }
     if let Some((name, _)) = node {
         session.want(name);

@@ -4,7 +4,8 @@
 //! here from its name and the bookkeeping tables, never from its columns.
 
 use super::{
-    JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, RECENT_TABLE, RESULT_TABLES, decode, folder_name, table_name,
+    JOBS_TABLE, METADATA_FORMATS, METADATA_TABLES, RECENT_TABLE, RESULT_TABLES, SCOPES_TABLE, decode,
+    folder_name, table_name,
 };
 use crate::annotations;
 use crate::graph::Graph;
@@ -260,7 +261,13 @@ pub fn classify(name: &str, known: &Bookkeeping, shown: Option<&Shown>) -> Table
         (None, _) => Usage::OtherScript,
         _ => Usage::Unused,
     };
-    let bookkeeping = [RESULT_TABLES, METADATA_TABLES, METADATA_FORMATS, JOBS_TABLE];
+    let bookkeeping = [
+        RESULT_TABLES,
+        METADATA_TABLES,
+        METADATA_FORMATS,
+        JOBS_TABLE,
+        SCOPES_TABLE,
+    ];
     if name.starts_with("sqlite_") || bookkeeping.contains(&name) {
         entry.kind = TableKind::Internal;
         entry.usage = Usage::Current;
@@ -444,6 +451,7 @@ mod tests {
             "plexure_tables",
             "plexure_metadata",
             "plexure_jobs",
+            "plexure_scopes",
             "sqlite_sequence",
         ] {
             assert_eq!(of(internal), (Internal, Current));

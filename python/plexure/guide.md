@@ -75,7 +75,9 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   import keeps its session, so fix it and go on.
 - `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
   sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
-  value away. It waits for what is computed and prints the status.
+  value away. It waits for what is computed and prints the status. The values go into
+  the scope `/Default` (see `scope` below), or `--scope PATH`, made if it is missing,
+  where nothing is computed until something shows it.
 - Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
   flags separated by `|`.
 - `show NODE` prints the result of a node, or the traceback if it failed, and computes
@@ -84,6 +86,14 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   values instead of the session's, and prints the same. The session's values and
   results do not change, and what does not depend on the values given is not computed
   again. Use it to compare a few values without changing what the user sees.
+- `show NODE --scope PATH` computes it with the values of that scope, which has to be
+  there, and `--with` values are put below it.
+- `scope` lists the scopes of the file: named sets of values in a tree, like
+  directories (`/Default`, `/Default/tuning`, `/Sweep`). A scope sets some parameters and
+  takes the others from the one above it, then from the default of the parameter.
+  `scope create PATH`, `scope rename PATH NAME`, `scope move PATH TO` (`/` is the top;
+  it then takes the values of its new parent) and `scope delete PATH` change the tree.
+  They are kept with the file, so a session started again has the values set before.
 - Of a data frame `show` prints rows: `--rows` (20), `--offset`, `--sort COLUMN` and
   `--desc`.
 - An image or plot is written to a PNG file whose name `show` prints, or to
@@ -788,12 +798,17 @@ node, or "New job" in the **Jobs** panel (View menu):
   is computed as needed);
 - give some of their parameters values: a list (`1, 2, 5`), a range of numbers (from,
   to, step; the end is included if a step hits it), all choices of a `bool`, enum or
-  `Literal`, or the recent values; the others keep the value of the inputs and follow
-  it. The last one changes fastest. The editor says how many combinations there are,
+  `Literal`, or the recent values; the others have the values of the job's scope (below).
+  The last one changes fastest. The editor says how many combinations there are,
   or what is wrong (a value the limits refuse, say);
 - every `@node(confirm=True)` the job would run, also on another branch of a
   conditional binding, is listed: tick it to have it run in every combination without
   asking. A job does not start before all are ticked;
+- the **scope** of the job (a choice once there are several scopes; the scope shown when
+  you make the job): the combinations take every value they are not given from it and the
+  scopes above it. A job run once keeps the values its scope had when it started; an
+  automatic one starts over when the scope, or one above it, gets other values (not for the
+  parameters it gives values itself). A scope a job uses cannot be deleted;
 - "At once" is how many combinations are computed at the same time (1);
 - "Start" runs it once. Ticked "Automatic", "Save" keeps it with the file instead (in
   its database of results, so the command line has it too): it
@@ -809,11 +824,13 @@ edits or deletes them; the Runs panel marks the runs of jobs with 🔁.
 From the command line, `plexure job NODE[,NODE] NAME=VALUES...` runs one once, with
 values separated by commas, `START:STOP:STEP`, or `*` for every choice (`--parallel N`,
 `--confirm NODE` for each node to be confirmed, after asking the user; `--yes` for more
-than 1000 combinations). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
+than 1000 combinations; `--scope PATH`, made if missing, for the scope the values come from,
+else `/Default`). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
 with the file as an automatic one.
 
 ```sh
 plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
+plexure job fit --scope /Sweep threshold=0.1,0.2   # the other values are those of /Sweep
 ```
 
 #### Exporting images and plots
@@ -1595,39 +1612,48 @@ def answer(question: float) -> float:
 
 ### Scopes
 
-Scopes are named sets of parameter values, in a tree below the root (the values of the
-inputs as they are without scopes): each sets some parameters and takes the others from
-the scope above it.
+Scopes are named sets of parameter values in a tree, like directories: each sets some
+parameters and takes the others from the scope above it, then the default of the
+parameter. `/Default` is made when a file is loaded and holds the values of the inputs
+until you make others. The scopes belong to the file's session, so the command line
+(`plexure scope`, `--scope PATH`) and every UI see the same ones, and they are kept with
+the file.
 
-- "📑 Scopes" beside "↺ Reset" shows the root or a scope, makes a new scope below the one
-  shown (named first, then "Create"), renames it or deletes it (what was below it moves
-  up). Above the parameters, `root › tuning › fine` says which scope is shown; click a
-  part to show it.
-- In a scope, an inherited value is weak and says where it comes from ("from root");
-  entering a value sets it in the scope, "↺" beside it inherits it again. The outputs, and
-  tabs opened from there (`curves · tuning`), show the nodes with the scope's values;
-  Recompute, Confirm and Run act there. Debug display and editing metadata are of the
-  root only.
-- Only what a scope shown or with open tabs needs is computed; results which do not
-  depend on what it sets are shared with the root. Scopes are kept per file.
+- "📑 Scopes" beside "↺ Reset" shows a scope, makes a new scope below the one shown (named
+  first, then "Create"), renames it, moves it below another scope ("Move scope…") or
+  deletes it (what was below it moves up; refused while a job uses it). Above the
+  parameters, `Default › tuning › fine` says which scope is shown; click a part to show
+  it. Which scope a UI shows is its own.
+- In a scope, an inherited value is weak and says where it comes from ("from Default");
+  entering a value sets it in the scope, "↺" beside it inherits it again. The outputs show
+  the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
+  of `/Default` only.
+- Only what a scope shown or with open tabs needs is computed; results which do not depend
+  on what it sets are shared with the others.
 
 ### Values per tab
 
-A table, image, plot or value tab can fix parameter values for itself, to see a node with
-other values next to the inputs' (the same plot for two `method`s, say):
+A table, image, plot or value tab is a leaf of the tree: it is made below the scope shown
+when you open it and stays there. It sets nothing at first, and shows its node with the
+values of its scope. It can fix parameter values for itself, to see a node with other values
+next to the others (the same plot for two `method`s, say):
 
 - "📌 Values" in the bar at the top of the tab lists the parameters the result depends
-  on. Tick one to fix it in this tab, then change it there; the title says how many values are fixed
-  (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the inputs, or the scope the tab
-  was opened from.
+  on. Tick one to fix it in this tab, then change it there; the title says how many values
+  are fixed (`curves 📌1`) and hovering the tab lists them. What is not fixed follows the
+  scope the tab is below.
 - Right-click a tab to give it a title ("Title", then Enter; "Reset title" brings back the
-  node's name). Tabs of a scope are tinted with the scope's colour, shown as a dot in the
-  path above the parameters.
+  node's name) or to move it below another scope ("Move to scope…"). With several scopes
+  the title says which one (`curves · tuning`) and the tab is tinted with the scope's
+  colour, shown as a dot in the path above the parameters.
 - "Duplicate tab" (🗐 in that bar, or right-click the tab) opens another tab of the same
   node with the values in effect fixed, ready to be changed: one node, several tabs.
-- Recompute, Confirm and Run in the bar, selecting a row (it fixes what the row selects)
-  and what callbacks of an interactive plot set act with the values of the tab. Editing
-  metadata and debug display only work in tabs without values of their own.
+  Closing a tab drops its values.
+- Recompute, Confirm and Run in the bar and selecting a row (it fixes what the row selects
+  in the tab) act with the values of the tab; what callbacks of an interactive plot set
+  goes to the scope the tab is below, so that it reaches all its tabs. Editing metadata
+  works in every tab (it edits the records of the key values the tab has); debug display
+  only in tabs of `/Default`.
 - What does not depend on the values a tab fixes is not computed again for it. The values
   are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file

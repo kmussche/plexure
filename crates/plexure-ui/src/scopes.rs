@@ -1,251 +1,297 @@
-//! Parameter scopes: named sets of parameter values in a tree under the root,
-//! the values everyone sees. A scope sets some parameters itself and takes the
-//! others from the scope above it, so that "tuning" can try another `method`
-//! and "fine", below it, also another `step`. The inputs show one scope at a
-//! time, chosen above the parameters; outputs and tabs opened from there show
-//! its values.
+//! Scopes in the UI: the tree of the session, the scope the inputs show, and
+//! tabs as leaves below a scope.
 //!
-//! A scope is a context of the session (see "Contexts" in the specification)
-//! whose values are only those it sets itself: the tree of scopes is that of
-//! contexts, so nothing is merged here. Tabs with values of their own
-//! ([`crate::tab_values`]) are unnamed children of the scope they were opened
-//! from. Only scopes with something open, and those above them, are told the
-//! session ([`PlexureApp::sync_contexts`]); the others are only kept, with the
-//! file, by parameter identity.
+//! The scopes are the session's (see "Scopes" in the specification): every UI of
+//! it sees the same ones, in [`plexure_core::Snapshot::scopes`], and what is done
+//! to them is told the session with actions ([`UiAction::CreateScope`] and the
+//! like), so that nothing of them is kept here but which one the inputs show
+//! ([`Scopes::selected`], kept with the file) and the one just asked for.
+//!
+//! A tab with a result is a leaf scope, a context of the session below the scope
+//! it was opened from ([`crate::tab_values`]); it stays there whatever is
+//! selected later, until the user moves it ("Move to scope…" in its menu).
+//!
+//! A scope is addressed as the session has the client name it: the main scope
+//! (`/Default` unless the user changed that) is [`ROOT_CONTEXT`], as it is of
+//! everything which says "the inputs"; any other by the id of its context.
 
 use crate::PlexureApp;
 use crate::dock::Tab;
 use crate::icons;
-use crate::live_view::warning_symbol;
-use crate::persist::pairs;
-use crate::tab_values::{Fixed, FixedValues, Identity};
+use crate::tab_values::{Fixed, FixedValues};
 use crate::value_view::Target;
-use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, RichText, Ui};
-use plexure_core::{ContextId, Param, ParamState};
+use plexure_core::{ContextId, ParamKey, ROOT_CONTEXT, ScopeSnapshot, UiAction};
 use serde::{Deserialize, Serialize};
 
-/// What the app calls a scope, kept across restarts.
-pub(crate) type ScopeId = u32;
+pub(crate) use plexure_core::ScopeId;
 
-/// What the root is called where scopes are listed.
-pub(crate) const ROOT_NAME: &str = "root";
+/// How long a scope the user just made is waited for, in seconds, to be shown
+/// when it is there.
+const AWAIT_SECONDS: f64 = 10.0;
 
-/// A named set of parameter values.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct Scope {
-    pub id: ScopeId,
-    pub name: String,
-    /// The scope above it, `None` for the root.
-    pub parent: Option<ScopeId>,
-    /// What it sets itself, by parameter identity; the others it inherits.
-    #[serde(with = "pairs")]
-    pub values: FixedValues,
-    /// Its context, while it needs one.
-    #[serde(skip)]
-    pub context: Option<ContextId>,
-    /// Why values were dropped, said above the inputs.
-    #[serde(skip)]
-    pub dropped: Vec<String>,
-}
-
-/// The scopes of a file, and the one the inputs show.
+/// What the UI keeps of scopes, which the session owns.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Scopes {
-    pub list: Vec<Scope>,
-    /// `None` is the root.
-    pub current: Option<ScopeId>,
+    /// The scope the inputs show, outputs and new tabs are of; `None` is the
+    /// main scope. One which is not there (any more) is that as well.
+    pub selected: Option<ScopeId>,
+    /// A scope just asked for, by its parent and name, and until when (in
+    /// seconds of the clock of the UI): the inputs show it once it is there.
+    #[serde(skip)]
+    pub awaited: Option<(Option<ScopeId>, String, f64)>,
 }
 
-impl Scopes {
-    pub fn get(&self, id: ScopeId) -> Option<&Scope> {
-        self.list.iter().find(|s| s.id == id)
+/// The colour of a scope's tabs: a hue from its id, spread around the colour
+/// circle by the golden angle, so that it is stable and scopes next to each
+/// other differ.
+pub(crate) fn color(id: ScopeId) -> egui::Color32 {
+    let hue = (f64::from(id) * 0.618_033_988_75).fract() as f32;
+    egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0).into()
+}
+
+/// How a scope is addressed in actions: the main scope is the root.
+pub(crate) fn address(scope: &ScopeSnapshot) -> ContextId {
+    match scope.main {
+        true => ROOT_CONTEXT,
+        false => scope.context,
+    }
+}
+
+/// Where the value of a parameter in a scope comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The scope sets it.
+    Here,
+    /// A scope above it does, with this name.
+    Above(String),
+    /// None does: the default of the parameter, or what its node returned.
+    Default,
+}
+
+impl PlexureApp {
+    /// The scopes there are, each after its parent, with how deep they are.
+    pub(crate) fn scope_tree(&self) -> Vec<(&ScopeSnapshot, usize)> {
+        let depth = |s: &ScopeSnapshot| s.path.matches('/').count().saturating_sub(1);
+        self.snapshot.scopes.iter().map(|s| (s, depth(s))).collect()
     }
 
-    fn get_mut(&mut self, id: ScopeId) -> Option<&mut Scope> {
-        self.list.iter_mut().find(|s| s.id == id)
+    pub(crate) fn scope(&self, id: ScopeId) -> Option<&ScopeSnapshot> {
+        self.snapshot.scopes.iter().find(|s| s.id == id)
     }
 
-    /// The colour of a scope's tabs: a hue from its id, spread around the
-    /// colour circle by the golden angle, so that it is stable and scopes
-    /// next to each other differ.
-    pub fn color(id: ScopeId) -> egui::Color32 {
-        let hue = (f64::from(id) * 0.618_033_988_75).fract() as f32;
-        egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0).into()
+    /// The scope the session computes everything not on demand in.
+    pub(crate) fn main_scope(&self) -> Option<&ScopeSnapshot> {
+        self.snapshot.scopes.iter().find(|s| s.main)
     }
 
-    /// The name of a scope, or of the root.
-    pub fn name(&self, id: Option<ScopeId>) -> &str {
-        match id.and_then(|id| self.get(id)) {
-            Some(scope) if scope.name.trim().is_empty() => "unnamed",
-            Some(scope) => &scope.name,
-            None => ROOT_NAME,
+    /// The scope the inputs show: the one chosen, else the main one, else the
+    /// first (the user may have deleted the main one).
+    pub(crate) fn selected_scope(&self) -> Option<&ScopeSnapshot> {
+        let chosen = self.scopes.selected.and_then(|id| self.scope(id));
+        chosen
+            .or_else(|| self.main_scope())
+            .or_else(|| self.snapshot.scopes.first())
+    }
+
+    /// The name of a scope, as the tabs say it.
+    pub(crate) fn scope_name(&self, id: Option<ScopeId>) -> String {
+        match id.and_then(|id| self.scope(id)) {
+            Some(scope) => scope.name.clone(),
+            None => "?".to_owned(),
         }
     }
 
-    /// A name for a new scope which no scope has, `scope N`.
-    pub fn free_name(&self) -> String {
-        let mut n = self.list.len() + 1;
-        while self.taken(&format!("scope {n}")) {
+    /// The titles of the jobs which use scope `id`: those with it, and those
+    /// with none while it is the main scope.
+    pub(crate) fn jobs_in(&self, id: ScopeId) -> Vec<String> {
+        let main = self.main_scope().map(|s| s.id);
+        let uses = |s: &&plexure_core::JobStatus| s.job.scope.or(main) == Some(id);
+        let jobs = self.snapshot.jobs.iter().filter(uses);
+        jobs.map(|s| s.job.title()).collect()
+    }
+
+    /// Whether there are several scopes, so that tabs say theirs.
+    pub(crate) fn several_scopes(&self) -> bool {
+        self.snapshot.scopes.len() > 1
+    }
+
+    /// The context the inputs and outputs show, `None` for the main scope
+    /// (which the fields of the snapshot are).
+    pub(crate) fn panel_context(&self) -> Option<ContextId> {
+        self.selected_scope().filter(|s| !s.main).map(|s| s.context)
+    }
+
+    /// What actions of the inputs and outputs name as their context.
+    pub(crate) fn panel_address(&self) -> ContextId {
+        self.selected_scope().map_or(ROOT_CONTEXT, address)
+    }
+
+    /// The context what a plot in a tab of `scope` sets is of: the scope, so
+    /// that it acts on more than the one tab.
+    pub(crate) fn setter_context(&self, scope: Option<ScopeId>) -> ContextId {
+        let scope = scope.and_then(|id| self.scope(id));
+        scope.map_or(ROOT_CONTEXT, address)
+    }
+
+    /// Shows scope `id` in the inputs.
+    pub(crate) fn select_scope(&mut self, id: ScopeId) {
+        if self.selected_scope().map(|s| s.id) != Some(id) {
+            // What was being typed was for the other.
+            self.drafts.clear();
+        }
+        self.scopes.selected = Some(id);
+    }
+
+    /// Where the value of parameter `key` in scope `scope` comes from.
+    pub(crate) fn source_of(&self, scope: &ScopeSnapshot, key: ParamKey) -> Source {
+        let mut at = Some(scope);
+        // Not forever, if the session were to say a scope is its own parent.
+        for _ in 0..=self.snapshot.scopes.len() {
+            let Some(here) = at else {
+                break;
+            };
+            if here.values.iter().any(|(k, _)| *k == key) {
+                return match here.id == scope.id {
+                    true => Source::Here,
+                    false => Source::Above(here.name.clone()),
+                };
+            }
+            at = here.parent.and_then(|id| self.scope(id));
+        }
+        Source::Default
+    }
+
+    /// Shows a scope which was asked for as soon as it is there.
+    pub(crate) fn show_awaited_scope(&mut self, now: f64) {
+        let Some((parent, name, until)) = self.scopes.awaited.clone() else {
+            return;
+        };
+        let found = self
+            .snapshot
+            .scopes
+            .iter()
+            .find(|s| s.parent == parent && s.name == name)
+            .map(|s| s.id);
+        match found {
+            Some(id) => {
+                self.select_scope(id);
+                self.scopes.awaited = None;
+            }
+            None if now > until => self.scopes.awaited = None,
+            None => {}
+        }
+    }
+
+    /// Sends an action about scopes.
+    fn send_scope_action(&mut self, ctx: &egui::Context, action: UiAction) {
+        if self.offline {
+            return;
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.send(ctx, action);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Asks the session for a scope named `name` below `parent`, to be shown.
+    fn create_scope(&mut self, ctx: &egui::Context, parent: Option<ScopeId>, name: String) {
+        let until = ctx.input(|i| i.time) + AWAIT_SECONDS;
+        self.scopes.awaited = Some((parent, name.clone(), until));
+        self.send_scope_action(ctx, UiAction::CreateScope { parent, name });
+    }
+
+    /// Asks the session to delete a scope; what was below it moves up, and the
+    /// inputs show the scope above it.
+    fn delete_scope(&mut self, ctx: &egui::Context, id: ScopeId) {
+        let parent = self.scope(id).and_then(|s| s.parent);
+        if self.scopes.selected == Some(id) || self.selected_scope().map(|s| s.id) == Some(id) {
+            self.scopes.selected = parent;
+        }
+        self.send_scope_action(ctx, UiAction::DeleteScope { id });
+    }
+
+    /// Whether a scope can be named `name` below `parent`, except `except`: why
+    /// not, if it cannot.
+    fn name_problem(
+        &self,
+        parent: Option<ScopeId>,
+        name: &str,
+        except: Option<ScopeId>,
+    ) -> Option<String> {
+        if name.trim().is_empty() {
+            return Some("A scope has a name".to_owned());
+        }
+        if name.contains('/') {
+            return Some("A name of a scope has no `/`".to_owned());
+        }
+        let name = name.trim();
+        let taken = self
+            .snapshot
+            .scopes
+            .iter()
+            .any(|s| s.parent == parent && s.name == name && Some(s.id) != except);
+        taken.then(|| format!("There is a scope {name} already"))
+    }
+
+    /// A name for a new scope below `parent` which none of its children has,
+    /// `scope N`.
+    fn free_name(&self, parent: Option<ScopeId>) -> String {
+        let mut n = self.snapshot.scopes.len() + 1;
+        while self.name_problem(parent, &format!("scope {n}"), None).is_some() {
             n += 1;
         }
         format!("scope {n}")
     }
 
-    /// Whether a scope has that name.
-    pub fn taken(&self, name: &str) -> bool {
-        self.list.iter().any(|s| s.name == name)
-    }
-
-    /// A new scope below `parent`.
-    pub fn add(&mut self, parent: Option<ScopeId>, name: String) -> ScopeId {
-        let id = self.list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        self.list.push(Scope {
-            id,
-            name,
-            parent,
-            ..Scope::default()
-        });
-        id
-    }
-
-    /// Deletes a scope; what was below it moves up to the scope above it, which
-    /// is returned. The inputs show that one if they showed the deleted one.
-    pub fn remove(&mut self, id: ScopeId) -> Option<ScopeId> {
-        let at = self.list.iter().position(|s| s.id == id)?;
-        let parent = self.list.remove(at).parent;
-        for scope in &mut self.list {
-            if scope.parent == Some(id) {
-                scope.parent = parent;
-            }
-        }
-        if self.current == Some(id) {
-            self.current = parent;
-        }
-        parent
-    }
-
-    /// `id` and the scopes above it, the nearest first; nothing for a scope
-    /// which is not there.
-    pub fn ancestors(&self, id: ScopeId) -> Vec<ScopeId> {
-        let mut found = Vec::new();
-        let mut next = Some(id);
-        while let Some(id) = next {
-            // As saved by hand, with a loop.
-            if found.contains(&id) || self.get(id).is_none() {
-                break;
-            }
-            found.push(id);
-            next = self.get(id).and_then(|s| s.parent);
-        }
-        found
-    }
-
-    /// The scopes from the top down to `id`.
-    pub fn path(&self, id: Option<ScopeId>) -> Vec<ScopeId> {
-        let mut path = id.map(|id| self.ancestors(id)).unwrap_or_default();
-        path.reverse();
-        path
-    }
-
-    /// The scope which sets the value `scope` has of a parameter, itself or one
-    /// above it, with the value; `None` if it is that of the root.
-    pub fn inherited(
-        &self,
-        scope: ScopeId,
-        identity: &Identity,
-    ) -> Option<(ScopeId, Option<String>)> {
-        self.ancestors(scope).into_iter().find_map(|id| {
-            let text = self.get(id)?.values.get(identity)?;
-            Some((id, text.clone()))
-        })
-    }
-
-    /// Gives a parameter a value in a scope, or with `None` inherits it again.
-    pub fn set(&mut self, id: ScopeId, identity: Identity, text: Option<Option<String>>) {
-        let Some(scope) = self.get_mut(id) else {
-            return;
-        };
-        scope.dropped.clear();
-        match text {
-            Some(text) => scope.values.insert(identity, text),
-            None => scope.values.remove(&identity),
-        };
-    }
-
-    /// The scopes as a tree, each after its parent, with its depth.
-    pub fn tree(&self) -> Vec<(ScopeId, usize)> {
-        let top = self.list.iter().filter(|s| s.parent.is_none());
-        let mut order: Vec<(ScopeId, usize)> = top.map(|s| (s.id, 0)).collect();
-        // Each one's children right after it.
-        let mut i = 0;
-        while i < order.len() {
-            let (id, depth) = order[i];
-            let children: Vec<_> = self.list.iter().filter(|s| s.parent == Some(id)).collect();
-            let at = i + 1;
-            order.splice(at..at, children.into_iter().map(|s| (s.id, depth + 1)));
-            i += 1;
-        }
-        // Those in a loop, as saved by hand, are left out.
-        order
-    }
-}
-
-impl PlexureApp {
-    /// The context the inputs and outputs show: that of the scope chosen,
-    /// `None` for the root.
-    pub(crate) fn panel_context(&self) -> Option<ContextId> {
-        let scope = self.scopes.current?;
-        // About to be made.
-        Some(self.scopes.get(scope)?.context.unwrap_or(ContextId::MAX))
-    }
-
-    /// Deletes a scope: what was below it, scopes and tabs, moves up.
-    pub(crate) fn delete_scope(&mut self, id: ScopeId) {
-        let parent = self.scopes.remove(id);
-        let tables = self.tables.values_mut().map(|v| &mut v.fixed);
-        let images = self.images.values_mut().map(|v| &mut v.fixed);
-        let trees = self.trees.values_mut().map(|v| &mut v.fixed);
-        for fixed in tables.chain(images).chain(trees) {
-            if fixed.scope == Some(id) {
-                fixed.scope = parent;
-            }
+    /// Sets the scope a tab is in (and so makes the session move its context).
+    pub(crate) fn move_tab_to(&mut self, tab: &Tab, scope: ScopeId) {
+        if let Some(fixed) = self.fixed_mut(tab) {
+            fixed.scope = Some(scope);
         }
     }
 
-    /// The tab of what `tab` shows as the inputs' scope has it: the first one
-    /// opened from there, else a new one, with the [`Fixed`] it is to start
-    /// with. Of the root, that is the tab as it was before scopes.
+    /// The tab of what `tab` shows in the scope the inputs show: the first one
+    /// opened there, else a closed one of that, else a new one; with the [`Fixed`] it is to start with (it is only used if the
+    /// tab is not open).
     pub(crate) fn in_scope(&self, tab: Tab) -> (Tab, Option<Fixed>) {
-        let scope = self.scopes.current;
+        let scope = self.selected_scope().map(|s| s.id);
         let same = |a: &Target, b: &Target| {
             (&a.node, &a.path, &a.label, a.stored) == (&b.node, &b.path, &b.label, b.stored)
         };
-        let taken: Vec<(u32, Option<ScopeId>)> = match &tab {
+        // Instance, whether open, and the scope of the views of that thing.
+        let taken: Vec<(u32, bool, Option<ScopeId>)> = match &tab {
             Tab::Table(target) => (self.tables.iter())
                 .filter(|(t, _)| same(t, target))
-                .map(|(t, v)| (t.instance, v.fixed.scope))
+                .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
                 .collect(),
             Tab::Image(target) => (self.images.iter())
                 .filter(|(t, _)| same(t, target))
-                .map(|(t, v)| (t.instance, v.fixed.scope))
+                .map(|(t, v)| (t.instance, v.open, v.fixed.scope))
                 .collect(),
             Tab::Value((node, _)) => (self.trees.iter())
                 .filter(|((n, _), _)| n == node)
-                .map(|((_, i), v)| (*i, v.fixed.scope))
+                .map(|((_, i), v)| (*i, v.open, v.fixed.scope))
                 .collect(),
             _ => return (tab, None),
         };
-        let found = taken
+        let open_here = taken
             .iter()
-            .filter(|(_, s)| *s == scope)
-            .map(|(i, _)| *i)
+            .filter(|(_, open, s)| *open && *s == scope)
+            .map(|(i, ..)| *i)
             .min();
-        let instance = found.unwrap_or_else(|| match taken.iter().any(|(i, _)| *i == 0) {
-            false => 0,
-            true => taken.iter().map(|(i, _)| *i).max().unwrap_or(0) + 1,
+        let closed = taken
+            .iter()
+            .filter(|(_, open, ..)| !*open)
+            .map(|(i, ..)| *i)
+            .min();
+        let instance = open_here.or(closed).unwrap_or_else(|| {
+            match taken.iter().any(|(i, ..)| *i == 0) {
+                false => 0,
+                true => taken.iter().map(|(i, ..)| *i).max().unwrap_or(0) + 1,
+            }
         });
         let tab = match tab {
             Tab::Table(target) => Tab::Table(Target { instance, ..target }),
@@ -253,45 +299,13 @@ impl PlexureApp {
             Tab::Value((node, _)) => Tab::Value((node, instance)),
             other => other,
         };
-        let new = found.is_none();
-        let fixed = scope
-            .filter(|_| new)
-            .map(|scope| Fixed::with(FixedValues::new(), Some(scope)));
-        (tab, fixed)
-    }
-
-    /// A parameter as the inputs show it in scope `scope`: the value which is
-    /// in effect there, and where it comes from (`None` if the scope sets it).
-    pub(crate) fn param_in_scope(&self, scope: ScopeId, root: &Param) -> (Param, Option<String>) {
-        let identity = crate::tab_values::identity(&self.snapshot.graph, root.key);
-        let context = self.scopes.get(scope).and_then(|s| s.context);
-        let there = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
-        let there = there.and_then(|c| c.params.iter().find(|p| p.key == root.key));
-        let base = there.unwrap_or(root).clone();
-        let (text, from) = match self.scopes.inherited(scope, &identity) {
-            Some((id, text)) if id == scope => (text, None),
-            Some((id, text)) => (text, Some(self.scopes.name(Some(id)).to_owned())),
-            // What the engine makes of it there, once it says.
-            None => (base.state.text.clone(), Some(ROOT_NAME.to_owned())),
-        };
-        // Why the context does not take it, once it says.
-        let error = (base.state.text == text)
-            .then(|| base.state.error.clone())
-            .flatten();
-        let param = Param {
-            state: ParamState {
-                text,
-                error,
-                entered: true,
-            },
-            ..base
-        };
-        (param, from)
+        let fixed = Fixed::with(FixedValues::new(), scope);
+        (tab, Some(fixed))
     }
 }
 
 /// The menu of scopes in the heading of the inputs: which one they show, a new
-/// one below it, its name, deleting it.
+/// one below it, its name, moving it, deleting it.
 pub(crate) fn menu(app: &mut PlexureApp, ui: &mut Ui) {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let button = egui::Button::new(format!("{} Scopes", icons::SCOPE)).small();
@@ -300,12 +314,15 @@ pub(crate) fn menu(app: &mut PlexureApp, ui: &mut Ui) {
         .ui(ui, |ui| menu_entries(app, ui));
     if open.is_none() {
         // A name being entered goes with the menu.
-        ui.data_mut(|d| d.remove::<Naming>(naming_id()));
+        ui.data_mut(|d| {
+            d.remove::<Naming>(naming_id());
+            d.remove::<String>(rename_id());
+        });
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "scopes"));
     response.on_hover_text(
-        "Scopes: named sets of parameter values, each taking the values it does not set \
-         from the scope above it",
+        "Scopes: named sets of parameter values in a tree, each taking the values it does \
+         not set from the scope above it. Tabs are below the scope they were opened from",
     );
 }
 
@@ -321,19 +338,26 @@ fn naming_id() -> egui::Id {
     egui::Id::unique("new scope name")
 }
 
+fn rename_id() -> egui::Id {
+    egui::Id::unique("scope name being changed")
+}
+
 fn menu_entries(app: &mut PlexureApp, ui: &mut Ui) {
-    let current = app.scopes.current;
+    let current = app.selected_scope().map(|s| s.id);
     let mut switch = None;
-    let entries = std::iter::once((None, 0))
-        .chain((app.scopes.tree().into_iter()).map(|(id, depth)| (Some(id), depth + 1)));
-    for (id, depth) in entries.collect::<Vec<_>>() {
-        let name = app.scopes.name(id).to_owned();
+    let entries: Vec<(ScopeId, String, String, usize)> = (app.scope_tree().into_iter())
+        .map(|(s, depth)| (s.id, s.name.clone(), s.path.clone(), depth))
+        .collect();
+    if entries.is_empty() {
+        ui.weak("No scopes");
+    }
+    for (id, name, path, depth) in entries {
         ui.horizontal(|ui| {
             ui.add_space(12.0 * depth as f32);
-            let on = current == id;
+            let on = current == Some(id);
             let entry = ui.selectable_label(on, &name);
             entry.widget_info(|| {
-                let what = format!("switch to {name}");
+                let what = format!("switch to {path}");
                 egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
             });
             if entry.clicked() {
@@ -344,11 +368,15 @@ fn menu_entries(app: &mut PlexureApp, ui: &mut Ui) {
     ui.separator();
     let naming: Option<Naming> = ui.data(|d| d.get_temp(naming_id()));
     if let Some(naming) = naming {
-        if let Some(id) = new_scope_entry(app, ui, naming) {
-            switch = Some(Some(id));
+        if let Some(name) = new_scope_entry(app, ui, naming, current) {
+            app.create_scope(ui.ctx(), current, name);
+            ui.close();
         }
     } else {
-        let new = ui.button(format!("+ New scope below {}", app.scopes.name(current)));
+        let new = ui.button(format!(
+            "+ New scope below {}",
+            app.scope_name(current)
+        ));
         new.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "new scope"));
         let hint = "A scope below the one shown: it takes all values from there, until \
                     you set some in it";
@@ -359,43 +387,135 @@ fn menu_entries(app: &mut PlexureApp, ui: &mut Ui) {
             };
             ui.data_mut(|d| d.insert_temp(naming_id(), naming));
         }
-        if let Some(id) = current
-            && let Some(scope) = app.scopes.get_mut(id)
-        {
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut scope.name).desired_width(140.0));
-                field.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "name of scope")
-                });
-            });
-            let delete = ui.button(format!("{} Delete scope", icons::CLEAR));
+        if let Some(id) = current {
+            rename_entry(app, ui, id);
+            move_entry(app, ui, id);
+            let used = app.jobs_in(id);
+            let button = egui::Button::new(format!("{} Delete scope", icons::CLEAR));
+            let delete = ui.add_enabled(used.is_empty(), button);
             delete.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "delete scope")
+                egui::WidgetInfo::labeled(egui::Role::Button, used.is_empty(), "delete scope")
             });
-            let hint = "Delete this scope: the scopes below it, and tabs opened from it, \
-                        move to the scope above it";
+            let hint = if used.is_empty() {
+                "Delete this scope: the scopes below it, and tabs opened from it, \
+                 move to the scope above it"
+                    .to_owned()
+            } else {
+                format!(
+                    "Jobs use this scope: {}. Delete them or give them another scope first",
+                    used.join(", ")
+                )
+            };
             if delete.on_hover_text(hint).clicked() {
-                app.delete_scope(id);
+                app.delete_scope(ui.ctx(), id);
                 ui.close();
             }
         }
     }
     if let Some(id) = switch {
-        app.scopes.current = id;
+        app.select_scope(id);
         ui.data_mut(|d| d.remove::<Naming>(naming_id()));
         ui.close();
         ui.ctx().request_repaint();
     }
 }
 
-/// Asks for the name of a new scope below the one shown; the scope is made
-/// with "Create" or Enter, and its id returned.
-fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Option<ScopeId> {
-    let current = app.scopes.current;
-    ui.label(format!("New scope below {}", app.scopes.name(current)));
-    let free = app.scopes.free_name();
+/// The field with the name of scope `id`, which renames it when left.
+fn rename_entry(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
+    let Some(scope) = app.scope(id) else {
+        return;
+    };
+    let (parent, name) = (scope.parent, scope.name.clone());
+    let mut text: String = ui
+        .data(|d| d.get_temp(rename_id()))
+        .unwrap_or_else(|| name.clone());
+    let mut done = false;
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0));
+        field.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "name of scope")
+        });
+        done = field.lost_focus();
+    });
+    let changed = text != name;
+    let problem = changed
+        .then(|| app.name_problem(parent, &text, Some(id)))
+        .flatten();
+    if let Some(problem) = &problem {
+        ui.weak(problem);
+    }
+    if done {
+        ui.data_mut(|d| d.remove::<String>(rename_id()));
+        if changed && problem.is_none() {
+            let name = text.trim().to_owned();
+            app.send_scope_action(ui.ctx(), UiAction::RenameScope { id, name });
+        }
+    } else if changed {
+        ui.data_mut(|d| d.insert_temp(rename_id(), text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(rename_id()));
+    }
+}
+
+/// A submenu to move scope `id` below another scope or to the top.
+fn move_entry(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
+    let button = egui::Button::new(format!("{} Move scope…", icons::FORWARD))
+        .right_text(SubMenuButton::arrow_atom(None));
+    let (response, inner) = SubMenuButton::from_button(button).ui(ui, |ui| {
+        let current = app.scope(id).and_then(|s| s.parent);
+        let name = app.scope(id).map(|s| s.name.clone()).unwrap_or_default();
+        let mut parent = None;
+        let top = app.name_problem(None, &name, Some(id));
+        let entry = ui.add_enabled(current.is_some() && top.is_none(), egui::Button::new("Top level"));
+        entry.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "move scope to the top")
+        });
+        if entry.clicked() {
+            parent = Some(None);
+            ui.close();
+        }
+        for (s, depth) in app.scope_tree() {
+            // Not below itself, nor where it is, nor next to a scope named so.
+            let below = s.path.starts_with(&format!("{}/", app.scope(id).map_or("", |m| &m.path)))
+                || s.id == id;
+            let here = current == Some(s.id);
+            let clash = app.name_problem(Some(s.id), &name, Some(id));
+            let enabled = !below && !here && clash.is_none();
+            let path = s.path.clone();
+            ui.horizontal(|ui| {
+                ui.add_space(12.0 * depth as f32);
+                let entry = ui.add_enabled(enabled, egui::Button::new(&s.name));
+                entry.widget_info(|| {
+                    let what = format!("move scope below {path}");
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, what)
+                });
+                if entry.clicked() {
+                    parent = Some(Some(s.id));
+                    ui.close();
+                }
+            });
+        }
+        parent
+    });
+    response
+        .on_hover_text("Move this scope, with what is below it, below another scope");
+    if let Some(Some(parent)) = inner.map(|i| i.inner) {
+        app.send_scope_action(ui.ctx(), UiAction::MoveScope { id, parent });
+        ui.close();
+    }
+}
+
+/// Asks for the name of a new scope below `parent`; returns it once the user
+/// chose "Create" or pressed Enter.
+fn new_scope_entry(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    mut naming: Naming,
+    parent: Option<ScopeId>,
+) -> Option<String> {
+    ui.label(format!("New scope below {}", app.scope_name(parent)));
+    let free = app.free_name(parent);
     let mut cancel = false;
     let mut create = false;
     ui.horizontal(|ui| {
@@ -425,12 +545,12 @@ fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Opt
         "" => free,
         name => name.to_owned(),
     };
-    let taken = app.scopes.taken(&name);
+    let problem = app.name_problem(parent, &name, None);
     ui.horizontal(|ui| {
-        let button = ui.add_enabled(!taken, egui::Button::new("Create"));
-        button
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !taken, "create scope"));
-        let button = button.on_disabled_hover_text(format!("There is a scope {name} already"));
+        let ok = problem.is_none();
+        let button = ui.add_enabled(ok, egui::Button::new("Create"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ok, "create scope"));
+        let button = button.on_disabled_hover_text(problem.clone().unwrap_or_default());
         create |= button.clicked();
         let button = ui.button("Cancel");
         button.widget_info(|| {
@@ -438,12 +558,12 @@ fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Opt
         });
         cancel |= button.clicked();
     });
-    if taken {
-        ui.weak(format!("There is a scope {name} already"));
+    if let Some(problem) = &problem {
+        ui.weak(problem);
     }
-    if cancel || (create && !taken) {
+    if cancel || (create && problem.is_none()) {
         ui.data_mut(|d| d.remove::<Naming>(naming_id()));
-        return (!cancel).then(|| app.scopes.add(current, name));
+        return (!cancel).then_some(name);
     }
     // Enter with a name taken: on with the name.
     naming.focus |= create;
@@ -451,27 +571,36 @@ fn new_scope_entry(app: &mut PlexureApp, ui: &mut Ui, mut naming: Naming) -> Opt
     None
 }
 
-/// Above the parameters, while there are scopes: the scope shown and those
-/// above it, `root › tuning › fine`, each a button showing it.
+/// Above the parameters, while there are several scopes: the scope shown and
+/// those above it, `Default › tuning › fine`, each a button showing it.
 pub(crate) fn breadcrumb(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.scopes.list.is_empty() {
+    if !app.several_scopes() {
         return;
     }
-    let current = app.scopes.current;
-    let path = std::iter::once(None).chain(app.scopes.path(current).into_iter().map(Some));
+    let Some(current) = app.selected_scope() else {
+        return;
+    };
+    // `/a/b` as the scopes `a` and `a/b`.
+    let mut path = Vec::new();
+    let mut at = Some(current);
+    while let Some(scope) = at {
+        if path.len() > app.snapshot.scopes.len() {
+            break;
+        }
+        path.push((scope.id, scope.name.clone()));
+        at = scope.parent.and_then(|id| app.scope(id));
+    }
+    path.reverse();
+    let current = current.id;
     let mut switch = None;
     ui.horizontal_wrapped(|ui| {
-        for (i, id) in path.enumerate() {
+        for (i, (id, name)) in path.into_iter().enumerate() {
             if i > 0 {
                 ui.weak("›");
             }
-            if let Some(id) = id {
-                // The colour of the tabs of the scope.
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), 4.0, Scopes::color(id));
-            }
-            let name = app.scopes.name(id).to_owned();
+            // The colour of the tabs of the scope.
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(rect.center(), 4.0, color(id));
             let on = id == current;
             let text = if on {
                 RichText::new(&name).strong()
@@ -487,78 +616,44 @@ pub(crate) fn breadcrumb(app: &mut PlexureApp, ui: &mut Ui) {
                 switch = Some(id);
             }
         }
-        let dropped = current
-            .and_then(|id| app.scopes.get(id))
-            .map(|s| &s.dropped);
-        if let Some(dropped) = dropped.filter(|d| !d.is_empty()) {
-            warning_symbol(ui).on_hover_text(dropped.join("\n"));
-        }
     });
     if let Some(id) = switch {
-        app.scopes.current = id;
+        app.select_scope(id);
         ui.ctx().request_repaint();
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn identity(label: &str) -> Identity {
-        (label.to_owned(), "int".to_owned())
-    }
-
-    /// `tuning` setting `p`, `fine` below it setting `q`, `other` at the top.
-    fn three() -> Scopes {
-        let mut scopes = Scopes::default();
-        let tuning = scopes.add(None, scopes.free_name());
-        let fine = scopes.add(Some(tuning), scopes.free_name());
-        scopes.add(None, scopes.free_name());
-        scopes.set(tuning, identity("p"), Some(Some("1".into())));
-        scopes.set(fine, identity("q"), Some(Some("2".into())));
-        scopes
-    }
-
-    #[test]
-    fn a_scope_inherits_what_it_does_not_set() {
-        let scopes = three();
-        assert_eq!(
-            scopes.inherited(2, &identity("p")),
-            Some((1, Some("1".into())))
-        );
-        assert_eq!(
-            scopes.inherited(2, &identity("q")),
-            Some((2, Some("2".into())))
-        );
-        assert_eq!(scopes.inherited(3, &identity("p")), None);
-        // Only its own values are its.
-        assert_eq!(scopes.get(2).unwrap().values.len(), 1);
-        assert_eq!(scopes.path(Some(2)), [1, 2]);
-        assert_eq!(scopes.tree(), [(1, 0), (2, 1), (3, 0)]);
-        assert_eq!(scopes.name(Some(2)), "scope 2");
-        assert_eq!(scopes.name(None), ROOT_NAME);
-    }
-
-    #[test]
-    fn deleting_a_scope_moves_what_is_below_it_up() {
-        let mut scopes = three();
-        scopes.current = Some(1);
-        let fine = scopes.get(2).unwrap().clone();
-        assert_eq!(scopes.remove(1), None);
-        let moved = scopes.get(2).unwrap();
-        assert_eq!(moved.parent, None);
-        assert_eq!(moved.values, fine.values);
-        assert_eq!(scopes.current, None);
-        assert_eq!(scopes.inherited(2, &identity("p")), None);
-        // A new one gets a name not taken.
-        assert_eq!(scopes.free_name(), "scope 4");
-        assert!(scopes.taken("scope 2"));
-    }
-
-    #[test]
-    fn loops_saved_by_hand_end() {
-        let mut scopes = three();
-        scopes.list[0].parent = Some(2);
-        assert_eq!(scopes.ancestors(2), [2, 1]);
+/// In the menu of a result tab: a submenu to move it to another scope.
+pub(crate) fn move_tab_entry(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
+    let Some(here) = app.fixed(tab).and_then(|f| f.scope) else {
+        return;
+    };
+    let button = egui::Button::new(format!("{} Move to scope…", icons::FORWARD))
+        .right_text(SubMenuButton::arrow_atom(None));
+    let (response, inner) = SubMenuButton::from_button(button).ui(ui, |ui| {
+        let mut chosen = None;
+        for (scope, depth) in app.scope_tree() {
+            let on = scope.id == here;
+            let path = scope.path.clone();
+            ui.horizontal(|ui| {
+                ui.add_space(12.0 * depth as f32);
+                let entry = ui.selectable_label(on, &scope.name);
+                entry.widget_info(|| {
+                    let what = format!("move tab to {path}");
+                    egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
+                });
+                if entry.clicked() {
+                    chosen = Some(scope.id);
+                    ui.close();
+                }
+            });
+        }
+        chosen
+    });
+    response
+        .on_hover_text("Show this tab with the values of another scope");
+    if let Some(Some(scope)) = inner.map(|i| i.inner) {
+        app.move_tab_to(tab, scope);
+        ui.close();
     }
 }

@@ -49,11 +49,11 @@ with what changed while building them, are recorded here.
 | [0006](0006-transforms-are-attributes-of-inputs.md) | Transforms are an attribute of an input |
 | [0007](0007-an-unused-parameter-is-a-branch-not-chosen.md) | An unused optional parameter is a branch not chosen |
 | [0008](0008-the-database-explorer-decides-from-names.md) | The database explorer decides from names and bookkeeping only |
-| [0009](0009-contexts-with-results-shared-by-instance.md) | Contexts: one engine, results shared by instance |
+| [0009](0009-contexts-with-results-shared-by-instance.md) | Contexts: one engine, results shared by instance (root part replaced by 0031) |
 | [0010](0010-sweeps-are-background-contexts.md) | Sweeps are background contexts of the session (replaced by 0024) |
-| [0011](0011-the-ui-derives-its-contexts-every-frame.md) | The UI derives its contexts every frame |
+| [0011](0011-the-ui-derives-its-contexts-every-frame.md) | The UI derives its contexts every frame (fixed values replaced by 0031) |
 | [0012](0012-overrides-are-hidden-contexts.md) | Overrides in bindings are hidden contexts |
-| [0013](0013-scopes-are-contexts-of-the-ui.md) | Scopes are named contexts of the UI, not of the session |
+| [0013](0013-scopes-are-contexts-of-the-ui.md) | Scopes are named contexts of the UI, not of the session (replaced by 0031) |
 | [0014](0014-the-name-is-plexure-in-text.md) | The name is written Plexure in text |
 | [0015](0015-column-widths-are-fitted-to-the-rows-in-view.md) | Column widths are kept per tab and fitted to the rows in view |
 | [0016](0016-graph-marks-show-the-values-of-the-outputs.md) | Marks on graph nodes show the values of the Outputs |
@@ -66,4 +66,9 @@ with what changed while building them, are recorded here.
 | [0023](0023-metadata-tables-are-vertices-of-the-graph.md) | Metadata tables are vertices of the graph; stored results a row of their node |
 | [0024](0024-jobs-are-background-contexts-and-write-exports.md) | Jobs are background contexts, kept in the database, and write exports (replaces 0010) |
 | [0025](0025-exports-never-overwrite-silently.md) | Exports are relative to a base directory, unique by placeholders, never overwrite silently |
+| [0026](0026-lost-runs-are-found-by-asking-the-worker.md) | Lost runs are found by asking the worker, not by a timeout |
+| [0027](0027-tables-are-drawn-by-one-widget-over-a-trait-for-rows.md) | Tables are drawn by one widget over a trait for rows |
+| [0028](0028-a-capped-queue-of-runs-ordered-by-what-is-in-front.md) | A capped queue of runs, ordered by what is in front |
 | [0029](0029-the-graph-is-laid-out-in-layers-and-places-are-kept.md) | The graph is laid out in layers; the place of every box is kept |
+| [0030](0030-several-boxes-are-selected-moved-and-reset-together-and-the-layout-can-be-locked.md) | Several boxes are selected, moved and reset together, and the layout can be locked |
+| [0031](0031-scopes-are-a-tree-of-values-owned-by-the-session-and-tabs-are-leaves.md) | Scopes are a tree of values owned by the session, and tabs are leaves (replaces 0013, parts of 0009, 0011, 0024) |

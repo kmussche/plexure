@@ -5,7 +5,9 @@ use crate::export;
 use crate::results_db;
 use crate::source::{Fingerprint, Source};
 use crate::stats::{self, Gpu};
-use plexure_core::command::{self, Answer, Assignment, NodeCommand, JobAction};
+use plexure_core::command::{
+    self, Answer, Assignment, JobAction, NodeCommand, ScopeAction, ScopeReport,
+};
 use plexure_core::database::{
     DatabaseQuery, DatabaseReply, Inventory, Shown, TableAction, TableChange,
 };
@@ -18,7 +20,7 @@ use plexure_core::{
     ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, LogRecord, Outcome, NodeAction, NodeState, OpenSession,
     Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
     PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
-    RunContext, RunRecord, SavedSelection, SavedValue, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
+    ContextSnapshot, RunContext, RunRecord, SavedScopes, SavedSelection, ScopeId, ScopeTree, Search, SearchQuery, SelectRow, SessionMemory, Snapshot,
     Stats, Storing, Job, JobId, JobStatus, Jobs, UiAction, UiQuery, UiReply, Unselect,
     ValueData, ValueQuery, doc, file_key, files, search,
 };
@@ -49,6 +51,10 @@ struct Wanted {
     visible: BTreeSet<String>,
     debug: BTreeSet<String>,
 }
+
+/// The nodes a UI has in view in a context, by name, and of those the ones in a
+/// tab in front.
+type InView = (BTreeSet<String>, BTreeSet<String>);
 
 /// A running `plexure._worker`. Dropping it kills the process.
 struct Worker {
@@ -83,6 +89,15 @@ struct Computed {
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
+    /// Its scopes, each a context of the engine; the main one (`/Default`
+    /// when the file was loaded) is the root of every client, and the root of
+    /// the engine has no values.
+    scopes: ScopeTree,
+    /// What the database of results has of them, to tell whether they changed.
+    saved_scopes: SavedScopes,
+    /// What each client has in view in the scopes, by the context of the
+    /// scope: the nodes and those of them in a tab in front.
+    scope_demands: BTreeMap<u64, BTreeMap<ContextId, InView>>,
     /// The contexts the UIs and the command line made in its engine.
     contexts: ClientContexts,
     /// Its jobs, which make contexts of their own.
@@ -109,12 +124,157 @@ impl Computed {
         results_db::locate(&path, source.database(), source.data_storage())
     }
 
+    /// Gives the engine another graph of the same file: the scopes, the
+    /// contexts of the clients and the jobs are made again for its parameters,
+    /// and the rows selected in `/Default` selected again.
+    fn set_graph(&mut self, graph: Graph) {
+        let Computed {
+            driver,
+            scopes,
+            contexts,
+            jobs,
+            ..
+        } = self;
+        let engine = driver.engine_mut();
+        let selections = engine.saved_selections();
+        scopes.pull(engine);
+        let kept = contexts.keep(engine);
+        engine.set_graph(graph);
+        apply_scopes(scopes, contexts, engine);
+        engine.restore_selections(&selections);
+        contexts.set_again(engine, kept);
+        jobs.set_graph(engine);
+        self.apply_scope_demands();
+    }
+
+    /// The context of the scope a path of the command line names, made if it
+    /// is missing and `create` says so; without a path that of the main scope
+    /// (made if there is none).
+    fn scope_context(&mut self, path: Option<&str>, create: bool) -> Result<ContextId, String> {
+        let id = self.edit_scopes(|scopes, _, _| match path {
+            Some(path) if create => scopes.ensure(path),
+            Some(path) => scopes
+                .resolve(path)
+                .ok_or_else(|| format!("there is no scope `{path}`")),
+            None => Ok(scopes.ensure_main()),
+        });
+        id.map(ScopeTree::context)
+    }
+
+    /// Deletes the scopes made since `before` was the set of them, which have
+    /// nothing below them but each other.
+    fn forget_scopes_made_since(&mut self, before: &BTreeSet<ScopeId>) {
+        let _ = self.edit_scopes(|scopes, _, _| {
+            let made: Vec<ScopeId> = scopes
+                .scopes()
+                .iter()
+                .map(|s| s.id)
+                .filter(|id| !before.contains(id))
+                .collect();
+            // Each after its parent: the children first.
+            for id in made.into_iter().rev() {
+                scopes.delete(id, &[])?;
+            }
+            Ok(())
+        });
+    }
+
+    /// How its jobs stand, with the paths of their scopes.
+    fn job_statuses(&self) -> Vec<JobStatus> {
+        let mut statuses = self.jobs.statuses();
+        for status in &mut statuses {
+            status.scope = status.job.scope.and_then(|id| self.scopes.path(id));
+        }
+        statuses
+    }
+
+    /// Takes the values the engine has in the scopes into the tree, and keeps
+    /// the tree in the database of results if it is not what it has: nothing
+    /// is made for the tree a session makes itself.
+    fn keep_scopes(&mut self) {
+        let Computed {
+            driver,
+            scopes,
+            jobs,
+            ..
+        } = self;
+        scopes.pull(driver.engine());
+        // Before the jobs advance: automatic ones start over for new values.
+        jobs.scopes_changed(scopes);
+        let tree = scopes.saved();
+        if tree == self.saved_scopes {
+            return;
+        }
+        self.saved_scopes = tree.clone();
+        let saved = self.location().and_then(|l| results_db::save_scopes(&l, &tree));
+        if let Err(why) = saved {
+            eprintln!("error: the scopes cannot be saved: {why}");
+        }
+    }
+
+    /// Changes the scopes: `edit` is given the tree, with the values the
+    /// engine has in it, the contexts of the clients and the engine (to move
+    /// what is below a scope which goes); then the engine is made to have what
+    /// the tree says.
+    fn edit_scopes<R>(
+        &mut self,
+        edit: impl FnOnce(&mut ScopeTree, &mut ClientContexts, &mut Engine) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let Computed {
+            driver,
+            scopes,
+            contexts,
+            ..
+        } = self;
+        let engine = driver.engine_mut();
+        scopes.pull(engine);
+        let result = edit(scopes, contexts, engine);
+        apply_scopes(scopes, contexts, engine);
+        self.apply_scope_demands();
+        result
+    }
+
+    /// What the clients have in view in the scope whose context is `context`.
+    fn scope_demand(&self, context: ContextId) -> InView {
+        let wanted = self.scope_demands.values().filter_map(|m| m.get(&context));
+        let mut nodes = BTreeSet::new();
+        let mut visible = BTreeSet::new();
+        for (n, v) in wanted {
+            nodes.extend(n.iter().cloned());
+            visible.extend(v.iter().cloned());
+        }
+        (nodes, visible)
+    }
+
+    /// Tells the engine what the clients have in view in the scopes, but the
+    /// main one, which the state tells with what is in view in the root.
+    fn apply_scope_demands(&mut self) {
+        let main = self.contexts.main();
+        let scopes = &self.scopes;
+        for demands in self.scope_demands.values_mut() {
+            demands.retain(|context, _| scopes.scope_of(*context).is_some());
+        }
+        let contexts: Vec<ContextId> = scopes
+            .scopes()
+            .iter()
+            .map(|s| ScopeTree::context(s.id))
+            .filter(|&context| context != main)
+            .collect();
+        for context in contexts {
+            let (nodes, visible) = self.scope_demand(context);
+            let engine = self.driver.engine_mut();
+            engine.set_demand_in(context, &nodes);
+            engine.set_visible_in(context, &visible);
+        }
+    }
+
     /// The runs which ended since the last call, as of `now`.
     fn ended(&mut self, now: f64) -> Vec<RunRecord> {
         let jobs = &self.jobs;
         // Kept for every client: only the root can be told apart.
+        let main = self.contexts.main();
         let place = |context| match context {
-            ROOT_CONTEXT => RunContext::Root,
+            context if context == main => RunContext::Root,
             _ => RunContext::Other,
         };
         let mut ended = self.driver.ended_marked(
@@ -150,6 +310,17 @@ type Token = Box<dyn FnOnce(driver::Answer) + Send>;
 
 /// Why queries of a worker which is gone fail.
 const GONE: &str = "this result is no longer available";
+
+/// Makes the contexts of `scopes` in `engine` (see [`ScopeTree::apply`]), with
+/// the main scope the root of every client, and clients naming the scopes by
+/// their contexts.
+fn apply_scopes(scopes: &mut ScopeTree, contexts: &mut ClientContexts, engine: &mut Engine) {
+    for problem in scopes.apply(engine) {
+        eprintln!("warning: {problem}");
+    }
+    contexts.set_main(engine.main());
+    contexts.set_scope_contexts(scopes.scopes().iter().map(|s| ScopeTree::context(s.id)));
+}
 
 /// The time of day it was `ago` seconds, e.g. `13:05:09`.
 fn time_of_day(ago: f64) -> String {
@@ -206,9 +377,7 @@ struct State {
     max_runs: Option<usize>,
     /// The command line said, and no UI changes it.
     max_runs_fixed: bool,
-    /// The parameter values of the files seen, by [`file_key`].
-    values: BTreeMap<String, Vec<SavedValue>>,
-    /// Their selected rows, likewise.
+    /// The selected rows of the files seen, by [`file_key`].
     selections: BTreeMap<String, Vec<SavedSelection>>,
     /// Tells this session apart from others, see [`Snapshot::session`].
     id: u64,
@@ -296,10 +465,17 @@ impl State {
         self.max_runs.unwrap_or(DEFAULT_MAX_RUNS)
     }
 
-    /// The values the file at `path` had.
-    fn recalled(&self, path: Option<&Path>) -> Vec<SavedValue> {
-        path.and_then(|path| self.values.get(&key_of(path)).cloned())
-            .unwrap_or_default()
+    /// The scopes saved with the file at `path`, in its database of results;
+    /// `None` if there are none.
+    fn saved_scopes(&self, path: Option<&Path>) -> Option<SavedScopes> {
+        let path = path?;
+        let source = &self.source;
+        let found = results_db::locate(path, source.database(), source.data_storage())
+            .and_then(|location| results_db::load_scopes(&location));
+        found.unwrap_or_else(|why| {
+            eprintln!("error: the saved scopes cannot be read: {why}");
+            None
+        })
     }
 
     /// Stops waiting for a UI to restore: with what it says, or because the user
@@ -307,9 +483,9 @@ impl State {
     fn release(&mut self) {
         if std::mem::take(&mut self.awaiting_restore) {
             let path = self.shown.path();
-            let values = self.recalled(path.as_deref());
             let selections = self.recalled_selections(path.as_deref());
-            self.shown.engine_mut().release(&values);
+            // The values are in the scopes.
+            self.shown.engine_mut().release(&[]);
             self.shown.engine_mut().restore_selections(&selections);
         }
     }
@@ -317,6 +493,11 @@ impl State {
     /// `job` with the values of context `freeze` of `client` if there is one (see
     /// [`plexure_core::job::freeze`]).
     fn frozen(&self, client: u64, freeze: Option<ContextId>, mut job: Job) -> Result<Job, String> {
+        if let Some(id) = job.scope
+            && self.shown.scopes.get(id).is_none()
+        {
+            return Err(format!("there is no scope {id}"));
+        }
         let Some(context) = freeze else {
             return Ok(job);
         };
@@ -460,12 +641,19 @@ impl State {
     fn apply_demand(&mut self) {
         let version = self.shown.graph_version;
         let of_it = || self.demands.values().filter(|w| w.version == version);
-        let demanded = of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
-        let visible = of_it().flat_map(|w| w.visible.iter().cloned()).collect();
+        let mut demanded: BTreeSet<String> =
+            of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
+        let mut visible: BTreeSet<String> =
+            of_it().flat_map(|w| w.visible.iter().cloned()).collect();
         let debug = of_it().flat_map(|w| w.debug.iter().cloned()).collect();
+        // The main scope is the root, and a UI may name it as a scope.
+        let (nodes, in_front) = self.shown.scope_demand(self.shown.contexts.main());
+        demanded.extend(nodes);
+        visible.extend(in_front);
         self.shown.engine_mut().set_demand(&demanded);
         self.shown.engine_mut().set_visible(&visible);
         self.shown.engine_mut().set_debug(&debug);
+        self.shown.apply_scope_demands();
     }
 
     /// Asks the worker what `str()` says of the records of the file shown which
@@ -618,7 +806,6 @@ impl Session {
         if !state.awaiting_restore {
             return;
         }
-        state.values = restore.values;
         state.selections = restore.selections;
         // Before running what was held back. A theme chosen since counts for more.
         if let (None, Some(dark)) = (state.dark, restore.dark) {
@@ -880,9 +1067,12 @@ impl Session {
             } = computed;
             changed |= contexts.leave(driver.engine_mut(), client);
         }
-        if let Some(wanted) = state.demands.remove(&client)
-            && wanted.version == state.shown.graph_version
-        {
+        let mut left = false;
+        for computed in state.all_computed() {
+            left |= computed.scope_demands.remove(&client).is_some();
+        }
+        let wanted = state.demands.remove(&client);
+        if left || wanted.is_some_and(|w| w.version == state.shown.graph_version) {
             state.apply_demand();
             changed = true;
         }
@@ -963,11 +1153,126 @@ impl Session {
         visible: BTreeSet<String>,
     ) {
         let mut state = self.lock();
-        let Computed {
-            driver, contexts, ..
-        } = &mut state.shown;
-        contexts.demand(driver.engine_mut(), client, id, nodes, visible);
+        if state.shown.contexts.is_scope(id) {
+            // Other UIs may have it in view too.
+            let own = state.shown.scope_demands.entry(client).or_default();
+            own.insert(id, (nodes, visible));
+            state.apply_demand();
+        } else {
+            let Computed {
+                driver, contexts, ..
+            } = &mut state.shown;
+            contexts.demand(driver.engine_mut(), client, id, nodes, visible);
+        }
         self.inner.publish(&mut state);
+    }
+
+    /// Makes a scope named `name` below the scope `parent` (`None`: at the
+    /// top); its id.
+    pub fn create_scope(&self, parent: Option<ScopeId>, name: &str) -> Result<ScopeId, String> {
+        self.edit_scopes(|scopes, _, _| scopes.create(parent, name))
+    }
+
+    /// Gives scope `id` another name.
+    pub fn rename_scope(&self, id: ScopeId, name: &str) -> Result<(), String> {
+        self.edit_scopes(|scopes, _, _| scopes.rename(id, name))
+    }
+
+    /// Moves scope `id`, with what is below it, below `parent` (`None`: to the
+    /// top).
+    pub fn move_scope(&self, id: ScopeId, parent: Option<ScopeId>) -> Result<(), String> {
+        self.edit_scopes(|scopes, _, _| scopes.move_to(id, parent))
+    }
+
+    /// Deletes scope `id`. The scopes and the contexts of the UIs below it move
+    /// up to its parent (those of a scope at the top have none, and take the
+    /// defaults); refused while a job uses it.
+    pub fn delete_scope(&self, id: ScopeId) -> Result<(), String> {
+        let mut state = self.lock();
+        // Jobs with no scope of their own are in the main one.
+        let jobs = state.shown.jobs.using(id, state.shown.scopes.main_scope());
+        let result = state.shown.edit_scopes(|scopes, contexts, engine| {
+            let parent = scopes.get(id).ok_or(format!("there is no scope {id}"))?.parent;
+            // The tree forgets the main scope with it.
+            let main = scopes.main_scope().filter(|&main| main != id);
+            scopes.delete(id, &jobs)?;
+            // What was below one at the top goes below the main scope, if there
+            // is another, else it has the defaults.
+            let to = parent.or(main).map_or(ROOT_CONTEXT, ScopeTree::context);
+            contexts.reparent(engine, ScopeTree::context(id), to);
+            Ok(())
+        });
+        self.inner.publish(&mut state);
+        result
+    }
+
+    /// Does `edit` to the scopes of the file shown, publishing the outcome.
+    fn edit_scopes<R>(
+        &self,
+        edit: impl FnOnce(&mut ScopeTree, &mut ClientContexts, &mut Engine) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut state = self.lock();
+        let result = state.shown.edit_scopes(edit);
+        self.inner.publish(&mut state);
+        result
+    }
+
+    /// The scopes of the file shown, each after its parent, with the values
+    /// they set (those of parameters the graph has are the engine's).
+    pub fn scope_reports(&self) -> Vec<ScopeReport> {
+        let mut state = self.lock();
+        let shown = &mut state.shown;
+        shown.scopes.pull(shown.driver.engine());
+        let main = shown.scopes.main_scope();
+        let report = |scope: &plexure_core::Scope| ScopeReport {
+            id: scope.id,
+            path: shown.scopes.path(scope.id).unwrap_or_default(),
+            main: main == Some(scope.id),
+            values: scope
+                .values
+                .iter()
+                .map(|((label, _), text)| (label.clone(), text.clone()))
+                .collect(),
+        };
+        shown.scopes.scopes().into_iter().map(report).collect()
+    }
+
+    /// What `plexure scope` asks of the file shown: its scopes, after making,
+    /// renaming, moving or deleting one if asked to.
+    pub fn scope_command(&self, action: &ScopeAction) -> Result<Answer, String> {
+        let find = |scopes: &ScopeTree, path: &str| {
+            scopes
+                .resolve(path)
+                .ok_or_else(|| format!("there is no scope `{path}`"))
+        };
+        match action {
+            ScopeAction::List => {}
+            ScopeAction::Create { path } => self.edit_scopes(|scopes, _, _| {
+                if scopes.resolve(path).is_some() {
+                    return Err(format!("there is a scope `{path}` already"));
+                }
+                scopes.ensure(path).map(|_| ())
+            })?,
+            ScopeAction::Rename { path, name } => {
+                let id = find(&self.lock().shown.scopes, path)?;
+                self.rename_scope(id, name)?;
+            }
+            ScopeAction::Move { path, to } => {
+                let (id, parent) = {
+                    let state = self.lock();
+                    let scopes = &state.shown.scopes;
+                    let top = to.split('/').all(|part| part.trim().is_empty());
+                    let parent = if top { None } else { Some(find(scopes, to)?) };
+                    (find(scopes, path)?, parent)
+                };
+                self.move_scope(id, parent)?;
+            }
+            ScopeAction::Delete { path } => {
+                let id = find(&self.lock().shown.scopes, path)?;
+                self.delete_scope(id)?;
+            }
+        }
+        Ok(Answer::Scopes(self.scope_reports()))
     }
 
     /// Saves `job` with the file shown, in its database of results, and runs it
@@ -1035,7 +1340,16 @@ impl Session {
             state.check_confined(&job).map_err(|why| vec![why])?;
         }
         let Computed { driver, jobs, .. } = &mut state.shown;
+        let scope = job.scope;
         let started = jobs.start_as(driver.engine(), job, confined);
+        if let Ok(id) = started {
+            // It keeps what its scope has now, whatever it has later.
+            let Computed { driver, scopes, jobs, .. } = &mut state.shown;
+            scopes.pull(driver.engine());
+            if let Some(scope) = scope.or(scopes.main_scope()) {
+                jobs.keep_values(id, scopes.effective(scope));
+            }
+        }
         self.inner.publish(&mut state);
         started
     }
@@ -1087,7 +1401,7 @@ impl Session {
 
     /// How the jobs of the file shown stand.
     pub fn jobs(&self) -> Vec<JobStatus> {
-        self.lock().shown.jobs.statuses()
+        self.lock().shown.job_statuses()
     }
 
     /// What `plexure job` asks of the file shown: its jobs, after starting
@@ -1119,8 +1433,9 @@ impl Session {
                 parallel,
                 yes,
                 save,
+                scope,
             } => {
-                let job = {
+                let mut job = {
                     let state = self.lock();
                     let engine = state.shown.engine();
                     let graph = engine.graph();
@@ -1156,6 +1471,11 @@ impl Session {
                     }
                     job
                 };
+                // Made last: a job which cannot run leaves no scope behind.
+                if let Some(path) = scope {
+                    let id = self.edit_scopes(|scopes, _, _| scopes.ensure(path))?;
+                    job.scope = Some(id);
+                }
                 if *save {
                     self.save_job(job)?;
                 } else {
@@ -1167,20 +1487,28 @@ impl Session {
         Ok(Answer::Jobs(self.jobs()))
     }
 
-    /// Makes a context below the root for the command line, setting the
-    /// parameters named in `changes` and showing `node`; its id. Nothing is
-    /// set unless every name and value is right.
-    pub fn open_context(&self, changes: &[Assignment], node: &str) -> Result<ContextId, String> {
+    /// Makes a context for the command line below the scope `scope` (a path
+    /// which has to be there; else the main scope), setting the parameters named in
+    /// `changes` and showing `node`; its id. Nothing is set unless every name
+    /// and value is right.
+    pub fn open_context(
+        &self,
+        scope: Option<&str>,
+        changes: &[Assignment],
+        node: &str,
+    ) -> Result<ContextId, String> {
         let mut state = self.lock();
         // Else nothing with parameters would run.
         state.release();
+        let parent = state.shown.scope_context(scope, false)?;
         let engine = state.shown.engine();
+        let graph = engine.graph_in(parent).unwrap_or(engine.graph());
         let values = changes
             .iter()
             .map(|change| {
-                let key = command::resolve_parameter(engine.graph(), &change.name)?;
+                let key = command::resolve_parameter(graph, &change.name)?;
                 engine
-                    .check_entry(key, change.value.as_deref())
+                    .check_entry_in(parent, key, change.value.as_deref())
                     .map_err(|why| format!("{}: {why}", change.name))?;
                 Ok((key, change.value.clone()))
             })
@@ -1191,7 +1519,7 @@ impl Session {
             driver, contexts, ..
         } = &mut state.shown;
         let engine = driver.engine_mut();
-        let opened = contexts.set(engine, COMMAND_LINE, id, ROOT_CONTEXT, values);
+        let opened = contexts.set(engine, COMMAND_LINE, id, parent, values);
         if opened.is_ok() {
             let demand = [node.to_owned()].into();
             contexts.demand(engine, COMMAND_LINE, id, demand, BTreeSet::new());
@@ -1206,6 +1534,25 @@ impl Session {
     pub fn context_snapshot(&self, id: ContextId) -> Option<Snapshot> {
         let state = self.lock();
         let context = state.shown.contexts.engine_id(COMMAND_LINE, id)?;
+        let engine = state.shown.engine();
+        Some(Snapshot {
+            graph: engine.graph_in(context)?.clone(),
+            params: engine.params_in(context)?,
+            nodes: engine.node_states_in(context)?,
+            cached: engine.cached_in(context),
+            selected: engine.selected_in(context).to_vec(),
+            ..snapshot_of(&state, None)
+        })
+    }
+
+    /// What the scope whose context is `context` has, as a snapshot whose graph,
+    /// parameters, nodes and selections are those of the scope; `None` for the
+    /// main scope, whose are those of any snapshot, and for none.
+    pub fn scope_snapshot(&self, context: ContextId) -> Option<Snapshot> {
+        let state = self.lock();
+        if context == state.shown.contexts.main() {
+            return None;
+        }
         let engine = state.shown.engine();
         Some(Snapshot {
             graph: engine.graph_in(context)?.clone(),
@@ -1320,22 +1667,36 @@ impl Session {
 
     /// Gives parameters values by name, all at once, or none of them if one name
     /// or value is wrong.
-    pub fn assign(&self, changes: &[Assignment]) -> Result<(), String> {
+    pub fn assign(&self, changes: &[Assignment], scope: Option<&str>) -> Result<ContextId, String> {
         let mut state = self.lock();
         // First, as it may bring back what limits the values.
         state.release();
+        let before: BTreeSet<ScopeId> = state.shown.scopes.scopes().iter().map(|s| s.id).collect();
+        let context = state.shown.scope_context(scope, true)?;
         let engine = state.shown.engine();
+        let graph = engine.graph_in(context).unwrap_or(engine.graph());
         let changes = changes
             .iter()
             .map(|change| {
-                let key = command::resolve_parameter(engine.graph(), &change.name)?;
+                let key = command::resolve_parameter(graph, &change.name)?;
                 engine
-                    .check_entry(key, change.value.as_deref())
+                    .check_entry_in(context, key, change.value.as_deref())
                     .map_err(|why| format!("{}: {why}", change.name))?;
                 Ok((key, change.value.clone()))
             })
             .collect::<Result<Vec<_>, String>>();
-        let result = changes.map(|changes| state.shown.engine_mut().set_parameters(changes));
+        let result = match changes {
+            Ok(changes) => {
+                let engine = state.shown.engine_mut();
+                engine.set_parameters_in(context, changes);
+                Ok(context)
+            }
+            Err(why) => {
+                // Nothing is made if a name or value is wrong.
+                state.shown.forget_scopes_made_since(&before);
+                Err(why)
+            }
+        };
         self.inner.publish(&mut state);
         result
     }
@@ -1547,20 +1908,35 @@ impl Session {
 
     /// Unsets what selecting in a data frame set.
     pub fn unselect(&self, action: Unselect) {
+        self.unselect_in(NATIVE, ROOT_CONTEXT, action);
+    }
+
+    /// Likewise in the context `client` calls `context`.
+    pub fn unselect_in(&self, client: u64, context: ContextId, action: Unselect) {
         let mut state = self.lock();
-        if action.graph_version == state.shown.graph_version {
+        let context = state.shown.contexts.engine_id(client, context);
+        if let Some(context) = context.filter(|_| action.graph_version == state.shown.graph_version)
+        {
             state.release();
-            state.shown.engine_mut().unselect(&action.table);
+            state.shown.engine_mut().unselect_in(context, &action.table);
             self.inner.publish(&mut state);
         }
     }
 
     /// See [`Engine::annotate`].
     pub fn annotate(&self, action: AnnotateRequest) {
+        self.annotate_in(NATIVE, ROOT_CONTEXT, action);
+    }
+
+    /// See [`Engine::annotate_in`]: the records of the key values `context` of
+    /// `client` has.
+    pub fn annotate_in(&self, client: u64, context: ContextId, action: AnnotateRequest) {
         let mut state = self.lock();
-        if action.graph_version == state.shown.graph_version {
+        let context = state.shown.contexts.engine_id(client, context);
+        if let Some(context) = context.filter(|_| action.graph_version == state.shown.graph_version)
+        {
             state.release();
-            state.shown.engine_mut().annotate(&action.edit);
+            state.shown.engine_mut().annotate_in(context, &action.edit);
             self.inner.publish(&mut state);
         }
     }
@@ -2022,14 +2398,22 @@ impl Session {
             UiAction::SelectRow { row, context } => {
                 self.select_in(client, context, SelectRow { graph_version, row });
             }
-            UiAction::Unselect(table) => self.unselect(Unselect {
-                graph_version,
-                table,
-            }),
-            UiAction::Annotate(edit) => self.annotate(AnnotateRequest {
-                graph_version,
-                edit,
-            }),
+            UiAction::Unselect { table, context } => self.unselect_in(
+                client,
+                context,
+                Unselect {
+                    graph_version,
+                    table,
+                },
+            ),
+            UiAction::Annotate { edit, context } => self.annotate_in(
+                client,
+                context,
+                AnnotateRequest {
+                    graph_version,
+                    edit,
+                },
+            ),
             UiAction::Recompute { node, context } => self.recompute_in(
                 client,
                 context,
@@ -2079,6 +2463,26 @@ impl Session {
                 }
             }
             UiAction::DropContext { id } => self.drop_context(client, id),
+            UiAction::CreateScope { parent, name } => {
+                if let Err(why) = self.create_scope(parent, &name) {
+                    eprintln!("error: scope `{name}`: {why}");
+                }
+            }
+            UiAction::RenameScope { id, name } => {
+                if let Err(why) = self.rename_scope(id, &name) {
+                    eprintln!("error: scope {id}: {why}");
+                }
+            }
+            UiAction::MoveScope { id, parent } => {
+                if let Err(why) = self.move_scope(id, parent) {
+                    eprintln!("error: scope {id}: {why}");
+                }
+            }
+            UiAction::DeleteScope { id } => {
+                if let Err(why) = self.delete_scope(id) {
+                    eprintln!("error: scope {id}: {why}");
+                }
+            }
             UiAction::SaveJob { job, freeze } => {
                 if let Err(why) = self.save_job_for(client, freeze, job) {
                     eprintln!("error: job: {why}");
@@ -2341,10 +2745,10 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
                 |context| shown.jobs.label(context).map(str::to_owned),
                 |context| {
                     let own = client.and_then(|c| shown.contexts.client_id(c, context));
-                    match (context, own) {
-                        (ROOT_CONTEXT, _) => RunContext::Root,
-                        (_, Some(id)) => RunContext::Own(id),
-                        _ => RunContext::Other,
+                    match own {
+                        _ if context == shown.contexts.main() => RunContext::Root,
+                        Some(id) => RunContext::Own(id),
+                        None => RunContext::Other,
                     }
                 },
             )
@@ -2355,10 +2759,23 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
             })
             .collect(),
         contexts: client
-            .map(|client| shown.contexts.snapshots(shown.engine(), client))
+            .map(|client| client_contexts(shown, client))
             .unwrap_or_default(),
-        jobs: shown.jobs.statuses(),
+        jobs: shown.job_statuses(),
+        scopes: shown.scopes.snapshots(shown.engine()),
     }
+}
+
+/// The contexts `client` made, with the records of their key values.
+fn client_contexts(shown: &Computed, client: u64) -> Vec<ContextSnapshot> {
+    let mut contexts = shown.contexts.snapshots(shown.engine(), client);
+    let annotated = shown.engine().graph().nodes().iter().any(|n| n.annotate.is_some());
+    for context in contexts.iter_mut().filter(|_| annotated) {
+        if let Some(engine_id) = shown.contexts.engine_id(client, context.id) {
+            context.annotations = shown.driver.annotation_views_in(engine_id);
+        }
+    }
+    contexts
 }
 
 impl Inner {
@@ -2497,11 +2914,15 @@ impl Inner {
 
     /// Sends what the engines want and tells everyone about the change.
     fn publish(&self, state: &mut State) {
+        // First: automatic jobs start over for values which changed.
+        let parked = state.parked.values_mut().map(|p| &mut p.computed);
+        for computed in std::iter::once(&mut state.shown).chain(parked) {
+            computed.keep_scopes();
+        }
         state.advance_jobs();
         self.send_exports(state);
         state.describe_records();
         // Remembered for when another file is shown and this one again later.
-        let mut values = Vec::new();
         let mut selections = Vec::new();
         let mut ended = Vec::new();
         let now = state.now();
@@ -2518,11 +2939,9 @@ impl Inner {
             if !state.awaiting_restore
                 && let Some(path) = computed.path()
             {
-                values.push((key_of(&path), computed.engine().saved_values()));
                 selections.push((key_of(&path), computed.engine().saved_selections()));
             }
         }
-        state.values.extend(values);
         state.selections.extend(selections);
         let any_ended = !ended.is_empty();
         for (path, run) in ended {
@@ -2606,22 +3025,30 @@ impl Inner {
             state.graph_version += 1;
             state.shown.engine_mut().set_database(database);
             state.shown.engine_mut().set_recent_values(recent);
-            // The contexts are set again, for the parameters of the new graph.
-            let Computed {
-                driver,
-                contexts,
-                jobs,
-                ..
-            } = &mut state.shown;
-            contexts.set_graph(driver.engine_mut(), graph);
-            jobs.set_graph(driver.engine());
+            // The scopes and contexts are set again, for the parameters of the
+            // new graph.
+            state.shown.set_graph(graph);
         } else {
             state.park();
             state.graph_version += 1;
             let mut engine = state.new_engine();
             engine.set_database(database);
             engine.set_recent_values(recent);
-            engine.set_graph_with(graph, &state.recalled(path.as_deref()));
+            let saved = state.saved_scopes(path.as_deref());
+            let Computed {
+                scopes,
+                saved_scopes,
+                contexts,
+                ..
+            } = &mut state.shown;
+            *scopes = saved.clone().map(ScopeTree::from_saved).unwrap_or_default();
+            scopes.ensure_default();
+            // What is not saved yet is the tree made here, with nothing in it.
+            *saved_scopes = saved.unwrap_or_else(|| scopes.saved());
+            // Before the graph: the root, which has no values, computes nothing.
+            engine.set_main(scopes.main_context());
+            engine.set_graph(graph);
+            apply_scopes(scopes, contexts, &mut engine);
             engine.restore_selections(&state.recalled_selections(path.as_deref()));
             state.shown.driver = Driver::new(engine);
             let jobs = state.saved_jobs(path.as_deref());

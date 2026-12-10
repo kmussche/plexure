@@ -7,6 +7,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use plexure_core::GraphBuilder;
+use plexure_core::ScopeTree;
 use plexure_core::RunRecord;
 use plexure_core::protocol::Request;
 use plexure_core::{AxesArea, Frame, FrameData, InteractQuery, PlotEvent, ToolMode};
@@ -83,6 +84,29 @@ pub const SCALE: ParamKey = ParamKey::Explicit {
 pub struct Mock(pub Rc<RefCell<MockState>>);
 
 impl MockState {
+    /// Gives the engine another graph, as the session does: the scopes (those
+    /// there were, else `/Default`) and the contexts of the app are made again
+    /// for it.
+    pub fn set_graph(&mut self, graph: Graph) {
+        self.scopes.ensure_default();
+        self.engine.set_main(self.scopes.main_context());
+        let kept = self.contexts.keep(&self.engine);
+        self.scopes.pull(&self.engine);
+        self.engine.set_graph(graph);
+        self.apply_scopes();
+        self.contexts.set_again(&mut self.engine, kept);
+    }
+
+    /// Makes the contexts of the engine what the tree of scopes says.
+    pub fn apply_scopes(&mut self) {
+        // What was entered since the last time is in the engine.
+        self.scopes.pull(&self.engine);
+        self.scopes.apply(&mut self.engine);
+        self.contexts.set_main(self.engine.main());
+        let contexts = self.scopes.scopes().into_iter().map(|s| ScopeTree::context(s.id));
+        self.contexts.set_scope_contexts(contexts.collect::<Vec<_>>());
+    }
+
     /// `job` with the values of context `freeze` fixed, as a session does.
     fn frozen(&self, mut job: plexure_core::Job, freeze: Option<plexure_core::ContextId>) -> plexure_core::Job {
         if let Some(context) = freeze.and_then(|c| self.contexts.engine_id(0, c))
@@ -100,6 +124,8 @@ pub struct MockState {
     pub engine: Engine,
     /// The contexts the app made, as a session keeps those of a client.
     pub contexts: plexure_core::ClientContexts,
+    /// The scopes, as a session keeps them: `/Default` and what the app made.
+    pub scopes: ScopeTree,
     /// The jobs, as a session keeps them.
     pub jobs: plexure_core::Jobs,
     /// The runs which ended, not yet told.
@@ -211,7 +237,7 @@ pub type PluginAllHandler = Rc<
 impl Mock {
     pub fn new(graph: Graph) -> Self {
         let mock = Self::default();
-        mock.0.borrow_mut().engine.set_graph(graph);
+        mock.0.borrow_mut().set_graph(graph);
         mock
     }
 
@@ -272,7 +298,14 @@ impl Mock {
                     sent_secs: Some(2.0),
                 })
                 .collect(),
-            contexts: state.contexts.snapshots(&state.engine, 0),
+            contexts: {
+                let mut contexts = state.contexts.snapshots(&state.engine, 0);
+                for context in &mut contexts {
+                    context.annotations = state.annotations.clone();
+                }
+                contexts
+            },
+            scopes: state.scopes.snapshots(&state.engine),
             jobs: state.jobs.statuses(),
             ..Snapshot::default()
         }
@@ -671,11 +704,15 @@ impl Backend for Mock {
                 s.engine.reset_parameters();
             }),
             UiAction::SelectRow { row, context } => self.select_row(row, context),
-            UiAction::Unselect(table) => self.update(|s| {
+            UiAction::Unselect { table, context } => self.update(|s| {
                 s.calls.push("unselect".into());
-                s.engine.unselect(&table);
+                let context = Self::context(s, context);
+                s.engine.unselect_in(context, &table);
             }),
-            UiAction::Annotate(edit) => self.0.borrow_mut().edits.push(edit),
+            UiAction::Annotate { edit, context } => self.update(|s| {
+                s.calls.push(format!("annotate in {context}"));
+                s.edits.push(edit);
+            }),
             UiAction::Recompute { node, context } => self.update(|s| {
                 s.calls.push(format!("recompute {}", node.0));
                 let context = Self::context(s, context);
@@ -727,7 +764,14 @@ impl Backend for Mock {
                 let MockState {
                     engine, contexts, ..
                 } = s;
-                contexts.demand(engine, 0, context, nodes, visible);
+                match contexts.engine_id(0, context) {
+                    // A scope, which no client made.
+                    Some(scope) if contexts.is_scope(scope) => {
+                        engine.set_demand_in(scope, &nodes);
+                        engine.set_visible_in(scope, &visible);
+                    }
+                    _ => contexts.demand(engine, 0, context, nodes, visible),
+                }
             }),
             UiAction::SetContext { id, parent, values } => self.update(|s| {
                 s.calls.push(format!("set context {id} below {parent}"));
@@ -744,6 +788,36 @@ impl Backend for Mock {
                     engine, contexts, ..
                 } = s;
                 contexts.drop(engine, 0, id);
+            }),
+            UiAction::CreateScope { parent, name } => self.update(|s| {
+                s.calls.push(format!("create scope {name} below {parent:?}"));
+                if s.scopes.create(parent, &name).is_ok() {
+                    s.apply_scopes();
+                }
+            }),
+            UiAction::RenameScope { id, name } => self.update(|s| {
+                s.calls.push(format!("rename scope {id} to {name}"));
+                if s.scopes.rename(id, &name).is_ok() {
+                    s.apply_scopes();
+                }
+            }),
+            UiAction::MoveScope { id, parent } => self.update(|s| {
+                s.calls.push(format!("move scope {id} below {parent:?}"));
+                if s.scopes.move_to(id, parent).is_ok() {
+                    s.apply_scopes();
+                }
+            }),
+            UiAction::DeleteScope { id } => self.update(|s| {
+                s.calls.push(format!("delete scope {id}"));
+                s.scopes.pull(&s.engine);
+                let parent = s.scopes.get(id).and_then(|scope| scope.parent);
+                let main = s.scopes.main_scope().filter(|&main| main != id);
+                let jobs = s.jobs.using(id, s.scopes.main_scope());
+                if s.scopes.delete(id, &jobs).is_ok() {
+                    let to = parent.or(main).map_or(plexure_core::ROOT_CONTEXT, ScopeTree::context);
+                    s.contexts.reparent(&mut s.engine, ScopeTree::context(id), to);
+                    s.apply_scopes();
+                }
             }),
             UiAction::SaveJob { job, freeze } => self.update(|s| {
                 s.calls

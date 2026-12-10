@@ -14,6 +14,7 @@ use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
 use crate::plugin::{PluginAllData, PluginAllQuery, PluginData, PluginQuery, PluginReply};
 use crate::saved::Restore;
+use crate::scopes::ScopeId;
 use crate::search::{Search, SearchQuery};
 use crate::select::{RowQuery, TableRef};
 use crate::state::PyodideMode;
@@ -40,15 +41,15 @@ pub enum UiAction {
     /// what to restore from an earlier one.
     Restore(Restore),
     /// Gives a parameter a value, `None` to unset it, in a context: the root
-    /// (that of the inputs) or one the UI made, where `None` is no value.
+    /// (the main scope), a scope or one the UI made, where `None` is no value.
     SetParameter {
         key: ParamKey,
         text: Option<String>,
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
     },
-    /// Has a context the UI made take the value of a parameter from its parent
-    /// again. Nothing in the root, which has all values.
+    /// Has a context the UI made, or a scope, take the value of a parameter
+    /// from its parent again.
     UnsetParameter {
         key: ParamKey,
         context: ContextId,
@@ -68,10 +69,20 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
     },
-    /// Unsets what selecting in a data frame set.
-    Unselect(TableRef),
+    /// Unsets what selecting in a data frame set, in a context.
+    Unselect {
+        table: TableRef,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Changes the records of the tables of metadata of a node, or saves them.
-    Annotate(Edit),
+    /// The records edited are those of the key values of `context`, that of
+    /// the tab edited in.
+    Annotate {
+        edit: Edit,
+        #[serde(default, skip_serializing_if = "is_root")]
+        context: ContextId,
+    },
     /// Computes a node, and what depends on it, again: the instance a context
     /// resolves it to, so also in every context sharing that.
     Recompute {
@@ -118,8 +129,8 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
     },
-    /// Makes a context of this UI, or replaces it: below `parent` (the root, or
-    /// another of its contexts), setting `values` (as text, `None` is no value)
+    /// Makes a context of this UI, or replaces it: below `parent` (the root,
+    /// a scope, or another of its contexts), setting `values` (as text, `None` is no value)
     /// and taking the others from there. Ids are the UI's own, other than the
     /// root's ([`crate::ROOT_CONTEXT`]); its contexts are in its snapshots
     /// ([`crate::Snapshot::contexts`]) until it drops them or goes.
@@ -133,6 +144,33 @@ pub enum UiAction {
     /// Drops a context of this UI, and those below it.
     DropContext {
         id: ContextId,
+    },
+    /// Makes a scope (see [`crate::scopes`]) named `name` below the scope
+    /// `parent` (`None`: at the top) which sets nothing; the session keeps
+    /// the scopes, the same for every UI. A scope is named, in the contexts
+    /// of actions and in [`UiAction::SetContext`], by the id of its context
+    /// ([`crate::ScopeSnapshot::context`]).
+    CreateScope {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ScopeId>,
+        name: String,
+    },
+    /// Gives a scope another name, unless a sibling has it.
+    RenameScope {
+        id: ScopeId,
+        name: String,
+    },
+    /// Moves a scope with what is below it below the scope `parent` (`None`:
+    /// to the top): refused below itself and next to a sibling of its name.
+    MoveScope {
+        id: ScopeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ScopeId>,
+    },
+    /// Deletes a scope: what was below it, scopes and the contexts UIs made,
+    /// moves up to its parent. Refused while a job uses it.
+    DeleteScope {
+        id: ScopeId,
     },
     /// Saves an automatic job with the file shown (see [`crate::job`]), in its
     /// database of results, and runs it whenever the session is idle. With the
@@ -227,8 +265,8 @@ impl UiAction {
         matches!(
             self,
             Self::SelectRow { .. }
-                | Self::Unselect(_)
-                | Self::Annotate(_)
+                | Self::Unselect { .. }
+                | Self::Annotate { .. }
                 | Self::Recompute { .. }
                 | Self::ClearResults { .. }
                 | Self::Resume { .. }
@@ -240,11 +278,17 @@ impl UiAction {
     /// need the context another made.
     pub fn in_context(&self) -> bool {
         match self {
-            Self::SetContext { .. } | Self::DropContext { .. } | Self::UnsetParameter { .. } => {
-                true
-            }
+            Self::SetContext { .. }
+            | Self::DropContext { .. }
+            | Self::UnsetParameter { .. }
+            | Self::CreateScope { .. }
+            | Self::RenameScope { .. }
+            | Self::MoveScope { .. }
+            | Self::DeleteScope { .. } => true,
             Self::SetParameter { context, .. }
             | Self::SelectRow { context, .. }
+            | Self::Unselect { context, .. }
+            | Self::Annotate { context, .. }
             | Self::Recompute { context, .. }
             | Self::Resume { context, .. }
             | Self::Confirm { context, .. }
@@ -690,6 +734,23 @@ mod tests {
                 )],
             },
             UiAction::DropContext { id: 2 },
+            UiAction::CreateScope {
+                parent: Some(0),
+                name: "tuning".into(),
+            },
+            UiAction::CreateScope {
+                parent: None,
+                name: "Sweep".into(),
+            },
+            UiAction::RenameScope {
+                id: 1,
+                name: "fine".into(),
+            },
+            UiAction::MoveScope {
+                id: 1,
+                parent: None,
+            },
+            UiAction::DeleteScope { id: 1 },
             UiAction::SaveJob {
                 job: crate::job::Job {
                     id: 3,
@@ -771,6 +832,7 @@ mod tests {
                 values: Vec::new(),
             },
             UiAction::DropContext { id: 1 },
+            UiAction::DeleteScope { id: 1 },
             UiAction::Recompute {
                 node: NodeId(0),
                 context: 1,

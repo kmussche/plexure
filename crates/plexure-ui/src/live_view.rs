@@ -5,7 +5,7 @@ use crate::help;
 use crate::highlight::tint;
 use crate::icons;
 use crate::row_items::RowItem;
-use crate::scopes::ScopeId;
+use crate::scopes::Source;
 use crate::spinner::spinner;
 use crate::tab_values::Dest;
 use crate::value_view::{NotThere, Target};
@@ -20,7 +20,7 @@ use plexure_core::{
     Choices, ContextId, Kind, Limits, NodeId, NodeState, Origin, Param, ParamKey, ParamState,
     Progress, Run, ValueType, ViewKind,
 };
-use plexure_core::{ROOT_CONTEXT, UiAction};
+use plexure_core::UiAction;
 
 /// Text typed into a parameter field that has focus.
 #[derive(Clone, Debug)]
@@ -83,7 +83,7 @@ fn shown_state(app: &PlexureApp, id: NodeId) -> Option<&NodeState> {
 
 /// The context of what is done in the outputs.
 fn panel_context(app: &PlexureApp) -> ContextId {
-    app.panel_context().unwrap_or(ROOT_CONTEXT)
+    app.panel_address()
 }
 
 pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
@@ -118,14 +118,17 @@ fn heading(ui: &mut Ui, width: f32, title: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Gives all parameters their defaults again; in a scope, has it set none.
+/// Gives all parameters their defaults again; in a scope other than the main
+/// one, has it set none.
 fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
-    if app.snapshot.params.is_empty() {
+    let params = app.params_in(app.panel_context());
+    if params.is_empty() {
         return;
     }
-    if let Some(id) = app.scopes.current {
-        let sets = app.scopes.get(id).is_some_and(|s| !s.values.is_empty());
-        let enabled = sets && !app.offline;
+    if let Some(scope) = app.selected_scope().filter(|s| !s.main) {
+        let keys: Vec<ParamKey> = scope.values.iter().map(|(key, _)| *key).collect();
+        let context = scope.context;
+        let enabled = !keys.is_empty() && app.connected();
         let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
         let button = ui.add_enabled(enabled, button);
         button.widget_info(|| {
@@ -135,20 +138,17 @@ fn reset_button(app: &mut PlexureApp, ui: &mut Ui) {
         if button
             .on_hover_text("Reset: set nothing in this scope, take every value from above")
             .clicked()
+            && let Some(backend) = &mut app.backend
         {
             app.drafts.clear();
-            let identities: Vec<_> = (app.scopes.get(id).into_iter())
-                .flat_map(|s| s.values.keys().cloned())
-                .collect();
-            for identity in identities {
-                app.scopes.set(id, identity, None);
+            for key in keys {
+                backend.send(ui.ctx(), UiAction::UnsetParameter { key, context });
             }
             ui.ctx().request_repaint();
         }
         return;
     }
-    let changed =
-        app.snapshot.params.iter().any(|p| p.state.entered) || !app.snapshot.selected.is_empty();
+    let changed = params.iter().any(|p| p.state.entered) || !app.snapshot.selected.is_empty();
     let enabled = changed && app.connected();
     let button = egui::Button::new(format!("{} Reset", icons::RESET_VIEW)).small();
     let button = ui.add_enabled(enabled, button);
@@ -265,7 +265,8 @@ fn name(
 }
 
 fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
-    if app.snapshot.params.is_empty() {
+    let params = app.params_in(app.panel_context()).to_vec();
+    if params.is_empty() {
         ui.weak("no parameters");
         return;
     }
@@ -273,7 +274,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         .num_columns(2)
         .striped(true)
         .show(ui, |ui| {
-            for param in app.snapshot.params.clone() {
+            for param in params {
                 let key = param.key;
                 let label = app.snapshot.graph.parameter_label(key);
                 let ty = app.snapshot.graph.parameter_type(key).to_owned();
@@ -332,16 +333,9 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                     .and_then(|source| app.snapshot.graph.node(source))
                     .map(|node| format!("waiting for the node `{}`", node.name));
                 let enabled = waiting.is_none() && unused_by.is_none() && !app.offline;
-                let response = match app.scopes.current {
-                    None => ui.add_enabled_ui(enabled, |ui| {
-                        if let Some(rect) = editor(app, ui, &Dest::Root, &param, &label) {
-                            app.input_rects.push((label.clone(), rect));
-                        }
-                    }),
-                    Some(scope) => ui.add_enabled_ui(enabled, |ui| {
-                        scoped_editor(app, ui, scope, &param, &label);
-                    }),
-                };
+                let response = ui.add_enabled_ui(enabled, |ui| {
+                    scoped_editor(app, ui, &param, &label);
+                });
                 if let Some(why) = waiting.or(unused_by) {
                     response.response.on_hover_text(why);
                 }
@@ -351,31 +345,32 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         });
 }
 
-/// The field of a parameter in a scope: set there, with a button to inherit it
-/// again, or inherited, weak and saying from where, to be set there by
-/// entering a value.
-fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, scope: ScopeId, root: &Param, label: &str) {
-    let (param, from) = app.param_in_scope(scope, root);
-    let dest = Dest::Scope(scope);
+/// The field of a parameter in the scope the inputs show: set there, with a
+/// button to take the value from above again, or inherited from a scope above,
+/// weak and saying which, to be set there by entering a value; or the default.
+fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str) {
+    let source = (app.selected_scope()).map_or(Source::Default, |s| app.source_of(s, param.key));
+    let context = app.panel_address();
+    let dest = Dest::Root;
     ui.horizontal(|ui| {
-        match &from {
-            Some(_) => {
+        match &source {
+            Source::Above(_) => {
                 ui.scope(|ui| {
                     let weak = ui.visuals().weak_text_color();
                     ui.visuals_mut().override_text_color = Some(weak);
-                    if let Some(rect) = editor(app, ui, &dest, &param, label) {
+                    if let Some(rect) = editor(app, ui, &dest, param, label) {
                         app.input_rects.push((label.to_owned(), rect));
                     }
                 });
             }
-            None => {
-                if let Some(rect) = editor(app, ui, &dest, &param, label) {
+            Source::Here | Source::Default => {
+                if let Some(rect) = editor(app, ui, &dest, param, label) {
                     app.input_rects.push((label.to_owned(), rect));
                 }
             }
         }
-        match from {
-            Some(from) => {
+        match source {
+            Source::Above(from) => {
                 let text = format!("from {from}");
                 let note = ui.weak(&text);
                 note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
@@ -383,7 +378,7 @@ fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, scope: ScopeId, root: &Param
                     "Inherited from {from}: entering a value sets it in this scope"
                 ));
             }
-            None => {
+            Source::Here => {
                 let inherit = ui.add(egui::Button::new(icons::RESET_VIEW).small());
                 inherit.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, format!("inherit {label}"))
@@ -391,13 +386,15 @@ fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, scope: ScopeId, root: &Param
                 if inherit
                     .on_hover_text("Set in this scope: take it from the scope above again")
                     .clicked()
+                    && let Some(backend) = &mut app.backend
                 {
-                    let identity = crate::tab_values::identity(&app.snapshot.graph, root.key);
-                    app.drafts.remove(&(dest.clone(), root.key));
-                    app.scopes.set(scope, identity, None);
+                    app.drafts.remove(&(dest.clone(), param.key));
+                    let key = param.key;
+                    backend.send(ui.ctx(), UiAction::UnsetParameter { key, context });
                     ui.ctx().request_repaint();
                 }
             }
+            Source::Default => {}
         }
     });
 }
@@ -1019,8 +1016,8 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
                 });
             }
         }
-        // Of the root only.
-        if app.debug.contains(&label) && app.scopes.current.is_none() {
+        // Of the main scope only.
+        if app.debug.contains(&label) && app.panel_context().is_none() {
             debug_entry(app, ui, id, width);
         }
     }
@@ -1810,11 +1807,11 @@ fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let (name, on) = (node.name.clone(), app.debug.contains(&node.name));
     let label = format!("debug display of {name}");
     let button = entry_button(compact, icons::DEBUG, "Debug display").selected(on);
-    if app.scopes.current.is_some() {
+    if app.panel_context().is_some() {
         let response = ui.add_enabled(false, button);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &label));
         response.on_disabled_hover_text(
-            "Debug display is of the values of the root only: switch the inputs to the root",
+            "Debug display is of the values of the main scope only: switch the inputs to it",
         );
         return;
     }

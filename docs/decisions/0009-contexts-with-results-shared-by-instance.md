@@ -1,6 +1,6 @@
 # 0009 Contexts: one engine, results shared by instance
 
-- Status: accepted
+- Status: accepted; in part replaced by 0031 (the root as the inputs, "of the root only")
 - Date: 2026-12-07
 - Commit: feat: parameter contexts in the engine (plan 09, step 3), with the steps
   before and after it

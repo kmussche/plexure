@@ -101,13 +101,14 @@ impl Params {
     /// Everything about a parameter, for the snapshot; `pending` says whether
     /// the node defining it has no current result.
     pub(super) fn view(&self, graph: &Graph, key: ParamKey, pending: bool) -> Param {
+        let limits = self.limits.get(&key);
         Param {
             key,
             state: self.values.get(&key).cloned().unwrap_or_default(),
-            limits: self.limits.get(&key).cloned(),
+            limits: limits.cloned(),
             pending,
             unused: self.unused.contains(&key),
-            recent: self.recent_of(graph, key),
+            recent: self.recent_of(graph, key, limits),
         }
     }
 
@@ -157,17 +158,6 @@ impl Params {
         let old = self.values.get(&key)?;
         let new = checked(kind, self.limits.get(&key), text);
         (*old != new).then_some(new)
-    }
-
-    /// Why `text` could not be entered for a parameter of this kind.
-    pub(super) fn check_text(
-        &self,
-        kind: Kind<'_>,
-        key: ParamKey,
-        text: Option<&str>,
-    ) -> Result<(), String> {
-        let state = checked(kind, self.limits.get(&key), text.map(str::to_owned));
-        state.error.map_or(Ok(()), Err)
     }
 
     /// Enters `text` for a parameter: the state if it was there to be.
@@ -228,6 +218,28 @@ impl Params {
                 }
             })
             .collect()
+    }
+
+    /// Takes what the nodes defining parameters said they are like, as saved,
+    /// for those of which nothing is known: until they say it again. What
+    /// follows the default follows that of the limits.
+    pub(super) fn seed(&mut self, graph: &Graph, saved: &[SavedValue]) {
+        let saved = by_identity(saved);
+        let keys: Vec<ParamKey> = self.values.keys().copied().collect();
+        for key in keys {
+            let Some((_, Some(limits))) = saved.get(&identity(graph, key)) else {
+                continue;
+            };
+            if graph.parameter_source(key).is_none() || self.limits.contains_key(&key) {
+                continue;
+            }
+            self.limits.insert(key, limits.clone());
+            self.load_recent(graph, key);
+            if self.values.get(&key).is_some_and(|s| !s.entered) {
+                let state = prefill(graph, key, self.limits.get(&key));
+                self.values.insert(key, state);
+            }
+        }
     }
 
     /// Gives parameters the values they had, where label and type match.
@@ -303,14 +315,15 @@ impl Params {
         self.store = store;
     }
 
-    /// How many values are kept of a parameter, if any are.
-    fn keeps(&self, key: ParamKey) -> Option<u32> {
-        self.limits.get(&key)?.keep_recent
-    }
-
-    /// What was used for a parameter, the latest first.
-    pub(super) fn recent_of(&self, graph: &Graph, key: ParamKey) -> Vec<String> {
-        let Some(keep) = self.keeps(key) else {
+    /// What was used for a parameter limited to `limits` (which says how many
+    /// values are kept, if any are), the latest first.
+    pub(super) fn recent_of(
+        &self,
+        graph: &Graph,
+        key: ParamKey,
+        limits: Option<&Limits>,
+    ) -> Vec<String> {
+        let Some(keep) = limits.and_then(|l| l.keep_recent) else {
             return Vec::new();
         };
         let values = self.recent.get(&identity(graph, key));
@@ -319,9 +332,22 @@ impl Params {
         })
     }
 
-    /// Reads what the database has of a parameter.
+    /// Reads what the database has of a parameter, if the root keeps values
+    /// of it.
     pub(super) fn load_recent(&mut self, graph: &Graph, key: ParamKey) {
-        if self.keeps(key).is_none() {
+        let limits = self.limits.get(&key).cloned();
+        self.load_recent_for(graph, key, limits.as_ref());
+    }
+
+    /// Reads what the database has of a parameter, if `limits` say that values
+    /// of it are kept.
+    pub(super) fn load_recent_for(
+        &mut self,
+        graph: &Graph,
+        key: ParamKey,
+        limits: Option<&Limits>,
+    ) {
+        if limits.and_then(|l| l.keep_recent).is_none() {
             return;
         }
         let (label, ty) = identity(graph, key);
@@ -334,19 +360,35 @@ impl Params {
         }
     }
 
-    /// Notes the value entered for a parameter as used, if it is one which can be;
-    /// `pending` says whether what it is like may be about to change.
+    /// Notes the value entered for a parameter in the root as used, if it is
+    /// one which can be; `pending` says whether what it is like may be about
+    /// to change.
     pub(super) fn remember(&mut self, graph: &Graph, key: ParamKey, pending: bool) {
-        let Some(keep) = self.keeps(key) else {
+        let Some(state) = self.values.get(&key).cloned() else {
+            return;
+        };
+        let limits = self.limits.get(&key).cloned();
+        self.remember_state(graph, key, &state, limits.as_ref(), pending);
+    }
+
+    /// Notes the value of `state` of a parameter limited to `limits` as used,
+    /// if it is one which can be; `pending` says whether what it is like may be
+    /// about to change.
+    pub(super) fn remember_state(
+        &mut self,
+        graph: &Graph,
+        key: ParamKey,
+        state: &ParamState,
+        limits: Option<&Limits>,
+        pending: bool,
+    ) {
+        let Some(keep) = limits.and_then(|l| l.keep_recent) else {
             return;
         };
         // What it is like may be about to change: not known to be usable.
-        if pending {
+        if pending || state.error.is_some() {
             return;
         }
-        let Some(state) = self.values.get(&key).filter(|s| s.error.is_none()) else {
-            return;
-        };
         let Some(value) = state.text.clone().filter(|v| !v.is_empty()) else {
             return;
         };
@@ -362,14 +404,11 @@ impl Params {
             eprintln!("cannot keep the recent value of {}: {error}", identity.0);
         }
         // With what others added meanwhile.
-        self.load_recent(graph, key);
+        self.load_recent_for(graph, key, limits);
     }
 
     /// Removes a value from the recent ones of a parameter.
     pub(super) fn forget_recent(&mut self, graph: &Graph, key: ParamKey, value: &str) {
-        if self.keeps(key).is_none() {
-            return;
-        }
         let identity = identity(graph, key);
         if let Some(values) = self.recent.get_mut(&identity) {
             values.retain(|v| v != value);

@@ -58,6 +58,40 @@ pub enum DatabaseCommand {
     },
 }
 
+/// What can be done to the scopes of a file, named by their paths, such as
+/// `/Default/tuning` (without the first `/` it is the same).
+#[derive(Debug, Subcommand)]
+pub enum ScopeCommand {
+    /// Make a scope, and the scopes above it which are missing. Values go into a
+    /// scope with `plexure set --scope`.
+    Create {
+        /// The path of the scope.
+        path: String,
+    },
+    /// Give a scope another name; the scopes below it follow.
+    Rename {
+        /// The path of the scope.
+        path: String,
+        /// Its new name, not a path.
+        name: String,
+    },
+    /// Move a scope with what is below it below another scope (`/` is the
+    /// top): it then takes the values of its new parent. Refused below itself,
+    /// and next to a scope of its name.
+    Move {
+        /// The path of the scope.
+        path: String,
+        /// The scope to put it below.
+        to: String,
+    },
+    /// Delete a scope; the scopes and the tabs of UIs below it move up to its
+    /// parent. Refused while a job uses it.
+    Delete {
+        /// The path of the scope.
+        path: String,
+    },
+}
+
 /// What can be done to the files a job would write over others.
 #[derive(Debug, Subcommand)]
 pub enum JobFiles {
@@ -136,6 +170,10 @@ pub enum Command {
         /// Take the value of this parameter away.
         #[arg(long, value_name = "NAME")]
         unset: Vec<String>,
+        /// Give them in this scope (a path such as `/Sweep`, made if it is
+        /// missing; see `plexure scope`), else in `/Default`.
+        #[arg(long, value_name = "PATH")]
+        scope: Option<String>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -186,6 +224,11 @@ pub enum Command {
         /// it for more.
         #[arg(long, value_name = "NAME=VALUE", value_parser = client::assignment)]
         with: Vec<Assignment>,
+        /// Compute it with the values of this scope (a path such as `/Sweep`;
+        /// see `plexure scope`) instead of those of `/Default`; `--with` values
+        /// are put below it.
+        #[arg(long, value_name = "PATH")]
+        scope: Option<String>,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -309,6 +352,18 @@ pub enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// List the scopes of the file, named sets of values in a tree (a scope
+    /// takes the values it does not set from the one above it), or make, rename,
+    /// move or delete one. `plexure set --scope` gives them values. Values are
+    /// shown as the scopes set them themselves.
+    Scope {
+        #[command(subcommand)]
+        action: Option<ScopeCommand>,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Print the runs underway and those which ended.
     Runs {
         /// The most of those which ended.
@@ -332,9 +387,16 @@ pub enum Command {
         /// The nodes to compute, separated by commas.
         nodes: Option<String>,
         /// The values of a parameter, as `NAME=VALUES`; parameters not given
-        /// keep the value of the session.
+        /// keep the value they have in the scope of the job.
         #[arg(value_name = "NAME=VALUES", requires = "nodes")]
         values: Vec<String>,
+        /// The scope the job is in: its combinations take the values of that
+        /// scope (a path such as `/Sweep`, made if it is missing; see
+        /// `plexure scope`), else those of `/Default`. A job run once keeps
+        /// the values the scope had when it started; a saved one starts over
+        /// when the scope, or one above it, changes.
+        #[arg(long, value_name = "PATH", requires = "nodes")]
+        scope: Option<String>,
         /// A node with `confirm=True` the job may run without asking, in
         /// every combination; each it would run has to be given. Ask the user
         /// first.

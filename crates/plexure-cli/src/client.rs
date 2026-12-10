@@ -6,7 +6,7 @@ use crate::{DatabaseCommand, MetadataCommand};
 use plexure_core::COMMIT;
 use plexure_core::command::{
     self, Answer, Assignment, Command, Content, ContentQuery, Envelope, Info, MetadataAction,
-    NodeCommand, Report, SessionKind, ShowWith, Shown, Status, JobAction,
+    NodeCommand, Report, ScopeAction, SessionKind, ShowWith, Shown, Status, JobAction,
 };
 use plexure_core::{ImageContent, ImageInfo};
 use std::io::{BufRead, BufReader, Write};
@@ -368,8 +368,21 @@ pub fn status(target: &Target, json: bool) -> Result<u8, String> {
     Ok(0)
 }
 
-pub fn set(target: &Target, changes: Vec<Assignment>, wait: f64, json: bool) -> Result<u8, String> {
-    let report = on_session(target, Command::Set { changes, wait })?;
+pub fn set(
+    target: &Target,
+    changes: Vec<Assignment>,
+    scope: Option<String>,
+    wait: f64,
+    json: bool,
+) -> Result<u8, String> {
+    let report = on_session(
+        target,
+        Command::Set {
+            changes,
+            wait,
+            scope,
+        },
+    )?;
     Ok(conclude(&report, json, command::render))
 }
 
@@ -393,6 +406,8 @@ pub struct Show {
     pub wait: f64,
     /// Other values than the session's to compute the node with.
     pub with: Vec<Assignment>,
+    /// The scope to compute the node in (a path), else the main one.
+    pub scope: Option<String>,
 }
 
 pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
@@ -400,7 +415,8 @@ pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
     same_python(&info)?;
     // Data frames and images are not in the report, nor parts of values.
     let parts = options.tree || !options.query.at.is_empty();
-    let with = (!options.with.is_empty()).then(|| ShowWith {
+    let with = (!options.with.is_empty() || options.scope.is_some()).then(|| ShowWith {
+        scope: options.scope.clone(),
         values: options.with.clone(),
         content: options.query.clone(),
         parts,
@@ -410,7 +426,7 @@ pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
         wait: options.wait,
         with,
     };
-    let (mut report, fetched) = if options.with.is_empty() {
+    let (mut report, fetched) = if options.with.is_empty() && options.scope.is_none() {
         (report_of(&info, command)?, None)
     } else {
         // What there is of the result is fetched before it goes.
@@ -432,7 +448,7 @@ pub fn show(target: &Target, options: &Show, json: bool) -> Result<u8, String> {
     let fetch = view.is_some_and(|view| command::fetches(view.as_deref(), parts));
     if let Some(fetched) = fetched {
         report.content = Some(shown(&info, options, *fetched)?);
-    } else if fetch && report.error.is_none() && options.with.is_empty() {
+    } else if fetch && report.error.is_none() && options.with.is_empty() && options.scope.is_none() {
         report.content = Some(content(&info, options)?);
     }
     let code = conclude(&report, json, |r| command::render_result(r, options.full));
@@ -605,6 +621,15 @@ pub fn database(
         Answer::Database(inventory) if json => print_json(&inventory),
         Answer::Database(inventory) => print(&command::render_database(&inventory)),
         Answer::Done(said) => print(&format!("{said}\n")),
+        other => return Err(format!("unexpected answer: {other:?}")),
+    }
+    Ok(0)
+}
+
+pub fn scope(target: &Target, action: ScopeAction, json: bool) -> Result<u8, String> {
+    match answer_of(target, Command::Scope { action })? {
+        Answer::Scopes(scopes) if json => print_json(&scopes),
+        Answer::Scopes(scopes) => print(&command::render_scopes(&scopes)),
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)

@@ -12,8 +12,8 @@ use plexure_core::{
 };
 use plexure_core::{
     COMMIT, COMMIT_EVENT, DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery,
-    InteractQuery, Listing, NodeState, ParamKey, Restore, SavedValue, Search, SearchQuery,
-    Snapshot, ValueData, ValueQuery, file_key,
+    InteractQuery, Listing, NodeState, ParamKey, Restore, Search, SearchQuery,
+    Snapshot, ValueData, ValueQuery,
 };
 use plexure_core::{Outcome, RUNS_EVENT};
 use std::io::Read;
@@ -137,7 +137,10 @@ fn script(source: &str) -> PathBuf {
 /// module `build-py` put into the source tree, or (in the nix check, which has no
 /// such tree) from the environment.
 fn source(path: PathBuf) -> Source {
-    with_python_path(Source::new(Some(path)))
+    // Beside the script, not in the data directory of whoever runs the tests:
+    // the session keeps the values of its scopes there.
+    let database = path.with_file_name("scopes.sqlite3");
+    with_python_path(Source::new(Some(path))).with_database(Some(database))
 }
 
 /// Lets the worker find the module built into the source tree.
@@ -1058,6 +1061,202 @@ fn contexts_are_set_again_after_a_reload_by_the_parameters_they_set() {
     assert!(session.snapshot_for(0).contexts.is_empty());
 }
 
+/// The scope of `path` in the snapshot.
+fn scope<'a>(snapshot: &'a Snapshot, path: &str) -> &'a plexure_core::ScopeSnapshot {
+    let found = snapshot.scopes.iter().find(|s| s.path == path);
+    found.unwrap_or_else(|| panic!("no scope {path}: {:?}", snapshot.scopes))
+}
+
+fn assignment(name: &str, value: &str) -> plexure_core::command::Assignment {
+    plexure_core::command::Assignment {
+        name: name.into(),
+        value: Some(value.into()),
+    }
+}
+
+#[test]
+fn scopes_are_kept_with_the_file_and_values_come_back_with_them() {
+    let path = script(MATHS);
+    let database = path.with_file_name("results.sqlite3");
+    let new_session = || {
+        let session = Session::new(source(path.clone()).with_database(Some(database.clone())));
+        session.wait_loaded();
+        session
+    };
+    let session = new_session();
+    // Made as a session makes it: nothing is written for that.
+    let first = session.snapshot();
+    assert_eq!(first.scopes.len(), 1);
+    assert_eq!((first.scopes[0].path.as_str(), first.scopes[0].main), ("/Default", true));
+    assert!(!database.exists());
+
+    set(&session, "double.x", "5");
+    session
+        .assign(&[assignment("double.x", "7")], Some("/Sweep/fine"))
+        .unwrap();
+    session.create_scope(None, "Empty").unwrap();
+    let snapshot = session.snapshot();
+    let paths: Vec<&str> = snapshot.scopes.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, ["/Default", "/Empty", "/Sweep", "/Sweep/fine"]);
+    let x = key(&snapshot, "double.x");
+    assert_eq!(scope(&snapshot, "/Default").values, [(x, Some("5".into()))]);
+    assert_eq!(scope(&snapshot, "/Sweep/fine").values, [(x, Some("7".into()))]);
+    // What the scope takes from above, and what it has itself.
+    assert!(scope(&snapshot, "/Sweep").values.is_empty());
+    assert_eq!(scope(&snapshot, "/Sweep/fine").params[0].state.text.as_deref(), Some("7"));
+    assert_eq!(snapshot.params[0].state.text.as_deref(), Some("5"));
+    drop(session);
+
+    let session = new_session();
+    let snapshot = session.snapshot();
+    let paths: Vec<&str> = snapshot.scopes.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, ["/Default", "/Empty", "/Sweep", "/Sweep/fine"]);
+    let x = key(&snapshot, "double.x");
+    assert_eq!(scope(&snapshot, "/Default").values, [(x, Some("5".into()))]);
+    assert_eq!(scope(&snapshot, "/Sweep/fine").values, [(x, Some("7".into()))]);
+    assert_eq!(result(&session, "double").0, "10.0");
+    // An id of a scope which was deleted is not given again.
+    let empty = scope(&snapshot, "/Empty").id;
+    session.delete_scope(empty).unwrap();
+    let again = session.create_scope(None, "Again").unwrap();
+    assert!(again > empty);
+    drop(session);
+    let session = new_session();
+    let snapshot = session.snapshot();
+    assert!(snapshot.scopes.iter().any(|s| s.path == "/Again"));
+    assert!(!snapshot.scopes.iter().any(|s| s.path == "/Empty"));
+    assert!(session.create_scope(None, "Last").unwrap() > again);
+}
+
+#[test]
+fn what_is_in_view_in_a_scope_is_computed_there_and_the_command_line_names_scopes() {
+    let session = session(&script(MATHS));
+    set(&session, "double.x", "5");
+    let context = session
+        .assign(&[assignment("double.x", "7")], Some("Sweep"))
+        .unwrap();
+    // Nothing computes there until it is in view.
+    let double = names(&session.snapshot())
+        .iter()
+        .position(|n| *n == "double")
+        .unwrap();
+    let snapshot = session.snapshot();
+    assert_eq!(scope(&snapshot, "/Sweep").context, context);
+    assert!(matches!(scope(&snapshot, "/Sweep").nodes[double], NodeState::Idle | NodeState::Waiting));
+    session.demand_in(0, context, ["double".to_owned()].into(), Default::default());
+    let computed = wait_until(&session, |s| {
+        matches!(&scope(s, "/Sweep").nodes[double], NodeState::Done { output, .. } if output.text == "14.0")
+    });
+    // `/Default` has its own result, for its own value.
+    assert_eq!(result(&session, "double").0, "10.0");
+    assert_eq!(scope(&computed, "/Default").values.len(), 1);
+    // Leaving it, the scope computes nothing more (the result stays).
+    session.demand_in(0, context, Default::default(), Default::default());
+
+    // `--with` and `show --scope` are below the scope.
+    let one_off = session
+        .open_context(Some("/Sweep"), &[assignment("double.x", "9")], "double")
+        .unwrap();
+    let shown = session
+        .wait_for_context(one_off, Duration::from_secs(20), |s| finished(s, "double"))
+        .unwrap();
+    assert!(matches!(node(&shown, "double"), NodeState::Done { output, .. } if output.text == "18.0"));
+    session.close_context(one_off);
+    // The values of the scopes are as they were.
+    let snapshot = session.snapshot();
+    assert_eq!(scope(&snapshot, "/Sweep").values.len(), 1);
+    assert_eq!(scope(&snapshot, "/Sweep").params[0].state.text.as_deref(), Some("7"));
+    assert!(session.open_context(Some("/Sweep"), &[assignment("nothing", "1")], "double").is_err());
+}
+
+#[test]
+fn scopes_are_made_renamed_moved_and_deleted_as_the_command_line_says() {
+    use plexure_core::command::{Answer, ScopeAction};
+    let session = session(&script(MATHS));
+    let paths = |answer: Result<Answer, String>| match answer.unwrap() {
+        Answer::Scopes(scopes) => scopes.into_iter().map(|s| s.path).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let act = |action: ScopeAction| paths(session.scope_command(&action));
+    assert_eq!(act(ScopeAction::List), ["/Default"]);
+    assert_eq!(act(ScopeAction::Create { path: "/A/b".into() }), ["/A", "/A/b", "/Default"]);
+    assert!(session.scope_command(&ScopeAction::Create { path: "A".into() }).is_err());
+    assert_eq!(
+        act(ScopeAction::Rename { path: "/A/b".into(), name: "c".into() }),
+        ["/A", "/A/c", "/Default"]
+    );
+    assert_eq!(
+        act(ScopeAction::Move { path: "/A".into(), to: "/Default".into() }),
+        ["/Default", "/Default/A", "/Default/A/c"]
+    );
+    let below_itself = ScopeAction::Move { path: "/Default".into(), to: "/Default/A/c".into() };
+    assert!(session.scope_command(&below_itself).is_err());
+    assert_eq!(
+        act(ScopeAction::Move { path: "/Default/A/c".into(), to: "/".into() }),
+        ["/Default", "/Default/A", "/c"]
+    );
+    assert!(session.scope_command(&ScopeAction::Delete { path: "/nothing".into() }).is_err());
+    assert_eq!(act(ScopeAction::Delete { path: "/Default/A".into() }), ["/Default", "/c"]);
+    // The main scope stays what it was through a rename.
+    assert_eq!(
+        act(ScopeAction::Rename { path: "/Default".into(), name: "Main".into() }),
+        ["/Main", "/c"]
+    );
+    assert!(session.snapshot().scopes.iter().any(|s| s.main && s.path == "/Main"));
+    // Values go into it without a scope, and a scope `/Default` is not made.
+    session.assign(&[assignment("double.x", "3")], None).unwrap();
+    assert_eq!(result(&session, "double").0, "6.0");
+    let snapshot = session.snapshot();
+    assert_eq!(scope(&snapshot, "/Main").values.len(), 1);
+    assert!(!snapshot.scopes.iter().any(|s| s.path == "/Default"));
+}
+
+#[test]
+fn deleting_a_scope_moves_the_contexts_of_every_client_below_it_up() {
+    let session = session(&script(MATHS));
+    session.join(5);
+    let a = session.create_scope(None, "A").unwrap();
+    let b = session.create_scope(Some(a), "b").unwrap();
+    let snapshot = session.snapshot();
+    let (a_context, b_context) = (scope(&snapshot, "/A").context, scope(&snapshot, "/A/b").context);
+    let x = key(&snapshot, "double.x");
+    // Each client has its own contexts, below the same scope.
+    session
+        .set_context(0, 1, b_context, vec![(x, Some("2".into()))])
+        .unwrap();
+    session
+        .set_context(5, 1, b_context, vec![(x, Some("3".into()))])
+        .unwrap();
+    // Not one of the ids of scopes.
+    assert!(session.set_context(0, b_context, ROOT_CONTEXT, Vec::new()).is_err());
+    assert!(session.set_context(0, 2, b_context + 100, Vec::new()).is_err());
+    for client in [0, 5] {
+        let snapshot = session.snapshot_for(client);
+        assert_eq!(snapshot.contexts.len(), 1);
+        assert_eq!(snapshot.contexts[0].parent, b_context);
+        assert_eq!(snapshot.scopes.len(), 3);
+    }
+    assert_eq!(session.snapshot_for(5).contexts[0].params[0].state.text.as_deref(), Some("3"));
+
+    session.delete_scope(b).unwrap();
+    for (client, text) in [(0, "2"), (5, "3")] {
+        let snapshot = session.snapshot_for(client);
+        assert_eq!(snapshot.contexts.len(), 1, "{client}");
+        assert_eq!(snapshot.contexts[0].parent, a_context);
+        assert_eq!(snapshot.contexts[0].values, [(x, Some(text.into()))]);
+    }
+    // One at the top has none above: the contexts go below the main scope.
+    session.delete_scope(a).unwrap();
+    assert_eq!(session.snapshot_for(0).contexts[0].parent, ROOT_CONTEXT);
+    // A scope with its own contexts is left alone by another client going.
+    session.leave(5);
+    assert!(session.snapshot_for(5).contexts.is_empty());
+    assert_eq!(session.snapshot_for(0).contexts.len(), 1);
+    // Setting in a scope which is not there changes nothing.
+    session.set_parameter_in(0, a_context, x, Some("9".into()));
+    assert_eq!(session.snapshot().scopes.len(), 1);
+}
+
 #[tokio::test]
 async fn parameters_are_only_accepted_as_json() {
     let session = session(&script(MATHS));
@@ -1170,20 +1369,11 @@ def compute() -> int:
     return 42
 ";
 
-/// What an earlier session stored: `double.x` of `file` below `root` was 5.
-fn earlier(root: &std::path::Path, file: &str) -> Restore {
-    let key = file_key(Some(&root.display().to_string()), file);
-    let value = SavedValue {
-        label: "double.x".into(),
-        ty: "int".into(),
-        text: Some("5".into()),
-        entered: true,
-        limits: None,
-    };
+/// What an earlier session stored: the file below `root` which was shown.
+fn earlier(file: &str) -> Restore {
     Restore {
         selections: Default::default(),
         file: Some(file.into()),
-        values: [(key, vec![value])].into(),
         dark: None,
         pyodide: None,
         max_runs: None,
@@ -1198,15 +1388,15 @@ fn defaulted() -> PathBuf {
 }
 
 #[test]
-fn restoring_chooses_the_file_and_gives_it_its_values() {
+fn restoring_chooses_the_file() {
     let root = defaulted();
     let source = with_python_path(Source::new(None).with_root(&root));
     let session = Session::awaiting_restore(source);
     assert!(session.snapshot().awaiting_restore);
-    session.restore(earlier(&root, "a.py"));
+    session.restore(earlier("a.py"));
     session.wait_loaded();
     assert_eq!(session.snapshot().file.as_deref(), Some("a.py"));
-    assert_eq!(result(&session, "double").0, "10");
+    assert_eq!(result(&session, "double").0, "2");
 }
 
 #[test]
@@ -1220,11 +1410,11 @@ fn nodes_with_parameters_wait_to_be_restored() {
     assert_eq!(snapshot.nodes[0], NodeState::Pending);
 
     // The file that was given stays, whatever was chosen before.
-    let mut restore = earlier(&root, "a.py");
+    let mut restore = earlier("a.py");
     restore.file = Some("other.py".into());
     session.restore(restore);
     assert!(!session.snapshot().awaiting_restore);
-    assert_eq!(result(&session, "double").0, "10");
+    assert_eq!(result(&session, "double").0, "2");
 }
 
 #[tokio::test]
@@ -1238,8 +1428,12 @@ async fn restores_over_http_only_once() {
     assert!(!snapshot.awaiting_restore);
     assert_eq!(snapshot.params[0].state.text.as_deref(), Some("1"));
     // Another browser tab cannot change what the first one restored.
-    let snapshot = snapshot_of(send(&router, post(&earlier(&root, "a.py"))).await);
-    assert_eq!(snapshot.params[0].state.text.as_deref(), Some("1"));
+    let later = Restore {
+        dark: Some(true),
+        ..earlier("a.py")
+    };
+    let snapshot = snapshot_of(send(&router, post(&later)).await);
+    assert_eq!(snapshot.dark, None);
 }
 
 #[test]
@@ -3079,6 +3273,153 @@ fn saved_jobs_are_in_the_database_and_compute_what_is_missing_after_a_reload() {
     drop(session);
     let (_, session) = swept_at(path, false);
     assert!(session.snapshot().jobs.is_empty());
+}
+
+/// What `fit.b` has in the scope of `path` in the snapshot: its own value.
+fn b_in(snapshot: &Snapshot, path: &str) -> Option<String> {
+    let b = key(snapshot, "fit.b");
+    let values = &scope(snapshot, path).values;
+    values.iter().find(|(k, _)| *k == b).and_then(|(_, v)| v.clone())
+}
+
+#[test]
+fn a_job_takes_the_values_of_its_scope_and_blocks_deleting_it() {
+    let (_, session) = swept(false);
+    let sweep = session.create_scope(None, "S").unwrap();
+    session
+        .assign(&[assignment("fit.b", "5")], Some("/S"))
+        .unwrap();
+    // `fit.b` is not given by the axes, nor by the main scope: the scope has it.
+    let mut job = job_of(&[("load.a", &["1", "2"])], 1, true);
+    job.scope = Some(sweep);
+    let saved = session.save_job(job.clone()).unwrap();
+    let snapshot = wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 2);
+    assert_eq!(snapshot.jobs[0].scope.as_deref(), Some("/S"));
+    assert_eq!(stored_rows(&snapshot), 2);
+    assert_eq!(snapshot.jobs[0].failed, 0, "{:#?}", snapshot.jobs[0]);
+    // Used by a job, it cannot go, and the refusal names the job.
+    let refused = session.delete_scope(sweep).unwrap_err();
+    assert!(refused.contains("`fit`") && refused.contains("/S"), "{refused}");
+    assert!(session.snapshot().scopes.iter().any(|s| s.path == "/S"));
+    // Another scope can, and the job is kept with its scope.
+    let other = session.create_scope(None, "Other").unwrap();
+    session.delete_scope(other).unwrap();
+    assert!(session.save_job(plexure_core::Job { scope: Some(other), ..job.clone() }).is_err());
+    // Once the job is gone, the scope may be deleted.
+    assert!(session.delete_job(saved.id).unwrap());
+    session.delete_scope(sweep).unwrap();
+    assert!(!session.snapshot().scopes.iter().any(|s| s.path == "/S"));
+}
+
+#[test]
+fn the_scope_of_a_saved_job_comes_back_with_the_file() {
+    let (path, session) = swept(false);
+    let sweep = session.create_scope(None, "S").unwrap();
+    session
+        .assign(&[assignment("fit.b", "5")], Some("/S"))
+        .unwrap();
+    let mut job = job_of(&[("load.a", &["1"])], 1, true);
+    job.scope = Some(sweep);
+    session.save_job(job.clone()).unwrap();
+    wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 1);
+    drop(session);
+    let (_, session) = swept_at(path, false);
+    let snapshot = wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 1);
+    assert_eq!(snapshot.jobs[0].job, job);
+    assert_eq!(snapshot.jobs[0].scope.as_deref(), Some("/S"));
+    assert_eq!(scope(&snapshot, "/S").id, sweep);
+    // Stored by the first run: nothing is computed again.
+    assert_eq!(fits(&session), 0);
+}
+
+#[test]
+fn a_job_without_a_scope_is_in_the_main_scope_and_blocks_deleting_it() {
+    let (_, session) = swept(false);
+    set(&session, "fit.b", "3");
+    let job = job_of(&[("load.a", &["1"])], 1, true);
+    session.save_job(job).unwrap();
+    wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 1);
+    let main = scope(&session.snapshot(), "/Default").id;
+    assert!(session.delete_scope(main).is_err());
+}
+
+#[test]
+fn an_automatic_job_starts_over_when_its_scope_or_a_scope_above_it_changes() {
+    let (_, session) = swept(false);
+    let parent = scope(&session.snapshot(), "/Default").id;
+    let below = session.create_scope(Some(parent), "below").unwrap();
+    set(&session, "fit.b", "1");
+    let mut job = job_of(&[("load.a", &["1"])], 1, true);
+    job.scope = Some(below);
+    session.save_job(job).unwrap();
+    wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 1);
+    assert_eq!(fits(&session), 1);
+    // A value of the main scope, above it.
+    set(&session, "fit.b", "2");
+    wait_until(&session, |s| stored_rows(s) == 2);
+    assert_eq!(fits(&session), 2);
+    // One of its own.
+    session
+        .assign(&[assignment("fit.b", "3")], Some("/Default/below"))
+        .unwrap();
+    wait_until(&session, |s| stored_rows(s) == 3);
+    assert_eq!(fits(&session), 3);
+    // A scope beside it changes nothing.
+    session
+        .assign(&[assignment("fit.b", "9")], Some("/beside"))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fits(&session), 3);
+}
+
+#[test]
+fn a_job_run_once_keeps_the_values_its_scope_had_when_it_started() {
+    let (_, session) = swept(false);
+    set(&session, "fit.b", "1");
+    // `fit` sleeps: there is time to change the scope before the second one.
+    let job = job_of(&[("load.a", &["1", "2"])], 1, false);
+    session.start_job(job).unwrap();
+    set(&session, "fit.b", "7");
+    wait_until(&session, job_finished);
+    // Both combinations were computed with `b` as it was: one value, 1.
+    let snapshot = wait_until(&session, |s| stored_rows(s) == 2);
+    assert_eq!(b_in(&snapshot, "/Default").as_deref(), Some("7"));
+    let runs = session.runs(0).entries.into_iter();
+    let bs: Vec<Option<String>> = runs
+        .filter(|e| e.record.node == "fit" && e.record.job.is_some())
+        .flat_map(|e| e.record.params.into_iter().filter(|p| p.name == "fit.b"))
+        .map(|p| p.value)
+        .collect();
+    assert_eq!(bs, [Some("1".to_owned()), Some("1".to_owned())]);
+}
+
+#[test]
+fn plexure_job_scope_makes_the_scope_and_runs_the_job_in_it() {
+    use plexure_core::command::{Answer, JobAction};
+    let (_, session) = swept(false);
+    let start = |scope: Option<&str>, targets: &str| JobAction::Start {
+        targets: vec![targets.into()],
+        axes: vec![("load.a".into(), plexure_core::JobValues::List { values: vec!["1".into()] })],
+        confirmed: vec!["load".into()],
+        parallel: 1,
+        yes: false,
+        save: true,
+        scope: scope.map(str::to_owned),
+    };
+    // A job which cannot run makes no scope.
+    assert!(session.job_command(&start(Some("/Never"), "nothing")).is_err());
+    assert!(!session.snapshot().scopes.iter().any(|s| s.path == "/Never"));
+    session
+        .assign(&[assignment("fit.b", "4")], Some("/Fresh"))
+        .unwrap();
+    let Answer::Jobs(jobs) = session.job_command(&start(Some("/Fresh"), "fit")).unwrap() else {
+        panic!("jobs");
+    };
+    assert_eq!(jobs[0].scope.as_deref(), Some("/Fresh"));
+    let snapshot = wait_until(&session, |s| job_finished(s) && s.jobs[0].done == 1);
+    assert_eq!(snapshot.jobs[0].failed, 0);
+    let text = plexure_core::command::render_jobs(&snapshot.jobs);
+    assert!(text.contains("in /Fresh"), "{text}");
 }
 
 // --- Exports of jobs ------------------------------------------------------------

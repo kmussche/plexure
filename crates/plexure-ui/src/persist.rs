@@ -19,7 +19,7 @@ use crate::{BoxIdentity, BoxKind, GraphSelection, HighlightSettings, OnChange, P
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{
-    Graph, PyodideMode, Restore, SavedSelection, SavedValue, Selected, file_key,
+    Graph, PyodideMode, Restore, SavedSelection, Selected, file_key,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,6 @@ struct Root {
 ))]
 #[serde(bound(serialize = "T: Serialize, I: Serialize, V: Serialize"))]
 struct File<T, I, V> {
-    values: Vec<SavedValue>,
     /// The selected rows of data frames.
     selections: Vec<SavedSelection>,
     /// Where the boxes of the graph are.
@@ -129,14 +128,13 @@ struct File<T, I, V> {
     plugins: BTreeMap<String, Vec<(String, serde_json::Value)>>,
     /// The docking layout.
     layout: Option<DockState<Tab>>,
-    /// The scopes, and the one the inputs show.
+    /// The scope the inputs show.
     scopes: Scopes,
 }
 
 impl<T, I, V> Default for File<T, I, V> {
     fn default() -> Self {
         Self {
-            values: Vec::new(),
             selections: Vec::new(),
             placed: Vec::new(),
             view: None,
@@ -277,20 +275,17 @@ impl PlexureApp {
 
     /// What a new session is to restore.
     pub(crate) fn restore_request(&self) -> Restore {
-        let mut values = BTreeMap::new();
         let mut selections = BTreeMap::new();
         for key in self.persistence.entries.keys() {
             let Some(file) = key.strip_prefix(FILE) else {
                 continue;
             };
             if let Some(stored) = parse::<StoredFile>(&self.persistence.entries, key) {
-                values.insert(file.to_owned(), stored.values);
                 selections.insert(file.to_owned(), stored.selections);
             }
         }
         Restore {
             file: self.stored_root().and_then(|r| r.file),
-            values,
             selections,
             // How the app looks, also when that follows the system.
             dark: self.theme.or(self.dark),
@@ -328,17 +323,6 @@ impl PlexureApp {
         self.trees = stored.trees.into_iter().collect();
         self.debug = stored.debug.into_iter().collect();
         self.scopes = stored.scopes;
-        // What is not there any more is the root.
-        let ids: Vec<_> = self.scopes.list.iter().map(|s| s.id).collect();
-        let gone = |id: &Option<_>| id.is_some_and(|id| !ids.contains(&id));
-        for scope in &mut self.scopes.list {
-            if gone(&scope.parent) {
-                scope.parent = None;
-            }
-        }
-        if gone(&self.scopes.current) {
-            self.scopes.current = None;
-        }
         let mut kept = stored.plugins;
         for plugin in &mut self.plugins {
             plugin.restore(kept.remove(plugin.name()).unwrap_or_default());
@@ -390,23 +374,6 @@ impl PlexureApp {
 
         if let Some(key) = self.graph_key() {
             let graph = &self.snapshot.graph;
-            let values = if restored {
-                self.snapshot
-                    .params
-                    .iter()
-                    .map(|p| SavedValue {
-                        label: graph.parameter_label(p.key),
-                        ty: graph.parameter_type(p.key).to_owned(),
-                        text: p.state.text.clone(),
-                        entered: p.state.entered,
-                        limits: graph.parameter_source(p.key).and(p.limits.clone()),
-                    })
-                    .collect()
-            } else {
-                parse::<StoredFile>(&self.persistence.entries, &key)
-                    .map(|f| f.values)
-                    .unwrap_or_default()
-            };
             let selections = if restored {
                 let saved = |selected: &Selected| {
                     Some(SavedSelection {
@@ -431,7 +398,6 @@ impl PlexureApp {
             placed.sort_by(|a, b| a.0.cmp(&b.0));
             let view = self.scene_rect;
             let file = File {
-                values,
                 selections,
                 placed,
                 view: (view != Rect::ZERO && view.is_finite() && view.width() > 0.0)

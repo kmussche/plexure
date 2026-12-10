@@ -2,20 +2,28 @@
 
 use super::*;
 
-const FREQUENCY: ParamKey = ParamKey::Explicit {
+pub(super) const FREQUENCY: ParamKey = ParamKey::Explicit {
     parameter: ParamId(0),
 };
-const GAIN: ParamKey = ParamKey::Explicit {
+pub(super) const GAIN: ParamKey = ParamKey::Explicit {
     parameter: ParamId(1),
 };
-const WAVE: usize = 0;
-const SCALE: usize = 1;
-const MIX: usize = 2;
+pub(super) const WAVE: usize = 0;
+pub(super) const SCALE: usize = 1;
+pub(super) const MIX: usize = 2;
 
 /// `wave(frequency)` (which can be stopped), `scale(gain)` and
 /// `mix(wave, scale)`, with `frequency` and `gain` 1. `wave` keeps its results
 /// with `cache`.
 fn waves(cache: bool) -> Engine {
+    let mut e = engine(wave_graph(cache));
+    e.set_parameter(FREQUENCY, Some("1".into()));
+    e.set_parameter(GAIN, Some("1".into()));
+    e
+}
+
+/// The graph of [`waves`], whose parameters have no values.
+pub(super) fn wave_graph(cache: bool) -> Graph {
     let mut g = GraphBuilder::new();
     let frequency = g.add_parameter("float", Some("frequency".into()));
     let gain = g.add_parameter("float", Some("gain".into()));
@@ -36,13 +44,10 @@ fn waves(cache: bool) -> Engine {
         "float",
     )
     .unwrap();
-    let mut e = engine(g.build().unwrap());
-    e.set_parameter(FREQUENCY, Some("1".into()));
-    e.set_parameter(GAIN, Some("1".into()));
-    e
+    g.build().unwrap()
 }
 
-fn values(values: &[(ParamKey, &str)]) -> BTreeMap<ParamKey, Option<String>> {
+pub(super) fn values(values: &[(ParamKey, &str)]) -> BTreeMap<ParamKey, Option<String>> {
     let value = |&(key, text): &(ParamKey, &str)| (key, Some(text.to_owned()));
     values.iter().map(value).collect()
 }
@@ -56,7 +61,7 @@ fn child(e: &mut Engine, id: ContextId, values: &[(ParamKey, &str)], priority: P
 }
 
 /// Finishes every run, with its id as the text; returns the nodes which ran.
-fn finish(e: &mut Engine) -> Vec<usize> {
+pub(super) fn finish(e: &mut Engine) -> Vec<usize> {
     let mut ran = Vec::new();
     loop {
         let new = runs(e);
@@ -71,7 +76,7 @@ fn finish(e: &mut Engine) -> Vec<usize> {
 }
 
 /// The run whose result `node` has in `context`.
-fn result(e: &Engine, context: ContextId, node: usize) -> Option<RunId> {
+pub(super) fn result(e: &Engine, context: ContextId, node: usize) -> Option<RunId> {
     match e.node_states_in(context)?[node] {
         NodeState::Done { run, .. } => Some(run),
         _ => None,

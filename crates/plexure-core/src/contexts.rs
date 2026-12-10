@@ -6,19 +6,24 @@
 //! is who made it, what it has in view, and how it is set again after a reload,
 //! by the identity of its parameters (as saved values are, see
 //! [`crate::SavedValue`]).
+//!
+//! What a client calls the root ([`ROOT`]) is the main context of the engine
+//! (see [`Engine::set_main`]), which a session makes its main scope, `/Default`
+//! (see [`crate::scopes`]). A client names any scope by the id of its context
+//! ([`crate::ScopeTree::context`], from [`FIRST_SCOPE_CONTEXT`] on): the
+//! contexts of clients are below a scope, or below other contexts of theirs.
 
 use crate::engine::{ContextId, Engine, Priority, ROOT};
 use crate::graph::{Graph, ParamKey};
+use crate::scopes::{FIRST_SCOPE_CONTEXT, Identity};
 use crate::state::ContextSnapshot;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Contexts with this id and above are those a session makes itself, such as
 /// the combinations of a job: no context of a client is given one of them.
-/// Those from [`crate::engine::FIRST_HIDDEN_CONTEXT`] on are the engine's own.
+/// Those from [`crate::engine::FIRST_HIDDEN_CONTEXT`] on are the engine's own,
+/// and those from [`FIRST_SCOPE_CONTEXT`] up to here are of scopes.
 pub const FIRST_SESSION_CONTEXT: ContextId = 1 << 31;
-
-/// What a parameter is across reloads: its label and type.
-type Identity = (String, String);
 
 /// The values a context sets, by the identity of the parameters.
 type Values = Vec<(Identity, Option<String>)>;
@@ -37,6 +42,12 @@ struct Made {
     visible: BTreeSet<String>,
 }
 
+/// The values of the contexts clients made, by the identity of their
+/// parameters, to set them again after the graph changed (see
+/// [`ClientContexts::keep`]).
+#[derive(Debug, Default)]
+pub struct Kept(Vec<(ContextId, Values)>);
+
 /// The contexts the clients of a session made in the engine of one file.
 #[derive(Debug, Default)]
 pub struct ClientContexts {
@@ -44,14 +55,45 @@ pub struct ClientContexts {
     made: BTreeMap<ContextId, Made>,
     /// The last engine id given.
     last: ContextId,
+    /// The engine's context which is the root of every client: its main
+    /// context.
+    main: ContextId,
+    /// The contexts of the scopes there are, which clients name as they are.
+    scopes: BTreeSet<ContextId>,
 }
 
 impl ClientContexts {
-    /// The engine's id of what `client` calls `id`, if it made such a context;
-    /// the root is the root of every client.
+    /// Makes `main` the engine's context which is the root of every client
+    /// (see [`Engine::set_main`]).
+    pub fn set_main(&mut self, main: ContextId) {
+        self.main = main;
+    }
+
+    /// The engine's context which is the root of every client.
+    pub fn main(&self) -> ContextId {
+        self.main
+    }
+
+    /// Says which contexts of the engine are those of scopes: clients name
+    /// them by their own ids.
+    pub fn set_scope_contexts(&mut self, scopes: impl IntoIterator<Item = ContextId>) {
+        self.scopes = scopes.into_iter().collect();
+    }
+
+    /// Whether `engine_id` is the context of a scope.
+    pub fn is_scope(&self, engine_id: ContextId) -> bool {
+        self.scopes.contains(&engine_id)
+    }
+
+    /// The engine's id of what `client` calls `id`, if it made such a context
+    /// or it is that of a scope; the root is the main context, the root of
+    /// every client.
     pub fn engine_id(&self, client: u64, id: ContextId) -> Option<ContextId> {
         if id == ROOT {
-            return Some(ROOT);
+            return Some(self.main);
+        }
+        if self.scopes.contains(&id) {
+            return Some(id);
         }
         let found = self
             .made
@@ -60,11 +102,14 @@ impl ClientContexts {
         found.map(|(&engine_id, _)| engine_id)
     }
 
-    /// What `client` calls the engine's context `engine_id`, if it made it; the
-    /// root is the root of every client.
+    /// What `client` calls the engine's context `engine_id`, if it made it or
+    /// it is that of a scope; the main context is the root of every client.
     pub fn client_id(&self, client: u64, engine_id: ContextId) -> Option<ContextId> {
-        if engine_id == ROOT {
+        if engine_id == self.main {
             return Some(ROOT);
+        }
+        if self.scopes.contains(&engine_id) {
+            return Some(engine_id);
         }
         let made = self.made.get(&engine_id)?;
         (made.client == client).then_some(made.id)
@@ -84,13 +129,18 @@ impl ClientContexts {
         if id == ROOT {
             return Err("the root context has the values of the inputs".into());
         }
+        if id >= FIRST_SCOPE_CONTEXT {
+            return Err(format!(
+                "context {id} is one of those of scopes or the session"
+            ));
+        }
         let parent = self
             .engine_id(client, parent)
             .ok_or_else(|| format!("there is no context {parent}"))?;
         let existing = self.engine_id(client, id);
         let engine_id = match existing {
             Some(engine_id) => engine_id,
-            None if self.last + 1 >= FIRST_SESSION_CONTEXT => {
+            None if self.last + 1 >= FIRST_SCOPE_CONTEXT => {
                 return Err("there are too many contexts".into());
             }
             None => self.last + 1,
@@ -121,9 +171,37 @@ impl ClientContexts {
         Ok(engine_id)
     }
 
+    /// Moves the contexts clients made right below the engine's context
+    /// `from` (a scope about to go) below `to`, with their values and what
+    /// they have in view.
+    pub fn reparent(&mut self, engine: &mut Engine, from: ContextId, to: ContextId) {
+        let below: Vec<ContextId> = self
+            .made
+            .iter()
+            .filter(|(_, m)| m.parent == from)
+            .map(|(&engine_id, _)| engine_id)
+            .collect();
+        for engine_id in below {
+            let values = engine
+                .context_values(engine_id)
+                .cloned()
+                .unwrap_or_default();
+            let moved =
+                engine.set_context(engine_id, to, values, Priority::Foreground, BTreeSet::new());
+            if moved.is_ok()
+                && let Some(made) = self.made.get_mut(&engine_id)
+            {
+                made.parent = to;
+            }
+        }
+    }
+
     /// Drops context `id` of `client` and those below it.
     pub fn drop(&mut self, engine: &mut Engine, client: u64, id: ContextId) {
-        if let Some(engine_id) = self.engine_id(client, id).filter(|&e| e != ROOT) {
+        if let Some(engine_id) = self
+            .engine_id(client, id)
+            .filter(|e| self.made.contains_key(e))
+        {
             engine.drop_context(engine_id);
             self.prune(engine);
         }
@@ -155,7 +233,10 @@ impl ClientContexts {
         nodes: BTreeSet<String>,
         visible: BTreeSet<String>,
     ) {
-        let Some(engine_id) = self.engine_id(client, id).filter(|&e| e != ROOT) else {
+        let Some(engine_id) = self
+            .engine_id(client, id)
+            .filter(|e| self.made.contains_key(e))
+        else {
             return;
         };
         if let Some(made) = self.made.get_mut(&engine_id) {
@@ -169,20 +250,34 @@ impl ClientContexts {
     /// Gives the engine another graph, which drops the contexts below the root,
     /// and sets those made here again with the same ids: their values go to the
     /// parameters of the same label and type. A context one of whose parameters
-    /// is no longer there is dropped, with those below it.
+    /// is no longer there is dropped, with those below it. Of a session with
+    /// scopes, which are to be made again before, [`Self::keep`] and
+    /// [`Self::set_again`] are the parts.
     pub fn set_graph(&mut self, engine: &mut Engine, graph: Graph) {
-        let order = self.parents_first(|_| true);
-        let saved: Vec<(ContextId, Values)> = order
-            .iter()
-            .map(|&engine_id| {
-                let values = engine.context_values(engine_id).into_iter().flatten();
-                let values = values
-                    .map(|(&key, text)| (engine.parameter_identity(key), text.clone()))
-                    .collect();
-                (engine_id, values)
-            })
-            .collect();
+        let kept = self.keep(engine);
         engine.set_graph(graph);
+        self.set_again(engine, kept);
+    }
+
+    /// The values of the contexts made here, before the engine is given
+    /// another graph.
+    pub fn keep(&self, engine: &Engine) -> Kept {
+        let order = self.parents_first(|_| true);
+        let saved = order.iter().map(|&engine_id| {
+            let values = engine.context_values(engine_id).into_iter().flatten();
+            let values = values
+                .map(|(&key, text)| (engine.parameter_identity(key), text.clone()))
+                .collect();
+            (engine_id, values)
+        });
+        Kept(saved.collect())
+    }
+
+    /// Sets the contexts made here again with the same ids, once the engine
+    /// has another graph (and the contexts they are below are there again):
+    /// see [`Self::set_graph`].
+    pub fn set_again(&mut self, engine: &mut Engine, kept: Kept) {
+        let saved = kept.0;
         let keys: HashMap<Identity, ParamKey> = engine
             .graph()
             .parameter_keys()
@@ -217,9 +312,11 @@ impl ClientContexts {
 
     /// The contexts `client` made, as it calls them, parents first.
     pub fn snapshots(&self, engine: &Engine, client: u64) -> Vec<ContextSnapshot> {
-        let client_id = |engine_id: ContextId| match engine_id {
-            ROOT => ROOT,
-            engine_id => self.made.get(&engine_id).map_or(ROOT, |m| m.id),
+        let client_id = |engine_id: ContextId| match self.made.get(&engine_id) {
+            Some(made) => made.id,
+            None if engine_id != self.main && self.scopes.contains(&engine_id) => engine_id,
+            // The root of the client is the main scope.
+            None => ROOT,
         };
         self.parents_first(|m| m.client == client)
             .into_iter()
@@ -233,6 +330,8 @@ impl ClientContexts {
                     params: engine.params_in(engine_id).unwrap_or_default(),
                     nodes: engine.node_states_in(engine_id).unwrap_or_default(),
                     cached: engine.cached_in(engine_id),
+                    selected: engine.selected_in(engine_id).to_vec(),
+                    annotations: BTreeMap::new(),
                 }
             })
             .collect()
@@ -241,7 +340,12 @@ impl ClientContexts {
     /// The engine's ids of the contexts made here which `which` accepts, each
     /// after its parent.
     fn parents_first(&self, which: impl Fn(&Made) -> bool) -> Vec<ContextId> {
-        let mut order = vec![ROOT];
+        // Those below a context which is not made here (the main one, say).
+        let tops = self
+            .made
+            .iter()
+            .filter(|(_, m)| !self.made.contains_key(&m.parent));
+        let mut order: Vec<ContextId> = tops.map(|(&engine_id, _)| engine_id).collect();
         let mut i = 0;
         while i < order.len() {
             let parent = order[i];
@@ -249,7 +353,6 @@ impl ClientContexts {
             order.extend(children.map(|(&engine_id, _)| engine_id));
             i += 1;
         }
-        order.remove(0);
         order.retain(|engine_id| which(&self.made[engine_id]));
         order
     }
@@ -351,6 +454,52 @@ mod tests {
         contexts.drop(&mut engine, 1, 1);
         assert!(contexts.snapshots(&engine, 1).is_empty() && !engine.has_context(a));
         assert!(!contexts.leave(&mut engine, 1));
+    }
+
+    #[test]
+    fn scopes_are_named_by_their_contexts_and_what_is_below_one_which_goes_moves_up() {
+        let mut engine = engine(false);
+        let mut contexts = ClientContexts::default();
+        let (above, below) = (FIRST_SCOPE_CONTEXT, FIRST_SCOPE_CONTEXT + 1);
+        let empty = || BTreeMap::new();
+        let made = |engine: &mut Engine, id, parent| {
+            engine.set_context(id, parent, empty(), Priority::Foreground, BTreeSet::new())
+        };
+        made(&mut engine, above, ROOT).unwrap();
+        made(&mut engine, below, above).unwrap();
+        // Not a scope yet: it is not a context a client may name.
+        assert!(contexts.set(&mut engine, 1, 1, above, Vec::new()).is_err());
+        contexts.set_scope_contexts([above, below]);
+        assert_eq!(contexts.engine_id(1, below), Some(below));
+        assert_eq!(contexts.client_id(2, below), Some(below));
+        // Ids of scopes are not for clients to make contexts of.
+        assert!(
+            contexts
+                .set(&mut engine, 1, above, ROOT, Vec::new())
+                .is_err()
+        );
+
+        let a = contexts.set(&mut engine, 1, 1, below, vec![(P, value("2"))]);
+        let b = contexts.set(&mut engine, 2, 1, below, Vec::new());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(engine.context_parent(a), Some(below));
+        assert_eq!(contexts.snapshots(&engine, 1)[0].parent, below);
+        // The main scope is what a client calls the root.
+        contexts.set_main(above);
+        assert_eq!(contexts.engine_id(1, ROOT), Some(above));
+        assert_eq!(contexts.engine_id(1, above), Some(above));
+
+        contexts.reparent(&mut engine, below, above);
+        assert_eq!(engine.context_parent(a), Some(above));
+        assert_eq!(engine.context_parent(b), Some(above));
+        assert_eq!(contexts.snapshots(&engine, 1)[0].parent, ROOT);
+        assert_eq!(contexts.snapshots(&engine, 1)[0].values, [(P, value("2"))]);
+        // The scope goes, the contexts do not.
+        engine.drop_context(below);
+        contexts.set_scope_contexts([above]);
+        assert!(engine.has_context(a) && engine.has_context(b));
+        assert_eq!(contexts.engine_id(1, below), None);
+        assert_eq!(contexts.snapshots(&engine, 2)[0].values, []);
     }
 
     #[test]

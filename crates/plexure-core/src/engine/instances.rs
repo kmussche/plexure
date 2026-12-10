@@ -1,6 +1,6 @@
 //! The states of what is computed. An [`Instance`] is a node with the values of
-//! exactly what its result depends on; every context (the root, which the inputs
-//! panel shows, and the contexts below it) resolves each node to one
+//! exactly what its result depends on; every context (the root and the
+//! contexts below it) resolves each node to one
 //! ([`Resolved`]). States are kept per instance, and what a context sees of a
 //! node is the state of the instance it resolves to: contexts resolving a node
 //! to the same instance share its state. A node a context cannot resolve to an
@@ -24,7 +24,9 @@ use std::sync::OnceLock;
 /// others for those they set, taking the rest from their parent.
 pub type ContextId = u32;
 
-/// The context the inputs panel shows.
+/// The top of the tree of contexts. It is the main context unless another one
+/// is named (see `Engine::set_main`): a session names its scope `/Default`,
+/// and nothing sets values in the root then, which so has the defaults.
 pub const ROOT: ContextId = 0;
 
 /// What is computed: a node, with what its result depends on.
@@ -97,7 +99,10 @@ pub(super) struct Instances {
     states: HashMap<Instance, InstanceState>,
     /// What each context resolves the nodes to. There is always the root.
     contexts: BTreeMap<ContextId, Resolution>,
-    /// The states the root sees, by node, made when asked for.
+    /// The main context (see `Engine::set_main`), whose states [`Self::states`]
+    /// are; the root while it is not there.
+    main: ContextId,
+    /// The states the main context sees, by node, made when asked for.
     view: OnceLock<Vec<NodeState>>,
 }
 
@@ -114,13 +119,33 @@ impl Instances {
         Self {
             states: HashMap::new(),
             contexts: BTreeMap::from([(ROOT, Resolution::new(nodes))]),
+            main: ROOT,
             view: OnceLock::new(),
+        }
+    }
+
+    /// Makes `context` the main one, whose states [`Self::states`] are.
+    pub(super) fn set_main(&mut self, context: ContextId) {
+        if self.main != context {
+            self.main = context;
+            self.view.take();
+        }
+    }
+
+    /// The main context if it is there, else the root.
+    fn here(&self) -> ContextId {
+        match self.contexts.contains_key(&self.main) {
+            true => self.main,
+            false => ROOT,
         }
     }
 
     /// Adds a context, which resolves nothing yet; nothing if it is there.
     pub(super) fn add_context(&mut self, context: ContextId) {
         let nodes = self.len();
+        if context == self.main {
+            self.view.take();
+        }
         self.contexts
             .entry(context)
             .or_insert_with(|| Resolution::new(nodes));
@@ -396,15 +421,13 @@ impl Instances {
         })
     }
 
-    /// The states of all nodes in the root, in order.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (NodeId, &NodeState)> {
-        self.iter_in(ROOT)
-    }
-
-    /// The states of all nodes in the root, by node.
+    /// The states of all nodes in the main context (in the root while it is
+    /// not there), by node.
     pub(super) fn states(&self) -> &[NodeState] {
-        self.view
-            .get_or_init(|| self.iter().map(|(_, s)| s.clone()).collect())
+        self.view.get_or_init(|| {
+            let states = self.iter_in(self.here());
+            states.map(|(_, s)| s.clone()).collect()
+        })
     }
 
     /// Whether the result of `run` is what a node has, in any context.

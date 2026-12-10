@@ -3,7 +3,7 @@
 //! database. A [`Job`] says which nodes (only those which keep results) and,
 //! for some of the parameters they depend on, which values; the Cartesian
 //! product of those is computed, one combination after the other, each in a
-//! context of its own below the root (see `engine.rs`) with
+//! context of its own below the job's scope (see `scopes.rs`, `engine.rs`) with
 //! [`Priority::Background`], so that it gives way to what the user does.
 //!
 //! A job names nodes and parameters as they are across reloads (by name, and
@@ -18,8 +18,9 @@ pub use export::{
 };
 
 use crate::contexts::FIRST_SESSION_CONTEXT;
-use crate::engine::{ContextId, Engine, Flushes, NodeState, Param, Priority, ROOT};
+use crate::engine::{ContextId, Engine, Flushes, NodeState, Param, Priority};
 use crate::graph::{Graph, NodeId, ParamKey};
+use crate::scopes::{Identity, ScopeId, ScopeTree};
 use crate::value::{Kind, Limits, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,6 +103,11 @@ pub struct Job {
     /// at the time of writing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The scope (by id) whose values the combinations take for what the axes
+    /// do not set: they are contexts below it. `None` is the main scope, where
+    /// the engine computes what nothing demands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeId>,
 }
 
 fn one() -> u32 {
@@ -120,6 +126,7 @@ impl Default for Job {
             parallel: 1,
             exports: Vec::new(),
             base: None,
+            scope: None,
         }
     }
 }
@@ -167,6 +174,10 @@ pub struct JobStatus {
     /// discarded).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<PendingFile>,
+    /// The path of the job's scope, as the session has it now: filled in by
+    /// the session, which owns the scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl JobStatus {
@@ -795,6 +806,13 @@ struct Running {
     /// Files which exist with other bytes, kept until confirmed or discarded:
     /// of this pass.
     held: Vec<HeldFile>,
+    /// A job run once keeps the values it started with: those in effect in
+    /// its scope then, by identity, set in every combination whatever the
+    /// scope has later. Empty for automatic jobs, which follow the scope.
+    frozen: Vec<(Identity, Option<String>)>,
+    /// What an automatic job last saw of the values in effect in its scope
+    /// (those its axes set left out), to start over when they change.
+    seen: Option<Vec<(Identity, Option<String>)>>,
 }
 
 /// A file of a pass which waits for the user.
@@ -838,6 +856,8 @@ impl Running {
             exports: Vec::new(),
             export_failures: Vec::new(),
             held: Vec::new(),
+            frozen: Vec::new(),
+            seen: None,
         }
         .with_exports()
     }
@@ -1141,6 +1161,49 @@ impl Jobs {
         automatic.map(|r| r.job.clone()).collect()
     }
 
+    /// Has the job `id`, run once, keep `values` (as [`ScopeTree::effective`]
+    /// gives them for its scope) whatever its scope has later; whether there
+    /// is such a job.
+    pub fn keep_values(&mut self, id: JobId, values: Vec<(Identity, Option<String>)>) -> bool {
+        let found = self.list.iter_mut().find(|r| r.job.id == id);
+        found.map(|r| r.frozen = values).is_some()
+    }
+
+    /// The titles of the jobs using scope `scope`: those with it as their
+    /// scope, and those with none while `scope` is the main scope `main`.
+    pub fn using(&self, scope: ScopeId, main: Option<ScopeId>) -> Vec<String> {
+        let uses = |r: &&Running| r.job.scope.or(main) == Some(scope);
+        self.list.iter().filter(uses).map(|r| r.job.title()).collect()
+    }
+
+    /// Notes the values in effect in the scope of every automatic job: when
+    /// they changed, in the scope or above it (or by moving it), the job goes
+    /// over its combinations again. Those its axes set do not count. Called
+    /// before [`Self::advance`], with the tree as it is now.
+    pub fn scopes_changed(&mut self, tree: &ScopeTree) {
+        for running in self.list.iter_mut().filter(|r| r.job.automatic) {
+            let Some(scope) = running.job.scope.or(tree.main_scope()) else {
+                continue;
+            };
+            let axes: BTreeSet<Identity> = running
+                .job
+                .axes
+                .iter()
+                .map(|a| (a.label.clone(), a.ty.clone()))
+                .collect();
+            let mut now = tree.effective(scope);
+            now.retain(|(identity, _)| !axes.contains(identity));
+            match &running.seen {
+                Some(seen) if *seen == now => {}
+                Some(_) => {
+                    running.restart();
+                    running.seen = Some(now);
+                }
+                None => running.seen = Some(now),
+            }
+        }
+    }
+
     /// Pauses a job or has it go on; whether there is such a job.
     pub fn pause(&mut self, id: JobId, paused: bool) -> bool {
         let found = self.list.iter_mut().find(|r| r.job.id == id);
@@ -1391,8 +1454,26 @@ impl Jobs {
                 };
                 let context = FIRST_SESSION_CONTEXT.max(self.last_context + 1);
                 self.last_context = context;
-                let values = resolved.combination(index).into_iter();
-                let values = values.map(|(key, value)| (key, Some(value))).collect();
+                // What the scope had when a job run once started stays, whatever
+                // it has later; the axes come over it.
+                let mut values: BTreeMap<ParamKey, Option<String>> = BTreeMap::new();
+                if !running.frozen.is_empty() {
+                    let keys = engine.graph().parameter_keys();
+                    let identities: BTreeMap<Identity, ParamKey> = keys
+                        .into_iter()
+                        .map(|key| (engine.parameter_identity(key), key))
+                        .collect();
+                    for (identity, text) in &running.frozen {
+                        if let Some(&key) = identities.get(identity)
+                            && engine.fits(key, text)
+                        {
+                            values.insert(key, text.clone());
+                        }
+                    }
+                }
+                for (key, value) in resolved.combination(index) {
+                    values.insert(key, Some(value));
+                }
                 let underway = Underway {
                     context,
                     index,
@@ -1401,7 +1482,12 @@ impl Jobs {
                     outcome: None,
                 };
                 let confirmed = resolved.confirmed.clone();
-                match engine.set_context(context, ROOT, values, Priority::Background, confirmed) {
+                // Below its scope, whose values it takes for the others.
+                let parent = match running.job.scope {
+                    Some(scope) => ScopeTree::context(scope),
+                    None => engine.main(),
+                };
+                match engine.set_context(context, parent, values, Priority::Background, confirmed) {
                     Ok(()) => {
                         let graph = engine.graph();
                         let names = resolved.targets.iter();
@@ -1476,6 +1562,7 @@ impl Jobs {
                             combination: h.combination.clone(),
                         })
                         .collect(),
+                    scope: None,
                 }
             })
             .collect()

@@ -1,6 +1,6 @@
 # 0024 Jobs are background contexts of the session, kept in the database, and write exports
 
-- Status: accepted
+- Status: accepted; in part replaced by 0031 (combinations below the root)
 - Date: 2026-12-08
 - Commit: feat: jobs write images and plots to files
 - Replaces: 0010

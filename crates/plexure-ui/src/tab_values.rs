@@ -1,32 +1,32 @@
-//! Parameter values fixed per tab. A table, image, plot or value tab can show its
-//! node with values of its own instead of those of the inputs: it is shown from a
-//! context of its own (see "Contexts" in the specification), a child of the root
-//! which sets the values fixed and takes all others from there. Tabs are told
-//! apart by [`Target::instance`], so that one node can be open in several, each
-//! with other values.
+//! Tabs as leaves of the tree of scopes. A table, image, plot or value tab is a
+//! scope of its own, a leaf below the scope it was opened from ([`crate::scopes`]):
+//! it shows its node from a context of the session ("Contexts" in the
+//! specification) which sets the parameter values the tab fixes and takes all
+//! others from its scope, and those above it. A tab sets nothing at first;
+//! "📌 Values" sets values in it. Tabs are told apart by [`Target::instance`], so
+//! that one node can be open in several, each with other values.
 //!
 //! The app works out which contexts it needs from the open tabs every frame
 //! ([`PlexureApp::sync_contexts`]) and tells the session what differs from what it
-//! told before, so that closing a tab, a reload, a restart or a new connection need
-//! nothing of their own. The parent is the context of the scope the tab was
-//! opened from ([`crate::scopes`]), or the root; scopes are contexts too, made
-//! here with those of tabs, parents first.
+//! told before, so that closing a tab, moving it to another scope, a reload, a
+//! restart or a new connection need nothing of their own. A tab of a node which
+//! browsers compute, in the main scope and with no values, is shown from the main
+//! scope itself, where the browser computes it.
 //!
 //! What the user does in such a tab acts in its context: Recompute, Confirm,
-//! Resume, selecting a row (which fixes what it sets). Metadata editing and debug
-//! display are of the root only.
+//! Resume, selecting a row (which fixes what it sets), editing metadata.
+//! Debug display is of the main scope only.
 
 use crate::dock::Tab;
 use crate::live_view::warning_symbol;
 use crate::persist::pairs;
-use crate::scopes::ScopeId;
+use crate::scopes::{ScopeId, address};
 use crate::value_view::{Target, split_key};
 use crate::{PlexureApp, Request, icons, live_view};
 use egui::{Context, Ui};
 use plexure_core::{
-    RunContext,
-    ContextId, Graph, NodeId, NodeState, Param, ParamKey, ParamState, ROOT_CONTEXT, Snapshot,
-    UiAction,
+    ContextId, Graph, NodeAnnotations, NodeId, NodeState, Param, ParamKey, ParamState,
+    ROOT_CONTEXT, RunContext, Selected, Snapshot, UiAction,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -48,26 +48,24 @@ static PENDING: NodeState = NodeState::Pending;
 /// session changed itself from what it was told.
 const LATELY: usize = 8;
 
-/// The parameter values a tab fixes.
+/// The parameter values a tab fixes, and the scope it is in.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Fixed {
     #[serde(with = "pairs")]
     pub values: FixedValues,
-    /// The scope the tab was opened from, `None` for the root: the values it
-    /// does not fix are those of the scope.
+    /// The scope the tab is a leaf of: the values it does not fix are those of
+    /// that scope. `None` until the tab is first told to the session, when it is
+    /// the scope the inputs show.
     pub scope: Option<ScopeId>,
     /// A title the user gave the tab instead of the name of the node; the
     /// marks for scope and values stay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The context of that scope while it has one, set with the contexts.
+    /// The app's id of the context of the tab, given while it is open (but of
+    /// a tab shown from the main scope itself).
     #[serde(skip)]
-    parent: Option<ContextId>,
-    /// The app's id of the context of the tab, given while it is open with
-    /// values, and kept while it is.
-    #[serde(skip)]
-    id: Option<ContextId>,
+    pub(crate) id: Option<ContextId>,
     /// Why values were dropped, said in the tab.
     #[serde(skip)]
     dropped: Vec<String>,
@@ -77,11 +75,9 @@ pub(crate) struct Fixed {
 }
 
 impl Fixed {
-    /// The context of the app the tab is shown from: its own with values,
-    /// else that of its scope; `None` is the root.
+    /// The context of the app the tab is shown from; `None` is the main scope.
     pub fn context(&self) -> Option<ContextId> {
-        let own = self.id.filter(|_| !self.values.is_empty());
-        own.or(self.parent)
+        self.id
     }
 
     pub fn with(values: FixedValues, scope: Option<ScopeId>) -> Self {
@@ -99,16 +95,26 @@ impl Fixed {
             ..Self::with(values, scope)
         }
     }
+
+    /// What closing the tab does: its values and title go with it, and its
+    /// scope, which a tab opened again gets anew.
+    pub fn close(&mut self) {
+        self.scope = None;
+        self.values.clear();
+        self.title = None;
+        self.id = None;
+        self.dropped.clear();
+        self.editing = false;
+    }
 }
 
-/// Where an editor of a parameter writes: the inputs (the root), or the values
-/// a tab fixes.
+/// Where an editor of a parameter writes: the scope the inputs show, or the
+/// values a tab fixes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Dest {
+    /// The scope the inputs show.
     Root,
     Tab(Tab),
-    /// What a scope sets itself.
-    Scope(ScopeId),
 }
 
 /// A context the app needs.
@@ -143,6 +149,9 @@ pub(crate) struct Contexts {
     told: BTreeMap<ContextId, Told>,
     /// The values snapshots said each context sets, as of the last one.
     seen: BTreeMap<ContextId, Values>,
+    /// What the session was told is in view in scopes (the one the inputs show),
+    /// by their address, with the graph version.
+    scope_demand: BTreeMap<ContextId, (u64, BTreeSet<String>)>,
 }
 
 impl Contexts {
@@ -168,6 +177,7 @@ impl Contexts {
         self.seen = (snapshot.contexts.iter())
             .map(|c| (c.id, c.values.clone()))
             .collect();
+        self.scope_demand.clear();
         let made = snapshot.contexts.iter().map(|c| c.id).max();
         self.last = self.last.max(made.unwrap_or(ROOT_CONTEXT));
     }
@@ -177,6 +187,7 @@ impl Contexts {
     pub fn forget(&mut self) {
         self.told.clear();
         self.seen.clear();
+        self.scope_demand.clear();
     }
 }
 
@@ -251,15 +262,15 @@ fn icon_and_name(app: &PlexureApp, tab: &Tab) -> Option<(String, String)> {
 }
 
 /// The short title of a table, image or value tab: its icon, its name (or
-/// the title the user gave it), ` · scope` if it is of one, ` 📌n` for the
-/// values it fixes, and ` (k)` for a duplicate with neither. At most
-/// [`TITLE_LENGTH`] characters.
+/// the title the user gave it), ` · scope` while there are several scopes,
+/// ` 📌n` for the values it fixes, and ` (k)` for a duplicate with neither. At
+/// most [`TITLE_LENGTH`] characters.
 pub(crate) fn short_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
     let (icon, name) = icon_and_name(app, tab)?;
     let fixed = app.fixed(tab);
     let name = fixed.and_then(|f| f.title.as_deref()).unwrap_or(&name);
-    let scope = fixed.and_then(|f| f.scope);
-    let scope = scope.map(|s| format!(" · {}", app.scopes.name(Some(s))));
+    let scope = fixed.and_then(|f| f.scope).filter(|_| app.several_scopes());
+    let scope = scope.map(|s| format!(" · {}", app.scope_name(Some(s))));
     let values = fixed.map(|f| f.values.len()).filter(|n| *n > 0);
     let values = values.map(|n| format!(" {}{n}", icons::PIN));
     let marks = match (scope, values) {
@@ -290,10 +301,8 @@ pub(crate) fn details(app: &PlexureApp, tab: &Tab) -> Option<String> {
     };
     let mut lines = vec![format!("{name} ({kind})")];
     let fixed = app.fixed(tab);
-    if let Some(scope) = fixed.and_then(|f| f.scope) {
-        let path = std::iter::once(None).chain(app.scopes.path(Some(scope)).into_iter().map(Some));
-        let names: Vec<&str> = path.map(|id| app.scopes.name(id)).collect();
-        lines.push(format!("Scope: {}", names.join(" › ")));
+    if let Some(scope) = fixed.and_then(|f| f.scope).and_then(|s| app.scope(s)) {
+        lines.push(format!("Scope: {}", scope.path));
     }
     if let Some(fixed) = fixed.filter(|f| !f.values.is_empty()) {
         lines.push(format!("Fixed values: {}", summary(&fixed.values, ", ")));
@@ -304,14 +313,14 @@ pub(crate) fn details(app: &PlexureApp, tab: &Tab) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// The colour a result tab is tinted with: that of its scope, or a neutral one
-/// when it only fixes values; none for the others.
+/// The colour a result tab is tinted with: that of its scope while there are
+/// several, or a neutral one when it only fixes values; none for the others.
 pub(crate) fn tint(app: &PlexureApp, tab: &Tab) -> Option<egui::Color32> {
     let fixed = app.fixed(tab)?;
     match fixed.scope {
-        Some(scope) => Some(crate::scopes::Scopes::color(scope)),
-        None if !fixed.values.is_empty() => Some(egui::Color32::from_rgb(130, 140, 160)),
-        None => None,
+        Some(scope) if app.several_scopes() => Some(crate::scopes::color(scope)),
+        _ if !fixed.values.is_empty() => Some(egui::Color32::from_rgb(130, 140, 160)),
+        _ => None,
     }
 }
 
@@ -364,9 +373,11 @@ fn below(told: &BTreeMap<ContextId, Told>, id: ContextId) -> Vec<ContextId> {
     found
 }
 
-/// Ids of contexts, each after its parent.
+/// Ids of contexts, each after its parent; a parent which is none of them (a
+/// scope) is the session's.
 fn parents_first(wanted: &BTreeMap<ContextId, Wanted>) -> Vec<ContextId> {
-    let mut order = vec![ROOT_CONTEXT];
+    let tops = wanted.iter().filter(|(_, w)| !wanted.contains_key(&w.parent));
+    let mut order: Vec<ContextId> = tops.map(|(&id, _)| id).collect();
     let mut i = 0;
     while i < order.len() {
         let parent = order[i];
@@ -374,7 +385,6 @@ fn parents_first(wanted: &BTreeMap<ContextId, Wanted>) -> Vec<ContextId> {
         order.extend(children.map(|(&id, _)| id));
         i += 1;
     }
-    order.remove(0);
     order
 }
 
@@ -386,7 +396,7 @@ impl PlexureApp {
             RunContext::Root => "the inputs".to_owned(),
             RunContext::Other => "another context".to_owned(),
             RunContext::Own(id) => {
-                let scope = self.scopes.list.iter().find(|s| s.context == Some(id));
+                let scope = self.snapshot.scopes.iter().find(|s| s.context == id);
                 let of_tab = |fixed: &Fixed| fixed.id == Some(id);
                 let tab = (self.tables.iter())
                     .map(|(target, view)| (&target.node, &view.fixed))
@@ -394,7 +404,7 @@ impl PlexureApp {
                     .chain(self.trees.iter().map(|(key, v)| (&key.0, &v.fixed)))
                     .find(|(_, fixed)| of_tab(fixed));
                 match (scope, tab) {
-                    (Some(scope), _) => format!("the scope \"{}\"", self.scopes.name(Some(scope.id))),
+                    (Some(scope), _) => format!("the scope \"{}\"", scope.name),
                     (None, Some((node, _))) => format!("a tab of `{node}` with values of its own"),
                     (None, None) => format!("context {id}"),
                 }
@@ -406,23 +416,53 @@ impl PlexureApp {
         }
     }
 
-    /// The state of node `id` in a context of the app, `None` for the root. A
-    /// context the session has not made yet is about to compute.
+    /// The state of node `id` in a context of the app (or of a scope), `None`
+    /// for the main scope. A context the session has not made yet is about to
+    /// compute.
     pub(crate) fn state_in(&self, id: NodeId, context: Option<ContextId>) -> Option<&NodeState> {
         let Some(context) = context else {
             return self.snapshot.nodes.get(id.0);
         };
-        match self.snapshot.contexts.iter().find(|c| c.id == context) {
-            Some(found) => found.nodes.get(id.0),
-            None => Some(&PENDING),
+        let tab = self.snapshot.contexts.iter().find(|c| c.id == context);
+        let scope = self.snapshot.scopes.iter().find(|s| s.context == context);
+        match (tab, scope) {
+            (Some(found), _) => found.nodes.get(id.0),
+            (None, Some(found)) => found.nodes.get(id.0),
+            (None, None) => Some(&PENDING),
         }
     }
 
-    /// The parameters as a context of the app has them, `None` for the root;
-    /// those of the root until the session made it.
+    /// The parameters as a context of the app (or a scope) has them, `None` for
+    /// the main scope; those of that until the session made it.
     pub(crate) fn params_in(&self, context: Option<ContextId>) -> &[Param] {
-        let found = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
-        found.map_or(&self.snapshot.params, |c| &c.params)
+        let tab = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
+        let scope = context.and_then(|c| self.snapshot.scopes.iter().find(|s| s.context == c));
+        match (tab, scope) {
+            (Some(found), _) => &found.params,
+            (None, Some(found)) => &found.params,
+            (None, None) => &self.snapshot.params,
+        }
+    }
+
+    /// The rows selected in data frames in a context of the app (or a scope).
+    pub(crate) fn selected_in(&self, context: Option<ContextId>) -> &[Selected] {
+        let tab = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
+        let scope = context.and_then(|c| self.snapshot.scopes.iter().find(|s| s.context == c));
+        match (tab, scope) {
+            (Some(found), _) => &found.selected,
+            (None, Some(found)) => &found.selected,
+            (None, None) => &self.snapshot.selected,
+        }
+    }
+
+    /// The records of the nodes which have some for the key values of a
+    /// context of the app (`None`: the main scope).
+    pub(crate) fn annotations_in(
+        &self,
+        context: Option<ContextId>,
+    ) -> &std::collections::BTreeMap<NodeId, NodeAnnotations> {
+        let tab = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
+        tab.map_or(&self.snapshot.annotations, |found| &found.annotations)
     }
 
     pub(crate) fn fixed(&self, tab: &Tab) -> Option<&Fixed> {
@@ -441,7 +481,7 @@ impl PlexureApp {
         }
     }
 
-    fn fixed_mut(&mut self, tab: &Tab) -> Option<&mut Fixed> {
+    pub(crate) fn fixed_mut(&mut self, tab: &Tab) -> Option<&mut Fixed> {
         match tab {
             Tab::Table(target) => self.tables.get_mut(target).map(|v| &mut v.fixed),
             Tab::Image(target) => self.images.get_mut(target).map(|v| &mut v.fixed),
@@ -458,19 +498,15 @@ impl PlexureApp {
         key: ParamKey,
         text: Option<String>,
     ) {
-        if let Dest::Root = dest {
+        let Dest::Tab(tab) = dest else {
             return self.set_parameter(ctx, key, text);
-        }
+        };
         // Such as of a field left because it was disabled.
         if self.offline {
             return;
         }
         let identity = identity(&self.snapshot.graph, key);
-        match dest {
-            Dest::Root => {}
-            Dest::Tab(tab) => self.fix(tab, identity, Some(text)),
-            Dest::Scope(scope) => self.scopes.set(*scope, identity, Some(text)),
-        }
+        self.fix(tab, identity, Some(text));
         ctx.request_repaint();
     }
 
@@ -490,70 +526,57 @@ impl PlexureApp {
         };
     }
 
-    /// Tells the session about the contexts the open tabs and scopes need, if
-    /// that changed: makes those which are new or have other values, parents
+    /// Tells the session about the contexts the open tabs need, if that
+    /// changed: makes those which are new, moved or have other values, parents
     /// first, says what they have in view and drops those nothing needs any
-    /// more. A scope needs a context while the inputs show it or a tab opened
-    /// from it is open, and so do the scopes above it. Values of parameters
-    /// which are gone are dropped, with a warning in the tab or scope.
+    /// more. A tab without a scope goes below the one the inputs show; one whose
+    /// scope was deleted below the one the session moved it to. Values of
+    /// parameters which are gone are dropped, with a warning in the tab. Also
+    /// says what the scope the inputs show has in view, which is all that is not
+    /// on demand, as for the main scope.
     pub(crate) fn sync_contexts(&mut self, ctx: &Context) {
+        let selected = self.selected_scope().map(|s| s.id);
+        let panel = self.selected_scope().filter(|s| !s.main).map(|s| s.context);
         let Self {
             snapshot,
             tables,
             images,
             trees,
             contexts,
-            scopes,
             docking,
             ..
         } = self;
         let graph = &snapshot.graph;
+        let scopes = &snapshot.scopes;
         // While loading, nothing is known of the parameters.
         let keys = (!graph.is_empty()).then(|| keys_by_identity(graph));
-        if let Some(keys) = &keys {
-            for scope in &mut scopes.list {
-                let gone = drop_gone(&mut scope.values, keys);
-                scope.dropped.extend(gone);
+        let main = scopes.iter().find(|s| s.main).map(|s| s.id);
+        // Where the session put a tab whose scope is gone.
+        let moved_to = |id: Option<ContextId>| {
+            let parent = snapshot.contexts.iter().find(|c| Some(c.id) == id)?.parent;
+            match parent == ROOT_CONTEXT {
+                true => main,
+                false => scopes.iter().find(|s| s.context == parent).map(|s| s.id),
             }
-        }
-        // The scopes with something open, and those above them.
-        let open = (tables.values().filter(|v| v.open).map(|v| v.fixed.scope))
-            .chain(images.values().filter(|v| v.open).map(|v| v.fixed.scope))
-            .chain(trees.values().filter(|v| v.open).map(|v| v.fixed.scope))
-            .chain(std::iter::once(scopes.current));
-        let needed: BTreeSet<ScopeId> = open
-            .flatten()
-            .flat_map(|scope| scopes.ancestors(scope))
-            .collect();
-        for scope in &mut scopes.list {
-            scope.context = match needed.contains(&scope.id) {
-                true => Some(*scope.context.get_or_insert_with(|| contexts.allocate())),
-                false => None,
-            };
-        }
-        let of_scope: BTreeMap<ScopeId, ContextId> = (scopes.list.iter())
-            .filter_map(|s| Some((s.id, s.context?)))
-            .collect();
+        };
+        let browsers_compute = !snapshot.computes_browser_nodes;
         let mut wanted = BTreeMap::new();
-        // What the tabs shown from a scope's context have in view.
-        let mut in_view: BTreeMap<ContextId, BTreeSet<String>> = BTreeMap::new();
-        // And of that, what is in a tab in front.
-        let mut in_front: BTreeMap<ContextId, BTreeSet<String>> = BTreeMap::new();
         let mut visit = |tab: Tab, open: bool, fixed: &mut Fixed| {
             let Some(node) = tab_node(&tab) else {
                 fixed.id = None;
-                fixed.parent = None;
                 return;
             };
             if let Some(keys) = &keys {
                 let gone = drop_gone(&mut fixed.values, keys);
                 fixed.dropped.extend(gone);
             }
-            let parent = fixed.scope.and_then(|s| of_scope.get(&s).copied());
-            fixed.parent = parent.filter(|_| open);
             if !open {
                 fixed.id = None;
                 return;
+            }
+            let known = fixed.scope.is_some_and(|s| scopes.iter().any(|x| x.id == s));
+            if !known && !scopes.is_empty() {
+                fixed.scope = moved_to(fixed.id).or(selected);
             }
             // What is drawn on an image is computed there too.
             let demand = shown_with(graph, &tab, node);
@@ -561,20 +584,19 @@ impl PlexureApp {
                 true => demand.clone(),
                 false => BTreeSet::new(),
             };
-            if fixed.values.is_empty() {
+            // Browsers compute the browser nodes of the main scope.
+            let browser = graph.nodes().iter().any(|n| n.name == node && n.browser);
+            if browser && browsers_compute && fixed.values.is_empty() && fixed.scope == main {
                 fixed.id = None;
-                if let Some(parent) = parent {
-                    in_view.entry(parent).or_default().extend(demand);
-                    in_front.entry(parent).or_default().extend(front);
-                }
                 return;
             }
             let id = *fixed.id.get_or_insert_with(|| contexts.allocate());
             let Some(keys) = &keys else {
                 return;
             };
+            let parent = fixed.scope.and_then(|s| scopes.iter().find(|x| x.id == s));
             let context = Wanted {
-                parent: parent.unwrap_or(ROOT_CONTEXT),
+                parent: parent.map_or(ROOT_CONTEXT, address),
                 values: values_of(&fixed.values, keys),
                 demand,
                 front,
@@ -590,33 +612,17 @@ impl PlexureApp {
         for (key, view) in trees.iter_mut() {
             visit(Tab::Value(key.clone()), view.open, &mut view.fixed);
         }
-        if let Some(keys) = &keys {
-            // The inputs show the outputs of their scope: what the root computes
-            // is computed there.
-            let everything: BTreeSet<String> = (graph.nodes().iter())
-                .filter(|n| !graph.on_demand(n.id))
-                .map(|n| n.name.clone())
-                .collect();
-            for scope in &scopes.list {
-                let Some(id) = scope.context else {
-                    continue;
-                };
-                let mut demand = in_view.remove(&id).unwrap_or_default();
-                let front = in_front.remove(&id).unwrap_or_default();
-                if scopes.current == Some(scope.id) {
-                    demand.extend(everything.iter().cloned());
-                }
-                let parent = scope.parent.and_then(|p| of_scope.get(&p).copied());
-                let context = Wanted {
-                    parent: parent.unwrap_or(ROOT_CONTEXT),
-                    values: values_of(&scope.values, keys),
-                    demand,
-                    front,
-                };
-                wanted.insert(id, context);
-            }
-        }
-        let ready = !(self.snapshot.graph.is_empty() || self.snapshot.awaiting_restore);
+        // The outputs of the scope the inputs show: what the main scope
+        // computes is computed there.
+        let everything: BTreeSet<String> = (graph.nodes().iter())
+            .filter(|n| !graph.on_demand(n.id))
+            .map(|n| n.name.clone())
+            .collect();
+        let in_view: BTreeMap<ContextId, BTreeSet<String>> = panel
+            .map(|context| (context, everything))
+            .into_iter()
+            .collect();
+        let ready = !(snapshot.graph.is_empty() || snapshot.awaiting_restore);
         if !ready || !self.connected() {
             return;
         }
@@ -635,8 +641,6 @@ impl PlexureApp {
                 continue;
             }
             self.contexts.seen.remove(&id);
-            // The session drops what is below it too: what is still needed, as
-            // what a deleted scope had below it, is made again.
             for below in below(told, id) {
                 told.remove(&below);
                 self.contexts.seen.remove(&below);
@@ -691,10 +695,48 @@ impl PlexureApp {
                 entry.demand = Some(demand);
             }
         }
+        // In scopes: what the inputs show now, and nothing for the one they
+        // showed before.
+        let shown = &mut self.contexts.scope_demand;
+        let stale: Vec<ContextId> = (shown.keys())
+            .filter(|c| !in_view.contains_key(c))
+            .copied()
+            .collect();
+        for context in stale {
+            shown.remove(&context);
+            if self.snapshot.scopes.iter().any(|s| s.context == context) {
+                backend.send(
+                    ctx,
+                    UiAction::Demand {
+                        graph_version: version,
+                        nodes: BTreeSet::new(),
+                        visible: BTreeSet::new(),
+                        debug: BTreeSet::new(),
+                        context,
+                    },
+                );
+            }
+        }
+        for (context, nodes) in in_view {
+            let now = (version, nodes);
+            if shown.get(&context) != Some(&now) {
+                backend.send(
+                    ctx,
+                    UiAction::Demand {
+                        graph_version: version,
+                        nodes: now.1.clone(),
+                        visible: BTreeSet::new(),
+                        debug: BTreeSet::new(),
+                        context,
+                    },
+                );
+                shown.insert(context, now);
+            }
+        }
     }
 
     /// Takes what the session set in a context itself (a row selected in its
-    /// tab) as values the tab, or the scope, fixes. Called with a new snapshot of the same graph.
+    /// tab) as values the tab fixes. Called with a new snapshot of the same graph.
     pub(crate) fn adopt_context_values(&mut self) {
         let graph = &self.snapshot.graph;
         let mut adopted = Vec::new();
@@ -723,9 +765,6 @@ impl PlexureApp {
             let mut all = tables.chain(images).chain(trees);
             if let Some(fixed) = all.find(|f| f.id == Some(id)) {
                 fixed.values = values;
-            } else if let Some(scope) = self.scopes.list.iter_mut().find(|s| s.context == Some(id))
-            {
-                scope.values = values;
             }
         }
     }
@@ -855,8 +894,8 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
                     whatever the inputs say";
         toggle = button.on_hover_text(hint).clicked();
         if values.is_empty() {
-            ui.weak(match scope {
-                Some(scope) => format!("as in {}", app.scopes.name(Some(scope))),
+            ui.weak(match scope.filter(|_| app.several_scopes()) {
+                Some(scope) => format!("as in {}", app.scope_name(Some(scope))),
                 None => "as in the inputs".to_owned(),
             });
         } else {
@@ -1027,11 +1066,8 @@ impl PlexureApp {
         let context = self.panel_context();
         let cached = match context {
             None => Some(&self.snapshot.cached),
-            Some(c) => self
-                .snapshot
-                .contexts
-                .iter()
-                .find(|s| s.id == c)
+            Some(c) => (self.snapshot.scopes.iter())
+                .find(|s| s.context == c)
                 .map(|s| &s.cached),
         };
         self.snapshot

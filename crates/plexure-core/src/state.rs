@@ -238,6 +238,43 @@ pub struct Snapshot {
     /// the automatic ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<crate::job::JobStatus>,
+    /// The scopes of the file shown (see [`crate::scopes`]), the same for
+    /// every UI: each parent before its children, siblings by name. A UI
+    /// names one by the id of its context ([`ScopeSnapshot::context`]) wherever
+    /// it names a context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<ScopeSnapshot>,
+}
+
+/// A scope, with what its context has (see [`ContextSnapshot`], whose fields
+/// they are likewise).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScopeSnapshot {
+    pub id: crate::scopes::ScopeId,
+    /// What a UI calls its context.
+    pub context: ContextId,
+    pub name: String,
+    /// `None` at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::scopes::ScopeId>,
+    /// `/parent/child`.
+    pub path: String,
+    /// Whether it is the main scope: the one which computes every node not
+    /// on demand, and which what is called the root is.
+    #[serde(default)]
+    pub main: bool,
+    /// What it sets itself, as text; `None` is no value.
+    pub values: Vec<(ParamKey, Option<String>)>,
+    /// All parameters as they are there: set there or taken from above.
+    pub params: Vec<Param>,
+    /// The state of every node there, indexed like the graph.
+    pub nodes: Vec<NodeState>,
+    /// Idle nodes whose result there is kept in memory.
+    #[serde(default)]
+    pub cached: std::collections::BTreeSet<NodeId>,
+    /// The rows selected in data frames there.
+    #[serde(default)]
+    pub selected: Vec<Selected>,
 }
 
 /// A context below the root, as the UI which made it sees it.
@@ -258,6 +295,12 @@ pub struct ContextSnapshot {
     /// Likewise: idle nodes whose result there is kept in memory.
     #[serde(default)]
     pub cached: std::collections::BTreeSet<NodeId>,
+    /// The rows selected in data frames there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<Selected>,
+    /// The records of the nodes which have some, for the key values there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<NodeId, NodeAnnotations>,
 }
 
 impl Snapshot {
@@ -270,8 +313,9 @@ impl Snapshot {
         let snapshot: Self =
             serde_json::from_str(json).map_err(|e| GraphError::Json(e.to_string()))?;
         let nodes = snapshot.graph.nodes().len();
-        let states =
-            std::iter::once(&snapshot.nodes).chain(snapshot.contexts.iter().map(|c| &c.nodes));
+        let states = std::iter::once(&snapshot.nodes)
+            .chain(snapshot.contexts.iter().map(|c| &c.nodes))
+            .chain(snapshot.scopes.iter().map(|s| &s.nodes));
         if states
             .into_iter()
             .any(|s| !s.is_empty() && s.len() != nodes)

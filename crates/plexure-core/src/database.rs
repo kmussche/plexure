@@ -39,6 +39,8 @@ pub const METADATA_FORMATS: &str = "plexure_metadata_format";
 pub const RECENT_TABLE: &str = "plexure_recent";
 /// The table of the jobs saved with a script (see [`crate::job`]).
 pub const JOBS_TABLE: &str = "plexure_jobs";
+/// The table of the scopes of a script (see [`crate::scopes`]).
+pub const SCOPES_TABLE: &str = "plexure_scopes";
 
 /// A value as the database holds it.
 #[derive(Clone, Debug, PartialEq)]

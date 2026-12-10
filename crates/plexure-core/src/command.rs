@@ -14,6 +14,7 @@ use crate::history::{Outcome, RunRecord};
 use crate::image::{ImageContent, ImageInfo};
 use crate::logs::LogRecord;
 use crate::protocol::Output;
+use crate::scopes::ScopeId;
 use crate::state::{Run, Snapshot};
 use crate::job::{JobId, JobStatus, Values};
 use crate::table::{Column, Rows};
@@ -40,8 +41,14 @@ pub enum Command {
     Hello,
     /// How things are now.
     Status,
-    /// Give parameters values, all at once.
-    Set { changes: Vec<Assignment>, wait: f64 },
+    /// Give parameters values, all at once, in the scope `scope` (a path, made
+    /// if missing), else in the main scope, `/Default`.
+    Set {
+        changes: Vec<Assignment>,
+        wait: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
     /// The result of a node, once it and what is upstream of it have settled.
     /// With `with`, for other values than the session's, answered with
     /// [`Answer::Shown`].
@@ -86,8 +93,65 @@ pub enum Command {
     Runs { tail: usize },
     /// The jobs of the file, or what is done with one.
     Job { action: JobAction },
+    /// The scopes of the file, or what is done with one.
+    Scope { action: ScopeAction },
     /// End the session.
     Stop,
+}
+
+/// What `plexure scope` does; scopes are named by their paths, `/parent/child`
+/// (`parent/child` is the same).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum ScopeAction {
+    /// Tells what there is.
+    List,
+    /// Makes a scope, with those above it which are missing; refused if it
+    /// is there.
+    Create { path: String },
+    /// Gives a scope another name (not a path).
+    Rename { path: String, name: String },
+    /// Moves a scope below another (`/` is the top).
+    Move { path: String, to: String },
+    /// Deletes a scope; what was below it moves up.
+    Delete { path: String },
+}
+
+/// A scope as `plexure scope` tells of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScopeReport {
+    pub id: ScopeId,
+    pub path: String,
+    /// Whether it is the main scope, `/Default` when the file was loaded: the
+    /// one which computes everything not on demand.
+    pub main: bool,
+    /// The values it sets itself, by the label of the parameter; `None` is no
+    /// value.
+    pub values: Vec<(String, Option<String>)>,
+}
+
+/// What `plexure scope` prints of the scopes of a file, as a tree.
+pub fn render_scopes(scopes: &[ScopeReport]) -> String {
+    let mut out = String::new();
+    for scope in scopes {
+        let depth = scope.path.matches('/').count().saturating_sub(1);
+        let name = scope.path.rsplit('/').next().unwrap_or_default();
+        let main = if scope.main { " (main)" } else { "" };
+        let values: Vec<String> = scope
+            .values
+            .iter()
+            .map(|(label, text)| format!("{label}={}", text.as_deref().unwrap_or("(no value)")))
+            .collect();
+        let _ = write!(out, "{}{name}{main}", "  ".repeat(depth));
+        if !values.is_empty() {
+            let _ = write!(out, "  {}", values.join(", "));
+        }
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out.push_str("no scopes\n");
+    }
+    out
 }
 
 /// What `plexure job` does.
@@ -112,6 +176,10 @@ pub enum JobAction {
         /// once.
         #[serde(default)]
         save: bool,
+        /// The path of the scope the job is in, made if it is missing; the
+        /// main scope without one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
     },
     /// Ends a job.
     Cancel { id: JobId },
@@ -162,9 +230,13 @@ pub fn render_jobs(jobs: &[JobStatus]) -> String {
         } else {
             format!("{} at a time", job.parallel)
         };
+        let scope = status
+            .scope
+            .as_ref()
+            .map_or_else(String::new, |scope| format!(", in {scope}"));
         let _ = writeln!(
             out,
-            "job {} ({kind}, {state}): {}: {}/{} done, {} failed",
+            "job {} ({kind}, {state}{scope}): {}: {}/{} done, {} failed",
             job.id,
             job.title(),
             status.done,
@@ -210,11 +282,14 @@ pub fn render_jobs(jobs: &[JobStatus]) -> String {
     out
 }
 
-/// What `plexure show --with` adds to [`Command::Show`]: the node is computed
-/// in a context below the root which sets `values`, and goes with it once it is
-/// shown, so that the session's values do not change.
+/// What `plexure show --with` and `--scope` add to [`Command::Show`]: the node
+/// is computed in a context below a scope (`scope`, a path of a scope which is
+/// there; else the main scope) which sets `values`, and goes with it once it is shown, so that the
+/// values of the scopes do not change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShowWith {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub values: Vec<Assignment>,
     /// What to fetch of the result before it goes, if [`fetches`] says so.
     pub content: ContentQuery,
@@ -457,6 +532,8 @@ pub enum Answer {
     },
     /// The jobs of the file.
     Jobs(Vec<JobStatus>),
+    /// The scopes of the file, each after its parent.
+    Scopes(Vec<ScopeReport>),
     Stopped,
     /// Why the command was not done.
     Error(String),

@@ -720,6 +720,7 @@ impl TabViewer for Viewer<'_> {
             ui.close();
         }
         self.rename_entry(ui, tab);
+        crate::scopes::move_tab_entry(self.app, ui, tab);
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {

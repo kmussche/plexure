@@ -877,7 +877,10 @@ mod web {
                         UiAction::SetContext { parent, .. } => *parent,
                         _ => ROOT_CONTEXT,
                     };
-                    if !made.contains(&id) && made.contains(&parent) {
+                    // A parent which is none of this page's contexts is a scope,
+                    // which the session has.
+                    let ready = made.contains(&parent) || !self.contexts.contains_key(&parent);
+                    if !made.contains(&id) && ready {
                         made.push(id);
                         actions.push(set.clone());
                         actions.extend(demand.clone());

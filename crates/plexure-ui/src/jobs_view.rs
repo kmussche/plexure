@@ -8,7 +8,8 @@ use crate::{PlexureApp, Request, icons};
 use egui::{RichText, Ui};
 use plexure_core::job::{self, CONFIRM_ABOVE, ResolvedJob};
 use plexure_core::{
-    Axis, Export, Graph, Job, JobId, JobStatus, JobValues, Param, ParamKey, PendingFile, UiAction,
+    Axis, Export, Graph, Job, JobId, JobStatus, JobValues, Param, ParamKey, PendingFile, ScopeId,
+    UiAction,
 };
 use std::collections::BTreeSet;
 
@@ -115,10 +116,12 @@ struct Editor {
     exports: Vec<Export>,
     /// What their paths are relative to: the root if `None`.
     base: Option<String>,
+    /// The scope the combinations are below.
+    scope: Option<ScopeId>,
 }
 
 impl Editor {
-    fn new(target: Option<String>) -> Self {
+    fn new(target: Option<String>, scope: Option<ScopeId>) -> Self {
         Self {
             editing: None,
             name: String::new(),
@@ -130,10 +133,12 @@ impl Editor {
             many: false,
             exports: Vec::new(),
             base: None,
+            scope,
         }
     }
 
-    fn from_job(job: &Job) -> Self {
+    /// Changes `job`, whose scope is `main` if it has none.
+    fn from_job(job: &Job, main: Option<ScopeId>) -> Self {
         Self {
             editing: Some(job.id),
             name: job.name.clone(),
@@ -145,6 +150,7 @@ impl Editor {
             many: false,
             exports: job.exports.clone(),
             base: job.base.clone(),
+            scope: job.scope.or(main),
         }
     }
 
@@ -159,13 +165,15 @@ impl Editor {
             parallel: self.parallel.max(1),
             exports: self.exports.clone(),
             base: self.base.clone(),
+            scope: self.scope,
         }
     }
 }
 
 /// Opens the editor for a new job of `node`, and the panel.
 pub(crate) fn job_node(app: &mut PlexureApp, node: &str) {
-    app.jobs.editor = Some(Editor::new(Some(node.to_owned())));
+    let scope = app.selected_scope().map(|s| s.id);
+    app.jobs.editor = Some(Editor::new(Some(node.to_owned()), scope));
     app.requests.push(Request::new(Tab::Jobs, false));
 }
 
@@ -182,7 +190,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         let hint = "Compute nodes which keep results for many values of their parameters, \
                     in the background";
         if button.on_hover_text(hint).clicked() {
-            app.jobs.editor = Some(Editor::new(None));
+            let scope = app.selected_scope().map(|s| s.id);
+            app.jobs.editor = Some(Editor::new(None, scope));
         }
     }
     let statuses = app.snapshot.jobs.clone();
@@ -205,6 +214,10 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
         ui.strong(&title);
         let kind = if job.automatic { "automatic" } else { "once" };
         ui.weak(kind);
+        if let Some(scope) = status.scope.as_ref().filter(|_| app.several_scopes()) {
+            ui.weak(format!("in {scope}"))
+                .on_hover_text("The scope whose values it takes");
+        }
         let enabled = app.connected();
         if !status.broken && !status.finished() {
             let (text, hint, paused) = if status.paused {
@@ -232,7 +245,8 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
         if job.automatic {
             let edit = ui.add_enabled(enabled, egui::Button::new("Edit").small());
             if edit.on_hover_text("Change this job").clicked() {
-                app.jobs.editor = Some(Editor::from_job(job));
+                let main = app.main_scope().map(|s| s.id);
+                app.jobs.editor = Some(Editor::from_job(job, main));
             }
             let delete = ui.add_enabled(
                 enabled,
@@ -552,7 +566,11 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         return;
     };
     let graph = app.snapshot.graph.clone();
-    let params = app.snapshot.params.clone();
+    // What the parameters have where the job runs: in its scope.
+    let params = match editor.scope.and_then(|id| app.scope(id)) {
+        Some(scope) => scope.params.clone(),
+        None => app.snapshot.params.clone(),
+    };
     let mut close = false;
     let heading = if editor.editing.is_some() {
         "Change the job"
@@ -568,6 +586,8 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
                 .desired_width(200.0),
         );
     });
+
+    scope_row(app, ui, &mut editor);
 
     ui.label("Nodes to compute:");
     let candidates = job::candidates(&graph);
@@ -649,7 +669,7 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
 
     let offered = job::offered_parameters(&graph, &targets);
     if !offered.is_empty() {
-        ui.label("Parameters: those not given values keep the value of the inputs.");
+        ui.label("Parameters: those not given values keep the value of the scope.");
     }
     egui::Grid::new("job axes").num_columns(2).show(ui, |ui| {
         for &key in &offered {
@@ -750,6 +770,42 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
     if !close {
         app.jobs.editor = Some(editor);
     }
+}
+
+/// The scope the job's combinations are below, chosen from those there are
+/// (only said while there are several).
+fn scope_row(app: &PlexureApp, ui: &mut Ui, editor: &mut Editor) {
+    if !app.several_scopes() {
+        return;
+    }
+    let path = |id: Option<ScopeId>| {
+        let found = id.and_then(|id| app.scope(id));
+        found.map_or_else(|| "?".to_owned(), |s| s.path.clone())
+    };
+    ui.horizontal(|ui| {
+        ui.label("Scope:");
+        let combo = egui::ComboBox::from_id_salt("job scope")
+            .selected_text(path(editor.scope))
+            .show_ui(ui, |ui| {
+                for (scope, _) in app.scope_tree() {
+                    let on = editor.scope == Some(scope.id);
+                    let entry = ui.selectable_label(on, &scope.path);
+                    entry.widget_info(|| {
+                        let what = format!("job in scope {}", scope.path);
+                        egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
+                    });
+                    if entry.clicked() {
+                        editor.scope = Some(scope.id);
+                    }
+                }
+            });
+        combo.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "scope of the job")
+        });
+        combo
+            .response
+            .on_hover_text("The combinations take the values of this scope, and of those above it");
+    });
 }
 
 /// Says how many combinations there are.

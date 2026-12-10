@@ -362,10 +362,9 @@ pub struct PlexureApp {
     jobs: jobs_view::JobsView,
     /// Buttons clicked while drawing the tabs.
     requests: Vec<Request>,
-    /// The contexts of tabs with values of their own and of scopes, as the
-    /// session knows them.
+    /// The contexts of tabs, as the session knows them.
     contexts: tab_values::Contexts,
-    /// The scopes of the file, and the one the inputs show.
+    /// The scope the inputs show (those there are are the session's).
     scopes: scopes::Scopes,
     /// The tab "Duplicate tab" was chosen for, while drawing.
     duplicating: Option<Tab>,
@@ -982,26 +981,35 @@ impl PlexureApp {
             .collect()
     }
 
+    /// Gives a parameter a value in the scope the inputs show.
     fn set_parameter(&mut self, ctx: &Context, key: ParamKey, text: Option<String>) {
         // Such as of a field left because it was disabled.
         if self.offline {
             return;
         }
+        let context = self.panel_address();
         // Shown right away; the next snapshot has the authoritative value.
-        if let Some(param) = self.snapshot.params.iter_mut().find(|p| p.key == key) {
-            param.state.text = text.clone();
+        let scope = self.selected_scope().map(|s| s.id);
+        let found = self.snapshot.scopes.iter_mut().find(|s| Some(s.id) == scope);
+        let main = found.as_ref().is_none_or(|s| s.main);
+        if let Some(scope) = found {
+            match scope.values.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, value)) => value.clone_from(&text),
+                None => scope.values.push((key, text.clone())),
+            }
+            if let Some(param) = scope.params.iter_mut().find(|p| p.key == key) {
+                param.state.text.clone_from(&text);
+                param.state.error = None;
+                param.state.entered = true;
+            }
+        }
+        if main && let Some(param) = self.snapshot.params.iter_mut().find(|p| p.key == key) {
+            param.state.text.clone_from(&text);
             param.state.error = None;
             param.state.entered = true;
         }
         if let Some(backend) = &mut self.backend {
-            backend.send(
-                ctx,
-                UiAction::SetParameter {
-                    key,
-                    text,
-                    context: ROOT_CONTEXT,
-                },
-            );
+            backend.send(ctx, UiAction::SetParameter { key, text, context });
         }
         ctx.request_repaint();
     }
@@ -1220,6 +1228,7 @@ impl PlexureApp {
                 });
             ui.separator();
         }
+        self.show_awaited_scope(ui.ctx().input(|i| i.time));
         self.sync_dock();
         self.forget_shown();
         self.share_overlays(ui);
@@ -1301,7 +1310,7 @@ impl PlexureApp {
     /// computed first.
     fn tell_demand(&mut self, ctx: &Context) {
         let lazy = self.snapshot.graph.has_lazy();
-        // Those with values of their own are in view in their contexts.
+        // Tabs shown from a context of their own are in view there.
         let tables = (self.tables.iter())
             .filter(|(t, v)| v.open && !t.stored && v.fixed.context().is_none());
         let images = (self.images.iter()).filter(|(_, v)| v.open && v.fixed.context().is_none());
@@ -1403,7 +1412,8 @@ impl PlexureApp {
     }
 
     /// Notes that the tab was closed. Of the tabs of one thing, the first is
-    /// kept as it was to be opened again; the others go.
+    /// kept as it was (but for what makes it a scope of its own: its values,
+    /// title and where it is) to be opened again; the others go.
     fn close(&mut self, tab: &Tab) {
         match tab {
             Tab::Files => self.files.open = false,
@@ -1416,19 +1426,23 @@ impl PlexureApp {
             Tab::Value(key) if key.1 > 0 => {
                 self.trees.remove(key);
             }
+            // Its values and title go with it: a tab is a scope of its own.
             Tab::Table(target) => {
                 if let Some(view) = self.tables.get_mut(target) {
                     view.open = false;
+                    view.fixed.close();
                 }
             }
             Tab::Image(target) => {
                 if let Some(view) = self.images.get_mut(target) {
                     view.open = false;
+                    view.fixed.close();
                 }
             }
             Tab::Value(key) => {
                 if let Some(view) = self.trees.get_mut(key) {
                     view.open = false;
+                    view.fixed.close();
                 }
             }
             Tab::Plugin { plugin, key } => {

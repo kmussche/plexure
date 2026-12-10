@@ -141,14 +141,18 @@ talk to a process which holds a session: the native UI, the web server, or a hea
 one. `plexure start
 FILE` makes a **headless session** in a background process, which keeps its Python
 worker, parameter values and results between commands. It computes `browser` nodes
-itself, like the native UI, restores nothing and keeps no state after it ends.
+itself, like the native UI. It restores nothing of what a UI keeps, but the values of its
+scopes are kept with the file, in the database of results (see "Scopes of the session"),
+so that a session started again has them.
 
 | Command | Does |
 | --- | --- |
 | `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--max-runs N` (how many nodes are computed at once, see "Computation"), `--idle-timeout MINUTES` (default 240, 0 never). |
-| `set NAME=VALUE... [--unset NAME]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. |
+| `set NAME=VALUE... [--unset NAME] [--scope PATH]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. The values go into the scope `PATH` (made if it is missing, see "Scopes of the session"), else into the main scope, `/Default`. For a scope other than the main one nothing is waited for, as nothing is computed there unless something has it in view: the status is that of the scope. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
-| `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the root (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
+| `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the main scope (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
+| `show NODE --scope PATH [--with ...]` | The same with the values of the scope `PATH` (which has to be there; `show` makes none): in a context below it, which goes once the node is shown. |
+| `scope [create PATH \| rename PATH NAME \| move PATH TO \| delete PATH]` | Lists the scopes of the file as a tree, with the values each sets itself (the main one marked), or makes one (with those above it which are missing; refused if it is there), gives one another name, moves one below another (`/` is the top) or deletes one. The rules are those of "Scopes of the session". Prints the scopes. |
 | `wait [NODE]` | Waits and prints the status. |
 | `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
 | `runs [--tail N]` | Prints the latest runs which ended and those underway, and how many wait for a place (see "Computation"). |
@@ -413,7 +417,7 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
   browser nodes, for what is declared on it: ⚡ `cache=True`, 🗄 `persist=True`, ✔ `confirm=True`.
   They are those of the rows of the outputs (none for ⚡ and 🗄 while debug display is on; 🗄 crossed
   out where persistence is off, with the reason on hover). Hovering a mark says what it means. The
-  values are those the Outputs show: the root, or the scope chosen in the inputs. A node with a
+  values are those the Outputs show: those of the scope chosen in the inputs. A node with a
   result for them (state done, whatever its origin) has an eye 👁 at the left of its
   header (see "Previews of results in the graph" below); ⚡ is drawn in the accent colour when that result came from the cache and 🗄 when it came
   from the database, otherwise weak. A node nothing shows (lazy, idle) whose result for the values
@@ -428,7 +432,7 @@ which is not a button, and its place is not kept: closed and opened again (or af
 is next to its node again. Clicking the eye again, or the ✖ of the preview, closes it. Not a click on the box: that selects the node. Several can be open; they are
 drawn in the scene over the graph, so they move and zoom with it. They are of the session of the UI
 (by node name, not saved) and close when their node is gone after a reload. What they show is of
-the result the Outputs show (the root, or the scope chosen in the inputs):
+the result the Outputs show (that of the scope chosen in the inputs):
 - an image: a thumbnail, at most 200 points on its longest side (the whole image, index 0, asked
   with an `ImageQuery` and shrunk in the UI);
 - a plot: its picture, asked for with a fixed small `PlotRender` (Agg, 320 × 240 pixels at the
@@ -635,7 +639,7 @@ with the user's values: the same node, under other values, not a copy.
 - **Computing.** The engine computes the source in a **hidden context** below the context
   of the node taking it, which sets the overridden values (see "Contexts"). So results are
   shared: `solve` for `method="exact"` is computed once whether an override, a tab with
-  fixed values or the root asks for it, and what `cache` or `persist` keep of it is found
+  fixed values or a scope asks for it, and what `cache` or `persist` keep of it is found
   by each of them.
 - **Keys.** The overridden values are not columns of the node taking the input; the
   fingerprint of a `persist` node has them (see "Database"), so changing one is another
@@ -988,93 +992,87 @@ again closes the tab if it is in view, and brings it to the front if it is hidde
 another one. A tab whose node is gone after a reload stays, saying so.
 
 ### Values per tab
-A table, image, plot or value tab can **fix parameter values** for itself instead of
-following the inputs, so that one node can be seen with other values side by side (the
-same plot for two `method`s, say). Tabs of stored results and of what a node displayed
-cannot.
+A table, image, plot or value tab is a **leaf scope** (see "Scopes"): it shows its node
+from a context of its own, which takes every value from the scope it was opened from and
+the scopes above, and sets only what the tab fixes, nothing at first. One node can so be
+seen with other values side by side (the same plot for two `method`s, say). Tabs of stored
+results and of what a node displayed have no values of their own.
 
-- The bar at the top of such a tab says what it fixes (or "as in the inputs") and has
-  "📌 Values", which lists the parameters the node's result may depend on (whichever
-  branches are chosen) with a checkbox "fixed" each. A fixed one has a field like that of
-  the inputs (dropdown, checkboxes, text with arrows, path picker, recent values), with
-  what it is fixed to; the others show the value of the inputs. Ticking one fixes the
-  value it has.
-- **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the
-  scope's own name) if it is of one, ` 📌n` (the number of values it fixes) if it fixes
-  any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut at
-  40 characters with "…". Hovering the tab shows everything: the node and what it is
-  (table, plot, image, value), `Scope: root › tuning` (the path), `Fixed values:
-  frequency=2, method=fft`, and `Duplicate 2 of this result`. The context menu of the
-  tab has a field "Title" (Enter applies) and "Reset title": a title the user gave
-  replaces the name of the node, and the marks stay, so that tabs of other values are
-  still told apart. It is kept with the tab across restarts; "Duplicate tab" does not
-  copy it. Panels and plugin tabs keep their titles.
-- **Colours.** A tab of a scope has a background tinted with the colour of the scope (a
-  hue from its id, shown as a dot before its name in the path above the parameters); a
-  tab which only fixes values has one neutral tint; others none. Only the tab itself is
-  tinted, not its contents.
-- "Duplicate tab" (🗐 in the bar, or in the context menu of the tab) opens another tab
-  of the same thing, with the values in effect in the first fixed and shown to be
-  changed. Tabs of one thing are told apart by a number, which the title of a duplicate
-  without scope or values has: `curves (2)`. Closing a duplicate forgets it; the first tab keeps
-  its values while closed and has them again when opened.
-- A tab with fixed values is shown from a context of its own (see "Contexts"), below the
-  root (or the scope it was opened from, see "Scopes"), which sets them and takes every
-  other value from there: changing an input
-  it does not fix reaches it. What does not depend on the values it fixes is shared
-  with the inputs, not computed again. A value its context refuses (see "Limits,
-  choices and defaults") leaves the parameter without a value there, said in its field.
+- The bar at the top of such a tab says what it fixes (or "as in the inputs" while there
+  is one scope, else "as in NAME") and has "📌 Values", which lists the parameters the
+  node's result may depend on (whichever branches are chosen) with a checkbox "fixed"
+  each. A fixed one has a field like that of the inputs (dropdown, checkboxes, text with
+  arrows, path picker, recent values), with what it is fixed to; the others show the value
+  of the scope. Ticking one fixes the value it has.
+- **Where a tab is.** It is made below the scope the inputs show when it is opened and
+  stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
+  another scope (the tree view of the scopes will also do that by dragging). Opening the
+  same thing again from another scope is another tab. Nothing is below a tab. Deleting its
+  scope moves it to the scope above (see "Scopes of the session").
+- **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the scope's
+  own name, while there are several scopes), ` 📌n` (the number of values it fixes) if it
+  fixes any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut
+  at 40 characters with "…". Hovering the tab shows everything: the node and what it is
+  (table, plot, image, value), `Scope: /Default/tuning` (the path), `Fixed values:
+  frequency=2, method=fft`, and `Duplicate 2 of this result`. The context menu of the tab
+  has a field "Title" (Enter applies) and "Reset title": a title the user gave replaces
+  the name of the node, and the marks stay, so that tabs of other values are still told
+  apart. It is kept with the tab across restarts; "Duplicate tab" does not copy it. Panels
+  and plugin tabs keep their titles.
+- **Colours.** A tab has a background tinted with the colour of its scope (a hue from its
+  id, shown as a dot before the name in the path above the parameters) while there are
+  several scopes; with one, a tab which fixes values has a neutral tint and others none.
+  Only the tab itself is tinted, not its contents.
+- "Duplicate tab" (🗐 in the bar, or in the context menu of the tab) opens another tab of
+  the same thing in the same scope, with the values in effect in the first fixed and shown
+  to be changed. Tabs of one thing are told apart by a number, which the title of a
+  duplicate without scope marks or values has: `curves (2)`. **Closing a tab drops its
+  values** and its context; opened again it has none.
+- What does not depend on the values a tab fixes is shared with the scope, not computed
+  again. A value its context refuses (see "Limits, choices and defaults") leaves the
+  parameter without a value there, said in its field.
 - What is done in the tab acts in its context: the bar has Recompute, Confirm when the
   node waits for that there, and Run when it was cancelled there; selecting a row (see
-  "Selecting from results") sets what the row selects there, which so becomes values the
-  tab fixes; what callbacks of an interactive plot set (`setter`) is set there.
-- Of the inputs only: editing metadata (the "Annotations" checkbox of such a tab is
-  disabled, saying why), debug display (🐞 in the bar says that what the node displays
-  with the values of the tab is not kept) and which row is shown as selected.
-- Values are kept per file across restarts and reloads, by the name and type of the
-  parameter (see "Keeping state"). One whose parameter is gone is dropped, with a
-  warning (⚠) in the bar.
+  "Selecting from results") sets what the row selects in the tab, which so fixes those
+  values; what callbacks of an interactive plot set (`setter`) is set in the scope the tab
+  is below, so that it reaches the other tabs of that scope too. Editing metadata
+  ("Annotations" of an image tab) edits the records of the key values the tab has, whatever
+  its scope.
+- Of the main scope only: debug display (🐞 in the bar says that what the node displays
+  with the values of the tab is not kept).
+- Tabs are kept per file across restarts and reloads with their scope (by id) and their
+  values by the name and type of the parameter (see "Keeping state"). One whose parameter
+  is gone is dropped, with a warning (⚠) in the bar. One whose scope is gone is below
+  the scope shown.
 
 ### Scopes
-The inputs panel can show **scopes**: named sets of parameter values in a tree below the
-root, the values of the inputs as they are without scopes. A scope **sets** some
-parameters itself and **inherits** the others from the scope above it (the root at the
-top), so that "tuning" can try another `method` and "fine", below it, also another
-`step`. Without scopes the panel is as described above, with one more button.
+The scopes of the session (see "Scopes of the session") are shown and edited in the inputs
+panel. The UI keeps only which scope it **shows**, saved with the file; the tree is the
+session's, the same in every UI.
 
-- "📑 Scopes", beside "↺ Reset", is a menu: the root and the scopes as a tree, to show
-  one; "+ New scope below" the one shown, which asks for its name first (left empty,
-  `scope N`; not one another scope has) and makes and shows it with "Create" or Enter, or
-  nothing with "Cancel"; and for a scope its name, to be changed, and "Delete scope".
-  Deleting a scope moves what was below it, scopes and tabs opened from it, up to the
-  scope above it, with their own values unchanged.
-- While there are scopes, a path above the parameters says which is shown:
-  `root › tuning › fine`, each part a button showing it.
+- "📑 Scopes", beside "↺ Reset", is a menu: the scopes as a tree, to show one; "+ New
+  scope below" the one shown, which asks for its name first (left empty, `scope N`; not one
+  a sibling has) and makes and shows it with "Create" or Enter, or nothing with "Cancel";
+  and for the one shown its name, to be changed, "Move scope…" (below another scope or to
+  the top, refused as the session refuses) and "Delete scope". Deleting is refused while a
+  job uses the scope, which the session says.
+- While there are several scopes, a path above the parameters says which is shown:
+  `Default › tuning › fine`, each part a button showing it.
 - In a scope, each parameter has its field with the value in effect there. One the scope
   sets is shown as usual, with "↺" to inherit it again; an inherited one is weak and says
-  where it comes from ("from tuning", "from root"). Entering a value, also in the field of
-  an inherited one, sets it in the scope; the root and other scopes keep theirs. "↺ Reset"
-  has the scope set nothing. Inherited is not grayed: gray means "not in use" (see
-  "Conditional bindings").
+  where it comes from ("from tuning", "from Default"). Entering a value, also in the field
+  of an inherited one, sets it in the scope; the others keep theirs. "↺ Reset" has the
+  scope set nothing. Inherited is not grayed: gray means "not in use" (see "Conditional
+  bindings").
 - The outputs show the nodes as computed with the scope's values, and what is done there
   (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
-  shows the scope's values (its title says which: `curves · tuning`, see "Values per tab"); a tab of the same
-  node opened from the root or another scope is another one. Its own fixed values (see
-  "Values per tab") are set below the scope's.
-- Of the root only, as for tabs with values: debug display (disabled in the outputs of a
-  scope, saying why) and editing metadata.
-- Each scope is a context (see "Contexts") setting only its own values, below the context
-  of the scope above it: the tree of scopes is that of contexts. A scope has a context
-  only while the inputs show it or a tab opened from it is open, and so do the scopes
-  above it; the others are only kept. The scope shown has in view what the root computes
-  (every node but lazy ones and those only branches take, see "Lazy nodes") and the
-  nodes of its open tabs; others only those of their tabs.
-- Scopes are kept per file across restarts and reloads (see "Keeping state"), their values
-  by the name and type of the parameter; one whose parameter is gone is dropped, with a
-  warning (⚠) beside the path. They belong to the UI, not the session: the command line
-  sets values in the root or with `show --with`, and each browser tab of the web UI has
-  the scopes of its own. Jobs vary values around the root's, whatever scope the inputs
-  show (see "Jobs").
+  is below it (see "Values per tab").
+- Of the main scope only: debug display (disabled in the outputs of another scope, saying
+  why) and the browser nodes computed by browsers.
+- Which scope a UI shows is its own: two UIs of one session can show different ones, and
+  what one changes in a scope the other sees at once. A scope which is deleted or not there
+  after a reload is replaced by the main scope. The command line addresses scopes by path
+  (see "Command line").
 
 ### Runs
 The Runs view is a table with per row the node, its status, the time of day the run
@@ -1300,18 +1298,16 @@ Kept per root directory:
   files or modules, and which directories are open.
 
 Kept per file (by its full path), also while another file is shown:
-- the values of the parameters, including "unset" and invalid text, matched by name and
-  type as on reload. A value which was entered wins over defaults, also changed ones; one
-  which was not follows the default. For a parameter defined by a node, also what that last
-  returned, until it returns again;
+- the values of the parameters are the session's (see "Scopes of the session"): they are
+  in the database of results, matched by name and type as on reload, and not in the state
+  of the UI;
 - where the boxes of the graph are (placed by the layout or moved), the visible part of the graph
   and the selection;
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open, including those of what nodes displayed,
-  and the parameter values each fixes (see "Values per tab") and the scope it was opened
-  from;
-- the scopes, with what each sets, and which one the inputs show (see "Scopes");
+  and the scope it is below and the parameter values it fixes (see "Values per tab");
+- which scope the inputs show (see "Scopes"; the scopes themselves are the session's);
 - for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns, widths, row numbers and first row of a table; index,
@@ -1321,8 +1317,8 @@ Not kept (but for results of `persist` nodes, see "Caching and persistence"): re
 the figures), text typed but not entered, other scroll
 positions, the stacking order of floating windows and open menus or dropdowns.
 
-Nodes with parameters (directly or upstream) only run once the stored values are there,
-so they never run with other values than before. Nodes without run on load. For `web`,
+Nodes with parameters (directly or upstream) only run once what the UI stored (the
+selected rows) is there, so they never run with other values than before. Nodes without run on load. For `web`,
 this means they wait until a browser has opened the page (or a parameter is set or a file
 chosen through the server).
 
@@ -2010,19 +2006,20 @@ buttons disabled, and the server refuses their changes. `VACUUM` is not run: the
 keeps its size until SQLite reuses the space.
 
 ## Contexts
-The values of the inputs panel are one set of values, the **root context**. A session can
+The values of the inputs panel are those of the **main scope**, `/Default` (see "Scopes
+of the session"): the engine's own root context has none and computes nothing. A session can
 also compute nodes under other values at the same time, without changing what the inputs
-panel shows: in **contexts** below the root. `plexure show NODE --with NAME=VALUE`
+panel shows: in **contexts** below a scope. `plexure show NODE --with NAME=VALUE`
 makes one (see "Command line"), jobs make one per combination (see "Jobs"), and
-frontends can through the actions below: the UI for scopes and tabs with values of their
-own (see "Scopes" and "Values per tab").
+frontends can through the actions below: the UI for its tabs, which are leaves below a
+scope (see "Scopes" and "Values per tab").
 
 | Context | Made by | Below | Seen in snapshots |
 | --- | --- | --- | --- |
-| Scope | the UI, while the inputs show it or a tab opened from it is open | the scope above it, else the root | of that UI |
-| Tab with values | the UI, while the tab is open | the scope it was opened from, else the root | of that UI |
-| `show --with` | the command line, for one command | the root | no |
-| Job combination | the session, until its targets settled | the root | no (the job's status is) |
+| Scope of the session | the session, one per scope | the scope above it, else the engine's root | everyone's (`scopes`) |
+| Tab | the UI, while the tab is open, also with no values of its own | the scope it was opened from | of that UI |
+| `show --with`, `--scope` | the command line, for one command | the scope named, else the main scope | no |
+| Job combination | the session, until its targets settled | the scope of the job | no (the job's status is) |
 | Hidden, for overrides | the engine, while a node needs it | the context of the node taking the input | no |
 
 They nest as the table says: an override in a node shown in a tab of a scope is computed
@@ -2030,13 +2027,14 @@ with the scope's values, the tab's and the overridden ones. Whatever made them, 
 agreeing on the values a node depends on share its result (see "Shared results").
 
 Contexts form a tree. A context **sets** values of some parameters, "no value" among
-them, and **inherits** every other from its parent; the root has them all. Changing a
-value in the root, or in any context above, so reaches every context below which does
-not set that parameter itself. Unsetting a parameter in a context has it inherit again.
+them, and **inherits** every other from its parent; above the top it is the default of
+the parameter. Changing a value in a scope, or in any context above, so reaches every
+context below which does not set that parameter itself. Unsetting a parameter in a
+context has it inherit again.
 
 - A context computes only what it **has in view** (nodes by name) and what that needs,
-  lazy or not: every other node is left alone there. The root computes as described in
-  "Computation" and "Lazy nodes".
+  lazy or not: every other node is left alone there. The main scope computes as
+  described in "Computation" and "Lazy nodes".
 - A value a context sets is checked against the limits of the parameter **in that
   context**. Those of a parameter defined by a node (see "Parameters defined by nodes")
   come from that node computed in the context, which may have other limits, a default of
@@ -2074,17 +2072,58 @@ a run of it is stale (and asked to stop if it can be cancelled, see "Cancellatio
 result is forgotten unless `cache` keeps it. A `persist` result is stored as always, also
 that of a stale run.
 
+### Scopes of the session
+The session keeps the **scopes** of each file it holds: named sets of values in a tree
+with any number of top-level scopes, like directories whose files are named after the
+parameters. Every UI of the session and the command line see the same tree. Each scope
+is a context of the engine, below that of its parent; the top-level ones are below the
+engine's root, which sets nothing and computes nothing.
+
+- A scope **sets** some parameters (also to "no value") and **inherits** the others from
+  the scope above it. The value of a parameter in a scope is found by looking from it
+  upward until a scope sets it; past the top it is the parameter's own default (or what
+  a defining node returned), and without one the parameter has no value, and what needs
+  it waits. "Set to no value" and "not set here" are different things.
+- A scope is named by a **path**, `/parent/child` (`parent/child` is the same: paths
+  start at the top). Names are not empty, have no `/`, and are unique among siblings.
+- When a file is loaded, `/Default` is made if there is no top-level scope of that name.
+  Otherwise it is nothing special, but it is the **main scope**: the one that computes
+  every node not on demand, whose values the commands without a scope
+  set, below which `--with` contexts and jobs without a scope go, and which the browser
+  nodes and debug display are of. It stays the main scope when renamed or moved. When
+  it is deleted nothing is, until `/Default` is made again by a command without a scope or
+  by loading the file again.
+- **Moving** a scope puts it, with what is below it, below another scope or at the top;
+  everything below then inherits from its new parent. It is refused below itself and
+  next to a scope of the same name. **Renaming** is refused for a name a sibling has.
+  **Deleting** moves what was below it, scopes and the contexts UIs made, up to its
+  parent (a scope whose name a sibling there has becomes `name (2)`; contexts of a
+  scope at the top go below the main scope, else they only have the defaults). It is
+  refused while a job uses the scope (see "Jobs"), naming the jobs; a job without a
+  scope uses the main one.
+- The values are kept per file in the database of results (`plexure_scopes`, one
+  document per script, like the jobs; nothing is written while the file has only the
+  `/Default` the session made), by label and type of the parameter, so a value outlives
+  reloads and parameters which are gone for a while. A `.git` clone shares them like it
+  shares results. What the user enters, a row selected or a plot's callback sets is
+  taken into the tree whenever the session publishes. The values a UI used to keep
+  for the inputs are not kept by it any more.
+- Computing: only what is in view in a scope is computed there, and what that needs
+  (UIs say it with `demand` in the scope's context, those of several UIs together); the
+  main scope also computes the nodes nobody has in view. A headless session therefore
+  behaves as it did.
+
 ### What is per context
 - Setting and unsetting a value, selecting a row (`@select` and tables of stored results,
   see "Selecting from results"; the parameters set are those of the context, and the
   selection is kept per context), Recompute, Resume, Confirm and what is in view.
-- Of the root only: **debug display** (a node with it on in the root shares its
+- Of the main scope only: **debug display** (a node with it on there shares its
   computation with no other context), **editing metadata** (changes, drafts, Save and
   Revert; what a node querying a table is given is read with the values of its own
-  context), recent values (what is entered in a context is not remembered), and
-  unselecting. What the callbacks of an interactive plot set (`setter`) is set in the
+  context, and editing is of the key values of the context it is made in), recent
+  values (what is entered in a context is not remembered), and unselecting. What the callbacks of an interactive plot set (`setter`) is set in the
   context the plot is shown in (see "Values per tab").
-- **Browser nodes** are computed by browsers for the root only. In other contexts the
+- **Browser nodes** are computed by browsers for the main scope only. In other contexts the
   server computes them itself (see "Nodes in the browser").
 
 **Hidden contexts.** For an input which overrides parameters (see "Overrides") the engine
@@ -2102,7 +2141,7 @@ given to a context of a client (from 1 up) or of the session (jobs, from `1 << 3
 
 **Priority.** A context is a foreground one or a background one; those of jobs are
 background ones, all others foreground ones. A background context starts a computation only while nothing a
-foreground context (the root among them) wants is running; one which it started goes on
+foreground context (the main scope among them) wants is running; one which it started goes on
 when foreground work comes. Results found in memory or in the database are taken
 meanwhile.
 
@@ -2112,15 +2151,26 @@ web):
 
 | Action | Does |
 | --- | --- |
-| `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the root, by default, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` is no value). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
+| `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the main scope, by default, a scope, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` is no value). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
 | `drop_context {id}` | Drops it and the contexts below it. |
-| `unset_parameter {key, context}` | Has the context inherit the parameter again; nothing in the root. |
-| `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the root if left out, so a client which knows nothing of contexts acts on the root. Of a context, `demand` says what it has in view, by name; its `debug` does not count. |
+| `unset_parameter {key, context}` | Has the context, or the scope, inherit the parameter again. |
+| `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the main scope if left out (`0`), so a client which knows nothing of contexts acts on the main scope. Of a context or scope, `demand` says what it has in view, by name; its `debug` does not count. |
+| `create_scope {parent, name}` | Makes a scope below the scope `parent` (an id of a scope; left out at the top). |
+| `rename_scope {id, name}`, `move_scope {id, parent}`, `delete_scope {id}` | As "Scopes of the session" says. What cannot be done is not, and the session says why on its standard error. |
+
+A scope is named in the `context` of an action, and as the `parent` of a context, by the
+id of its own context (`context` in its snapshot, `1073741824` and the scope's id).
+Contexts of UIs have ids below that; the main scope is also what `0` names.
 
 The query of a frame of an interactive plot (`POST /query?client=ID` on the web) also
 takes a `context`: what the callbacks of the plot set is set there.
 
-Snapshots have `contexts`: those the UI they are for made, parents first, each with its
+Snapshots have `scopes`: every scope of the file, each after its parent, siblings by
+name, the same for every UI: its `id`, `context`, `name`, `parent` (an id of a scope,
+left out at the top), `path`, whether it is the main one, the `values` it sets itself, its
+effective parameters (`params`) and the state of every node there (`nodes`), `cached` and
+`selected` as the snapshot has them for the main scope, whose are the fields of the
+snapshot itself. Snapshots also have `contexts`: those the UI they are for made, parents first, each with its
 `id` and `parent` (as the UI calls them), the `values` it sets, its effective parameters
 (`params`, with their values, limits and use there) and the state of every node there
 (`nodes`). It is left out when there are none. A UI never sees the contexts of another,
@@ -2137,10 +2187,10 @@ and ids of different UIs do not clash: the session maps them.
   are still there (by label and type, as values are kept, see "Keeping state") and what it
   had in view. A context setting a parameter which is gone is dropped, with those below
   it; the UI learns it from the snapshot.
-- Contexts are not saved: after a restart there are none, until the UI makes those of its
-  scopes and tabs with fixed values again, parents first (see "Scopes" and "Values per
-  tab").
-- The web page posts what concerns contexts other than the root (making, dropping and
+- Contexts of UIs are not saved: after a restart there are none, until the UI makes
+  those of its scopes and tabs with fixed values again, parents first (see "Scopes" and
+  "Values per tab"). The scopes of the session are (see "Scopes of the session").
+- The web page posts what concerns contexts other than the main scope (making, dropping and
   acting in them) one after the other, so that the server gets a context before what is
   done in it.
 
@@ -2158,20 +2208,21 @@ the background and without changing the values of the inputs.
   rounded to the digits they are written with), every choice (of a `bool`, an enum, a
   `Literal`, or `choices`), or the recent values (`keep_recent`). Values are checked
   against the limits of the parameter before starting; the job does not start if one
-  is refused. Parameters not given values keep the value of the inputs, and follow it
-  while the job runs. The Cartesian product of the values is computed, in the order
+  is refused. Parameters not given values have the values of the job's scope (see
+  "Scope" below); an automatic job follows them, one run once keeps those it started
+  with. The Cartesian product of the values is computed, in the order
   the parameters were added, the last changing fastest. More than 1000 combinations
   need confirming (the editor asks, the command line wants `--yes`).
 - **Nodes to be confirmed**: every `confirm=True` node a job would run (a target, or
   upstream of one on any branch the combinations can choose), whether or not it keeps
   results, has to be included explicitly. A job cannot start or be saved while one is
   not; including one confirms its calls in every combination of the job.
-- **Running**: each combination is a background context below the root (see "Contexts"),
-  not below a scope the inputs may show, with the combination's values, the included
-  nodes confirmed and the targets in view, dropped when every target is done, failed or
+- **Running**: each combination is a background context below the job's scope (see
+  "Contexts"; "Scope" below), with the combination's values, the included nodes
+  confirmed and the targets in view, dropped when every target is done, failed or
   cannot be computed, and its exports written. At most `parallel` combinations (set in the editor, 1 by default)
   are underway at a time. A combination already kept costs nothing; one equal to the
-  values of the inputs shares their results. A failed combination is counted and told
+  values of its scope shares their results. A failed combination is counted and told
   (its values and why), the job goes on.
 - **Low priority**: a job starts combinations only while nothing a foreground context
   wants is running. When such work comes, it starts no new combinations, and none of
@@ -2186,8 +2237,18 @@ the background and without changing the values of the inputs.
   name, and by label and type; what is gone is left out with a warning in the panel),
   after a Recompute or a Clear of a target or of a node upstream of one, and after a
   restart, an automatic job goes over its
-  combinations again, which computes only what is missing. A `confirm` node which
+  combinations again, which computes only what is missing; so does a change of the values
+  in effect in its scope (in the scope or above it, or moving the scope), but not of those
+  its axes set. A `confirm` node which
   becomes reachable after a reload stops it, with a problem shown, until it is included.
+- **Scope**: a job has a scope (`Job::scope`, by the scope's id, saved with the job): the
+  UI makes it the scope shown in the inputs when the job is made and has a choice of the
+  scopes there are; `plexure job --scope PATH` names it by its path (made if missing,
+  after the job has been checked). Without one it is the main scope. Combinations set
+  only the axes and take every other value from the scope. A job run once keeps the
+  values its scope had when it started, whatever is set there later; moving the scope
+  moves the combinations with it. A scope a job uses cannot be deleted: the refusal names
+  the jobs, which are never deleted with a scope. Jobs started in code use `/Default`.
 - Jobs are per file. Those of a file which is not shown do not start combinations.
 
 ### Exports of jobs
@@ -2246,7 +2307,7 @@ written; an interactive plot is written as the code draws it, not at the tab's z
 - **From a tab** (see "Export from a tab"): an exporter is a job of one combination, which
   fixes every parameter its node depends on in use, the conditions which choose its
   branches included, to the value the tab shows. `StartJob` and `SaveJob` carry
-  `freeze`, the client's id of the context whose values are fixed (0 is the root's); the
+  `freeze`, the client's id of the context whose values are fixed (0 is the main scope's); the
   session replaces the axes by one value each (parameters a node defines are not fixed:
   they follow from the others). Changing the inputs afterwards changes nothing.
 - **Web clients** who may not change the root (see "Changing the root") may start jobs
@@ -2257,7 +2318,8 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   results, which opens the editor with that node): each job with its progress (done
   of total, failed), what is underway, its failures and problems; Pause/Resume,
   Cancel (once) or Dismiss (finished), Edit and Delete (automatic). The editor has the
-  targets, the nodes to be confirmed, the parameters the targets offer with their
+  targets, the scope (a choice while the file has several, the scope shown for a new
+  job), the nodes to be confirmed, the parameters the targets offer with their
   values, the number of combinations, "At once", "Automatic", and Start or Save. For the
   targets which are images or plots it has the base directory (its path, "Folder…" and
   "Root", the root by default) and for each a checkbox "Export", which shows a field for the
@@ -2275,7 +2337,7 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   the `confirm` nodes the result needs (to be ticked), and the first file the path makes,
   or what is refused. "Export" starts a job once and "Add exporter" saves an automatic one,
   named like the tab, both with `freeze` set to the context the tab is shown from (its
-  fixed values, its scope's or the root's) and the target's parameters fixed to what that
+  fixed values, else its scope's) and the target's parameters fixed to what that
   context has. The job editor has a checkbox and pattern field for each target which is an
   image or plot.
 - The **Runs** view marks the runs of jobs with 🔁, whose hover names the job and
@@ -2285,8 +2347,9 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   `start_job {job, freeze}` (once, with an id the session gives), `pause_job {id}`,
   `resume_job {id}`, `cancel_job {id}` (which also forgets an automatic job). A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
-  parallel, exports: [{node, path, plot}], base}`. Snapshots have `jobs`, the status of each job of the file shown:
-  the job, `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
+  parallel, exports: [{node, path, plot}], base, scope}` (`scope` is the id of a scope, left out for the main
+  one; one which is not there makes `save_job` and `start_job` fail). Snapshots have `jobs`, the status of each job of the file shown:
+  the job, `scope` (its path, if it has one), `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
   combinations underway), `problems` and `broken` (it cannot run), `exports` (per export
   of the job: `written`, `unchanged`, `pending`, `failed`), `export_failures` and `pending`
   (the files waiting for the user).

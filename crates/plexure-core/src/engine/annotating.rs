@@ -8,7 +8,7 @@
 //! the records of it. What nodes get from a table are the saved records.
 
 use super::Engine;
-use super::instances::{ContextId, ROOT};
+use super::instances::ContextId;
 use crate::annotations::{
     Change, Draft, Edit, Item, ItemState, MetadataStatus, NodeAnnotations, Row, Table, TableStatus,
 };
@@ -180,14 +180,15 @@ impl Engine {
         Ok(Some((found.data(&records.saved, key.as_deref())?, found)))
     }
 
-    /// The current parameter values of the records of the tables of `node`, a
-    /// name for them all, and why a table cannot be edited.
-    fn annotation_at(&self, node: NodeId) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
-        let tables = self
-            .chosen
-            .graph(ROOT)
-            .node(node)
-            .and_then(|n| n.annotate.as_ref());
+    /// The parameter values of the records of the tables of `node` in
+    /// `context`, a name for them all, and why a table cannot be edited.
+    fn annotation_at(
+        &self,
+        context: ContextId,
+        node: NodeId,
+    ) -> (Vec<Result<Vec<Cell>, String>>, Option<String>) {
+        // The same with every choice.
+        let tables = self.graph.node(node).and_then(|n| n.annotate.as_ref());
         let keys: Vec<Result<Vec<Cell>, String>> = tables
             .into_iter()
             .flat_map(|a| &a.tables)
@@ -196,7 +197,7 @@ impl Engine {
                 if self.held && !table.params.is_empty() {
                     return Err("waiting for the parameters".into());
                 }
-                let key = self.annotation_values(ROOT, table)?;
+                let key = self.annotation_values(context, table)?;
                 key.ok_or_else(|| "editing needs values for the parameters".to_owned())
             })
             .collect();
@@ -208,23 +209,29 @@ impl Engine {
         (keys, at)
     }
 
-    /// The records of every node which has them, for the current values.
+    /// The records of every node which has them, for the values of the main
+    /// context.
     pub fn annotation_views(&self) -> BTreeMap<NodeId, NodeAnnotations> {
-        let annotated = self
-            .chosen
-            .graph(ROOT)
-            .nodes()
-            .iter()
-            .filter(|n| n.annotate.is_some());
+        self.annotation_views_in(self.here())
+    }
+
+    /// The records of every node which has them, for the values of `context`:
+    /// those of the key values there. Records and drafts are the same for
+    /// every context with the same key values.
+    pub fn annotation_views_in(&self, context: ContextId) -> BTreeMap<NodeId, NodeAnnotations> {
+        if !self.contexts.contains(context) {
+            return BTreeMap::new();
+        }
+        let annotated = self.graph.nodes().iter().filter(|n| n.annotate.is_some());
         annotated
-            .map(|node| (node.id, self.annotation_view(node.id)))
+            .map(|node| (node.id, self.annotation_view(context, node.id)))
             .collect()
     }
 
-    fn annotation_view(&self, node: NodeId) -> NodeAnnotations {
+    fn annotation_view(&self, context: ContextId, node: NodeId) -> NodeAnnotations {
         let mut view = NodeAnnotations::default();
-        let (keys, at) = self.annotation_at(node);
-        let tables = self.chosen.graph(ROOT).nodes()[node.0]
+        let (keys, at) = self.annotation_at(context, node);
+        let tables = self.graph.nodes()[node.0]
             .annotate
             .iter()
             .flat_map(|a| &a.tables);
@@ -306,25 +313,30 @@ impl Engine {
         view
     }
 
-    /// Changes the records. Nothing happens if the parameters have other values
-    /// by now than the user saw.
+    /// Changes the records, of the key values of the main context. Nothing
+    /// happens if the parameters have other values by now than the user saw.
     pub fn annotate(&mut self, edit: &Edit) {
+        self.annotate_in(self.main, edit);
+    }
+
+    /// Like [`Self::annotate`], of the key values `context` has (that of the
+    /// tab edited in). Saving and reverting act on all drafts of the tables,
+    /// whatever their key values.
+    pub fn annotate_in(&mut self, context: ContextId, edit: &Edit) {
         let node = edit.node;
         match edit.change {
             Change::Save => return self.save_tables(node),
             Change::Revert => return self.revert_tables(node),
             _ => {}
         }
-        let (keys, at) = self.annotation_at(node);
+        if !self.contexts.contains(context) {
+            return;
+        }
+        let (keys, at) = self.annotation_at(context, node);
         if at.as_deref() != Some(edit.at.as_str()) {
             return;
         }
-        let Some(annotate) = self
-            .chosen
-            .graph(ROOT)
-            .node(node)
-            .and_then(|n| n.annotate.clone())
-        else {
+        let Some(annotate) = self.graph.node(node).and_then(|n| n.annotate.clone()) else {
             return;
         };
         let at = edit.at.clone();
@@ -391,11 +403,7 @@ impl Engine {
 
     /// The tables of `node`.
     fn tables_of(&self, node: NodeId) -> Vec<MetadataId> {
-        let annotate = self
-            .chosen
-            .graph(ROOT)
-            .node(node)
-            .and_then(|n| n.annotate.as_ref());
+        let annotate = self.graph.node(node).and_then(|n| n.annotate.as_ref());
         annotate.map(|a| a.tables.clone()).unwrap_or_default()
     }
 
@@ -661,7 +669,7 @@ impl Engine {
             return status;
         };
         let mut known = Vec::new();
-        for metadata in self.chosen.graph(ROOT).metadata() {
+        for metadata in self.graph.metadata() {
             let table = database.annotations.get(&metadata.id);
             let name = match table {
                 Some(Ok(table)) => Some(table.name.clone()),
@@ -679,13 +687,12 @@ impl Engine {
                 _ => None,
             };
             let label = |&parameter: &crate::graph::ParamId| {
-                self.chosen
-                    .graph(ROOT)
+                self.graph
                     .parameter(parameter)
                     .map(|p| p.display_name())
                     .unwrap_or_default()
             };
-            let editors = self.chosen.graph(ROOT).nodes().iter().filter(|n| {
+            let editors = self.graph.nodes().iter().filter(|n| {
                 n.annotate
                     .as_ref()
                     .is_some_and(|a| a.tables.contains(&metadata.id))
@@ -715,12 +722,7 @@ impl Engine {
 
     /// The table of the model called `model`, whether it can be used or not.
     fn model_table(&self, model: &str) -> Result<Table, String> {
-        let metadata = self
-            .chosen
-            .graph(ROOT)
-            .metadata()
-            .iter()
-            .find(|t| t.name == model);
+        let metadata = self.graph.metadata().iter().find(|t| t.name == model);
         let metadata =
             metadata.ok_or_else(|| format!("there is no table of metadata `{model}`"))?;
         let database = self.stored.database().ok_or("there is no database")?;
@@ -1295,6 +1297,64 @@ mod tests {
         add(&mut e, 7.0);
         edit(&mut e, Change::Save);
         assert!(!view(&e).undo);
+    }
+
+    #[test]
+    fn editing_in_a_context_edits_the_records_of_its_key_values() {
+        let (mut e, results) = engine();
+        e.set_parameter(FRAME, Some("1".into()));
+        let at_frame = |e: &mut Engine, context, frame: &str| {
+            let values = [(FRAME, Some(frame.to_owned()))].into();
+            let root = crate::engine::ROOT;
+            let set = e.set_context(
+                context,
+                root,
+                values,
+                Default::default(),
+                Default::default(),
+            );
+            set.unwrap();
+        };
+        at_frame(&mut e, 7, "2");
+        at_frame(&mut e, 8, "2");
+        let seen = |e: &Engine, context| -> Vec<f64> {
+            let view = e.annotation_views_in(context).remove(&IMG).unwrap();
+            let items = view.layers[0].iter();
+            let xs = items.filter_map(|i| match i.shape {
+                Some(Shape::Rectangle { x, .. }) => Some(x),
+                _ => None,
+            });
+            xs.collect()
+        };
+        let at = e.annotation_views_in(7)[&IMG].at.clone().unwrap();
+        let change = Change::Add {
+            layer: 0,
+            index: None,
+            shape: Some(rectangle(3.0)),
+            values: Vec::new(),
+        };
+        e.annotate_in(
+            7,
+            &Edit {
+                node: IMG,
+                at: at.clone(),
+                change: change.clone(),
+            },
+        );
+        // Of frame 2, whichever context shows it; not of frame 1.
+        assert_eq!(seen(&e, 7), [3.0]);
+        assert_eq!(seen(&e, 8), [3.0]);
+        assert!(xs(&e).is_empty());
+        // What another context's values are not, nothing changes.
+        e.annotate(&Edit {
+            node: IMG,
+            at,
+            change,
+        });
+        assert!(xs(&e).is_empty());
+        // Saving saves all drafts, from wherever.
+        edit(&mut e, Change::Save);
+        assert_eq!(saved(&results), [3.0]);
     }
 
     #[test]

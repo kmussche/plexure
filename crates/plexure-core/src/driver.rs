@@ -14,7 +14,7 @@
 
 use crate::annotations::{Describe, NodeAnnotations};
 use crate::browser::DataReply;
-use crate::engine::{ContextId, Engine, ROOT};
+use crate::engine::{ContextId, Engine};
 use crate::graph::NodeId;
 use crate::history::{RunContext, RunRecord};
 use crate::image::{ImageData, ImageQuery};
@@ -112,10 +112,11 @@ impl Asked {
     }
 }
 
-/// What a context is to a client which made it itself, or is the root.
-fn own_context(context: ContextId) -> RunContext {
+/// What a context is to a client which made it itself, or is the root (the
+/// main context of the engine, `main`).
+fn own_context(main: ContextId, context: ContextId) -> RunContext {
     match context {
-        ROOT => RunContext::Root,
+        context if context == main => RunContext::Root,
         context => RunContext::Own(context),
     }
 }
@@ -342,7 +343,8 @@ impl<T> Driver<T> {
         columns: Vec<String>,
         send: impl FnOnce(Request) -> bool,
     ) {
-        self.ask_row_in(query, ROOT, columns, send);
+        let main = self.engine.main();
+        self.ask_row_in(query, main, columns, send);
     }
 
     /// Like [`Self::ask_row`], setting the values in `context`.
@@ -366,7 +368,18 @@ impl<T> Driver<T> {
 
     /// The records of the nodes, with what the worker said of them so far.
     pub fn annotation_views(&self) -> BTreeMap<NodeId, NodeAnnotations> {
-        let mut views = self.engine.annotation_views();
+        self.with_texts(self.engine.annotation_views())
+    }
+
+    /// Likewise, for the key values of `context`.
+    pub fn annotation_views_in(&self, context: ContextId) -> BTreeMap<NodeId, NodeAnnotations> {
+        self.with_texts(self.engine.annotation_views_in(context))
+    }
+
+    fn with_texts(
+        &self,
+        mut views: BTreeMap<NodeId, NodeAnnotations>,
+    ) -> BTreeMap<NodeId, NodeAnnotations> {
         for (&node, view) in &mut views {
             let tables = self
                 .engine
@@ -387,7 +400,10 @@ impl<T> Driver<T> {
     /// The records which the worker was not asked about, per table.
     fn undescribed(&mut self) -> Vec<(usize, Vec<Describe>)> {
         let mut wanted: BTreeMap<usize, Vec<_>> = BTreeMap::new();
-        for (node, view) in self.engine.annotation_views() {
+        // Of the key values of every context: tabs show those of their own.
+        let views = (self.engine.context_ids().into_iter())
+            .flat_map(|context| self.engine.annotation_views_in(context));
+        for (node, view) in views {
             let tables = self
                 .engine
                 .graph()
@@ -444,7 +460,8 @@ impl<T> Driver<T> {
     /// The runs which ended since the last call, as of `now`. `started`, the time
     /// of day, is left empty.
     pub fn ended(&mut self, now: f64) -> Vec<RunRecord> {
-        self.ended_marked(now, |_| None, own_context)
+        let main = self.engine.main();
+        self.ended_marked(now, |_| None, |context| own_context(main, context))
     }
 
     /// Like [`Self::ended`], with what `job` says the context which
@@ -478,7 +495,8 @@ impl<T> Driver<T> {
     /// The runs underway, as of `now`, for [`crate::Snapshot::running`]. `started`,
     /// the time of day, is left empty.
     pub fn running(&self, now: f64) -> Vec<Run> {
-        self.running_marked(now, |_| None, own_context)
+        let main = self.engine.main();
+        self.running_marked(now, |_| None, |context| own_context(main, context))
     }
 
     /// Like [`Self::running`], with what `job` says the context which

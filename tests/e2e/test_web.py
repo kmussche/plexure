@@ -578,6 +578,7 @@ def test_everything_is_as_it_was_after_a_restart(page: Page, tmp_path):
 def test_state_of_another_schema_version_is_discarded(page: Page, serve_script):
     _, url = serve_script(nodebook("one"))
     canvas = canvas_of(page, url)
+    expect(canvas).to_have_attribute("data-nodes", "1")
     toggle_setting(page, canvas, "change-reload")
     expect(canvas).to_have_attribute("data-on-change", "reload")
     wait_saved(page, '"on_change":"reload"')

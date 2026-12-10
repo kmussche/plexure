@@ -1,5 +1,5 @@
 //! What is in view, by context, which nodes keep what they display (in the
-//! root), and what that was.
+//! main context), and what that was.
 
 use super::Display;
 use super::instances::{ContextId, ROOT};
@@ -102,11 +102,13 @@ impl Demand {
         self.wanted.retain(|&(c, _)| c != context);
     }
 
-    /// Forgets what is in view in the contexts below the root.
-    pub(super) fn drop_children(&mut self) {
-        self.demanded.retain(|&c, _| c == ROOT);
-        self.visible.retain(|&c, _| c == ROOT);
-        self.wanted.retain(|&(c, _)| c == ROOT);
+    /// Forgets what is in view in the contexts below the root but `main` (see
+    /// `Engine::set_main`), which is made again with the same id.
+    pub(super) fn drop_children(&mut self, main: ContextId) {
+        let kept = |c: ContextId| c == ROOT || c == main;
+        self.demanded.retain(|&c, _| kept(c));
+        self.visible.retain(|&c, _| kept(c));
+        self.wanted.retain(|&(c, _)| kept(c));
     }
 
     /// Takes the names of the nodes which keep what they display: those which

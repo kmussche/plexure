@@ -531,6 +531,137 @@ fn runs_are_labelled_with_their_job_and_combination() {
     assert_eq!(of_job, [Some("grid: p=2"), Some("grid: p=2")]);
 }
 
+// --- Scopes ---------------------------------------------------------------------
+
+fn identity(label: &str, ty: &str) -> Identity {
+    (label.into(), ty.into())
+}
+
+/// `/Default` with `q` 1 and `/Default/tuning` with `p` 4, in the engine of
+/// [`graph`] (`p` and `q` as above, `mode` false in the main scope).
+fn scoped() -> (Engine, ScopeTree, ScopeId, ScopeId) {
+    let mut tree = ScopeTree::default();
+    let default = tree.ensure_default();
+    let tuning = tree.create(Some(default), "tuning").unwrap();
+    for (id, label, ty, text) in [
+        (default, "q", "float", "1"),
+        (default, "mode", "bool", "false"),
+        (default, "p", "int", "1"),
+        (tuning, "p", "int", "4"),
+    ] {
+        tree.set_value(id, identity(label, ty), Some(text.into()))
+            .unwrap();
+    }
+    let mut engine = Engine::default();
+    engine.set_main(tree.main_context());
+    engine.set_graph(graph());
+    assert!(tree.apply(&mut engine).is_empty());
+    (engine, tree, default, tuning)
+}
+
+#[test]
+fn combinations_are_below_the_scope_of_the_job_and_take_its_values() {
+    let (mut e, tree, default, tuning) = scoped();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    // Without a scope: the main one.
+    let mut main = job(&["fit"], &["load"], vec![axis("q", "float", list(&["2"]))]);
+    main.scope = None;
+    jobs.start(&e, main).unwrap();
+    jobs.advance(&mut e, true);
+    let context = FIRST_SESSION_CONTEXT;
+    assert_eq!(e.context_parent(context), Some(ScopeTree::context(default)));
+    jobs.cancel(&mut e, 1);
+    // In `tuning`: `p` is 4 there, and `q` comes from the scope above.
+    let mut scoped_job = job(&["fit"], &["load"], vec![axis("q", "float", list(&["2"]))]);
+    scoped_job.scope = Some(tuning);
+    jobs.start(&e, scoped_job).unwrap();
+    jobs.advance(&mut e, true);
+    let context = FIRST_SESSION_CONTEXT + 1;
+    assert_eq!(e.context_parent(context), Some(ScopeTree::context(tuning)));
+    let text = |key| {
+        let params = e.params_in(context).unwrap();
+        params.iter().find(|p| p.key == key).unwrap().state.text.clone()
+    };
+    assert_eq!((text(P).as_deref(), text(Q).as_deref()), (Some("4"), Some("2")));
+    // Nothing was told of the tree: it names what jobs use.
+    assert_eq!(jobs.using(tuning, tree.main_scope()), ["fit"]);
+    assert_eq!(jobs.using(default, tree.main_scope()), Vec::<String>::new());
+}
+
+#[test]
+fn a_job_without_a_scope_uses_the_main_scope() {
+    let (mut e, tree, default, tuning) = scoped();
+    let mut jobs = Jobs::default();
+    jobs.start(&e, job(&["fit"], &["load"], vec![axis("q", "float", list(&["2"]))]))
+        .unwrap();
+    assert_eq!(jobs.using(default, tree.main_scope()), ["fit"]);
+    assert!(jobs.using(tuning, tree.main_scope()).is_empty());
+    jobs.cancel(&mut e, 1);
+    assert!(jobs.using(default, tree.main_scope()).is_empty());
+}
+
+#[test]
+fn an_automatic_job_starts_over_when_its_scope_or_one_above_changes() {
+    let (mut e, mut tree, default, tuning) = scoped();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut automatic = job(&["fit"], &["load"], vec![axis("q", "float", list(&["2", "3"]))]);
+    automatic.scope = Some(tuning);
+    jobs.set_automatic(&mut e, vec![automatic]);
+    jobs.scopes_changed(&tree);
+    assert_eq!(settle(&mut e, &mut jobs), 3);
+    assert!(status(&jobs).finished());
+    // Nothing changed: nothing starts over.
+    jobs.scopes_changed(&tree);
+    assert_eq!(settle(&mut e, &mut jobs), 0);
+    // What the axes set does not count.
+    tree.set_value(tuning, identity("q", "float"), Some("9".into()))
+        .unwrap();
+    jobs.scopes_changed(&tree);
+    assert_eq!(status(&jobs).done, 2);
+    // A value in the scope, or above it, does: `mode` is above.
+    tree.set_value(default, identity("mode", "bool"), Some("true".into()))
+        .unwrap();
+    assert!(tree.apply(&mut e).is_empty());
+    jobs.scopes_changed(&tree);
+    assert_eq!(status(&jobs).done, 0);
+    settle(&mut e, &mut jobs);
+    assert!(status(&jobs).finished());
+    // Not what another scope has, below or beside.
+    let other = tree.create(None, "other").unwrap();
+    tree.set_value(other, identity("p", "int"), Some("7".into()))
+        .unwrap();
+    jobs.scopes_changed(&tree);
+    assert_eq!(status(&jobs).done, 2);
+    // Moving it below `other` changes what it inherits.
+    tree.move_to(tuning, Some(other)).unwrap();
+    jobs.scopes_changed(&tree);
+    assert_eq!(status(&jobs).done, 0);
+}
+
+#[test]
+fn a_job_run_once_keeps_the_values_its_scope_had_when_it_started() {
+    let (mut e, mut tree, _, tuning) = scoped();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut once = job(&["fit"], &["load"], vec![axis("q", "float", list(&["2", "3"]))]);
+    once.scope = Some(tuning);
+    let id = jobs.start(&e, once).unwrap();
+    assert!(jobs.keep_values(id, tree.effective(tuning)));
+    // The scope changes before the first combination starts.
+    tree.set_value(tuning, identity("p", "int"), Some("6".into()))
+        .unwrap();
+    assert!(tree.apply(&mut e).is_empty());
+    jobs.advance(&mut e, true);
+    let context = FIRST_SESSION_CONTEXT;
+    let p = e.params_in(context).unwrap();
+    let p = p.iter().find(|p| p.key == P).unwrap();
+    assert_eq!(p.state.text.as_deref(), Some("4"));
+    // An automatic job would follow it, which `scopes_changed` is for.
+    assert!(!status(&jobs).job.automatic);
+}
+
 // --- Exports --------------------------------------------------------------------
 
 /// `p: int`; `shot(p)` returns an image, `chart(p)` a plot, `frames(p)` a batch

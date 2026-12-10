@@ -1,7 +1,8 @@
 //! Decides what to compute. The [`Engine`] holds the graph, the values given to its
-//! parameters in a tree of contexts (the root, which the inputs panel shows, and
-//! contexts below it which set some values and take the others from their
-//! parent, see `engine/contexts.rs`), the graphs in use by the branches they
+//! parameters in a tree of contexts (the root, and contexts below it which set
+//! some values and take the others from their parent, see
+//! `engine/contexts.rs`; one of them is the main context, see
+//! [`Engine::set_main`]), the graphs in use by the branches they
 //! choose (see `engine/chosen.rs`) and the state of every instance of a node
 //! (see `engine/instances.rs`), which contexts agreeing on what it depends on
 //! share. It runs nothing itself: it emits [`Request`]s for a worker and is told
@@ -222,6 +223,8 @@ pub struct Engine {
     params: Params,
     /// The contexts below the root.
     contexts: Contexts,
+    /// The main context (see [`Self::set_main`]).
+    main: ContextId,
     /// The states of what is computed, and what the nodes are in each context.
     instances: Instances,
     /// The selected rows of data frames, in the root.
@@ -504,7 +507,7 @@ impl Engine {
     /// The user confirms the call asked about as `run`; nothing happens if the
     /// inputs have changed since.
     pub fn confirm(&mut self, run: RunId) {
-        self.confirm_in(ROOT, run);
+        self.confirm_in(self.main, run);
     }
 
     /// The user confirms the call asked about as `run` in `context`, which is
@@ -531,7 +534,7 @@ impl Engine {
     /// Runs a node the user stopped after all, or a lazy one which nothing
     /// else would.
     pub fn resume(&mut self, node: NodeId) {
-        self.resume_in(ROOT, node);
+        self.resume_in(self.main, node);
     }
 
     /// Like [`Self::resume`], in `context`, where any node may be one which
@@ -547,7 +550,7 @@ impl Engine {
             }
         }
         // Also of a node computed elsewhere, for what it needs of this engine.
-        if context != ROOT || self.chosen.graph(context).on_demand(node) {
+        if !self.computes_all(context) || self.chosen.graph(context).on_demand(node) {
             self.demand.want(context, node);
         }
         self.schedule();
@@ -555,12 +558,12 @@ impl Engine {
 
     /// Says which nodes have their results in view, by name.
     pub fn set_demand(&mut self, demanded: &BTreeSet<String>) {
-        self.set_demand_in(ROOT, demanded);
+        self.set_demand_in(self.main, demanded);
     }
 
     /// Says which nodes have their results in view in `context`, by name. In
-    /// the root that matters for lazy nodes only, in the others for all: they
-    /// compute what is in view and what that needs.
+    /// the main context that matters for lazy nodes only, in the others for
+    /// all: they compute what is in view and what that needs.
     pub fn set_demand_in(&mut self, context: ContextId, demanded: &BTreeSet<String>) {
         if self.contexts.contains(context) && self.demand.set_demanded(context, demanded) {
             self.schedule();
@@ -570,7 +573,7 @@ impl Engine {
     /// Says which nodes have their results in a tab in front, by name: what
     /// they need runs first when there are more runs ready than may be underway.
     pub fn set_visible(&mut self, visible: &BTreeSet<String>) {
-        self.set_visible_in(ROOT, visible);
+        self.set_visible_in(self.main, visible);
     }
 
     /// Like [`Self::set_visible`], in `context`.
@@ -605,8 +608,9 @@ impl Engine {
         self.queue.left()
     }
 
-    /// Says which nodes keep what they display, by name. Computes those which
-    /// are new to it again, and what depends on them, as their results lack it.
+    /// Says which nodes keep what they display (in the main context), by name.
+    /// Computes those which are new to it again, and what depends on them, as
+    /// their results lack it.
     pub fn set_debug(&mut self, names: &BTreeSet<String>) {
         let Some(old) = self.demand.set_debug(names) else {
             return;
@@ -624,7 +628,7 @@ impl Engine {
                 continue;
             }
             if is {
-                again.extend(self.with_downstream(ROOT, node));
+                again.extend(self.with_downstream(self.here(), node));
             } else {
                 dropped.extend(self.drop_display(node));
             }
@@ -632,8 +636,8 @@ impl Engine {
         if !dropped.is_empty() {
             self.requests.push(Request::Forget { runs: dropped });
         }
-        // The root has other instances of them now; others keep theirs.
-        self.let_go(ROOT, again);
+        // The main context has other instances of them now; others keep theirs.
+        self.let_go(self.main, again);
         self.schedule();
     }
 
@@ -691,21 +695,23 @@ impl Engine {
         }
     }
 
-    /// Which nodes are to be computed in `context`: in the root all but the
-    /// lazy ones which nothing shows and no node to be computed needs, in the
-    /// others what they show and what that needs. `order` is a topological one.
+    /// Which nodes are to be computed in `context`: in the main context all
+    /// but the lazy ones which nothing shows and no node to be computed needs,
+    /// in the others what they show and what that needs. `order` is a
+    /// topological one.
     fn needed(&self, context: ContextId, order: &[NodeId]) -> Vec<bool> {
         let graph = self.chosen.graph(context);
         let mut needed = vec![false; self.instances.len()];
         let demanded = |id: NodeId| self.demand.is_demanded(context, &graph.nodes()[id.0].name);
+        let all = self.computes_all(context);
         for &id in order.iter().rev() {
-            needed[id.0] = (context == ROOT && !graph.on_demand(id))
+            needed[id.0] = (all && !graph.on_demand(id))
                 || demanded(id)
                 || self.demand.is_wanted(context, id)
-                // Below the root, what defines a parameter is needed by what
-                // takes it, even if that has a result: the parameter may not
-                // allow the value there.
-                || (context != ROOT
+                // Elsewhere, what defines a parameter is needed by what takes
+                // it, even if that has a result: the parameter may not allow
+                // the value there.
+                || (!all
                     && graph.defined_parameter(id).is_some_and(|key| {
                         graph.parameter_inputs(key).any(|(to, _)| needed[to.0])
                     }))
@@ -772,26 +778,89 @@ impl Engine {
         }
     }
 
-    /// Whether this engine computes `node` (in the root).
+    /// Whether this engine computes `node` (in the main context).
     pub fn owns(&self, node: NodeId) -> bool {
-        self.owns_in(ROOT, node)
+        self.owns_in(self.main, node)
     }
 
     /// Whether this engine computes `node` in `context`. Browsers compute the
-    /// browser nodes of the root only: in other contexts a server does.
+    /// browser nodes of the main context only: in other contexts a server does.
     fn owns_in(&self, context: ContextId, node: NodeId) -> bool {
         let browser = self.graph.node(node).is_some_and(|n| n.browser);
         match self.place {
             Place::All => true,
-            Place::Server => self.without_browsers || !browser || context != ROOT,
-            Place::Browser => browser && context == ROOT,
+            Place::Server => self.without_browsers || !browser || context != self.main,
+            Place::Browser => browser && context == self.main,
         }
     }
 
-    /// The graph in use in the root context: with the branches its values
+    /// Makes `context` the main context: the one which computes every node
+    /// not on demand, as the root does at first, and in which the methods
+    /// without `_in` act (those which read, in the root while it is not
+    /// there). A session names its scope `/Default`, so that the root has no
+    /// values of its own: it then cannot be given any, and computes only
+    /// what is demanded in it, as any other context. The context need not be
+    /// there yet: it is the main one once it is made (see
+    /// [`Self::set_context`]), also again after [`Self::set_graph`], which
+    /// keeps what it has in view. Debug display and the browser nodes
+    /// browsers compute are of the main context.
+    pub fn set_main(&mut self, context: ContextId) {
+        if context == self.main || context >= FIRST_HIDDEN_CONTEXT {
+            return;
+        }
+        let old = std::mem::replace(&mut self.main, context);
+        self.instances.set_main(context);
+        // The root keeps nothing alive from now on (see `Self::dormant`).
+        if old == ROOT {
+            let all = self.graph.nodes().iter().map(|n| n.id).collect();
+            self.let_go(ROOT, all);
+        }
+        // What is told apart in the main context: they are other instances.
+        let apart: BTreeSet<NodeId> = self
+            .graph
+            .nodes()
+            .iter()
+            .filter(|n| n.browser || self.demand.is_debug(&n.name))
+            .map(|n| n.id)
+            .collect();
+        if !apart.is_empty() {
+            self.let_go(old, apart.clone());
+            self.let_go(context, apart);
+        }
+        self.schedule();
+    }
+
+    /// The main context, see [`Self::set_main`].
+    pub fn main(&self) -> ContextId {
+        self.main
+    }
+
+    /// The main context if it is there, else the root: where the methods
+    /// without `_in` which read look.
+    fn here(&self) -> ContextId {
+        match self.contexts.contains(self.main) {
+            true => self.main,
+            false => ROOT,
+        }
+    }
+
+    /// Whether `context` computes every node not on demand: whether it is
+    /// the main context.
+    fn computes_all(&self, context: ContextId) -> bool {
+        context == self.main
+    }
+
+    /// Whether `context` is the root while another context is the main one:
+    /// it has no values of its own and nothing is computed in it, so it
+    /// resolves no node, lest it keep results which nobody sees alive.
+    fn dormant(&self, context: ContextId) -> bool {
+        context == ROOT && self.main != ROOT
+    }
+
+    /// The graph in use in the main context: with the branches its values
     /// choose, and without the optional parameters which are not used.
     pub fn graph(&self) -> &Graph {
-        self.chosen.graph(ROOT)
+        self.chosen.graph(self.here())
     }
 
     /// The graph in use in `context`, if there is such a context.
@@ -801,7 +870,7 @@ impl Engine {
             .then(|| self.chosen.graph(context))
     }
 
-    /// The state of every node, by node: that of the instance the root context
+    /// The state of every node, by node: that of the instance the main context
     /// resolves it to.
     pub fn node_states(&self) -> &[NodeState] {
         self.instances.states()
@@ -836,39 +905,38 @@ impl Engine {
             .collect()
     }
 
-    /// [`Self::cached_in`] the root.
+    /// [`Self::cached_in`] the main context.
     pub fn cached(&self) -> BTreeSet<NodeId> {
-        self.cached_in(ROOT)
+        self.cached_in(self.here())
     }
 
+    /// The parameters as the main context has them.
     pub fn params(&self) -> Vec<Param> {
-        self.chosen
-            .graph(ROOT)
-            .parameter_keys()
-            .into_iter()
-            .map(|key| {
-                self.params
-                    .view(self.chosen.graph(ROOT), key, self.pending_in(ROOT, key))
-            })
-            .collect()
+        self.params_in(self.here()).unwrap_or_default()
     }
 
     /// The parameters as `context` has them, if there is such a context: the
     /// values it sets or takes from its parent, and of parameters nodes define
     /// what their instances in it said.
     pub fn params_in(&self, context: ContextId) -> Option<Vec<Param>> {
+        let graph = self.chosen.graph(ROOT);
         if context == ROOT {
-            return Some(self.params());
+            let keys = graph.parameter_keys().into_iter();
+            let view = |key| self.params.view(graph, key, self.pending_in(ROOT, key));
+            return Some(keys.map(view).collect());
         }
         self.contexts.get(context)?;
         let graph = self.chosen.graph(context);
-        let param = |key| Param {
-            key,
-            state: self.param_state(context, key).unwrap_or_default(),
-            limits: self.limits_in(context, key).cloned(),
-            pending: self.pending_in(context, key),
-            unused: self.unused_in(context, key),
-            recent: self.params.recent_of(graph, key),
+        let param = |key| {
+            let limits = self.limits_in(context, key);
+            Param {
+                key,
+                state: self.param_state(context, key).unwrap_or_default(),
+                limits: limits.cloned(),
+                pending: self.pending_in(context, key),
+                unused: self.unused_in(context, key),
+                recent: self.params.recent_of(graph, key, limits),
+            }
         };
         Some(graph.parameter_keys().into_iter().map(param).collect())
     }
@@ -876,7 +944,8 @@ impl Engine {
     /// The state of a parameter in `context`: what is entered in the root, the
     /// value a context below it sets, else what its parent has. A value a node
     /// defines the parameter by is checked against what that node returned in
-    /// the context, and one which follows the default follows its default.
+    /// the context (not while it runs again: what it says then is what
+    /// counts), and one which follows the default follows its default.
     fn param_state(&self, context: ContextId, key: ParamKey) -> Option<ParamState> {
         if context == ROOT {
             return self.params.state(key).cloned();
@@ -885,7 +954,11 @@ impl Engine {
         let kind = self.graph.parameter_kind(key)?;
         let limits = self.limits_in(context, key);
         if let Some(text) = found.values.get(&key) {
-            return Some(params::checked(kind, limits, text.clone()));
+            let mut state = params::checked(kind, limits, text.clone());
+            if self.graph.parameter_source(key).is_some() && self.pending_in(context, key) {
+                state.error = None;
+            }
+            return Some(state);
         }
         let inherited = self.param_state(found.parent, key)?;
         if self.graph.parameter_source(key).is_none() || limits == self.limits_in(found.parent, key)
@@ -1069,13 +1142,13 @@ impl Engine {
         if context == ROOT {
             return self.params.define(self.chosen.graph(ROOT), key, limits);
         }
-        match self.contexts.get_mut(context) {
-            Some(found) => {
-                found.limits.insert(key, limits);
-                true
-            }
-            None => false,
-        }
+        let Some(found) = self.contexts.get_mut(context) else {
+            return false;
+        };
+        self.params
+            .load_recent_for(self.chosen.graph(ROOT), key, Some(&limits));
+        found.limits.insert(key, limits);
+        true
     }
 
     /// Unfinished runs of functions, oldest first.
@@ -1170,7 +1243,8 @@ impl Engine {
 
     fn refresh_all(&mut self) {
         self.read_annotations();
-        let mut nodes = self.chosen.graph(ROOT).queried();
+        // What is queried is the same with every choice.
+        let mut nodes = self.graph.queried();
         nodes.extend(self.stored.table_nodes());
         for node in nodes {
             self.refresh(node);
@@ -1182,9 +1256,28 @@ impl Engine {
         self.stored.page(query)
     }
 
-    /// The values of all parameters, to be kept across restarts.
+    /// The values of all parameters in the main context, to be kept across
+    /// restarts.
     pub fn saved_values(&self) -> Vec<SavedValue> {
-        self.params.saved_values(self.chosen.graph(ROOT))
+        let context = self.here();
+        if context == ROOT {
+            return self.params.saved_values(self.chosen.graph(ROOT));
+        }
+        let graph = self.chosen.graph(context);
+        let saved = |key| {
+            let state = self.param_state(context, key)?;
+            let (label, ty) = params::identity(graph, key);
+            let defined = graph.parameter_source(key).is_some();
+            let limits = self.limits_in(context, key).filter(|_| defined);
+            Some(SavedValue {
+                label,
+                ty,
+                text: state.text,
+                entered: state.entered,
+                limits: limits.cloned(),
+            })
+        };
+        graph.parameter_keys().into_iter().filter_map(saved).collect()
     }
 
     /// Does not run nodes with parameters until [`Self::release`], while the
@@ -1199,12 +1292,41 @@ impl Engine {
         if !std::mem::take(&mut self.held) {
             return;
         }
+        self.restore_values(saved);
+    }
+
+    /// Gives the parameters of the main context the values they had (those
+    /// which were entered), where label and type match. Of parameters nodes
+    /// define, what they were like is taken until the nodes say it again.
+    pub fn restore_values(&mut self, saved: &[SavedValue]) {
+        if self.main == ROOT {
+            let (below, keys, before) = self.before_root_changes(None);
+            self.params.release(self.chosen.graph(ROOT), saved);
+            self.release_changed(&below, &keys, before);
+            self.schedule();
+            // A default which changed may have made one outdated.
+            self.prune_selections_in(ROOT);
+            return;
+        }
+        if !self.contexts.contains(self.main) {
+            return;
+        }
+        // In the root, which every context takes it from.
         let (below, keys, before) = self.before_root_changes(None);
-        self.params.release(self.chosen.graph(ROOT), saved);
+        self.params.seed(self.chosen.graph(ROOT), saved);
         self.release_changed(&below, &keys, before);
+        let context = self.main;
+        let graph = self.chosen.graph(context);
+        let saved = params::by_identity(saved);
+        let changes = graph.parameter_keys().into_iter().filter_map(|key| {
+            let (old, _) = saved.get(&params::identity(graph, key))?;
+            let limits = self.limits_in(context, key);
+            let state = params::restored(graph, key, limits, old.clone())?;
+            Some((key, state.text))
+        });
+        let changes = changes.collect();
+        self.set_values_below(context, changes, false);
         self.schedule();
-        // A default which changed may have made one outdated.
-        self.prune_selections_in(ROOT);
     }
 
     /// The contexts below the root, the parameters (`keys`, else all) and
@@ -1234,15 +1356,25 @@ impl Engine {
     /// Like [`Self::set_graph`], with the values in `saved` taking precedence over
     /// the current ones. The contexts below the root are dropped: their values
     /// are of parameters of the graph which goes.
+    ///
+    /// The main context, if it is not the root, is dropped as well, and is the
+    /// main one again once it is made again (what it has in view is kept);
+    /// `saved` then only says what the parameters nodes define are like (see
+    /// [`Self::restore_values`]).
     pub fn set_graph_with(&mut self, graph: Graph, saved: &[SavedValue]) {
         // By name: the graph they are of is about to go.
         let selected = self.saved_selections();
         self.selected.clear();
-        self.params.switch(self.chosen.graph(ROOT), &graph, saved);
+        let entered = match self.main {
+            ROOT => saved,
+            _ => &[],
+        };
+        self.params.switch(self.chosen.graph(ROOT), &graph, entered);
         self.contexts.clear();
-        self.demand.drop_children();
+        self.demand.drop_children(self.main);
         self.queue.reset();
         self.instances = Instances::new(graph.nodes().len());
+        self.instances.set_main(self.main);
         self.chosen = Chosen::new(&graph);
         self.graph = graph;
         self.demand.clear_wanted();
@@ -1250,24 +1382,31 @@ impl Engine {
         self.demand.clear_displays();
         self.broken = None;
         self.params.load_all_recent(self.chosen.graph(ROOT));
+        if self.main != ROOT {
+            self.params.seed(self.chosen.graph(ROOT), saved);
+        }
         self.forget_stored();
         self.refresh_all();
         self.schedule();
         self.restore_selections(&selected);
     }
 
-    /// Gives a parameter a value (`None` unsets it) and recomputes what it affects.
+    /// Gives a parameter a value in the main context (`None` unsets it) and
+    /// recomputes what it affects.
     pub fn set_parameter(&mut self, key: ParamKey, text: Option<String>) {
-        self.set_parameter_in(ROOT, key, text);
+        self.set_parameter_in(self.main, key, text);
     }
 
     /// Gives a parameter a value in `context` (`None` is no value, which a
     /// context below the root then has whatever its parent has) and
     /// recomputes what it affects there and in the contexts which take it
-    /// from there.
+    /// from there. Nothing in the root unless it is the main context.
     pub fn set_parameter_in(&mut self, context: ContextId, key: ParamKey, text: Option<String>) {
         if context != ROOT {
             return self.set_parameters_in(context, vec![(key, text)]);
+        }
+        if self.main != ROOT {
+            return;
         }
         let Some(new) = self.params.changed_by(self.chosen.graph(ROOT), key, text) else {
             return;
@@ -1308,22 +1447,36 @@ impl Engine {
         self.schedule();
     }
 
-    /// Why `text` could not be entered for a parameter; `Ok` also if that is only
-    /// known once the node saying what it is like has run.
+    /// Why `text` could not be entered for a parameter in the main context;
+    /// `Ok` also if that is only known once the node saying what it is like
+    /// has run.
     pub fn check_entry(&self, key: ParamKey, text: Option<&str>) -> Result<(), String> {
-        let Some(kind) = self.chosen.graph(ROOT).parameter_kind(key) else {
-            return Err("it cannot be given a value".into());
-        };
-        if self.pending_in(ROOT, key) {
-            return Ok(());
-        }
-        self.params.check_text(kind, key, text)
+        self.check_entry_in(self.here(), key, text)
     }
 
-    /// Gives several parameters a value at once, so that what depends on them is
-    /// only computed once.
+    /// Like [`Self::check_entry`], in `context`.
+    pub fn check_entry_in(
+        &self,
+        context: ContextId,
+        key: ParamKey,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        let graph = self.graph_in(context).unwrap_or(self.chosen.graph(ROOT));
+        let Some(kind) = graph.parameter_kind(key) else {
+            return Err("it cannot be given a value".into());
+        };
+        if self.pending_in(context, key) {
+            return Ok(());
+        }
+        let limits = self.limits_in(context, key);
+        let state = params::checked(kind, limits, text.map(str::to_owned));
+        state.error.map_or(Ok(()), Err)
+    }
+
+    /// Gives several parameters a value at once in the main context, so that
+    /// what depends on them is only computed once.
     pub fn set_parameters(&mut self, changes: Vec<(ParamKey, Option<String>)>) {
-        self.set_parameters_in(ROOT, changes);
+        self.set_parameters_in(self.main, changes);
     }
 
     /// Like [`Self::set_parameters`], in `context`.
@@ -1333,7 +1486,10 @@ impl Engine {
         changes: Vec<(ParamKey, Option<String>)>,
     ) {
         if context != ROOT {
-            return self.set_values_below(context, changes);
+            return self.set_values_below(context, changes, true);
+        }
+        if self.main != ROOT {
+            return;
         }
         let keys = changes.iter().map(|(key, _)| *key).collect();
         let (below, keys, others) = self.before_root_changes(Some(keys));
@@ -1370,8 +1526,14 @@ impl Engine {
     }
 
     /// Sets values in a context below the root, which are what it has from
-    /// now on whatever its parent has.
-    fn set_values_below(&mut self, context: ContextId, changes: Vec<(ParamKey, Option<String>)>) {
+    /// now on whatever its parent has; with `remember`, as used (see
+    /// `keep_recent`).
+    fn set_values_below(
+        &mut self,
+        context: ContextId,
+        changes: Vec<(ParamKey, Option<String>)>,
+        remember: bool,
+    ) {
         let Some(found) = self.contexts.get(context) else {
             return;
         };
@@ -1389,14 +1551,23 @@ impl Engine {
         let before = self.values_in(&affected, &keys);
         let found = self.contexts.get_mut(context).expect("the context");
         found.values.extend(changes);
+        if remember {
+            for &key in &keys {
+                self.remember_in(context, key);
+            }
+        }
         self.release_changed(&affected, &keys, before);
         self.prune_selections_in(context);
         self.schedule();
     }
 
-    /// Gives every parameter the value it had before any was entered: its
-    /// default, which it follows again, or none. Nothing stays selected.
+    /// Gives every parameter of the main context the value it had before any
+    /// was entered: its default, which it follows again, or none. Nothing
+    /// stays selected.
     pub fn reset_parameters(&mut self) {
+        if self.main != ROOT {
+            return self.reset_parameters_in(self.main);
+        }
         let keys = self.chosen.graph(ROOT).parameter_keys();
         let (below, all, others) = self.before_root_changes(Some(keys.clone()));
         let before: Vec<_> = keys.iter().map(|&k| self.resolved_in(ROOT, k)).collect();
@@ -1413,9 +1584,25 @@ impl Engine {
         self.schedule();
     }
 
-    /// The selected rows of data frames.
+    /// Has a context below the root take the values of all parameters from its
+    /// parent again. Nothing stays selected there.
+    pub fn reset_parameters_in(&mut self, context: ContextId) {
+        let Some(found) = self.contexts.get(context) else {
+            return;
+        };
+        let keys: Vec<ParamKey> = found.values.keys().copied().collect();
+        let affected = self.contexts.with_descendants(context);
+        let before = self.values_in(&affected, &keys);
+        let found = self.contexts.get_mut(context).expect("the context");
+        found.values.clear();
+        found.selected.clear();
+        self.release_changed(&affected, &keys, before);
+        self.schedule();
+    }
+
+    /// The selected rows of data frames in the main context.
     pub fn selected(&self) -> &[Selected] {
-        &self.selected
+        self.selected_in(self.here())
     }
 
     /// The selected rows of data frames in `context`.
@@ -1436,7 +1623,7 @@ impl Engine {
 
     /// Takes what callbacks of the plot of run `run` set.
     pub fn set_by_plot(&mut self, run: RunId, set: Vec<(ParamId, CellValue)>) {
-        self.set_by_plot_in(ROOT, run, set);
+        self.set_by_plot_in(self.main, run, set);
     }
 
     /// Takes what callbacks of the plot of run `run` set, shown in `context`,
@@ -1470,7 +1657,7 @@ impl Engine {
     /// upstream the values it was computed with, and those `select` maps its
     /// columns to.
     pub fn select_stored(&mut self, query: &RowQuery) {
-        self.select_stored_in(ROOT, query);
+        self.select_stored_in(self.main, query);
     }
 
     /// Like [`Self::select_stored`], in `context`.
@@ -1552,7 +1739,7 @@ impl Engine {
     /// Selects the row of `table`, as the worker answered for run `run`: `row`
     /// has the values of the mapped columns (see [`select::targets`]).
     pub fn select_row(&mut self, table: TableRef, run: RunId, row: PickedRow) {
-        self.select_row_in(ROOT, table, run, row);
+        self.select_row_in(self.main, table, run, row);
     }
 
     /// Like [`Self::select_row`], of the table shown in `context`, whose
@@ -1632,14 +1819,22 @@ impl Engine {
         }
     }
 
-    /// Unsets the parameters selecting in `table` sets.
+    /// Unsets the parameters selecting in `table` sets in the main context.
     pub fn unselect(&mut self, table: &TableRef) {
-        let Some(found) = self.selected.iter().position(|s| s.table == *table) else {
+        self.unselect_in(self.main, table);
+    }
+
+    /// Unsets the parameters selecting in `table` sets in `context`.
+    pub fn unselect_in(&mut self, context: ContextId, table: &TableRef) {
+        let Some(selected) = self.selected_mut(context) else {
             return;
         };
-        let selected = self.selected.remove(found);
+        let Some(found) = selected.iter().position(|s| s.table == *table) else {
+            return;
+        };
+        let selected = selected.remove(found);
         let unset = selected.set.into_iter().map(|(key, _)| (key, None));
-        self.set_parameters(unset.collect());
+        self.set_parameters_in(context, unset.collect());
     }
 
     /// Drops the selections in `context` whose parameters no longer have what
@@ -1662,10 +1857,10 @@ impl Engine {
         }
     }
 
-    /// The selected rows, to be kept across restarts.
+    /// The selected rows of the main context, to be kept across restarts.
     pub fn saved_selections(&self) -> Vec<SavedSelection> {
         let saved = |selected: &Selected| {
-            let node = self.chosen.graph(ROOT).node(selected.table.node)?;
+            let node = self.graph.node(selected.table.node)?;
             Some(SavedSelection {
                 node: node.name.clone(),
                 path: selected.table.path.clone(),
@@ -1673,17 +1868,18 @@ impl Engine {
                 values: selected.mark.values.clone(),
             })
         };
-        self.selected.iter().filter_map(saved).collect()
+        self.selected().iter().filter_map(saved).collect()
     }
 
-    /// Selects again what was selected, where the parameters still have the
-    /// values it set.
+    /// Selects again what was selected in the main context, where the
+    /// parameters still have the values it set.
     pub fn restore_selections(&mut self, saved: &[SavedSelection]) {
-        if self.held {
+        let context = self.main;
+        if self.held || !self.contexts.contains(context) {
             return;
         }
         for selection in saved {
-            let mut nodes = self.chosen.graph(ROOT).nodes().iter();
+            let mut nodes = self.graph.nodes().iter();
             let Some(node) = nodes.find(|n| n.name == selection.node).map(|n| n.id) else {
                 continue;
             };
@@ -1692,11 +1888,12 @@ impl Engine {
                 path: selection.path.clone(),
                 stored: selection.stored,
             };
-            let targets = self.targets_of(ROOT, &table);
-            if targets.is_empty() || self.selected.iter().any(|s| s.table == table) {
+            let targets = self.targets_of(context, &table);
+            let selected = self.selected_in(context);
+            if targets.is_empty() || selected.iter().any(|s| s.table == table) {
                 continue;
             }
-            let set = self.entries(ROOT, &targets, &selection.values);
+            let set = self.entries(context, &targets, &selection.values);
             if set.len() != targets.len() {
                 continue;
             }
@@ -1706,29 +1903,31 @@ impl Engine {
                 row: None,
                 values: selection.values.clone(),
             };
-            self.selected.push(Selected { table, mark, set });
+            if let Some(selected) = self.selected_mut(context) {
+                selected.push(Selected { table, mark, set });
+            }
         }
-        self.prune_selections_in(ROOT);
+        self.prune_selections_in(context);
     }
 
-    /// What to say about results nothing can be selected in, by node.
+    /// What to say about results nothing can be selected in, by node, in the
+    /// main context.
     pub fn selection_warnings(&self) -> BTreeMap<NodeId, String> {
+        let context = self.here();
+        let graph = self.chosen.graph(context);
         let stored = self.stored.tables().iter().filter_map(|(&node, table)| {
             let columns = &table.info.as_ref().ok()?.columns;
-            Some((
-                node,
-                select::stored_problem(self.chosen.graph(ROOT), node, columns)?,
-            ))
+            Some((node, select::stored_problem(graph, node, columns)?))
         });
         let warning = |(node, state): (NodeId, &NodeState)| {
             let NodeState::Done { output, .. } = state else {
                 return None;
             };
             let columns = &output.table.as_ref()?.columns;
-            let problem = select::problem(self.chosen.graph(ROOT), node, columns)?;
+            let problem = select::problem(graph, node, columns)?;
             Some((node, problem))
         };
-        let shown = self.instances.iter().filter_map(warning);
+        let shown = self.instances.iter_in(context).filter_map(warning);
         stored.chain(shown).collect()
     }
 
@@ -1744,8 +1943,8 @@ impl Engine {
             let graph = self.chosen.graph(context);
             let mut nodes = BTreeSet::new();
             for (node, state) in self.instances.iter_in(context) {
-                let displayed =
-                    context == ROOT && self.displays().get(&node).is_some_and(|d| d.shown.figures);
+                let displayed = context == self.main
+                    && self.displays().get(&node).is_some_and(|d| d.shown.figures);
                 if self.owns_in(context, node)
                     && (displayed
                         || matches!(state, NodeState::Done { output, .. } if output.figures))
@@ -1763,8 +1962,8 @@ impl Engine {
     }
 
     /// Has a [`Place::Server`] engine compute the browser nodes itself from now
-    /// on, or leave them to browsers (as at first). Only the root leaves them
-    /// to browsers.
+    /// on, or leave them to browsers (as at first). Only the main context
+    /// leaves them to browsers.
     pub fn set_without_browsers(&mut self, without: bool) {
         if self.place != Place::Server || self.without_browsers == without {
             return;
@@ -1778,14 +1977,15 @@ impl Engine {
             .collect();
         if without {
             self.without_browsers = true;
+            let here = self.here();
             for &node in &browser {
-                self.instances.set(node, NodeState::Waiting);
+                self.instances.set_in(here, node, NodeState::Waiting);
             }
         } else {
             // They are computed anew in the other place, also later again.
             let dropped = self.drop_memory(browser.clone());
             // While they are still owned: results are forgotten, runs are stale.
-            self.let_go(ROOT, browser);
+            self.let_go(self.main, browser);
             self.forget_unused(dropped);
             self.without_browsers = false;
         }
@@ -1803,7 +2003,7 @@ impl Engine {
             if !self.owns_in(context, node) {
                 continue;
             }
-            if context == ROOT {
+            if context == self.main {
                 self.warnings.remove(&node);
                 self.stored.forget_miss(node);
             }
@@ -2018,8 +2218,8 @@ impl Engine {
     /// same values chose again. So it may be found (see [`Self::found`]).
     fn identify(&self, context: ContextId, node: NodeId) -> (Resolved, Option<Key>) {
         let graph = self.chosen.graph(context);
-        let debug = context == ROOT && self.is_debugged(node);
-        let browser = context == ROOT && self.place == Place::Server && !self.owns(node);
+        let debug = context == self.main && self.is_debugged(node);
+        let browser = context == self.main && self.place == Place::Server && !self.owns(node);
         let value = |param| self.resolved_in(context, param);
         let Some(mut key) = Key::of(graph, node, value) else {
             let missing = Key::missing(graph, node, value);
@@ -2108,7 +2308,7 @@ impl Engine {
     /// Computes `node` and everything downstream of it again, replacing what is
     /// stored for the current values.
     pub fn recompute(&mut self, node: NodeId) {
-        self.recompute_in(ROOT, node);
+        self.recompute_in(self.main, node);
     }
 
     /// Computes what `context` resolves `node` to again, with what is
@@ -2159,7 +2359,7 @@ impl Engine {
         for (context, nodes) in found {
             self.invalidate_in(context, nodes);
         }
-        if had && (context != ROOT || self.chosen.graph(context).on_demand(node)) {
+        if had && (!self.computes_all(context) || self.chosen.graph(context).on_demand(node)) {
             self.demand.want(context, node);
         }
         self.forget_unused(dropped);
@@ -2208,7 +2408,7 @@ impl Engine {
                 .iter()
                 .copied()
                 .filter(|&n| {
-                    (context != ROOT || self.chosen.graph(context).on_demand(n))
+                    (!self.computes_all(context) || self.chosen.graph(context).on_demand(n))
                         && matches!(
                             self.instances.state_in(context, n),
                             NodeState::Done { .. }
@@ -2439,7 +2639,7 @@ impl Engine {
         // Hidden ones are scheduled with the context they compute for.
         let (background, foreground): (Vec<ContextId>, Vec<ContextId>) = contexts
             .into_iter()
-            .filter(|&c| !self.contexts.is_hidden(c))
+            .filter(|&c| !self.contexts.is_hidden(c) && !self.dormant(c))
             .partition(|&c| self.contexts.is_background(c));
         // The instances given a state in this pass.
         let mut given = HashSet::new();
@@ -2586,10 +2786,10 @@ impl Engine {
         let order = graph.topological_order();
         let foreground = !self.contexts.is_background(context);
         // What is stored needs nothing upstream, which decides what lazy nodes
-        // are needed (in a context below the root, all are).
-        let lookup = match context {
-            ROOT => graph.has_lazy().then(|| vec![true; self.instances.len()]),
-            _ => Some(self.wanted_upstream(context, &graph)),
+        // are needed (in a context other than the main one, all are).
+        let lookup = match self.computes_all(context) {
+            true => graph.has_lazy().then(|| vec![true; self.instances.len()]),
+            false => Some(self.wanted_upstream(context, &graph)),
         };
         if let Some(lookup) = lookup {
             for &id in order {
@@ -2639,7 +2839,7 @@ impl Engine {
     }
 
     /// The nodes whose kept results may spare computing others in a context
-    /// below the root: those it wants, and what is upstream of them.
+    /// other than the main one: those it wants, and what is upstream of them.
     fn wanted_upstream(&self, context: ContextId, graph: &Graph) -> Vec<bool> {
         let mut found = vec![false; graph.nodes().len()];
         let names: BTreeSet<&String> = self.demand.demanded(context).collect();
@@ -2855,9 +3055,9 @@ impl Engine {
         run
     }
 
-    /// What the parameters upstream of `node` are.
+    /// What the parameters upstream of `node` are in the main context.
     pub fn run_params(&self, node: NodeId) -> Vec<RunParam> {
-        self.run_params_in(ROOT, node)
+        self.run_params_in(self.here(), node)
     }
 
     /// What the parameters upstream of `node` are in `context`.
@@ -2882,7 +3082,9 @@ impl Engine {
     /// others from its parent. `priority` says how urgent what it shows is, and
     /// the `confirm` nodes of `confirmed` run in it without asking. What it
     /// shows it is told by [`Self::set_demand_in`]. The root cannot be set,
-    /// nor a context below itself.
+    /// nor a context below itself. Replacing a context with another parent
+    /// moves it with those below it, which take the values of their new
+    /// parent from then on.
     pub fn set_context(
         &mut self,
         id: ContextId,
@@ -2892,7 +3094,7 @@ impl Engine {
         confirmed: BTreeSet<NodeId>,
     ) -> Result<(), String> {
         if id == ROOT {
-            return Err("the root context has the values of the inputs".into());
+            return Err("the root context cannot be set".into());
         }
         if id >= FIRST_HIDDEN_CONTEXT || self.contexts.is_hidden(parent) {
             return Err(format!("context {id} would be one of the engine's own"));
@@ -2912,6 +3114,13 @@ impl Engine {
             self.contexts.insert(id, context);
             self.instances.add_context(id);
             self.chosen.add(id, parent);
+        } else if self.contexts.get(id).is_some_and(|c| {
+            c.parent == parent
+                && c.values == values
+                && c.priority == priority
+                && c.confirmed == confirmed
+        }) {
+            return Ok(());
         } else {
             let affected = self.contexts.with_descendants(id);
             let keys = self.graph.parameter_keys();
@@ -2965,16 +3174,40 @@ impl Engine {
         self.contexts.contains(id)
     }
 
+    /// The contexts there are, but the hidden ones the engine made itself:
+    /// the root, then by id.
+    pub fn context_ids(&self) -> Vec<ContextId> {
+        let ids = self.contexts.ids().into_iter();
+        ids.filter(|&id| id < FIRST_HIDDEN_CONTEXT).collect()
+    }
+
     /// The values a context below the root sets itself (`None` for the root
     /// and for no such context).
     pub fn context_values(&self, id: ContextId) -> Option<&BTreeMap<ParamKey, Option<String>>> {
         self.contexts.get(id).map(|c| &c.values)
     }
 
+    /// The parent of a context below the root (`None` for the root and for no
+    /// such context).
+    pub fn context_parent(&self, id: ContextId) -> Option<ContextId> {
+        self.contexts.get(id).map(|c| c.parent)
+    }
+
     /// What makes a parameter of the graph "the same" across reloads: its label
     /// and type, as saved values have them.
     pub fn parameter_identity(&self, key: ParamKey) -> (String, String) {
         params::identity(&self.graph, key)
+    }
+
+    /// Whether `text`, which a parameter had before a reload, is still one it
+    /// can have: not if it is no longer one of the choices the graph has.
+    pub fn fits(&self, key: ParamKey, text: &Option<String>) -> bool {
+        let state = ParamState {
+            text: text.clone(),
+            error: None,
+            entered: true,
+        };
+        params::restored(&self.graph, key, self.params.limits(key), state).is_some()
     }
 
     /// Whether a foreground context has work: a run underway of what one of
@@ -3120,10 +3353,10 @@ impl Engine {
         needed: bool,
         key: Option<Key>,
     ) -> NodeState {
-        // Below the root, nothing is looked up (or loaded) for what is not
-        // needed there.
+        // Outside the main context, nothing is looked up (or loaded) for what
+        // is not needed there.
         if let Some(key) = &key
-            && (context == ROOT || needed)
+            && (self.computes_all(context) || needed)
             && let Some(state) = self.stored(context, id, key)
         {
             return state;
@@ -3402,11 +3635,28 @@ impl Engine {
             .forget_recent(self.chosen.graph(ROOT), key, value);
     }
 
-    /// Notes the value entered for a parameter as used, if it is one which can be.
+    /// Notes the value entered for a parameter in the root as used, if it is
+    /// one which can be.
     fn remember(&mut self, key: ParamKey) {
         // What it is like may be about to change: not known to be usable.
         let pending = self.pending_in(ROOT, key);
         self.params.remember(self.chosen.graph(ROOT), key, pending);
+    }
+
+    /// Notes the value a parameter has in `context` as used, if it is one
+    /// which can be.
+    fn remember_in(&mut self, context: ContextId, key: ParamKey) {
+        if context == ROOT {
+            return self.remember(key);
+        }
+        let Some(state) = self.param_state(context, key) else {
+            return;
+        };
+        let pending = self.pending_in(context, key);
+        let limits = self.limits_in(context, key).cloned();
+        let graph = self.chosen.graph(context);
+        self.params
+            .remember_state(graph, key, &state, limits.as_ref(), pending);
     }
 }
 

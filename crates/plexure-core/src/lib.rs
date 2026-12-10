@@ -27,6 +27,7 @@ pub mod progress;
 pub mod protocol;
 pub mod recent;
 pub mod saved;
+pub mod scopes;
 pub mod search;
 pub mod select;
 pub mod shapes;
@@ -83,14 +84,17 @@ pub use progress::{Progress, Tracker};
 pub use protocol::{BrowserSources, Displayed, Event, Request};
 pub use recent::RecentValues;
 pub use saved::{Restore, SCHEMA_VERSION, SavedValue, file_key};
+pub use scopes::{
+    DEFAULT_SCOPE, FIRST_SCOPE_CONTEXT, NO_MAIN, SavedScopes, Scope, ScopeId, ScopeTree,
+};
 pub use search::{Found, Search, SearchQuery};
 pub use select::{
     CellValue, Mark, PickedRow, RowQuery, SavedSelection, SelectRow, Selected, TableRef, Unselect,
 };
 pub use shapes::{Shape, parse_color};
 pub use state::{
-    ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, Snapshot, StoredTable,
-    Storing,
+    ContextSnapshot, Demand, NodeAction, OpenSession, PyodideMode, Run, ScopeSnapshot, Snapshot,
+    StoredTable, Storing,
 };
 pub use stats::{BrowserMemory, SessionMemory, Stats, format_bytes};
 pub use job::{

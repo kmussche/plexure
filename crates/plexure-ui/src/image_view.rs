@@ -554,10 +554,9 @@ fn contents(
         // Of the result of the node itself, not of images inside it.
         .filter(|_| !info.figure && target.path.is_empty())
         .filter(|n| n.annotate.is_some());
-    // Metadata is edited with the values of the inputs only.
-    let elsewhere = view.fixed.context().is_some() && annotatable.is_some();
+    // Metadata is edited with the values of the tab: the records of its key
+    // values.
     let annotated = annotatable
-        .filter(|_| !elsewhere)
         .and_then(|n| {
             let tables = &n.annotate.as_ref()?.tables;
             let graph = &app.snapshot.graph;
@@ -568,7 +567,7 @@ fn contents(
             Some((n.id, tables))
         })
         .map(|(id, layers)| {
-            let found = app.snapshot.annotations.get(&id).cloned();
+            let found = app.annotations_in(view.fixed.context()).get(&id).cloned();
             (id, layers, found.unwrap_or_default())
         });
     if annotated.is_some() {
@@ -633,14 +632,6 @@ fn contents(
                 });
                 *hidden = !show;
             }
-        }
-        if elsewhere {
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Annotations"))
-                .on_disabled_hover_text(
-                    "Metadata is edited with the values of the inputs only, not in tabs \
-                     with values of their own or opened from a scope: records are kept by \
-                     the values of the inputs",
-                );
         }
         // For all images, and kept: it is a setting of the app.
         pixel_tooltip_toggle(ui, &mut app.hide_pixel_tooltip, node);
@@ -784,7 +775,8 @@ fn contents(
                 at: at.clone(),
                 change,
             };
-            backend.send(ui.ctx(), UiAction::Annotate(edit));
+            let context = view.fixed.context().unwrap_or(plexure_core::ROOT_CONTEXT);
+            backend.send(ui.ctx(), UiAction::Annotate { edit, context });
         }
     }
 }
@@ -1207,11 +1199,13 @@ fn interactive(
         return;
     }
     view.live = Some(live);
+    let setters = app.setter_context(view.fixed.scope);
     if let Some(mut query) = query
         && let Some(backend) = &mut app.backend
     {
-        // What its callbacks set is of the values of the tab.
-        query.context = view.fixed.context().unwrap_or(plexure_core::ROOT_CONTEXT);
+        // What its callbacks set is of the scope the tab is in, so that it acts on
+        // more than the one tab.
+        query.context = setters;
         backend.ask(ui.ctx(), UiQuery::Frame(query));
     }
     if run.is_none() {

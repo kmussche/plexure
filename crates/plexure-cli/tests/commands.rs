@@ -74,6 +74,8 @@ impl Project {
             .args(args)
             .current_dir(&self.dir)
             .env("PLEXURE_RUNTIME_DIR", self.dir.join("run"))
+            // Where the session keeps the scopes of the file.
+            .env("XDG_DATA_HOME", self.dir.join("data"))
             .timeout(Duration::from_secs(60));
         command.envs(python_path());
         command
@@ -227,6 +229,7 @@ fn commands_go_to_the_session_of_a_web_server() {
         .args(["web", "--port", "0", "model.py"])
         .current_dir(&project.dir)
         .env("PLEXURE_RUNTIME_DIR", project.dir.join("run"))
+        .env("XDG_DATA_HOME", project.dir.join("data"))
         .envs(python_path())
         .stdout(std::process::Stdio::null());
     let _server = Running(server.spawn().unwrap());
@@ -317,6 +320,59 @@ fn show_with_other_values_leaves_those_of_the_session() {
         status.contains("values.count: int = 3 (default)"),
         "{status}"
     );
+    assert_eq!(project.ok(&["show", "total"]), "3.0\n");
+}
+
+#[test]
+fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
+    let project = Project::new();
+    project.ok(&["start", "model.py"]);
+    // Without a scope, values go into `/Default`.
+    project.ok(&["set", "scale=1"]);
+    // Elsewhere nothing computes unless asked for, and the report is of it.
+    // None is made if a name is wrong.
+    let (code, _, stderr) = project.run(&["set", "--scope", "/Sweep/a", "scale=3", "nothing=1"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("no parameter `nothing`"), "{stderr}");
+    assert_eq!(project.ok(&["scope"]), "Default (main)  scale=1\n");
+    let said = project.ok(&["set", "--scope", "/Sweep", "scale=3"]);
+    assert!(said.contains("scale: float = 3"), "{said}");
+    assert_eq!(project.ok(&["show", "total"]), "3.0\n");
+    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep"]), "9.0\n");
+    // `--with` is below the scope, for that command only.
+    let with = ["show", "total", "--scope", "Sweep", "--with", "values.count=5"];
+    assert_eq!(project.ok(&with), "30.0\n");
+    let listed = project.ok(&["scope"]);
+    assert_eq!(listed, "Default (main)  scale=1\nSweep  scale=3\n");
+    // Showing makes no scope.
+    let (code, _, stderr) = project.run(&["show", "total", "--scope", "/Nothing"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("no scope `/Nothing`"), "{stderr}");
+    assert_eq!(project.ok(&["scope"]), listed);
+
+    // A scope takes what it does not set from the one above it.
+    project.ok(&["scope", "create", "/Sweep/fine"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep/fine"]), "9.0\n");
+    project.ok(&["set", "--scope", "/Sweep/fine", "values.count=4"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep/fine"]), "18.0\n");
+    // Moving it, it takes the values of its new parent.
+    project.ok(&["scope", "move", "/Sweep/fine", "/Default"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "/Default/fine"]), "6.0\n");
+    let (code, _, stderr) = project.run(&["scope", "move", "/Default", "/Default/fine"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("below itself"), "{stderr}");
+    let (code, _, stderr) = project.run(&["scope", "create", "/Sweep"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("already"), "{stderr}");
+    project.ok(&["scope", "rename", "/Default/fine", "finer"]);
+    project.ok(&["scope", "delete", "/Sweep"]);
+    assert_eq!(
+        project.ok(&["scope"]),
+        "Default (main)  scale=1\n  finer  values.count=4\n"
+    );
+    let json = project.ok(&["scope", "--json"]);
+    assert!(json.contains("\"/Default/finer\""), "{json}");
+    // The session's results were those of `/Default` all along.
     assert_eq!(project.ok(&["show", "total"]), "3.0\n");
 }
 
@@ -636,11 +692,15 @@ fn conditional_bindings_are_driven_and_inspected_from_the_command_line() {
     project.ok(&["set", "size=5"]);
     assert_eq!(project.ok(&["show", "by_result"]), "7.0\n");
 
-    // After a restart all of it comes from the database.
+    // After a restart the values are those of the scope and all of it comes
+    // from the database.
     project.ok(&["stop"]);
     let again = start();
-    assert!(again.contains("done (from the database): 6.0"), "{again}");
+    assert!(again.contains("mode: Literal['quick', 'exact'] = exact"), "{again}");
+    assert!(again.contains("done (from the database): 251.0"), "{again}");
     assert!(again.contains("done (from the database): 7.0"), "{again}");
+    project.ok(&["set", "mode=quick"]);
+    assert!(status(&project).contains("done (from the database): 6.0"));
     project.ok(&["set", "mode=exact", "size=60"]);
     let text = status(&project);
     assert!(text.contains("done (from the database): 251.0"), "{text}");
@@ -999,4 +1059,17 @@ fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     project.ok(&["stop"]);
     project.ok(&["start", "model.py", "--database", database]);
     assert_eq!(project.ok(&["job"]), "no jobs\n");
+
+    // In a scope, which is made if it is missing and cannot be deleted meanwhile.
+    let (code, _, stderr) = project.run(&["job", "nothing", "--scope", "/Never"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!project.ok(&["scope"]).contains("/Never"));
+    let saved = project.ok(&["job", "total", "total.count=1,2", "--scope", "/Sweep", "--save"]);
+    assert!(saved.contains("in /Sweep"), "{saved}");
+    assert!(project.ok(&["scope"]).contains("Sweep"));
+    let (code, _, stderr) = project.run(&["scope", "delete", "/Sweep"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("used by the jobs `total`"), "{stderr}");
+    project.ok(&["job", "--cancel", "1"]);
+    assert!(!project.ok(&["scope", "delete", "/Sweep"]).contains("Sweep"));
 }

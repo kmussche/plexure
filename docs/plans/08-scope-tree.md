@@ -234,3 +234,63 @@ All the maintainer's, from the discussion of 2026-12-09, unless marked otherwise
 - Scopes from code (`plexure.job(..., scope=…)`).
 - Several users.
 - Undo of moves.
+
+## Done
+Built in four steps, as planned; the decision record is 0031 (it replaces 0013 and, in
+part, 0009, 0011 and 0024). What differs from the plan:
+
+- **The root's special role is a general "main context"** (`Engine::set_main`), not
+  something scope-specific. It carries everything that was "of the root": computing
+  every node not on demand, debug display, browser nodes in browsers, the default of
+  metadata editing and the methods without `_in`. The engine's root is dormant while
+  another context is main (it resolves nothing, so it keeps no result alive and cannot
+  be given values) but keeps the defaults and limits, which every top-level scope
+  inherits. A bare `Engine` and the browsers' `Follower` engines have the root as main.
+- **Browser nodes stay tied to the main scope** (`/Default` at load), the plan's
+  fallback: "the selected scope" does not fit one engine with several UIs, each with its
+  own selection.
+- **The main scope is kept by id**, not by name: it stays the main one when renamed or
+  moved, and when it is deleted nothing computes unasked (`NO_MAIN`) until `/Default` is
+  made again (load, or a command without a scope: `ensure_main`). A later load looks for
+  `/Default` by name again.
+- **Values: the engine is authoritative while a graph is loaded.** The tree pulls them
+  from the scope contexts (`ScopeTree::pull`) before saving, editing and reloading, and
+  applies them after; so rows selected, plot setters and typing need no hook. The old
+  `saved_values`/`restore_values` of the engine remain for the browsers' engines and
+  tests, but the session passes nothing: the limits of node-defined parameters are no
+  longer seeded before their node runs.
+- **Saving: one JSON document per script** in `plexure_scopes` (the scopes and the next
+  id, so that ids of deleted scopes are not given again), not a row per scope, and no
+  `FORMAT` bump (the table is made when first written, like `plexure_jobs`; a bump would
+  have made every results database unreadable). Nothing is written for the tree a
+  session makes itself, so looking at a file creates no database. `SCHEMA_VERSION` is 45:
+  old UI-saved values and scopes are discarded.
+- **A unified context id space instead of `ContextParent::Scope`**: a client names a
+  scope by the id of its context (`ScopeTree::context`, `ScopeSnapshot::context`), so
+  every action and query with a `context`, and `SetContext::parent`, work on scopes with
+  no new field; ids of clients stay below `FIRST_SCOPE_CONTEXT`, `0` is the main scope.
+- **Scope actions have no error channel** (`CreateScope`, `RenameScope`, `MoveScope`,
+  `DeleteScope`); the UI checks names against `Snapshot::scopes` and waits for a scope
+  it just asked for. Deleting a scope whose child's name clashes with a sibling at the
+  parent renames the child `name (2)` (the plan left it open). Contexts of clients below a
+  deleted top-level scope go below the main scope.
+- **`plexure show --scope` does not create the scope** (`set --scope` and `job --scope`
+  do). A scope made by a command which then fails is removed again (`set`), or made
+  only after the job has been checked (`job`).
+- **Tabs**: every tab is a context of its own below its scope, also without values,
+  except a tab of a browser node in the main scope with no values (where the browser
+  computes it). Titles say ` · scope` only while there are several scopes. A tab's
+  tint follows its parent scope. `Fixed` kept its name (`Fixed { values, scope, title,
+  id, … }`) instead of becoming `TabScope`. `ContextSnapshot` also carries `selected` and
+  `annotations`; `UiAction::Annotate` and `Unselect` have a `context`.
+- **Jobs** (`Job::scope`, by id, `None` is the main scope, which is what the command
+  line gives without `--scope`; the UI gives the selected scope): combinations are
+  contexts below the scope. A job run once keeps the values its scope had when it
+  started (`Jobs::keep_values`, the session passes `ScopeTree::effective`); an automatic
+  one starts over when the values in effect in its scope change, in it or above it, or
+  when it is moved (`Jobs::scopes_changed`, excluding the parameters its axes set).
+  Deleting a scope is refused with the job titles (`Jobs::using`; a job without a scope
+  uses the main one), and the UI disables the button saying which jobs. `JobStatus::scope`
+  is the path, filled in by the session. The job editor has a scope row (while there are
+  several scopes); saving or starting a job in a scope which is not there fails.
+- Not done, as out of scope: scopes named from code, several users, undo of moves.
