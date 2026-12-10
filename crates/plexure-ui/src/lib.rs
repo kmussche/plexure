@@ -14,7 +14,7 @@ mod database_view;
 mod dock;
 mod docs_view;
 mod file_view;
-mod folder_dialog;
+mod file_picker;
 mod graph_preview;
 mod graph_view;
 mod help;
@@ -26,7 +26,6 @@ pub mod layout;
 mod live_view;
 mod log_view;
 mod export_dialog;
-mod path_dialog;
 mod persist;
 mod pick_list;
 mod plot_view;
@@ -314,14 +313,13 @@ pub struct PlexureApp {
     /// Where the "Show image" buttons were drawn, by label.
     image_buttons: Vec<(String, Rect)>,
     files: file_view::FileBrowser,
-    /// The window choosing another root, while open.
-    folder_dialog: Option<folder_dialog::FolderDialog>,
-    path_dialog: Option<path_dialog::PathDialog>,
+    /// The window picking a file or folder, while open.
+    file_picker: Option<file_picker::FilePicker>,
     /// The window writing the image or plot of a tab to a file, while open.
     export_dialog: Option<export_dialog::ExportDialog>,
     list_search: Option<pick_list::ListSearch>,
-    /// The roots there were, the latest first.
-    recent_roots: Vec<String>,
+    /// The folders picked from before, by what they were for.
+    recent_places: file_picker::Places,
     log: log_view::Log,
     /// The runs which ended.
     runs: records::Records<RunRecord, MAX_RUN_ENTRIES>,
@@ -418,11 +416,10 @@ impl Default for PlexureApp {
             images: BTreeMap::new(),
             image_buttons: Vec::new(),
             files: file_view::FileBrowser::default(),
-            folder_dialog: None,
-            path_dialog: None,
+            file_picker: None,
             export_dialog: None,
             list_search: None,
-            recent_roots: Vec::new(),
+            recent_places: file_picker::Places::new(),
             log: log_view::Log::default(),
             runs: Default::default(),
             statistics: Default::default(),
@@ -601,17 +598,15 @@ impl PlexureApp {
 
     /// Puts the root first in the history of roots.
     fn note_root(&mut self) {
-        const MOST: usize = 10;
         if let Some(root) = &self.snapshot.root {
-            self.recent_roots.retain(|r| r != root);
-            self.recent_roots.insert(0, root.clone());
-            self.recent_roots.truncate(MOST);
+            file_picker::note_place(&mut self.recent_places, file_picker::PlaceKind::Root, root);
         }
     }
 
     /// The roots there were, the latest (the current one) first.
     pub fn recent_roots(&self) -> &[String] {
-        &self.recent_roots
+        let roots = self.recent_places.get(&file_picker::PlaceKind::Root);
+        roots.map_or(&[], Vec::as_slice)
     }
 
     /// Lays out the graph: the boxes which were placed before stay where they were
@@ -679,8 +674,7 @@ impl PlexureApp {
         self.images.values_mut().for_each(|v| v.stop_waiting());
         self.values.forget_unanswered();
         self.plugins.iter_mut().for_each(|p| p.stop_waiting());
-        self.folder_dialog = None;
-        self.path_dialog = None;
+        self.file_picker = None;
         self.export_dialog = None;
         self.confirm_clear = None;
         self.database.stop_waiting();
@@ -1070,17 +1064,12 @@ impl PlexureApp {
                 UiReply::Value(value) => self.values.receive(value),
                 UiReply::Dir(listing) => self.files.receive(listing),
                 UiReply::Paths(listing) => {
-                    if let Some(dialog) = &mut self.path_dialog {
-                        dialog.receive(listing);
+                    if let Some(picker) = &mut self.file_picker {
+                        picker.receive(listing);
                     }
                 }
                 UiReply::Doc(doc) => self.files.receive_doc(doc),
                 UiReply::Search(search) => self.files.receive_search(search),
-                UiReply::Folders(folders) => {
-                    if let Some(dialog) = &mut self.folder_dialog {
-                        dialog.receive(folders);
-                    }
-                }
                 UiReply::Stats(stats) => self.status.stats = Some(stats),
                 UiReply::Database(reply) => self.database.receive(reply),
                 UiReply::Plugin(data) => {
@@ -1243,9 +1232,8 @@ impl PlexureApp {
         }
         self.handle_requests(ui.ctx());
         session_settings::show(self, ui.ctx());
-        folder_dialog::show(self, ui.ctx());
         export_dialog::show(self, ui.ctx());
-        path_dialog::show(self, ui.ctx());
+        file_picker::show(self, ui.ctx());
         clear_dialog::show(self, ui.ctx());
         database_view::dialog(self, ui.ctx());
         if let Some(window) = &mut self.about

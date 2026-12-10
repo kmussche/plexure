@@ -38,26 +38,6 @@ pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Asks what directories there are in one, to choose another root. Unlike a
-/// [`DirQuery`] it is not limited to the root.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct FolderQuery {
-    /// Absolute, relative to the root, or starting with `~`.
-    pub path: String,
-}
-
-/// The answer to a [`FolderQuery`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Folders {
-    pub query: FolderQuery,
-    /// The directory asked about, as an absolute path.
-    pub path: String,
-    /// The one it is in.
-    pub parent: Option<String>,
-    /// The directories in it, with their paths; or why they cannot be listed.
-    pub entries: Result<Vec<(String, String)>, String>,
-}
-
 /// The directory `path` stands for: below `home` if it starts with `~`, else below
 /// `root` if it is relative.
 pub fn folder_path(root: &Path, home: Option<&Path>, path: &str) -> PathBuf {
@@ -69,32 +49,6 @@ pub fn folder_path(root: &Path, home: Option<&Path>, path: &str) -> PathBuf {
     };
     // Without `..`, which names would keep.
     expanded.canonicalize().unwrap_or(expanded)
-}
-
-/// The directories in [`folder_path`], ordered by name. Hidden ones are left out.
-pub fn folders(root: &Path, home: Option<&Path>, query: FolderQuery) -> Folders {
-    let dir = folder_path(root, home, &query.path);
-    let entries = std::fs::read_dir(&dir)
-        .map_err(|e| format!("cannot list {}: {e}", dir.display()))
-        .map(|read| {
-            let mut entries: Vec<(String, String)> = read
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().ok()?;
-                    let path = entry.path();
-                    let shown = path.is_dir() && listed(&name, true);
-                    shown.then(|| Some((name, path.to_str()?.to_owned())))?
-                })
-                .collect();
-            entries.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.clone()));
-            entries
-        });
-    Folders {
-        query,
-        path: dir.display().to_string(),
-        parent: dir.parent().map(|p| p.display().to_string()),
-        entries,
-    }
 }
 
 /// How many entries of a directory are told about at most.
@@ -118,6 +72,10 @@ pub struct PathListing {
     pub path: String,
     /// The one it is in, if that may be asked about.
     pub parent: Option<String>,
+    /// The highest directory that may be listed: the root, where browsing is
+    /// confined to it; `None` where there is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
     /// What the path of an entry starts with, before its name: empty in the
     /// working directory, relative below it and else absolute.
     pub prefix: String,
@@ -201,6 +159,7 @@ pub fn browse(
     PathListing {
         path: text(&dir),
         parent: dir.parent().filter(|p| within(p)).map(text),
+        top: root.as_deref().map(text),
         prefix,
         entries,
         incomplete,
@@ -250,29 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn lists_folders_anywhere() {
-        let top = std::env::temp_dir().join(format!("plexure-folders-{}", std::process::id()));
-        for dir in ["root/b", "root/A", "root/.hidden", "home/x"] {
-            std::fs::create_dir_all(top.join(dir)).unwrap();
-        }
-        std::fs::write(top.join("root/file.py"), "").unwrap();
-        let top = top.canonicalize().unwrap();
-        let (root, home) = (top.join("root"), top.join("home"));
-        let ask = |path: &str| folders(&root, Some(&home), FolderQuery { path: path.into() });
-        let names = |found: Folders| -> Vec<String> {
-            found.entries.unwrap().into_iter().map(|(n, _)| n).collect()
-        };
-        assert_eq!(names(ask("")), ["A", "b"]);
-        assert_eq!(ask("..").path, top.display().to_string());
-        assert_eq!(names(ask("~")), ["x"]);
-        assert_eq!(ask("~/x").path, home.join("x").display().to_string());
-        assert_eq!(ask("b").parent, Some(root.display().to_string()));
-        assert!(ask("file.py").entries.is_err());
-        assert!(ask("/nowhere/at/all").entries.is_err());
-        std::fs::remove_dir_all(top).unwrap();
-    }
-
-    #[test]
     fn browses_paths_within_the_root() {
         let top = std::env::temp_dir().join(format!("plexure-browse-{}", std::process::id()));
         for dir in ["work/data", "work/.hidden", "else"] {
@@ -294,6 +230,8 @@ mod tests {
         let here = ask(Some(&cwd), "", false);
         assert_eq!(names(&here), ["data", "b.csv"]);
         assert_eq!((here.prefix.as_str(), here.parent), ("", None));
+        assert_eq!(here.top, Some(cwd.display().to_string()));
+        assert_eq!(ask(None, "", false).top, None);
         assert_eq!(
             names(&ask(Some(&cwd), "", true)),
             [".hidden", "data", "b.csv"]

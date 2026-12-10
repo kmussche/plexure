@@ -91,14 +91,11 @@ only finish what they were computing, and carry on once it is shown again. Howev
 files there are, a tab keeps at most one spare worker.
 
 ### Changing the root
-The file browser's "📂" button ("Change root folder") opens a window choosing another
-root:
-- a field with the path, listed on Enter. It may start with `~`, or be relative to the
-  current root;
-- "⬆ Up" and the folders in it (hidden ones left out), to browse;
-- "Use this folder";
-- "Recent": the roots there were before, the latest first and at most 9, each of which
-  is chosen by clicking it and removed from the history with its "✖".
+The file browser's "📂" button ("Change root folder") opens the picker of folders (see
+"The file and folder picker") to choose another root. It starts in the current root; the
+roots there were before (the latest first, at most 10, without the current one) are its
+"Recent" places, each removed from the history with its "✖". "Pick folder" makes the folder
+listed, or the one selected in it, the root.
 
 The file shown stays, with its values and results, even if it is outside the new root.
 The root is not kept across restarts: `--root` (or the current directory) decides where
@@ -359,14 +356,11 @@ not stored. Fields of models of metadata cannot be paths.
 - `extensions` match the end of the name, whatever the case, so `".tar.gz"` works. With
   `"file"` a typed path ending otherwise is invalid; with `"both"` it is not, as it may be a
   directory. They limit what files the picker lists.
-- Beside the field, "📂" opens a window to pick with. It starts in the folder of the
-  current value (the working directory if that cannot be listed), lists folders and the
-  files which fit, and has a field for the folder (absolute, relative to the working
-  directory or starting with `~`), "⬆ Up", "Hidden files" (names starting with a dot) and a
-  fuzzy filter by name, where Enter takes the best match. Clicking a folder goes into it,
-  clicking a file picks it, and "Use this folder" (unless only files can be picked) picks
-  the folder listed. A name which does not exist yet is typed into the parameter's field.
-  At most 2000 entries of a folder are listed.
+- Beside the field, "📂" opens the picker (see "The file and folder picker"). It starts in
+  the folder of the current value (the working directory if that cannot be listed) and
+  shows folders and the files which fit the extensions. It picks a file, a folder or
+  either, as `path_type` says. A name which does not exist yet is typed into the
+  parameter's field. At most 2000 entries of a folder are listed.
 - A picked path is relative if it is below the working directory, else absolute.
 - The files are those of the machine the functions run on, also in the web UI. There, who
   may not change the root (see "Changing the root") can only browse below the root.
@@ -374,6 +368,33 @@ not stored. Fields of models of metadata cannot be paths.
   `str` or a `pathlib.PurePath`. Databases and history data frames have paths as text.
 - Browser nodes get a `Path` too, of the browser's own file system, which does not have the
   server's files.
+
+### The file and folder picker
+One window, the same in the native and the web UI, picks every path: the value of a
+`pathlib.Path` parameter, the root, the base directory of a job's or an export's files,
+and (in save mode) the folder and name of a file to write. Paths are those of the machine
+of the session, so the window lists them through the session, not through the browser.
+It works as file dialogs usually do:
+- a breadcrumb of the folder, each part a button, and "⬆" for the parent folder;
+- a path field. Typing a folder lists it, Tab completes the name as far as the entries
+  agree (and goes into a folder which is the only match), Enter opens a name which is
+  listed (a folder is entered, a file picked or, when saving, taken as the name) and
+  else lists what is typed. It may start with `~`, or be relative to the working directory;
+- the listing, folders first and then files, by name, "Hidden" (names starting with a dot)
+  and a filter by name, fuzzy, where Enter takes the best match;
+- a click selects, a double-click (or Enter on the selection, with the arrow keys moving
+  it) enters a folder or picks a file, and Escape closes the window. The button, "Pick
+  file", "Pick folder", "Pick" or in save mode "Save", picks the selection, or in folder
+  modes the folder listed; it says "Replace" for a name which is there;
+- save mode has a field for the name of the file and lists only the files with one of the
+  extensions asked for, adding the first to a name which has none;
+- "Places": "Home" (not for those who may not change the root), "Root folder" and
+  "Recent", the folders picked from before for this kind of pick (the root, a path, the
+  base directory of exports), the latest first and at most 10, each removed with its "✖".
+  They are kept for Plexure as a whole (see "Keeping state").
+Those who may not change the root (see "Changing the root") only see what is below it:
+the breadcrumb starts at the root, there is no parent above it, and the session refuses
+any listing outside.
 
 ### Recent values
 With `keep_recent`, every usable value a parameter is given (typed, picked, selected or set
@@ -1299,7 +1320,7 @@ After a restart everything is as it was left, except that values are computed ag
 Nothing has to be saved by hand.
 
 Kept for Plexure as a whole:
-- the history of root folders;
+- the folders picked from before, by kind of pick (root folders, paths, base directories of exports);
 - the filters of the Logging view;
 - the lock of the graph, "Highlight related" and its settings, "When the file changes", the choice for
   browser nodes, "Runs at once" (if one was chosen) and the theme, if one was chosen;

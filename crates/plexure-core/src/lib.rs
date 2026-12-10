@@ -51,7 +51,7 @@ pub use engine::{
     Active, ContextId, DEFAULT_MAX_RUNS, Display, Ended, Engine, Flushes, NodeState, Origin, Param,
     ParamState, Place, Priority, ROOT as ROOT_CONTEXT,
 };
-pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
+pub use files::{DirQuery, Entry, Listing, PathListing, PathQuery};
 pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};
 pub use graph::{
     Binding, DefaultValue, Direction, Edge, EdgeGroup, EdgeKind, Followed, Graph, GraphBuilder,

@@ -77,8 +77,8 @@ struct Global {
     log: LogFilter,
     /// How the Statistics tab is viewed.
     statistics: TableSettings,
-    /// The roots there were, the latest first.
-    recent_roots: Vec<String>,
+    /// The folders picked from before, the latest first, by what they were for.
+    recent_places: crate::file_picker::Places,
     /// Whether the dark theme was chosen; `None` follows the system.
     dark: Option<bool>,
     /// The docking layout last used, without the tabs of documents. For files
@@ -232,7 +232,7 @@ impl PlexureApp {
             self.hide_pixel_tooltip = global.hide_pixel_tooltip;
             self.log.filter = global.log;
             self.statistics.settings = global.statistics;
-            self.recent_roots = global.recent_roots;
+            self.recent_places = global.recent_places;
             self.note_root();
             // A session that has a theme already knows better.
             self.theme = self.theme.or(global.dark);
@@ -351,7 +351,7 @@ impl PlexureApp {
             hide_pixel_tooltip: self.hide_pixel_tooltip,
             log: self.log.filter.clone(),
             statistics: self.statistics.settings.clone(),
-            recent_roots: self.recent_roots.clone(),
+            recent_places: self.recent_places.clone(),
             dark: self.theme,
             layout: Some(self.docking.stored(false)),
             window: self.persistence.window,

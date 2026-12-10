@@ -8,7 +8,7 @@ use crate::annotations::Edit;
 use crate::database::{DatabaseQuery, DatabaseReply};
 use crate::doc::{DocQuery, FileDoc};
 use crate::engine::{ContextId, ROOT};
-use crate::files::{DirQuery, FolderQuery, Folders, Listing, PathListing, PathQuery};
+use crate::files::{DirQuery, Listing, PathListing, PathQuery};
 use crate::graph::{NodeId, ParamKey};
 use crate::image::{ImageData, ImageQuery};
 use crate::interact::{FrameData, InteractQuery};
@@ -353,9 +353,6 @@ pub enum UiQuery {
     Search(SearchQuery),
     /// The docstring of a file below the root. Slow.
     Doc(DocQuery),
-    /// What directories there are in one, to choose another root. Where the
-    /// root may not be changed, the answer says so.
-    Folders(FolderQuery),
     /// What there is to pick paths from in a directory; outside the root only
     /// where that may be changed. Slow.
     Paths(PathQuery),
@@ -378,7 +375,6 @@ pub enum UiReply {
     Dir(Listing),
     Search(Search),
     Doc(FileDoc),
-    Folders(Folders),
     Paths(PathListing),
     Database(DatabaseReply),
 }
@@ -426,15 +422,10 @@ impl UiQuery {
             }),
             // Having none is what it says, with or without an error.
             Self::Doc(query) => UiReply::Doc(FileDoc { query, doc: None }),
-            Self::Folders(query) => UiReply::Folders(Folders {
-                path: query.path.clone(),
-                query,
-                parent: None,
-                entries: Err(error),
-            }),
             Self::Paths(query) => UiReply::Paths(PathListing {
                 path: query.dir.clone(),
                 parent: None,
+                top: None,
                 prefix: String::new(),
                 entries: Err(error),
                 incomplete: false,
@@ -485,7 +476,6 @@ impl UiQuery {
             Self::Dir(_) => UiReply::Dir(from_json(text)?),
             Self::Search(_) => UiReply::Search(from_json(text)?),
             Self::Doc(_) => UiReply::Doc(from_json(text)?),
-            Self::Folders(_) => UiReply::Folders(from_json(text)?),
             Self::Paths(_) => UiReply::Paths(from_json(text)?),
             Self::Database(_) => UiReply::Database(from_json(text)?),
             Self::Image(_) | Self::Frame(_) | Self::Plugin(_) => {
@@ -528,7 +518,6 @@ impl UiReply {
             Self::Dir(listing) => json(&listing),
             Self::Search(search) => json(&search),
             Self::Doc(doc) => json(&doc),
-            Self::Folders(folders) => json(&folders),
             Self::Paths(paths) => json(&paths),
             Self::Database(database) => json(&database),
         }
@@ -613,7 +602,6 @@ mod tests {
             UiQuery::Doc(DocQuery {
                 file: "a.py".into(),
             }),
-            UiQuery::Folders(FolderQuery { path: "~".into() }),
             UiQuery::Paths(PathQuery {
                 dir: String::new(),
                 hidden: false,
@@ -1019,13 +1007,6 @@ mod tests {
         .fail("boom".into())
         {
             UiReply::Doc(doc) => assert_eq!(doc.doc, None),
-            other => panic!("{other:?}"),
-        }
-        match UiQuery::Folders(FolderQuery { path: "~".into() }).fail("boom".into()) {
-            UiReply::Folders(folders) => {
-                assert_eq!(folders.path, "~");
-                assert_eq!(folders.entries, Err("boom".into()));
-            }
             other => panic!("{other:?}"),
         }
         assert_eq!(

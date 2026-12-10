@@ -9,7 +9,7 @@ use crate::scopes::Source;
 use crate::spinner::spinner;
 use crate::tab_values::Dest;
 use crate::value_view::{NotThere, Target};
-use crate::{Highlight, PlexureApp, Relation, Request, Selection, path_dialog, pick_list};
+use crate::{Highlight, PlexureApp, Relation, Request, Selection, file_picker, pick_list};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{
     Align, Color32, Id, Key, Layout, PopupCloseBehavior, Rect, Response, RichText, Sense, Stroke,
@@ -904,11 +904,11 @@ fn text_input(
             });
             if browse.on_hover_text("Pick a file or folder").clicked() {
                 app.drafts.remove(&draft_key);
-                app.path_dialog = Some(path_dialog::PathDialog::new(
+                app.file_picker = Some(file_picker::FilePicker::for_parameter(
                     dest.clone(),
                     key,
                     app.snapshot.graph_version,
-                    label.to_owned(),
+                    label,
                     limits.clone(),
                     state.text.as_deref(),
                 ));

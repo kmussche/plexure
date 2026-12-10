@@ -542,7 +542,7 @@ pub(crate) fn base_row(app: &mut PlexureApp, ui: &mut Ui, base: &mut Option<Stri
                 None => std::path::PathBuf::from(&root),
             };
             let start = start.display().to_string();
-            app.path_dialog = Some(crate::path_dialog::PathDialog::for_export_folder(
+            app.file_picker = Some(crate::file_picker::FilePicker::for_export_folder(
                 app.snapshot.graph_version,
                 start,
                 goes,

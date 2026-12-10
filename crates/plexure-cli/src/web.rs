@@ -138,31 +138,25 @@ async fn query(
 ) -> Response {
     // Which UI asks: a plot may be shown in a context it made.
     let client = asker.client.unwrap_or_default();
-    let refused = refusal(&session, access, &headers);
-    let reply = if let (UiQuery::Folders(_), Some(why)) = (&query, refused) {
-        // The directories outside the root are not told to who may not choose it.
-        query.fail(why.into())
+    // Paths are only those below the root for who may not choose it.
+    let confined = refusal(&session, access, &headers).is_some();
+    let slow = query.slow();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let ask = move || {
+        session.query_for(client, query, confined, move |reply| {
+            let _ = sender.send(reply);
+        });
+    };
+    if slow {
+        if tokio::task::spawn_blocking(ask).await.is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     } else {
-        // Paths are then only those below the root.
-        let confined = refused.is_some();
-        let slow = query.slow();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let ask = move || {
-            session.query_for(client, query, confined, move |reply| {
-                let _ = sender.send(reply);
-            });
-        };
-        if slow {
-            if tokio::task::spawn_blocking(ask).await.is_err() {
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            }
-        } else {
-            ask();
-        }
-        match receiver.await {
-            Ok(reply) => reply,
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        }
+        ask();
+    }
+    let reply = match receiver.await {
+        Ok(reply) => reply,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let frame = matches!(reply, UiReply::Frame(_));
     let (binary, bytes) = reply.into_body();

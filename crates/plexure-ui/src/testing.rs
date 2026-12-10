@@ -178,7 +178,8 @@ pub struct MockState {
     pub root: Option<String>,
     pub file: Option<String>,
     pub graph_file: Option<String>,
-    pub folders: Vec<plexure_core::Folders>,
+    /// Browsing is confined to this folder, as for who may not change the root.
+    pub confined: Option<String>,
     /// As in snapshots.
     pub can_change_root: bool,
     pub sessions: Vec<plexure_core::OpenSession>,
@@ -385,22 +386,79 @@ impl Mock {
         });
     }
 
-    /// `data/` with `a.csv` and `notes.txt` in the working directory `/work`.
+    /// A small file system: the working directory `/work` has `data/` (with
+    /// `a.csv` and `notes.txt`) and `b.csv`; `/project` has the folders `a` and
+    /// `b` and `main.py`; `~` is `/home/user`. With [`MockState::confined`] only
+    /// what is below it is listed, as the server does for who may not change the
+    /// root.
     fn browse_paths(&mut self, query: PathQuery) {
-        let below = matches!(query.dir.as_str(), "data" | "/work/data");
         let entry = |name: &str, is_dir| plexure_core::files::Entry {
             name: name.into(),
             is_dir,
         };
-        let entries = match below {
-            true => vec![entry("a.csv", false), entry("notes.txt", false)],
-            false => vec![entry("data", true), entry("b.csv", false)],
+        let confined = self.0.borrow().confined.clone();
+        let asked = query.dir.trim_end_matches('/').to_owned();
+        let dir = match asked.as_str() {
+            "" if query.dir.starts_with('/') => "/".to_owned(),
+            "" => "/work".to_owned(),
+            "~" => "/home/user".to_owned(),
+            a if a.starts_with('/') => a.to_owned(),
+            a => format!("/work/{a}"),
+        };
+        // Without `..`.
+        let mut parts: Vec<&str> = Vec::new();
+        for part in dir.split('/').filter(|p| !p.is_empty() && *p != ".") {
+            match part {
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        let dir = format!("/{}", parts.join("/"));
+        let within = |p: &str| {
+            confined
+                .as_deref()
+                .is_none_or(|top| p == top || p.starts_with(&format!("{top}/")))
+        };
+        let entries = if !within(&dir) {
+            Err("it is outside the root folder, where browsing is not allowed".to_owned())
+        } else {
+            match dir.as_str() {
+                "/" => Ok(vec![
+                    entry("home", true),
+                    entry("project", true),
+                    entry("work", true),
+                ]),
+                "/work" => Ok(vec![entry("data", true), entry("b.csv", false)]),
+                "/work/data" => Ok(vec![entry("a.csv", false), entry("notes.txt", false)]),
+                "/project" => Ok(vec![
+                    entry("a", true),
+                    entry("b", true),
+                    entry("main.py", false),
+                ]),
+                "/home" => Ok(vec![entry("user", true)]),
+                "/home/user" => Ok(vec![entry("docs", true)]),
+                d if d.starts_with("/project/") || d.starts_with("/home/user/") => Ok(vec![]),
+                other => Err(format!("cannot list {other}: No such file or directory")),
+            }
+        };
+        let parent = dir
+            .rsplit_once('/')
+            .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+            .filter(|p| dir != "/" && within(p))
+            .map(str::to_owned);
+        let prefix = match dir.strip_prefix("/work") {
+            Some("") => String::new(),
+            Some(below) if below.starts_with('/') => format!("{}/", &below[1..]),
+            _ => format!("{}/", dir.trim_end_matches('/')),
         };
         let listing = PathListing {
-            path: if below { "/work/data" } else { "/work" }.into(),
-            parent: Some(if below { "/work" } else { "/" }.into()),
-            prefix: if below { "data/" } else { "" }.into(),
-            entries: Ok(entries),
+            path: dir,
+            parent,
+            top: confined,
+            prefix,
+            entries,
             incomplete: false,
             query,
         };
@@ -596,18 +654,6 @@ impl Mock {
             incomplete: false,
         });
         state.modules.push(Search { query, found });
-    }
-
-    /// Every folder has the folders `a` and `b`.
-    fn list_folders(&mut self, query: plexure_core::FolderQuery) {
-        let path = query.path.clone();
-        let inside = |name: &str| (name.to_owned(), format!("{path}/{name}"));
-        self.0.borrow_mut().folders.push(plexure_core::Folders {
-            parent: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
-            entries: Ok(vec![inside("a"), inside("b")]),
-            path,
-            query,
-        });
     }
 
     /// Answers with [`MockState::inventory`], after deleting a table if asked to.
@@ -923,7 +969,6 @@ impl Backend for Mock {
             UiQuery::Dir(query) => self.list_dir(query),
             UiQuery::Search(query) => self.search_files(query),
             UiQuery::Doc(query) => self.answer_file_doc(query),
-            UiQuery::Folders(query) => self.list_folders(query),
             UiQuery::Paths(query) => self.browse_paths(query),
             UiQuery::Database(query) => self.answer_database(query),
         }
@@ -955,11 +1000,6 @@ impl Backend for Mock {
             std::mem::take(&mut state.modules)
                 .into_iter()
                 .map(UiReply::Search),
-        );
-        replies.extend(
-            std::mem::take(&mut state.folders)
-                .into_iter()
-                .map(UiReply::Folders),
         );
         replies.extend(
             std::mem::take(&mut state.database_answers)
@@ -1051,7 +1091,7 @@ pub fn click_name(harness: &mut Harness<'static, PlexureApp>, name: &str) {
     steps(harness);
 }
 
-pub fn has(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
+pub fn has<S>(harness: &Harness<'static, S>, label: &str) -> bool {
     harness.query_all_by_label_contains(label).next().is_some()
 }
 

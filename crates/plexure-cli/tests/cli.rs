@@ -11,8 +11,8 @@ use plexure_core::{
     UiReply,
 };
 use plexure_core::{
-    COMMIT, COMMIT_EVENT, DirQuery, FolderQuery, Folders, FrameData, ImageData, ImageQuery,
-    InteractQuery, Listing, NodeState, ParamKey, Restore, Search, SearchQuery,
+    COMMIT, COMMIT_EVENT, DirQuery, FrameData, ImageData, ImageQuery,
+    InteractQuery, Listing, NodeState, ParamKey, PathListing, PathQuery, Restore, Search, SearchQuery,
     Snapshot, ValueData, ValueQuery,
 };
 use plexure_core::{Outcome, RUNS_EVENT};
@@ -1730,18 +1730,22 @@ async fn images_are_answered_in_binary() {
 }
 
 #[tokio::test]
-async fn folders_are_not_listed_to_who_may_not_choose_the_root() {
+async fn paths_outside_the_root_are_not_listed_to_who_may_not_choose_it() {
     let root = project();
     let session = Session::for_web(source(root.join("a.py")).with_root(&root));
     session.wait_loaded();
     let router = web::router(session);
-    let query = FolderQuery { path: "/".into() };
-    let (status, ctype, body) = send(&router, ask(UiQuery::Folders(query.clone()))).await;
+    let query = PathQuery {
+        dir: "/".into(),
+        hidden: false,
+    };
+    let (status, ctype, body) = send(&router, ask(UiQuery::Paths(query.clone()))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ctype.unwrap(), "application/json");
-    let folders: Folders = serde_json::from_slice(&body).unwrap();
-    assert_eq!(folders.query, query);
-    assert!(folders.entries.is_err());
+    let found: PathListing = serde_json::from_slice(&body).unwrap();
+    assert_eq!(found.query, query);
+    assert!(found.entries.is_err());
+    assert!(found.top.is_some());
 }
 
 #[tokio::test]

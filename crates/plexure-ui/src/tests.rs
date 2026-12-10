@@ -2795,6 +2795,14 @@ fn without_a_file_the_browser_is_open_and_a_file_can_be_chosen() {
     assert_eq!(mock.calls()[3..], ["list \"\"", "list \"sub\""]);
 }
 
+/// Opens the entry `label` of the picker: selected by a click, opened by Enter.
+fn open_entry<S>(harness: &mut Harness<'static, S>, label: &str) {
+    harness.get_by_label(label).click();
+    steps_of(harness);
+    harness.key_press(egui::Key::Enter);
+    steps_of(harness);
+}
+
 #[test]
 fn the_root_can_be_changed_and_is_remembered() {
     let memory = Memory::default();
@@ -2807,12 +2815,11 @@ fn the_root_can_be_changed_and_is_remembered() {
     };
     change(&mut harness);
     // Browsing to a folder in it.
-    harness.get_by_label("a/").click();
-    steps(&mut harness);
-    harness.get_by_label("Use this folder").click();
+    open_entry(&mut harness, "pick a/");
+    harness.get_by_label("Pick folder").click();
     steps(&mut harness);
     assert!(mock.calls().contains(&"root /project/a".to_owned()));
-    assert!(!has(&harness, "Use this folder"));
+    assert!(!has(&harness, "Pick folder"));
     // The browser shows it, listed anew.
     harness.get_by_label("/project/a");
     assert_eq!(harness.state().recent_roots(), ["/project/a", "/project"]);
@@ -2827,7 +2834,7 @@ fn the_root_can_be_changed_and_is_remembered() {
         .click();
     steps(&mut harness);
     assert_eq!(harness.state().recent_roots(), ["/project/a"]);
-    assert!(!has(&harness, "Recent"));
+    assert!(!has(&harness, "remove /project/a from the history"));
 }
 
 #[test]
@@ -2840,6 +2847,9 @@ fn the_history_of_roots_leads_back() {
     harness.get_by_label("Change root folder").click();
     steps(&mut harness);
     harness.get_by_label("/project").click();
+    steps(&mut harness);
+    harness.get_by_label("folder project");
+    harness.get_by_label("Pick folder").click();
     steps(&mut harness);
     assert!(mock.calls().contains(&"root /project".to_owned()));
 }
@@ -5516,11 +5526,14 @@ fn a_path_is_picked_among_the_files_it_may_be() {
     harness.get_by_label("pick data").click();
     steps(&mut harness);
     assert!(has(&harness, "pick b.csv"));
-    harness.get_by_label("pick data/").click();
-    steps(&mut harness);
+    open_entry(&mut harness, "pick data/");
     // Only what the parameter takes.
     assert!(!has(&harness, "notes.txt"));
+    // A click selects, the button picks.
     harness.get_by_label("pick a.csv").click();
+    steps(&mut harness);
+    assert_eq!(value_of(&mock, "data"), None);
+    harness.get_by_label("Pick file").click();
     steps(&mut harness);
     assert_eq!(value_of(&mock, "data").as_deref(), Some("data/a.csv"));
     assert!(!has(&harness, "pick a.csv"));
@@ -5528,6 +5541,189 @@ fn a_path_is_picked_among_the_files_it_may_be() {
     harness.get_by_label("pick data").click();
     steps(&mut harness);
     assert!(has(&harness, "pick a.csv"));
+}
+
+/// A picker of a file below `/work`, in a harness of its own.
+fn picker_harness(
+    picker: crate::file_picker::FilePicker,
+    confined: Option<&str>,
+) -> (
+    Mock,
+    Harness<
+        'static,
+        (
+            crate::file_picker::FilePicker,
+            Option<crate::file_picker::Picked>,
+        ),
+    >,
+) {
+    let mock = Mock::new(GraphBuilder::new().build().unwrap());
+    mock.update(|s| s.confined = confined.map(str::to_owned));
+    let free = confined.is_none();
+    let mut backend = mock.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.01)
+        .build_ui_state(
+            move |ui, (picker, done): &mut (_, Option<_>)| {
+                let ctx = &ui.ctx().clone();
+                let around = crate::file_picker::Around {
+                    root: Some("/work"),
+                    free,
+                    recent: &[],
+                    offline: false,
+                };
+                let step = picker.ui(ctx, &around);
+                if let Some(query) = step.ask {
+                    Backend::ask(&mut backend, ctx, UiQuery::Paths(query));
+                }
+                for reply in Backend::poll_replies(&mut backend, ctx) {
+                    if let UiReply::Paths(listing) = reply {
+                        picker.receive(listing);
+                    }
+                }
+                if let Some(Some(picked)) = step.done {
+                    *done = Some(picked);
+                }
+            },
+            (picker, None),
+        );
+    steps_of(&mut harness);
+    (mock, harness)
+}
+
+fn steps_of<S>(harness: &mut Harness<'static, S>) {
+    for _ in 0..4 {
+        harness.step();
+    }
+}
+
+fn file_picker(mode_limits: Limits) -> crate::file_picker::FilePicker {
+    let key = ParamKey::Explicit {
+        parameter: ParamId(0),
+    };
+    crate::file_picker::FilePicker::for_parameter(
+        crate::tab_values::Dest::Root,
+        key,
+        1,
+        "data",
+        mode_limits,
+        None,
+    )
+}
+
+#[test]
+fn typing_a_folder_lists_it_and_tab_completes() {
+    let (_, mut harness) = picker_harness(file_picker(Limits::default()), None);
+    assert!(has(&harness, "pick data/"));
+    assert!(has(&harness, "pick b.csv"));
+    let path = harness.get_by_label("path");
+    path.focus();
+    steps_of(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("path").type_text("/work/da");
+    steps_of(&mut harness);
+    harness.key_press(egui::Key::Tab);
+    steps_of(&mut harness);
+    // The folder is entered: listed.
+    assert_eq!(
+        harness.get_by_label("path").value().as_deref(),
+        Some("/work/data/")
+    );
+    assert!(has(&harness, "pick notes.txt"));
+    assert!(has(&harness, "pick a.csv"));
+}
+
+#[test]
+fn the_filter_narrows_the_listing() {
+    let (_, mut harness) = picker_harness(file_picker(Limits::default()), None);
+    harness.get_by_label("filter by name").type_text("b.c");
+    steps_of(&mut harness);
+    assert!(has(&harness, "pick b.csv"));
+    assert!(!has(&harness, "pick data/"));
+}
+
+#[test]
+fn arrow_keys_and_enter_pick() {
+    let (_, mut harness) = picker_harness(file_picker(Limits::default()), None);
+    // Folders first, so down twice is the file; the filter has the cursor.
+    harness.key_press(egui::Key::ArrowDown);
+    steps_of(&mut harness);
+    harness.key_press(egui::Key::ArrowDown);
+    steps_of(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    steps_of(&mut harness);
+    let picked = harness.state().1.clone().expect("picked");
+    assert_eq!(picked.path, "b.csv");
+    assert_eq!(picked.folder, "/work");
+}
+
+#[test]
+fn a_double_click_enters_a_folder_and_the_breadcrumb_goes_up() {
+    let (_, mut harness) = picker_harness(file_picker(Limits::default()), None);
+    // Each event is a frame of its own: they have to be quick.
+    let row = harness.get_by_label("pick data/");
+    row.click();
+    row.click();
+    steps_of(&mut harness);
+    assert!(has(&harness, "pick notes.txt"));
+    assert_eq!(
+        harness.get_by_label("path").value().as_deref(),
+        Some("/work/data/")
+    );
+    harness.get_by_label("folder work").click();
+    steps_of(&mut harness);
+    assert!(has(&harness, "pick b.csv"));
+    harness.get_by_label("parent folder").click();
+    steps_of(&mut harness);
+    assert!(has(&harness, "pick work/"));
+    assert_eq!(harness.get_by_label("path").value().as_deref(), Some("/"));
+}
+
+#[test]
+fn saving_gives_a_folder_and_a_name() {
+    let picker = crate::file_picker::FilePicker::for_saving(
+        crate::file_picker::Purpose::Root,
+        "Save the picture",
+        "/work",
+        &[".png", ".svg"],
+    );
+    let (_, mut harness) = picker_harness(picker, None);
+    // Files of other kinds are not listed.
+    assert!(has(&harness, "pick data/"));
+    assert!(!has(&harness, "pick b.csv"));
+    harness.get_by_label("name of the file").focus();
+    steps_of(&mut harness);
+    harness.get_by_label("name of the file").type_text("figure");
+    steps_of(&mut harness);
+    harness.get_by_label("Save").click();
+    steps_of(&mut harness);
+    let picked = harness.state().1.clone().expect("picked");
+    assert_eq!(picked.path, "/work");
+    assert_eq!(picked.name.as_deref(), Some("figure.png"));
+}
+
+#[test]
+fn a_confined_client_cannot_go_above_the_root() {
+    let (_, mut harness) = picker_harness(file_picker(Limits::default()), Some("/work"));
+    // At the top: no way up, no parts above it.
+    assert!(
+        harness
+            .get_by_label("parent folder")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!has(&harness, "folder /"));
+    harness.get_by_label("path").focus();
+    steps_of(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("path").type_text("/project");
+    harness.key_press(egui::Key::Enter);
+    steps_of(&mut harness);
+    // As the server answers: refused, and nothing is listed.
+    assert!(!has(&harness, "pick main.py"));
+    harness.get_by_label_contains("outside the root");
 }
 
 #[test]

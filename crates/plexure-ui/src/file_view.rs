@@ -4,7 +4,7 @@
 //! either into a list of the files whose paths match it.
 
 use crate::spinner::spinner;
-use crate::{PlexureApp, folder_dialog, help};
+use crate::{PlexureApp, file_picker, help};
 use egui::collapsing_header::CollapsingState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -272,7 +272,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         backend.ask(ui.ctx(), UiQuery::Doc(DocQuery { file }));
     }
     if change_root {
-        app.folder_dialog = Some(folder_dialog::FolderDialog::new(&root));
+        app.file_picker = Some(file_picker::FilePicker::for_root(&root));
         ui.ctx().request_repaint();
     }
     for dir in actions.list {

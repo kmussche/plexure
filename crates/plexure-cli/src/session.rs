@@ -16,7 +16,7 @@ use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::job::{Axis, CONFIRM_ABOVE, CodeJob, ExportTask, Held, Rendered, Written, parse_template};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery,
-    DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
+    DocQuery, Engine, FileDoc, FileReply, FrameData, Graph, ImageData,
     ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, LogRecord, Outcome, NodeAction, NodeState, OpenSession,
     Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
     PluginData, PluginQuery, PyodideMode, ROOT_CONTEXT, RecentValues, Restore, RunBatch, RunBuffer,
@@ -1671,13 +1671,6 @@ impl Session {
         Ok(())
     }
 
-    /// What directories there are in one, wherever it is.
-    pub fn folders(&self, query: FolderQuery) -> Folders {
-        let root = self.lock().source.root().to_owned();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        files::folders(&root, home.as_deref(), query)
-    }
-
     /// What there is to pick paths from in a directory, where the node functions
     /// run: anywhere, or with `confined` only below the root.
     pub fn browse(&self, query: PathQuery, confined: bool) -> PathListing {
@@ -2634,7 +2627,6 @@ impl Session {
             UiQuery::Dir(q) => reply(UiReply::Dir(self.list_dir(q))),
             UiQuery::Search(q) => reply(UiReply::Search(self.search(q))),
             UiQuery::Doc(q) => reply(UiReply::Doc(self.file_doc(q))),
-            UiQuery::Folders(q) => reply(UiReply::Folders(self.folders(q))),
             UiQuery::Paths(q) => reply(UiReply::Paths(self.browse(q, confined))),
             UiQuery::Database(q) => reply(UiReply::Database(self.database(q, confined))),
         }

@@ -102,3 +102,29 @@ client cannot go above the root (with a `Mock` refusing as the server does).
 ## Docs
 Spec (where `Path` parameters, the root and exports describe picking), guide where it
 shows picking a path, the decision record.
+
+## Done
+- Step 1, the spike, was done by reading `egui-file-dialog` 0.16 (source from crates.io)
+  against the criteria, without building a prototype, because it failed on the one which
+  decides: its listing is synchronous, cached by the dialog when it loads a folder, with no
+  public way to load again when an asynchronous answer arrives (`refresh` and
+  `reload_directory` are private, `open` resets the state) and no threads on wasm. It also
+  uses the local file system itself (`Path::exists` for overwriting, `canonicalize`), has
+  no completion, and would have needed the egui 0.38 upgrade. So the own picker was built
+  and no egui upgrade was made (see decision 0034). `egui-file-dialog` is not a dependency.
+- `file_picker.rs` replaces `path_dialog.rs` and `folder_dialog.rs`. `FilePicker::ui` does
+  not need the app (returns a `Step`), so tests drive it alone; `show`/`deliver` are the
+  glue with `Purpose::{Parameter, Root, ExportFolder}`. Save mode (`Mode::Save`,
+  `FilePicker::for_saving`) is there and tested but nothing calls it yet (plan 13 does).
+- Deviations: a click selects and a double-click or Enter opens (the old windows opened on
+  one click); the buttons are "Pick file", "Pick folder", "Pick", "Save"/"Replace"; the
+  root is listed with `UiQuery::Paths`, so `UiQuery::Folders`, `FolderQuery`, `Folders` and
+  `files::folders` are removed (`PathListing` got `top`: the highest folder that may be
+  listed, the root for confined clients, which the breadcrumb starts at); the recent
+  places are `recent_places: BTreeMap<PlaceKind, Vec<String>>` (kinds Root, Path, Export;
+  `recent_roots()` is kept for the tests); `SCHEMA_VERSION` is 46.
+- Tests: `egui_kittest` for typing and Tab, the filter, arrows and Enter, double-click,
+  breadcrumb and parent, save mode, a confined client (the `Mock` refuses outside
+  `MockState::confined`), recent places across a restart; pure tests of completion,
+  breadcrumb and places; a CLI test that a confined web client gets only `Paths` below the
+  root.

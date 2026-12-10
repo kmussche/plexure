@@ -407,6 +407,10 @@ def describe(source: Path, target: Path, text: str, part: str) -> str:
     return f"{text} in {part} of {source.name}, into {target}"
 ```
 
+- The "📂" button opens one picker for files and folders, the same everywhere: a breadcrumb,
+  a path to type (Tab completes a name, Enter opens it), folders first with a filter,
+  arrow keys, double-click, Escape and the folders you picked from before. Paths are those
+  of the machine Plexure runs on, also in the web UI.
 - `extensions` (such as `".csv"`) filters the files; `path_type` is `"file"`,
   `"directory"` or `"both"` (the default without `extensions`, else `"file"`). Existence is
   not checked: type the name of a file to be written into the field.
