@@ -755,12 +755,26 @@ fn limits_of(
                 .default_text(default)?
                 .ok_or_else(|| refused(format!("it is not a value of {ty}")))?,
             (None, Some(t)) => {
-                let value = entered(t, default, "default")?;
-                if limits.choices.is_some() {
-                    limits
-                        .entry(t, &value)
-                        .ok_or_else(|| refused("it is not one of the choices".into()))?
+                // Of a dict, the default may be a key (which wins) or a value.
+                let key = match (&limits.choices, given.choices) {
+                    (Some(list), Some(source)) if source.is_instance_of::<PyDict>() => default
+                        .cast::<PyString>()
+                        .ok()
+                        .and_then(|s| s.extract::<String>().ok())
+                        .filter(|s| list.iter().any(|c| &c.label == s)),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    key
+                } else if let Some(list) = &limits.choices {
+                    let by_key = || {
+                        let keys: Vec<_> = list.iter().map(|c| c.label.as_str()).collect();
+                        format!("it is not one of the choices ({})", keys.join(", "))
+                    };
+                    let value = entered(t, default, "default").map_err(|_| refused(by_key()))?;
+                    limits.entry(t, &value).ok_or_else(|| refused(by_key()))?
                 } else {
+                    let value = entered(t, default, "default")?;
                     limits.parse(Kind::Value(t), &value).map_err(refused)?
                 }
             }

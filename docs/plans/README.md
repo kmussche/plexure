@@ -63,7 +63,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 18 | [Jobs and Database open in the bottom area](18-panels-open-at-the-bottom.md) | S | – | done |
 | 19 | [Files: the shutdown button in front of each file](19-files-off-button.md) | S | – | done |
 | 20 | [Files: modules sorted and grouped](20-files-modules-grouped.md) | S | – | done |
-| 21 | [Choice dict: default by key](21-choice-dictionary-default-by-key.md) | S | – | hold |
+| 21 | [Choice dict: default by key](21-choice-dictionary-default-by-key.md) | S | – | done |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The

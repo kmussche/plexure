@@ -930,6 +930,29 @@ def test_limits_and_choices_of_explicit_parameters():
     ]
 
 
+def test_a_dict_of_choices_takes_its_default_by_key():
+    by_key = Parameter[int](choices={"fast": 1, "exact": 2}, default="fast")
+    by_value = Parameter[int](choices={"fast": 1, "exact": 2}, default=2)
+    text = Parameter[str](choices={"a": "b", "b": "c"}, default="b")
+    words = Parameter[str](choices={"one": "uno", "two": "dos"}, default="dos")
+
+    @node()
+    @bind(a=by_key, b=by_value, c=text, d=words)
+    def f(a: int, b: int, c: str, d: str) -> int:
+        return 0
+
+    defaults = [p["limits"]["default"] for p in plexure.graph()["parameters"]]
+    # A key wins over the value of another choice.
+    assert defaults == ["fast", "exact", "b", "two"]
+
+
+def test_an_unknown_default_of_a_dict_of_choices_names_the_keys():
+    with pytest.raises(ValueError, match=r"not one of the choices \(fast, exact\)"):
+        Parameter[int](choices={"fast": 1, "exact": 2}, default="slow")
+    with pytest.raises(ValueError, match=r"not one of the choices \(fast, exact\)"):
+        Parameter[int](choices={"fast": 1, "exact": 2}, default=3)
+
+
 def test_parameters_are_in_the_graph_once_bound():
     p = Parameter[int]("p")
     assert plexure.graph()["parameters"] == []

@@ -369,7 +369,7 @@ count = Parameter[int]("count", min=1, max=100, step=5, default=10)
 label = Parameter[str]("label", min_length=1, max_length=20, default="run")
 # Choices as a list show the values; as a dict they show the keys.
 method = Parameter[str]("method", choices=["linear", "cubic"], default="linear")
-speed = Parameter[float]("speed", choices={"Fast": 0.1, "Exact": 0.001}, default=0.1)
+speed = Parameter[float]("speed", choices={"Fast": 0.1, "Exact": 0.001}, default="Fast")
 
 @node()
 @bind(n=count, title=label, kind=method, tolerance=speed)
@@ -381,7 +381,9 @@ def describe(n: int, title: str, kind: str, tolerance: float) -> str:
   A value outside them is marked invalid and counts as unset; it is not clamped.
 - `step` adds up and down arrows (also the arrow keys). Any value can still be typed.
 - `choices` (`float`, `int`, `bool`, `str`), a list or a dict from labels to values, makes
-  a dropdown; the function gets the value. Not together with the above.
+  a dropdown; the function gets the value. With a dict, `default` may be a key (as shown)
+  or a value; a key wins if it is also the value of another choice. Not together with the
+  above.
 - `default` is the value until one is entered; it goes before Python defaults.
 - `description` says what the parameter is for, see "Documentation of nodes, parameters
   and files". It goes with any type.

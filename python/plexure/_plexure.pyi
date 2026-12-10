@@ -22,7 +22,7 @@ class Parameter(Generic[T]):
     ``max_length`` limit the characters of a ``str``. ``choices`` (of ``float``,
     ``int``, ``bool``, ``str`` and ``pathlib.Path``, and not with the former) is a
     list of values,
-    or a dict from what is shown to the value. ``default`` is the value until one
+    or a dict from what is shown to the value. ``default`` (with a dict also one of its keys) is the value until one
     is entered. ``description`` says what it is for, in Markdown: the UI shows it
     when the pointer is over its name.
 
@@ -56,7 +56,7 @@ class Parameter(Generic[T]):
         min_length: int | None = None,
         max_length: int | None = None,
         choices: list[T] | tuple[T, ...] | dict[str, T] | None = None,
-        default: T | None = None,
+        default: T | str | None = None,
         description: str | None = None,
         extensions: str | list[str] | tuple[str, ...] | None = None,
         path_type: Literal["file", "directory", "both"] | None = None,

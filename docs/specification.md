@@ -313,7 +313,7 @@ explicit parameters have them.
 | `min`, `max` | `float`, `int` | the least and most a value may be, inclusive; either or both |
 | `step` | `float`, `int` | what the arrows add and subtract; positive |
 | `min_length`, `max_length` | `str` | the number of characters (Unicode code points); either or both |
-| `choices` | `float`, `int`, `bool`, `str`, `pathlib.Path` | what can be chosen: a list of values, or a dict from labels (`str`) to values. Not with any of the above |
+| `choices` | `float`, `int`, `bool`, `str`, `pathlib.Path` | what can be chosen: a list of values, or a dict from labels (`str`) to values; with a dict, `default` may be a label or a value (a label wins if it is both). Not with any of the above |
 | `extensions` | `pathlib.Path` | what the files may end in: a `str` or a list, with or without the dot. Not with `choices` (see "Paths") |
 | `path_type` | `pathlib.Path` | `"file"`, `"directory"` or `"both"`. Not with `choices` (see "Paths") |
 | `keep_recent` | `str`, `pathlib.Path` | `True` (20) or how many values used are kept to be picked again. Not with `choices` (see "Recent values") |

@@ -29,3 +29,12 @@ Engine: the default label is what a new session shows.
 
 ## Docs
 Spec "Choices", guide (a tested example), `examples/parameters.py`.
+
+## Done
+As planned, in `limits_of` (`plexure-py/src/lib.rs`): with a dict of choices a `str`
+default which is a label is taken as that label (so a key wins over a value), else the
+default is looked up by value as before; the error now names the keys. The stub of
+`Parameter` accepts `T | str` as `default`. The engine needed no change: the graph
+already stores the label as the default (tested in `tests/lib/test_graph.py`, and
+`plexure status` on `examples/parameters.py` shows `scale = Normal`). Spec, guide (its
+example is run by `test_guide.py`) and `examples/parameters.py` are updated.

@@ -32,8 +32,11 @@ count = Parameter[int](
 title = Parameter[str]("title", min_length=1, max_length=20, default="powers")
 # Choices as a list: the values are what is shown.
 power = Parameter[int]("power", choices=[1, 2, 3], default=2)
-# Choices as a dict: the keys are shown, the function gets the value.
-scale = Parameter[float]("scale", choices={"Small": 0.1, "Normal": 1.0}, default=1.0)
+# Choices as a dict: the keys are shown, the function gets the value; the default
+# is a key (or a value).
+scale = Parameter[float](
+    "scale", choices={"Small": 0.1, "Normal": 1.0}, default="Normal"
+)
 
 
 @node()
