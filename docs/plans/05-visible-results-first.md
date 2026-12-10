@@ -106,3 +106,35 @@ a thread for each request without limit (`_worker.py`, `Worker.spawn`). Only
 ## Out of scope
 Pausing or interrupting runs that are underway to make room; a cap per node or a
 resource model (GPU, memory).
+
+## Done
+As planned, with these differences. Decision 0028, spec ("How many at once, and in what
+order"), guide, architecture and AGENTS.md describe it.
+- The order has four levels (in front, in view, the rest, background), not three, and
+  within a level the rank is the depth from a source of the graph, then the pass in
+  which the run became ready, then node and context. Raw topological position is not
+  used: it is a stack pop, so independent nodes come out in reverse of their definition.
+- A bare `Engine` has no cap (its tests do not mean to queue); the session says
+  `DEFAULT_MAX_RUNS` = 2, the `Follower`'s engine 1. Because the follower holds its one
+  place for a stale run, `Engine::abandon` now schedules, and the `Follower` pump takes
+  up the replacing run at once.
+- A confirmed call waiting for a place stays confirmed (`Queue::confirmed`), else it
+  flipped back to `Blocked`.
+- The UI sends `visible` in `UiAction::Demand` even for graphs with no lazy nodes; the
+  web client keeps it for reconnecting and gives it to its `Follower`.
+- The settings window is "Session settings" (`session_settings.rs`, was
+  `reload_settings.rs`); `SCHEMA_VERSION` is 41 (`Global::max_runs`, `Restore::max_runs`).
+- Tests: `engine/tests/queue.rs`, the property tests of `settling.rs` run with caps (1, 2
+  with a cache, and with loss and cap changes, which also set what is in front), the
+  UI tests of what is in front and of the settings row, and session tests in
+  `plexure-cli/tests/cli.rs` with real slow nodes (the number underway never exceeds the
+  cap, `--max-runs` is fixed, restore, the union of two clients' tabs in front).
+- Example `examples/many_runs.py`. Checked by hand with `plexure start examples/many_runs.py`
+  and `plexure runs`: two underway and "1 waiting for a place (at most 2 run at once)";
+  with `--max-runs 1` one underway. Screenshot of the settings window taken.
+
+## Open
+- The tab in front is by dock node only; a tab covered by a floating window is still in
+  front. Unknown whether that matters.
+- The UI test of the web page's own `Demand` handling is not automated (the Playwright
+  tests were not run).

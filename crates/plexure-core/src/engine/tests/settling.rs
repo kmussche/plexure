@@ -132,13 +132,19 @@ struct World {
     /// Runs the engine asked for, and the worker they were sent to.
     generation: u32,
     sent_to: BTreeMap<RunId, u32>,
+    /// How many runs of functions may be underway at once; `usize::MAX` for
+    /// no limit (which the cap changes of the steps leave alone).
+    cap: usize,
     log: Vec<String>,
 }
 
 impl World {
-    fn new(seed: u64, cache: bool, loss: usize) -> Self {
+    fn new(seed: u64, cache: bool, loss: usize, cap: usize) -> Self {
         let graph = graph(cache);
         let mut engine = Engine::default();
+        if cap != usize::MAX {
+            engine.set_max_runs(cap);
+        }
         engine.set_graph(graph.clone());
         let mut world = Self {
             driver: Driver::new(engine),
@@ -151,6 +157,7 @@ impl World {
             loss,
             generation: 0,
             sent_to: BTreeMap::new(),
+            cap,
             log: Vec::new(),
         };
         world.set_value(METHOD, "fast");
@@ -311,8 +318,44 @@ impl World {
         self.flush();
     }
 
+    /// One step, in which no more runs are started than there are places for.
     fn step(&mut self) {
-        match self.dice.below(22) {
+        let before = self.driver.engine().active().count();
+        self.step_any();
+        let underway = self.driver.engine().active().count();
+        let allowed = self.driver.engine().max_runs().max(before);
+        assert!(
+            underway <= allowed,
+            "{underway} runs underway, {} allowed\n{:#?}",
+            self.driver.engine().max_runs(),
+            self.log
+        );
+    }
+
+    fn step_any(&mut self) {
+        match self.dice.below(25) {
+            22 => {
+                // What is in front changes the order, nothing else.
+                let nodes = ["mix", "compare", "wave", "solve", "scale", "ask"];
+                let ids: Vec<_> = self.driver.engine().contexts.ids();
+                let context = *self.dice.pick(&ids);
+                let shown: BTreeSet<String> = nodes
+                    .iter()
+                    .filter(|_| self.dice.below(3) == 0)
+                    .map(|n| n.to_string())
+                    .collect();
+                self.note(format!("visible in {context}: {shown:?}"));
+                self.driver.engine_mut().set_visible_in(context, &shown);
+                self.flush();
+            }
+            23 if self.cap != usize::MAX => {
+                // Up starts queued runs, down stops none.
+                self.cap = 1 + self.dice.below(4);
+                self.note(format!("at most {} runs", self.cap));
+                self.driver.engine_mut().set_max_runs(self.cap);
+                self.flush();
+            }
+            23 | 24 => self.step_basic(),
             14 => self.confirm(),
             15 => {
                 let node = NodeId(self.dice.below(7));
@@ -415,12 +458,13 @@ impl World {
                     values,
                 );
                 let nodes = ["mix", "compare", "wave", "solve"];
-                let shown = nodes[..1 + self.dice.below(nodes.len())]
+                let shown: BTreeSet<String> = nodes[..1 + self.dice.below(nodes.len())]
                     .iter()
                     .map(|n| n.to_string())
                     .collect();
+                let front = shown.iter().filter(|_| self.dice.below(2) == 0).cloned().collect();
                 self.contexts
-                    .demand(self.driver.engine_mut(), CLIENT, id, shown);
+                    .demand(self.driver.engine_mut(), CLIENT, id, shown, front);
                 self.flush();
             }
             4 => {
@@ -525,8 +569,12 @@ impl World {
 }
 
 fn explore(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize) {
+    explore_with(seeds, steps, cache, loss, usize::MAX);
+}
+
+fn explore_with(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize, cap: usize) {
     for seed in seeds {
-        let mut world = World::new(seed, cache, loss);
+        let mut world = World::new(seed, cache, loss, cap);
         for _ in 0..steps {
             world.step();
         }
@@ -535,6 +583,7 @@ fn explore(seeds: std::ops::Range<u64>, steps: usize, cache: bool, loss: usize) 
         // And once more after a reload which comes late.
         world.reload();
         world.settle();
+        assert_eq!(world.driver.engine().queued(), 0, "{:#?}", world.log);
     }
 }
 
@@ -559,8 +608,24 @@ fn computation_settles_with_results_kept_when_things_are_lost_too() {
 }
 
 #[test]
+fn computation_settles_with_at_most_one_run_at_once() {
+    explore_with(4000..4100, 60, false, 0, 1);
+}
+
+#[test]
+fn computation_settles_with_at_most_two_runs_at_once_and_results_kept() {
+    explore_with(5000..5100, 60, true, 0, 2);
+}
+
+#[test]
+fn computation_settles_with_a_cap_when_things_are_lost_and_the_cap_changes() {
+    explore_with(6000..6100, 60, false, 8, 2);
+    explore_with(7000..7060, 60, true, 8, 1);
+}
+
+#[test]
 fn an_abandoned_reload_does_not_leave_the_engine_winding_down() {
-    let mut world = World::new(7, false, 0);
+    let mut world = World::new(7, false, 0, usize::MAX);
     // Whatever can be told to stop is, as a reload starts.
     assert!(world.driver.engine_mut().cancel_all());
     world.flush();
@@ -582,7 +647,7 @@ fn an_abandoned_reload_does_not_leave_the_engine_winding_down() {
 
 #[test]
 fn runs_know_their_worker_and_a_new_worker_ends_those_of_the_old_one() {
-    let mut world = World::new(3, false, 0);
+    let mut world = World::new(3, false, 0, usize::MAX);
     let before = world.driver.engine().worker();
     let runs: Vec<_> = world.driver.engine().active().map(|a| a.run).collect();
     assert!(!runs.is_empty());
@@ -605,7 +670,7 @@ fn runs_know_their_worker_and_a_new_worker_ends_those_of_the_old_one() {
 
 #[test]
 fn a_lost_run_ends_as_lost_and_is_computed_again() {
-    let mut world = World::new(5, false, 0);
+    let mut world = World::new(5, false, 0, usize::MAX);
     let run = world.driver.engine().active().next().expect("a run").run;
     world.driver.engine_mut().lost(run);
     let ended = world.driver.engine_mut().take_ended();

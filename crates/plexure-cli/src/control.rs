@@ -474,7 +474,12 @@ fn runs(session: &Session, tail: usize) -> Answer {
             whereabouts: command::whereabouts(run),
         })
         .collect();
-    Answer::Runs { running, ended }
+    Answer::Runs {
+        running,
+        ended,
+        max_runs: snapshot.max_runs,
+        queued: snapshot.queued,
+    }
 }
 
 /// What `ask` is answered with, once the worker has.

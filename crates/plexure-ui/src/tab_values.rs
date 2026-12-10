@@ -118,6 +118,8 @@ struct Wanted {
     values: Values,
     /// What it has in view, by node name.
     demand: BTreeSet<String>,
+    /// Of that, what is in a tab in front.
+    front: BTreeSet<String>,
 }
 
 /// What the session was told of a context.
@@ -128,8 +130,9 @@ struct Told {
     /// The values told lately, the latest last: a snapshot with one of them
     /// says nothing new.
     lately: Vec<Values>,
-    /// What it was told is in view, with the graph version.
-    demand: Option<(u64, BTreeSet<String>)>,
+    /// What it was told is in view, and of that in front, with the graph
+    /// version.
+    demand: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
 }
 
 /// The contexts of the app, as far as the session is concerned.
@@ -501,6 +504,7 @@ impl PlexureApp {
             trees,
             contexts,
             scopes,
+            docking,
             ..
         } = self;
         let graph = &snapshot.graph;
@@ -533,6 +537,8 @@ impl PlexureApp {
         let mut wanted = BTreeMap::new();
         // What the tabs shown from a scope's context have in view.
         let mut in_view: BTreeMap<ContextId, BTreeSet<String>> = BTreeMap::new();
+        // And of that, what is in a tab in front.
+        let mut in_front: BTreeMap<ContextId, BTreeSet<String>> = BTreeMap::new();
         let mut visit = |tab: Tab, open: bool, fixed: &mut Fixed| {
             let Some(node) = tab_node(&tab) else {
                 fixed.id = None;
@@ -550,18 +556,16 @@ impl PlexureApp {
                 return;
             }
             // What is drawn on an image is computed there too.
-            let overlays = match &tab {
-                Tab::Image(_) => graph.nodes().iter().find(|n| n.name == node),
-                _ => None,
+            let demand = shown_with(graph, &tab, node);
+            let front = match docking.visible(&tab) {
+                true => demand.clone(),
+                false => BTreeSet::new(),
             };
-            let overlays = overlays.into_iter().flat_map(|n| &n.overlays);
-            let overlays = overlays.filter_map(|&o| Some(graph.node(o)?.name.clone()));
-            let demand: BTreeSet<String> =
-                std::iter::once(node.to_owned()).chain(overlays).collect();
             if fixed.values.is_empty() {
                 fixed.id = None;
                 if let Some(parent) = parent {
                     in_view.entry(parent).or_default().extend(demand);
+                    in_front.entry(parent).or_default().extend(front);
                 }
                 return;
             }
@@ -573,6 +577,7 @@ impl PlexureApp {
                 parent: parent.unwrap_or(ROOT_CONTEXT),
                 values: values_of(&fixed.values, keys),
                 demand,
+                front,
             };
             wanted.insert(id, context);
         };
@@ -597,6 +602,7 @@ impl PlexureApp {
                     continue;
                 };
                 let mut demand = in_view.remove(&id).unwrap_or_default();
+                let front = in_front.remove(&id).unwrap_or_default();
                 if scopes.current == Some(scope.id) {
                     demand.extend(everything.iter().cloned());
                 }
@@ -605,6 +611,7 @@ impl PlexureApp {
                     parent: parent.unwrap_or(ROOT_CONTEXT),
                     values: values_of(&scope.values, keys),
                     demand,
+                    front,
                 };
                 wanted.insert(id, context);
             }
@@ -641,6 +648,7 @@ impl PlexureApp {
                 parent,
                 values,
                 demand,
+                front,
             } = wanted.remove(&id).expect("listed");
             let same = told
                 .get(&id)
@@ -668,13 +676,14 @@ impl PlexureApp {
                 }
             }
             let entry = told.get_mut(&id).expect("told");
-            let demand = (version, demand);
+            let demand = (version, demand, front);
             if entry.demand.as_ref() != Some(&demand) {
                 backend.send(
                     ctx,
                     UiAction::Demand {
                         graph_version: version,
                         nodes: demand.1.clone(),
+                        visible: demand.2.clone(),
                         debug: BTreeSet::new(),
                         context: id,
                     },
@@ -1052,4 +1061,15 @@ impl PlexureApp {
             })
             .collect()
     }
+}
+
+/// The nodes a tab shows: its own, and for an image what is drawn on it.
+pub(crate) fn shown_with(graph: &Graph, tab: &Tab, node: &str) -> BTreeSet<String> {
+    let overlays = match tab {
+        Tab::Image(_) => graph.nodes().iter().find(|n| n.name == node),
+        _ => None,
+    };
+    let overlays = overlays.into_iter().flat_map(|n| &n.overlays);
+    let overlays = overlays.filter_map(|&o| Some(graph.node(o)?.name.clone()));
+    std::iter::once(node.to_owned()).chain(overlays).collect()
 }

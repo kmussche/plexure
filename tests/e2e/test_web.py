@@ -90,7 +90,7 @@ def click(page: Page, canvas, widget: str):
 
 
 def toggle_setting(page: Page, canvas, name: str):
-    """Clicks "change-ignore", "-highlight" or "-reload", or "pyodide-off", "-one" or "-two" in the reload settings,
+    """Clicks "change-ignore", "-highlight" or "-reload", or "pyodide-off", "-one" or "-two" in the session settings,
     which it opens and closes again."""
     click(page, canvas, "settings")
     expect(canvas).to_have_attribute(f"data-{name}-pos", re.compile(","))

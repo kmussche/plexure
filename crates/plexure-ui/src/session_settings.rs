@@ -1,17 +1,21 @@
-//! The "Reload settings" window, opened with ⚙ in the toolbar.
+//! The "Session settings" window, opened with ⚙ in the toolbar: what a changed
+//! file does, how many runs there are at once, and how browsers compute.
 
 use crate::{OnChange, PlexureApp};
 use egui::{Context, Pos2, Rect};
 use plexure_core::PyodideMode;
 
+/// The most runs which can be chosen to be underway at once.
+const MOST_RUNS: usize = 64;
+
 /// The window while it is open.
 #[derive(Debug)]
-pub(crate) struct ReloadSettings {
+pub(crate) struct SessionSettings {
     /// Where it first appears: below its button.
     position: Pos2,
 }
 
-impl ReloadSettings {
+impl SessionSettings {
     pub fn below(button: Rect) -> Self {
         Self {
             position: button.left_bottom(),
@@ -22,7 +26,7 @@ impl ReloadSettings {
 pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
     app.toolbar.on_change = [Rect::ZERO; 3];
     app.toolbar.pyodide = [Rect::ZERO; 3];
-    let Some(window) = &app.reload_settings else {
+    let Some(window) = &app.session_settings else {
         return;
     };
     let connected = app.backend.is_some();
@@ -34,8 +38,10 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
         .as_ref()
         .is_some_and(|b| b.computes_in_browser())
         && !app.snapshot.computes_browser_nodes;
+    let fixed = app.snapshot.max_runs_fixed;
+    let mut runs = app.max_runs();
     let mut open = true;
-    egui::Window::new("Reload settings")
+    egui::Window::new("Session settings")
         .collapsible(false)
         .resizable(false)
         .default_pos(window.position)
@@ -53,6 +59,24 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                     *rect = ui.radio_value(&mut app.on_change, choice, text).rect;
                 }
             });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let label = ui.label("Runs at once");
+                let drag = egui::DragValue::new(&mut runs).range(1..=MOST_RUNS);
+                let hint = match fixed {
+                    true => "Fixed by --max-runs when the session started",
+                    false => {
+                        "How many node functions are computed at a time, for all tabs. \
+                         The others wait, what is in front of you first."
+                    }
+                };
+                ui.add_enabled(reachable && !fixed, drag)
+                    .labelled_by(label.id)
+                    .on_hover_text(hint);
+            });
+            if app.snapshot.queued > 0 {
+                ui.weak(format!("{} waiting for a place", app.snapshot.queued));
+            }
             if browser {
                 ui.separator();
                 ui.label("Browser nodes");
@@ -72,8 +96,11 @@ pub(crate) fn show(app: &mut PlexureApp, ctx: &Context) {
                 );
             }
         });
+    if runs != app.max_runs() {
+        app.max_runs = Some(runs);
+    }
     if !open {
-        app.reload_settings = None;
+        app.session_settings = None;
         ctx.request_repaint();
     }
 }

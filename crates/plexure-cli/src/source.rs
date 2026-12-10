@@ -20,6 +20,9 @@ pub struct Source {
     database: Option<PathBuf>,
     /// The data storage given by the user, for all files.
     data_storage: Option<PathBuf>,
+    /// How many runs of node functions there are at once at the most, if the
+    /// command line says: no UI changes it.
+    max_runs: Option<usize>,
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -48,6 +51,7 @@ impl Source {
             env: Vec::new(),
             database: given("PLEXURE_DATABASE"),
             data_storage: given("PLEXURE_DATA_STORAGE"),
+            max_runs: None,
         }
     }
 
@@ -65,6 +69,18 @@ impl Source {
     pub fn with_data_storage(mut self, directory: Option<PathBuf>) -> Self {
         self.data_storage = directory.or(self.data_storage);
         self
+    }
+
+    /// Fixes how many runs of node functions are underway at once at the most
+    /// (at least one), whatever a UI chooses.
+    pub fn with_max_runs(mut self, max: Option<usize>) -> Self {
+        self.max_runs = max.map(|n| n.max(1)).or(self.max_runs);
+        self
+    }
+
+    /// What `--max-runs` says.
+    pub fn max_runs(&self) -> Option<usize> {
+        self.max_runs
     }
 
     pub fn data_storage(&self) -> Option<&Path> {

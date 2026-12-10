@@ -33,6 +33,8 @@ struct Made {
     parent: ContextId,
     /// The nodes it has in view, by name.
     demand: BTreeSet<String>,
+    /// Of those, the ones in a tab in front.
+    visible: BTreeSet<String>,
 }
 
 /// The contexts the clients of a session made in the engine of one file.
@@ -102,9 +104,9 @@ impl ClientContexts {
             BTreeSet::new(),
         )?;
         self.last = self.last.max(engine_id);
-        let demand = existing
+        let (demand, visible) = existing
             .and_then(|e| self.made.get(&e))
-            .map(|m| m.demand.clone())
+            .map(|m| (m.demand.clone(), m.visible.clone()))
             .unwrap_or_default();
         self.made.insert(
             engine_id,
@@ -113,6 +115,7 @@ impl ClientContexts {
                 id,
                 parent,
                 demand,
+                visible,
             },
         );
         Ok(engine_id)
@@ -142,20 +145,24 @@ impl ClientContexts {
     }
 
     /// Says which nodes context `id` of `client` has in view, by name: what is
-    /// computed there.
+    /// computed there, and which of them are in a tab in front: what they need
+    /// is computed first.
     pub fn demand(
         &mut self,
         engine: &mut Engine,
         client: u64,
         id: ContextId,
         nodes: BTreeSet<String>,
+        visible: BTreeSet<String>,
     ) {
         let Some(engine_id) = self.engine_id(client, id).filter(|&e| e != ROOT) else {
             return;
         };
         if let Some(made) = self.made.get_mut(&engine_id) {
             engine.set_demand_in(engine_id, &nodes);
+            engine.set_visible_in(engine_id, &visible);
             made.demand = nodes;
+            made.visible = visible;
         }
     }
 
@@ -202,6 +209,7 @@ impl ClientContexts {
             );
             if set.is_ok() {
                 engine.set_demand_in(engine_id, &made.demand);
+                engine.set_visible_in(engine_id, &made.visible);
             }
         }
         self.prune(engine);
@@ -353,7 +361,7 @@ mod tests {
         contexts
             .set(&mut engine, 1, 5, ROOT, vec![(P, value("2"))])
             .unwrap();
-        contexts.demand(&mut engine, 1, 5, ["f".to_owned()].into());
+        contexts.demand(&mut engine, 1, 5, ["f".to_owned()].into(), BTreeSet::new());
         let runs = engine.take_requests();
         let runs: Vec<&Request> = runs
             .iter()
@@ -378,7 +386,7 @@ mod tests {
         let b = contexts.set(&mut engine, 1, 2, 1, vec![(Q, value("3"))]);
         let c = contexts.set(&mut engine, 1, 3, ROOT, vec![(Q, value("4"))]);
         let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
-        contexts.demand(&mut engine, 1, 1, ["f".to_owned()].into());
+        contexts.demand(&mut engine, 1, 1, ["f".to_owned()].into(), BTreeSet::new());
 
         // The same graph again: everything is there.
         contexts.set_graph(&mut engine, graph(true));

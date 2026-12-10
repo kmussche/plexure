@@ -171,6 +171,8 @@ pub struct Follower {
     keep_spare: bool,
     /// The nodes in view, see [`Engine::set_demand`].
     demand: BTreeSet<String>,
+    /// Of those, the nodes in a tab in front, see [`Engine::set_visible`].
+    visible: BTreeSet<String>,
     /// The nodes with debug display, see [`Engine::set_debug`].
     debug: BTreeSet<String>,
 }
@@ -249,6 +251,7 @@ impl Follower {
             following.outdated = false;
         }
         following.driver.engine_mut().set_demand(&self.demand);
+        following.driver.engine_mut().set_visible(&self.visible);
         following.driver.engine_mut().set_debug(&self.debug);
         following
             .driver
@@ -282,6 +285,16 @@ impl Follower {
         self.demand.clone_from(demanded);
         if let Some(following) = &mut self.following {
             following.driver.engine_mut().set_demand(demanded);
+            self.changed = true;
+        }
+    }
+
+    /// Says which nodes have their results in a tab in front in this browser, by
+    /// name: what they need runs first.
+    pub fn set_visible(&mut self, visible: &BTreeSet<String>) {
+        self.visible.clone_from(visible);
+        if let Some(following) = &mut self.following {
+            following.driver.engine_mut().set_visible(visible);
             self.changed = true;
         }
     }
@@ -650,8 +663,10 @@ impl Follower {
                 }
             }
             // Runs whose inputs changed before they started are not started.
+            // They had a place, which what replaces them takes.
             let driver = &mut following.driver;
             let changed = &mut self.changed;
+            let before = following.queue.len();
             following.queue.retain(|request| match request {
                 Request::Run { run, .. } if driver.engine().is_stale(*run) => {
                     driver.abandon(*run);
@@ -660,6 +675,9 @@ impl Follower {
                 }
                 _ => true,
             });
+            if following.queue.len() != before {
+                continue;
+            }
             if !ready || following.busy.is_some() {
                 break;
             }
@@ -1058,8 +1076,10 @@ mod tests {
             follower.take_actions(0.0);
         }
         let running = follower.snapshot(0.0).running;
+        // The one which runs keeps the only place, whoever is newer waits for it
+        // in the engine, where only the newest will have one.
         assert_eq!(running.iter().filter(|r| r.stale).count(), 1);
-        assert_eq!(running.len(), 2);
+        assert_eq!(running.len(), 1);
     }
 
     #[test]

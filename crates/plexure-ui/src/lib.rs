@@ -33,7 +33,7 @@ mod plot_view;
 pub mod plugin;
 mod pyodide_icon;
 mod records;
-mod reload_settings;
+mod session_settings;
 mod row_items;
 mod runs_view;
 mod scopes;
@@ -164,7 +164,7 @@ pub trait Backend {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarRects {
     pub reload: Rect,
-    /// "Reload settings" (⚙).
+    /// "Session settings" (⚙).
     pub settings: Rect,
     /// The choices for [`OnChange`] and for Pyodide (off, one and two
     /// workers), while the reload settings are open; else zero.
@@ -222,13 +222,23 @@ pub(crate) enum BoxKind {
     Table,
 }
 
+/// What the backend was told is in view.
+#[derive(Clone, Debug, PartialEq)]
+struct Demanded {
+    graph_version: u64,
+    nodes: BTreeSet<String>,
+    /// The nodes in a tab in front.
+    visible: BTreeSet<String>,
+    debug: BTreeSet<String>,
+}
+
 /// Application state of the Plexure UI.
 pub struct PlexureApp {
     snapshot: Snapshot,
     /// Egui time at which the snapshot arrived.
     received: f64,
     /// What [`Backend::demand`] was last told.
-    demanded: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
+    demanded: Option<Demanded>,
     /// The nodes debug display is on for, by name: what they display with
     /// `plexure.display` is kept and shown.
     debug: BTreeSet<String>,
@@ -265,9 +275,14 @@ pub struct PlexureApp {
     on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide_mode: PyodideMode,
+    /// How many runs of node functions the user chose to have underway at once;
+    /// `None` is what the session has.
+    max_runs: Option<usize>,
+    /// What the session was told of it.
+    told_max_runs: Option<usize>,
     /// What the session was told about that, until it says otherwise.
     told_pyodide: Option<PyodideMode>,
-    reload_settings: Option<reload_settings::ReloadSettings>,
+    session_settings: Option<session_settings::SessionSettings>,
     toolbar: ToolbarRects,
     /// The window title last asked for.
     title: String,
@@ -375,8 +390,10 @@ impl Default for PlexureApp {
             offline: false,
             on_change: OnChange::default(),
             pyodide_mode: PyodideMode::default(),
+            max_runs: None,
+            told_max_runs: None,
             told_pyodide: None,
-            reload_settings: None,
+            session_settings: None,
             toolbar: ToolbarRects::default(),
             title: String::new(),
             input_rects: Vec::new(),
@@ -509,6 +526,14 @@ impl PlexureApp {
                 && self.dark != Some(dark)
             {
                 self.theme = Some(dark);
+            }
+        }
+        // Likewise how many runs there may be at once, once what a UI chose
+        // before is restored.
+        if snapshot.max_runs != self.snapshot.max_runs && !snapshot.awaiting_restore {
+            self.told_max_runs = None;
+            if snapshot.max_runs > 0 {
+                self.max_runs = Some(snapshot.max_runs);
             }
         }
         // Likewise what was chosen for browser nodes.
@@ -662,6 +687,7 @@ impl PlexureApp {
         self.contexts.forget();
         self.told_theme = None;
         self.told_pyodide = None;
+        self.told_max_runs = None;
     }
 
     /// What is done when the file changes.
@@ -744,6 +770,15 @@ impl PlexureApp {
     /// What is chosen for browser nodes in the browser.
     pub fn pyodide_mode(&self) -> PyodideMode {
         self.pyodide_mode
+    }
+
+    /// How many runs of node functions are underway at once at the most: what
+    /// the session has, else what was chosen, else the default.
+    pub fn max_runs(&self) -> usize {
+        match self.snapshot.max_runs {
+            0 => self.max_runs.unwrap_or(plexure_core::DEFAULT_MAX_RUNS),
+            n => n,
+        }
     }
 
     /// Where the toolbar widgets were drawn last frame.
@@ -875,6 +910,13 @@ impl PlexureApp {
             && !self.snapshot.computes_browser_nodes
             && self.snapshot.pyodide.unwrap_or_default() != mode
             && self.told_pyodide != Some(mode);
+        // What the user chose, unless the command line fixed it.
+        let tell_runs = self.max_runs.filter(|&n| {
+            !self.snapshot.awaiting_restore
+                && !self.snapshot.max_runs_fixed
+                && self.snapshot.max_runs != n
+                && self.told_max_runs != Some(n)
+        });
         let Some(backend) = &mut self.backend else {
             return false;
         };
@@ -884,6 +926,10 @@ impl PlexureApp {
         if let Some(dark) = theme {
             self.told_theme = Some(dark);
             backend.send(ctx, UiAction::SetTheme { dark });
+        }
+        if let Some(n) = tell_runs {
+            self.told_max_runs = Some(n);
+            backend.send(ctx, UiAction::SetMaxRuns { n });
         }
         if tell_mode && backend.computes_in_browser() {
             self.told_pyodide = Some(mode);
@@ -1073,7 +1119,7 @@ impl PlexureApp {
             self.duplicate(&tab);
         }
         self.handle_requests(ui.ctx());
-        reload_settings::show(self, ui.ctx());
+        session_settings::show(self, ui.ctx());
         folder_dialog::show(self, ui.ctx());
         export_dialog::show(self, ui.ctx());
         path_dialog::show(self, ui.ctx());
@@ -1138,15 +1184,12 @@ impl PlexureApp {
         self.docking.sync(files, &documents);
     }
 
-    /// Tells the backend which results are in view, if that changed. Hidden
-    /// tabs count; those of stored results do not.
+    /// Tells the backend which results are in view, if that changed: for lazy
+    /// nodes, hidden tabs count; those of stored results do not. And which
+    /// are in a tab in front (the active tab of its dock node), which are
+    /// computed first.
     fn tell_demand(&mut self, ctx: &Context) {
         let lazy = self.snapshot.graph.has_lazy();
-        // Nothing to say, unless debug display was on.
-        let told_debug = self.demanded.as_ref().is_some_and(|d| !d.2.is_empty());
-        if !lazy && self.debug.is_empty() && !told_debug {
-            return;
-        }
         // Those with values of their own are in view in their contexts.
         let tables = (self.tables.iter())
             .filter(|(t, v)| v.open && !t.stored && v.fixed.context().is_none());
@@ -1166,21 +1209,77 @@ impl PlexureApp {
             )
             .filter(|_| lazy)
             .collect();
-        let demand = (self.snapshot.graph_version, nodes, self.debug.clone());
+        let visible = self.in_front();
+        let demand = Demanded {
+            graph_version: self.snapshot.graph_version,
+            nodes,
+            visible,
+            debug: self.debug.clone(),
+        };
+        // Nothing to say, unless something was said before.
+        let nothing = demand.nodes.is_empty() && demand.visible.is_empty() && demand.debug.is_empty();
+        if self.demanded.is_none() && nothing {
+            return;
+        }
         if self.demanded.as_ref() != Some(&demand)
             && let Some(backend) = &mut self.backend
         {
             backend.send(
                 ctx,
                 UiAction::Demand {
-                    graph_version: demand.0,
-                    nodes: demand.1.clone(),
-                    debug: demand.2.clone(),
+                    graph_version: demand.graph_version,
+                    nodes: demand.nodes.clone(),
+                    visible: demand.visible.clone(),
+                    debug: demand.debug.clone(),
                     context: ROOT_CONTEXT,
                 },
             );
             self.demanded = Some(demand);
         }
+    }
+
+    /// The nodes whose results are in a tab in front which the root shows:
+    /// the active tab of its dock node, in the window or beside it. A tab
+    /// which has values of its own is shown from a context of its own.
+    fn in_front(&self) -> BTreeSet<String> {
+        let graph = &self.snapshot.graph;
+        let front = |tab: Tab, node: Option<&str>, fixed: &tab_values::Fixed| {
+            let node = node.filter(|_| fixed.context().is_none() && self.docking.visible(&tab));
+            node.map(|node| tab_values::shown_with(graph, &tab, node))
+        };
+        let tables = (self.tables.iter()).filter(|(_, v)| v.open);
+        let images = (self.images.iter()).filter(|(_, v)| v.open);
+        let trees = (self.trees.iter()).filter(|(_, v)| v.open);
+        let tables = tables.map(|(target, v)| {
+            let tab = Tab::Table(target.clone());
+            front(tab.clone(), tab_values::tab_node(&tab), &v.fixed)
+        });
+        let images = images.map(|(target, v)| {
+            let tab = Tab::Image(target.clone());
+            front(tab.clone(), tab_values::tab_node(&tab), &v.fixed)
+        });
+        let trees = trees.map(|(key, v)| {
+            let tab = Tab::Value(key.clone());
+            front(tab.clone(), tab_values::tab_node(&tab), &v.fixed)
+        });
+        let plugins = self.plugins.iter().flat_map(|plugin| {
+            let name = plugin.name();
+            plugin.tabs().into_iter().filter_map(move |tab| {
+                let node = tab.node?;
+                let shown = Tab::Plugin {
+                    plugin: name.to_owned(),
+                    key: tab.key,
+                };
+                self.docking.visible(&shown).then(|| BTreeSet::from([node]))
+            })
+        });
+        tables
+            .chain(images)
+            .chain(trees)
+            .flatten()
+            .flatten()
+            .chain(plugins.flatten())
+            .collect()
     }
 
     /// Turns debug display on or off for a node, by name.
@@ -1383,15 +1482,15 @@ impl PlexureApp {
             {
                 backend.send(ui.ctx(), UiAction::Reload);
             }
-            let open = self.reload_settings.is_some();
+            let open = self.session_settings.is_some();
             let settings = ui.add(egui::Button::new("⚙").selected(open));
             settings.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, open, "Reload settings")
+                egui::WidgetInfo::selected(egui::Role::Button, true, open, "Session settings")
             });
-            let settings = settings.on_hover_text("Reload settings");
+            let settings = settings.on_hover_text("Session settings");
             if settings.clicked() {
-                self.reload_settings =
-                    (!open).then(|| reload_settings::ReloadSettings::below(settings.rect));
+                self.session_settings =
+                    (!open).then(|| session_settings::SessionSettings::below(settings.rect));
                 ui.ctx().request_repaint();
             }
             self.toolbar = ToolbarRects {

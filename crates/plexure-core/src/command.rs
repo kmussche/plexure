@@ -449,6 +449,11 @@ pub enum Answer {
     Runs {
         running: Vec<RunningReport>,
         ended: Vec<RunRecord>,
+        /// As in [`Report`].
+        #[serde(default)]
+        max_runs: usize,
+        #[serde(default)]
+        queued: usize,
     },
     /// The jobs of the file.
     Jobs(Vec<JobStatus>),
@@ -575,6 +580,12 @@ pub struct Report {
     /// wait for.
     #[serde(default)]
     pub awaiting_restore: bool,
+    /// How many node functions are computed at once at the most, and how many
+    /// runs are ready but wait for a place.
+    #[serde(default)]
+    pub max_runs: usize,
+    #[serde(default)]
+    pub queued: usize,
     /// Of the node asked about, or all of them.
     pub nodes: Vec<NodeReport>,
     pub params: Vec<ParamReport>,
@@ -852,6 +863,8 @@ pub fn report(snapshot: &Snapshot, file: Option<String>, only: Option<NodeId>) -
         error: snapshot.error.clone(),
         loading: snapshot.loading,
         awaiting_restore: snapshot.awaiting_restore,
+        max_runs: snapshot.max_runs,
+        queued: snapshot.queued,
         nodes,
         params,
         content: None,
@@ -990,6 +1003,9 @@ pub fn render(report: &Report) -> String {
     }
     if report.awaiting_restore {
         text += RESTORING;
+    }
+    if let Some(line) = queue_line(report.max_runs, report.queued) {
+        let _ = writeln!(text, "{line}");
     }
     if !report.params.is_empty() {
         text += "parameters:\n";
@@ -1321,6 +1337,12 @@ pub fn render_database(inventory: &Inventory) -> String {
         text.push('\n');
     }
     text
+}
+
+/// What runs wait for a place, when any do: at most `max_runs` are computed at
+/// once, the others (`queued`) wait, what is in front in a UI first.
+pub fn queue_line(max_runs: usize, queued: usize) -> Option<String> {
+    (queued > 0).then(|| format!("{queued} waiting for a place (at most {max_runs} run at once)"))
 }
 
 /// Where a run underway is, to find out why it does not end: the worker it was

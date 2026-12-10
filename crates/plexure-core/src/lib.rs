@@ -47,8 +47,8 @@ pub use contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
 pub use database::{Database, Results};
 pub use doc::{DocQuery, FileDoc};
 pub use engine::{
-    Active, ContextId, Display, Ended, Engine, Flushes, NodeState, Origin, Param, ParamState,
-    Place, Priority, ROOT as ROOT_CONTEXT,
+    Active, ContextId, DEFAULT_MAX_RUNS, Display, Ended, Engine, Flushes, NodeState, Origin, Param,
+    ParamState, Place, Priority, ROOT as ROOT_CONTEXT,
 };
 pub use files::{DirQuery, Entry, FolderQuery, Folders, Listing, PathListing, PathQuery};
 pub use frontend::{ActionRequest, UiAction, UiQuery, UiReply};

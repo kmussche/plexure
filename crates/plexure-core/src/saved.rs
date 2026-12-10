@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 40;
+pub const SCHEMA_VERSION: u32 = 41;
 
 /// The value of one parameter, identified such that it survives restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +46,9 @@ pub struct Restore {
     /// What was chosen for browser nodes, by a web UI.
     #[serde(default)]
     pub pyodide: Option<crate::state::PyodideMode>,
+    /// How many runs of node functions the UI chose to have underway at once.
+    #[serde(default)]
+    pub max_runs: Option<usize>,
 }
 
 /// Identifies a file across restarts, whatever the root: the root and the file as

@@ -13,7 +13,7 @@ use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
 use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Held, Rendered, Written, parse_template};
 use plexure_core::{
-    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DataReply, Demand, DirQuery,
+    ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
     ImageQuery, InteractQuery, Listing, LogBatch, LogBuffer, LogRecord, Outcome, NodeAction, NodeState, OpenSession,
     Page, PageQuery, ParamKey, PathListing, PathQuery, Place, PluginAllData, PluginAllQuery,
@@ -45,6 +45,8 @@ const NATIVE: u64 = 0;
 struct Wanted {
     version: u64,
     nodes: BTreeSet<String>,
+    /// Of those, the ones in a tab in front.
+    visible: BTreeSet<String>,
     debug: BTreeSet<String>,
 }
 
@@ -199,6 +201,11 @@ struct State {
     dark: Option<bool>,
     /// What was chosen for browser nodes.
     pyodide: Option<PyodideMode>,
+    /// How many runs of node functions are underway at once at the most, if a UI
+    /// chose or the command line says.
+    max_runs: Option<usize>,
+    /// The command line said, and no UI changes it.
+    max_runs_fixed: bool,
     /// The parameter values of the files seen, by [`file_key`].
     values: BTreeMap<String, Vec<SavedValue>>,
     /// Their selected rows, likewise.
@@ -281,6 +288,12 @@ impl State {
             engine.set_dark(dark);
         }
         engine.set_without_browsers(self.pyodide == Some(PyodideMode::Off));
+        engine.set_max_runs(self.runs_at_once());
+    }
+
+    /// How many runs of node functions are underway at once at the most.
+    fn runs_at_once(&self) -> usize {
+        self.max_runs.unwrap_or(DEFAULT_MAX_RUNS)
     }
 
     /// The values the file at `path` had.
@@ -448,8 +461,10 @@ impl State {
         let version = self.shown.graph_version;
         let of_it = || self.demands.values().filter(|w| w.version == version);
         let demanded = of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
+        let visible = of_it().flat_map(|w| w.visible.iter().cloned()).collect();
         let debug = of_it().flat_map(|w| w.debug.iter().cloned()).collect();
         self.shown.engine_mut().set_demand(&demanded);
+        self.shown.engine_mut().set_visible(&visible);
         self.shown.engine_mut().set_debug(&debug);
     }
 
@@ -573,6 +588,9 @@ impl Session {
     fn start(mut state: State) -> Self {
         // The graphs workers send name plugins.
         plexure_ext::register();
+        // What the command line says no UI changes.
+        state.max_runs = state.source.max_runs().or(state.max_runs);
+        state.max_runs_fixed = state.source.max_runs().is_some();
         state.id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             // Exact in a browser's numbers too.
@@ -606,6 +624,12 @@ impl Session {
         if let (None, Some(dark)) = (state.dark, restore.dark) {
             state.dark = Some(dark);
             state.shown.engine_mut().set_dark(dark);
+        }
+        // What the command line says, or another UI chose, counts for more.
+        if let (None, false, Some(n)) = (state.max_runs, state.max_runs_fixed, restore.max_runs) {
+            state.max_runs = Some(n.max(1));
+            let runs = state.runs_at_once();
+            state.shown.engine_mut().set_max_runs(runs);
         }
         if let (None, Some(mode)) = (state.pyodide, restore.pyodide) {
             state.pyodide = Some(mode);
@@ -823,6 +847,7 @@ impl Session {
         let wanted = Wanted {
             version,
             nodes: demand.nodes,
+            visible: demand.visible,
             debug: demand.debug,
         };
         state.demands.insert(demand.client, wanted);
@@ -930,12 +955,18 @@ impl Session {
 
     /// Says which nodes context `id` of `client` has in view, which are
     /// computed there.
-    pub fn demand_in(&self, client: u64, id: ContextId, nodes: BTreeSet<String>) {
+    pub fn demand_in(
+        &self,
+        client: u64,
+        id: ContextId,
+        nodes: BTreeSet<String>,
+        visible: BTreeSet<String>,
+    ) {
         let mut state = self.lock();
         let Computed {
             driver, contexts, ..
         } = &mut state.shown;
-        contexts.demand(driver.engine_mut(), client, id, nodes);
+        contexts.demand(driver.engine_mut(), client, id, nodes, visible);
         self.inner.publish(&mut state);
     }
 
@@ -1162,7 +1193,8 @@ impl Session {
         let engine = driver.engine_mut();
         let opened = contexts.set(engine, COMMAND_LINE, id, ROOT_CONTEXT, values);
         if opened.is_ok() {
-            contexts.demand(engine, COMMAND_LINE, id, [node.to_owned()].into());
+            let demand = [node.to_owned()].into();
+            contexts.demand(engine, COMMAND_LINE, id, demand, BTreeSet::new());
         }
         self.inner.publish(&mut state);
         opened.map(|_| id)
@@ -1671,6 +1703,23 @@ impl Session {
         }
     }
 
+    /// Chooses how many runs of node functions are underway at once at the
+    /// most (at least one), unless the command line fixed it. Runs underway
+    /// are not stopped.
+    pub fn set_max_runs(&self, n: usize) {
+        let mut state = self.lock();
+        let n = n.max(1);
+        if state.max_runs_fixed || state.max_runs == Some(n) {
+            return;
+        }
+        state.max_runs = Some(n);
+        // For every file kept, as the pyodide mode is.
+        for computed in state.all_computed() {
+            computed.engine_mut().set_max_runs(n);
+        }
+        self.inner.publish(&mut state);
+    }
+
     /// Computes a node of the graph shown, and what depends on it, again.
     pub fn recompute(&self, action: NodeAction) {
         self.recompute_in(NATIVE, ROOT_CONTEXT, action);
@@ -2006,16 +2055,23 @@ impl Session {
             UiAction::Demand {
                 graph_version,
                 nodes,
+                visible,
                 debug,
                 context: ROOT_CONTEXT,
             } => self.demand(Demand {
                 client,
                 graph_version,
                 nodes,
+                visible,
                 debug,
             }),
             // Debug display is of the root only.
-            UiAction::Demand { nodes, context, .. } => self.demand_in(client, context, nodes),
+            UiAction::Demand {
+                nodes,
+                visible,
+                context,
+                ..
+            } => self.demand_in(client, context, nodes, visible),
             UiAction::SetContext { id, parent, values } => {
                 // One which cannot be made is not in the snapshots.
                 if let Err(error) = self.set_context(client, id, parent, values) {
@@ -2052,6 +2108,7 @@ impl Session {
             }
             UiAction::SetTheme { dark } => self.set_theme(dark),
             UiAction::SetPyodide { mode } => self.set_pyodide(mode),
+            UiAction::SetMaxRuns { n } => self.set_max_runs(n),
             UiAction::OpenFile { file } => self.open(&file),
             UiAction::ChangeRoot { root } => {
                 // One which cannot be used changes nothing, as the snapshot says.
@@ -2248,6 +2305,9 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         awaiting_restore: state.awaiting_restore,
         dark: state.dark,
         pyodide: state.pyodide,
+        max_runs: state.runs_at_once(),
+        max_runs_fixed: state.max_runs_fixed,
+        queued: shown.engine().queued(),
         computes_browser_nodes: state.place != Place::Server,
         params: shown.engine().params(),
         selected: shown.engine().selected().to_vec(),

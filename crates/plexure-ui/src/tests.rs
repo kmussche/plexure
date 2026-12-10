@@ -1112,24 +1112,24 @@ fn reload_button_reloads() {
     assert!(has(&harness, "answer"));
 }
 
-fn open_reload_settings(harness: &mut Harness<'static, PlexureApp>) {
+fn open_session_settings(harness: &mut Harness<'static, PlexureApp>) {
     harness
-        .get_by_role_and_label(Role::Button, "Reload settings")
+        .get_by_role_and_label(Role::Button, "Session settings")
         .click();
     harness.run_steps(4);
 }
 
 #[test]
-fn the_reload_settings_open_and_close_with_their_button() {
+fn the_session_settings_open_and_close_with_their_button() {
     let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
     harness.run_steps(4);
     assert!(harness.query_by_label("Do nothing").is_none());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     harness.get_by_label("Do nothing");
     // The native UI has no browser to compute in.
     assert!(!has(&harness, "Browser nodes"));
     assert!(mock.calls().is_empty());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     assert!(harness.query_by_label("Do nothing").is_none());
 }
 
@@ -1139,7 +1139,7 @@ fn how_browsers_compute_browser_nodes_is_chosen_for_the_session() {
     mock.0.borrow_mut().in_browser = true;
     let app = PlexureApp::from_snapshot(mock.snapshot()).with_backend(mock.clone());
     let mut harness = harness(app);
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     // One worker unless chosen otherwise, which needs no telling.
     assert_eq!(harness.state().pyodide_mode(), PyodideMode::One);
     assert!(mock.calls().is_empty());
@@ -1172,7 +1172,7 @@ fn nothing_is_reloaded_by_default() {
 #[test]
 fn watching_checks_for_changes_and_disables_reload() {
     let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     harness.get_by_label("Reload automatically").click();
     harness.run_steps(20);
     assert_eq!(harness.state().on_change(), OnChange::Reload);
@@ -1188,7 +1188,7 @@ fn watching_checks_for_changes_and_disables_reload() {
 #[test]
 fn a_change_can_highlight_the_reload_button_instead() {
     let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     harness.get_by_label("Highlight the Reload button").click();
     harness.run_steps(20);
     assert_eq!(mock.calls(), ["watch Highlight"]);
@@ -1212,7 +1212,7 @@ fn a_change_can_highlight_the_reload_button_instead() {
 #[test]
 fn watching_does_not_keep_the_ui_from_idling() {
     let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     harness.get_by_label("Highlight the Reload button").click();
     harness.run_steps(40);
     assert_eq!(mock.calls(), ["watch Highlight"]);
@@ -1224,7 +1224,7 @@ fn watching_does_not_keep_the_ui_from_idling() {
 #[test]
 fn without_a_backend_reloading_is_disabled() {
     let mut harness = harness(PlexureApp::default());
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     // Nor is there a browser to compute in.
     assert!(harness.query_by_label("Browser nodes").is_none());
     for label in [
@@ -3639,7 +3639,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     let mock = of_file(sample());
     mock.0.borrow_mut().in_browser = true;
     let mut harness = started(&mock, &memory);
-    open_reload_settings(&mut harness);
+    open_session_settings(&mut harness);
     for label in [
         "Highlight the Reload button",
         "Two workers: one spare",
@@ -3648,6 +3648,10 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
         harness.query_all_by_label(label).next().unwrap().click();
         steps(&mut harness);
     }
+    harness
+        .get_by_role_and_label(Role::SpinButton, "Runs at once")
+        .set_value_accesskit(5.0);
+    steps(&mut harness);
     choose_highlight(&mut harness, "Downstream");
     choose_highlight(&mut harness, "Overlays");
     mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));
@@ -3672,6 +3676,8 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     assert_eq!(app.on_change(), OnChange::Highlight);
     assert_eq!(app.pyodide_mode(), PyodideMode::Two);
     assert_eq!(mock.0.borrow().restores[0].pyodide, Some(PyodideMode::Two));
+    // What the session is to have at once, when the command line does not say.
+    assert_eq!(mock.0.borrow().restores[0].max_runs, Some(5));
     assert!(app.highlighting());
     assert!(app.hide_pixel_tooltip);
     assert_eq!(app.highlight_settings().directions, Directions::Downstream);
@@ -5894,6 +5900,7 @@ fn snapshots_bring_the_contexts_the_app_made() {
         UiAction::Demand {
             graph_version: 0,
             nodes: ["bar".to_owned()].into(),
+            visible: Default::default(),
             debug: Default::default(),
             context: 1,
         },
@@ -6182,6 +6189,90 @@ fn a_tab_with_fixed_values_is_shown_from_a_context_of_its_own() {
     steps(&mut harness);
     assert!(has_tab(&harness, "📋 curves 📌1"));
     assert_eq!(contexts(&harness), [(2, vec![Some("12".into())])]);
+}
+
+/// What the app last said is in view and in front in `context`.
+fn last_demand(mock: &Mock, context: u32) -> Option<(Vec<String>, Vec<String>)> {
+    let state = mock.0.borrow();
+    let found = state.demands.iter().rev().find(|d| d.0 == context);
+    found.map(|(_, nodes, visible)| (nodes.clone(), visible.clone()))
+}
+
+#[test]
+fn the_tab_in_front_of_each_dock_node_has_its_nodes_told_as_visible() {
+    let (mock, mut harness) = tab_values_graph();
+    // Nothing is open, nothing to say.
+    assert_eq!(last_demand(&mock, 0), None);
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec!["curves".into()])));
+    // Behind the graph, it is not in front.
+    click_tab(&mut harness, "Graph");
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec![])));
+    click_tab(&mut harness, "📋 curves");
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec!["curves".into()])));
+
+    // In a window of its own it is in front whatever else is open.
+    click_tab(&mut harness, "Graph");
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec![])));
+    let surface = harness
+        .state_mut()
+        .docking
+        .state()
+        .find_tab(&Tab::Table(value_view::Target::result("curves")))
+        .unwrap();
+    harness.state_mut().docking.state().detach_tab(
+        surface,
+        Rect::from_min_size(egui::pos2(60.0, 120.0), egui::vec2(400.0, 300.0)),
+    );
+    steps(&mut harness);
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec!["curves".into()])));
+}
+
+#[test]
+fn a_tab_with_values_of_its_own_is_in_front_in_its_context() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    fix_frequency(&mut harness, "curves", "2");
+    // Shown from its own context: the root has nothing of it in front.
+    assert_eq!(last_demand(&mock, 0), Some((vec![], vec![])));
+    let both = Some((vec!["curves".to_owned()], vec!["curves".to_owned()]));
+    assert_eq!(last_demand(&mock, 1), both);
+    click_tab(&mut harness, "Graph");
+    assert_eq!(
+        last_demand(&mock, 1),
+        Some((vec!["curves".to_owned()], vec![]))
+    );
+}
+
+#[test]
+fn the_session_settings_have_how_many_runs_there_are_at_once() {
+    let (mock, mut harness) = connected(GraphBuilder::new().build().unwrap());
+    open_session_settings(&mut harness);
+    // The default, which needs no telling.
+    assert_eq!(harness.state().max_runs(), plexure_core::DEFAULT_MAX_RUNS);
+    assert!(mock.calls().is_empty());
+    harness
+        .get_by_role_and_label(Role::SpinButton, "Runs at once")
+        .set_value_accesskit(4.0);
+    steps(&mut harness);
+    assert_eq!(mock.calls(), ["max runs 4"]);
+    assert_eq!(harness.state().max_runs(), 4);
+
+    // Another UI chose, or the command line fixed it.
+    mock.update(|s| s.max_runs = 3);
+    steps(&mut harness);
+    assert_eq!(harness.state().max_runs(), 3);
+    assert_eq!(mock.calls().len(), 1);
+    mock.update(|s| s.max_runs_fixed = true);
+    steps(&mut harness);
+    assert!(
+        harness
+            .get_by_role_and_label(Role::SpinButton, "Runs at once")
+            .accesskit_node()
+            .is_disabled()
+    );
 }
 
 #[test]

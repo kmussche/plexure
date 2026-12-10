@@ -145,13 +145,13 @@ itself, like the native UI, restores nothing and keeps no state after it ends.
 
 | Command | Does |
 | --- | --- |
-| `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--idle-timeout MINUTES` (default 240, 0 never). |
+| `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--max-runs N` (how many nodes are computed at once, see "Computation"), `--idle-timeout MINUTES` (default 240, 0 never). |
 | `set NAME=VALUE... [--unset NAME]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
 | `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the root (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
 | `wait [NODE]` | Waits and prints the status. |
 | `logs [--node] [--level] [--tail N]` | Prints the latest log records of the file. |
-| `runs [--tail N]` | Prints the latest runs which ended and those underway. |
+| `runs [--tail N]` | Prints the latest runs which ended and those underway, and how many wait for a place (see "Computation"). |
 | `confirm NODE` | Confirms the call the node waits for, its own or upstream. The user should decide this, also when an agent types it. |
 | `cancel NODE` | Asks its run to stop; only of cancellable nodes. Does not load a changed file first. |
 | `resume NODE` | Runs a cancelled node after all. |
@@ -689,7 +689,7 @@ The nix package includes the whole distribution, assembled when it is built.
 by `plexure web`, so browsers need no internet access. Without Pyodide, browser nodes fail
 saying what to do; the others work.
 
-**Whether the browser computes.** The reload settings of the web UI choose, for browser
+**Whether the browser computes.** The session settings of the web UI choose, for browser
 nodes:
 - **Off**: the server computes them like any other node, in the Python worker. Their
   restrictions on bindings still apply;
@@ -1170,7 +1170,7 @@ version shows the commit it was built from. The title of the native window, and 
 "Plexure" without one.
 
 The toolbar has a "⟳ Reload" button, which loads the file again, and next to it a "⚙"
-button, "Reload settings", which opens (or closes) a small window with:
+button, "Session settings", which opens (or closes) a small window with:
 - "When the file changes" (there is no command line option for this):
   - "Do nothing" (at first);
   - "Highlight the Reload button": the "⟳ Reload" button is highlighted while the file
@@ -1186,6 +1186,9 @@ button, "Reload settings", which opens (or closes) a small window with:
     (inside a node function) are not watched. Deleting one counts as a change. After an
     import error the previous list stays (plus the script), so that fixing the module
     which broke the import is noticed.
+- "Runs at once": how many node functions are computed at a time (1 to 64, at first 2), a
+  number field; disabled when `--max-runs` fixed it, and it says how many runs wait for a
+  place (see "How many at once, and in what order").
 - In the web UI, "Browser nodes": off, one worker (at first) or two workers (see "Nodes
   in the browser").
 
@@ -1234,7 +1237,7 @@ Kept for Plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
 - "Highlight related" and its settings, "When the file changes", the choice for
-  browser nodes and the theme, if one was chosen;
+  browser nodes, "Runs at once" (if one was chosen) and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,
   position (where the system lets programs place windows) and maximizing of its window.
@@ -1304,7 +1307,8 @@ keep showing the previous one, with a spinner on top, until the new one is there
 drawn. Nothing more is fetched of the previous result meanwhile (rows or parts of a tree
 not fetched yet show as "…"). The previous result goes away if the computation fails or
 cannot run, such as when an input is unset.
-Independent nodes run in parallel threads (browser nodes in the web UI one at a time). If
+Independent nodes run in parallel threads, but only a few at once (see "How many at once,
+and in what order"); browser nodes in the web UI one at a time. If
 an input changes during a run, that run stays listed as *stale* until it finishes, its
 result is discarded (but for being stored, see "Caching and persistence") and nothing
 downstream of it is started. Only nodes which can be cancelled are told to stop then.
@@ -1317,6 +1321,42 @@ If a computation succeeds but the result does not match the return type annotati
 result is shown as normal with a warning symbol and an explaining tooltip. The value is
 passed downstream unchanged. An `int` for a `float` is fine; a `bool` for an `int` or
 `float` is not.
+
+### How many at once, and in what order
+At most a few runs of node functions are underway at once, **2** unless the session is
+told otherwise: a heavy graph does not start dozens of threads which slow each other down,
+and the user interface stays responsive. It is chosen
+- with `--max-runs N` (1 to 64) of `plexure ui`, `web`, `serve` and `start`, which fixes it
+  for the session, whatever a UI says;
+- else in the session settings ("Runs at once", see "User interface"), for all UIs of the
+  session, and it is kept with the UI's state (see "Keeping state") and applies when the UI
+  restores, unless another UI or the command line chose before. A change applies at once
+  to what starts next.
+
+What counts is every run of a node function, foreground and background (jobs), including
+a stale run until it ends (it still uses a core) and one which was told to stop until it
+has. Loading a stored result, and what is asked of the worker for a page, an image or a
+frame, are no runs of functions and are answered at once. The engine of a browser tab
+(Pyodide has no threads) has a cap of one.
+
+When more nodes are ready than there are places, those start first which contribute to
+what the user looks at. A **tab in front** is a table, image, plot or value tab (also one
+with values of its own or of a scope, and a plugin's tab of a node) which is the active tab
+of its dock node, in the main window or in a floating window; not the rows of the output
+table, the marks of the graph or the scope shown in the inputs, which are demanded but not
+in front. With several UIs on one session, what is in front in any of them is. The order:
+1. what a tab in front needs: the node of the tab, its overlays and what is upstream;
+2. what other views have in view (tabs behind others, scopes, lazy nodes which were
+   resumed);
+3. the rest of what is computed for the user;
+4. what only background contexts want (jobs), which also start nothing while a foreground
+   context has a run underway.
+
+Within each, upstream nodes come before downstream ones (by how many nodes are between a
+node and the start of the graph), then those which have been ready the longest, then the
+order of the graph. A run underway is never stopped to make room, and a change in what is
+in front only changes the order of what waits. `plexure status` and `plexure runs` say how
+many runs wait for a place, and the session settings do.
 
 ## Long-running computations
 A node opts in to what follows by annotating an input with a type of Plexure's, which is

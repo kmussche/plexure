@@ -26,7 +26,7 @@ are there.
   able to `import plexure`: activate your virtual environment first.
 - From a script, `plexure.show()` or `plexure.show(web=True, port=8080)` does the same.
   Put it under `if __name__ == "__main__":`.
-- "Reload" imports the file again. The reload settings (⚙) next to it choose what
+- "Reload" imports the file again. The session settings (⚙) next to it choose what
   happens when the file changes: nothing, the "Reload" button is highlighted so that you
   reload when it suits you, or it is reloaded automatically. "The file" includes the
   modules of your project which it imported (those below its directory, not in hidden
@@ -69,9 +69,10 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 
 ### Commands
 
-- `start FILE` also takes `--database`, `--data-storage` and `--idle-timeout MINUTES`
-  (240; 0 is never): a session ends after that long without commands or runs. A file
-  which fails to import keeps its session, so fix it and go on.
+- `start FILE` also takes `--database`, `--data-storage`, `--max-runs N` (how many nodes
+  are computed at once, 2: see "Computation") and `--idle-timeout MINUTES` (240; 0 is
+  never): a session ends after that long without commands or runs. A file which fails to
+  import keeps its session, so fix it and go on.
 - `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
   sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
   value away. It waits for what is computed and prints the status.
@@ -92,7 +93,7 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   and `--at 1.0` shows a part by those numbers, also a data frame or image inside.
 - `logs` prints what `logging` recorded (`--node`, `--level warning`, `--tail 50`),
   `runs` the runs which ended, with their parameter values and duration, and those
-  underway.
+  underway, and how many wait for a place.
 - `wait [NODE]` waits for a node or all. `reload` imports the file again; other commands
   do that by themselves when the file changed, but not for modules it imports.
 - Waiting ends after `--timeout SECONDS` (60), and computing goes on.
@@ -109,7 +110,7 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - A UI (`plexure ui` or `web`) takes the same commands: when one shows the file, they
   are for it, and `start` starts nothing. What you set shows up there. A command never
   switches the file a UI shows, `stop` never closes one, and a changed file is
-  loaded by the next command whatever its reload settings say. A web server without a
+  loaded by the next command whatever its session settings say. A web server without a
   browser holds nodes with parameters until one has opened the page or you `set` a
   value; its `browser=True` nodes are computed in browsers, so not available here.
 - `plexure web --attach` has a session which is there serve the web UI as well, and
@@ -1073,7 +1074,7 @@ def large(values: list, least: int = 100) -> int:
 - Each browser tab computes these nodes itself, one at a time. `print` goes to the
   browser console.
 - The graph marks them with the Pyodide logo.
-- The reload settings (⚙) choose for all tabs: Pyodide off (the server computes these
+- The session settings (⚙) choose for all tabs: Pyodide off (the server computes these
   nodes like any other), one worker (default) or two. Reloading restarts Python in the
   browser; the second, spare worker makes that quick, for a few hundred MB more memory
   per browser tab.
@@ -1522,7 +1523,12 @@ See `examples/display.py`.
 ## Computation
 
 - A node runs when all its inputs have values; without parameters, right after loading.
-- Independent nodes run in parallel threads.
+- Independent nodes run in parallel threads, but at most 2 at a time: the others wait,
+  what the tabs in front of you need first, then what else is in view, then the rest
+  (jobs last). A heavy graph, or a machine with more cores, wants another number:
+  "Runs at once" in the session settings (⚙), or `--max-runs N` on `plexure ui`, `web`,
+  `serve` and `start`. A run underway is never stopped to make room, and a stale one keeps
+  its place until it ends.
 - Enter or leaving a field commits a value. Every parameter can also be unset.
 - Changing a value reruns what depends on it. A run already underway is listed as stale
   and its result is dropped; it is only stopped if the node can be cancelled (see "Long

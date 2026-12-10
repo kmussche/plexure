@@ -60,6 +60,9 @@ struct Global {
     on_change: OnChange,
     /// What was chosen for browser nodes in the browser.
     pyodide: PyodideMode,
+    /// How many runs of node functions the user chose to have underway at
+    /// once; `None` is the session's.
+    max_runs: Option<usize>,
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
@@ -211,6 +214,7 @@ impl PlexureApp {
             if self.snapshot.pyodide.is_none() {
                 self.pyodide_mode = global.pyodide;
             }
+            self.max_runs = global.max_runs;
             self.highlighting = global.highlighting;
             self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
@@ -289,6 +293,7 @@ impl PlexureApp {
                 .as_ref()
                 .is_some_and(|b| b.computes_in_browser())
                 .then_some(self.pyodide_mode),
+            max_runs: self.max_runs,
         }
     }
 
@@ -341,6 +346,7 @@ impl PlexureApp {
         let global = Global {
             on_change: self.on_change,
             pyodide: self.pyodide_mode,
+            max_runs: self.max_runs,
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,

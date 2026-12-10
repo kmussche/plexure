@@ -109,6 +109,11 @@ pub enum UiAction {
     Demand {
         graph_version: u64,
         nodes: BTreeSet<String>,
+        /// Of `nodes`, those in a tab in front (the active tab of its dock
+        /// node): what they need is computed first when more runs are ready
+        /// than may be underway.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        visible: BTreeSet<String>,
         debug: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
@@ -184,6 +189,11 @@ pub enum UiAction {
     /// Chooses how browsers compute browser nodes, see [`PyodideMode`].
     SetPyodide {
         mode: PyodideMode,
+    },
+    /// Chooses how many runs of node functions are underway at once, at least
+    /// one (see [`crate::Snapshot::max_runs`]).
+    SetMaxRuns {
+        n: usize,
     },
     /// Shows the file at this path below the root.
     OpenFile {
@@ -629,12 +639,14 @@ mod tests {
             UiAction::Demand {
                 graph_version: 1,
                 nodes: ["a".to_owned()].into(),
+                visible: ["a".to_owned()].into(),
                 debug: BTreeSet::new(),
                 context: ROOT,
             },
             UiAction::Demand {
                 graph_version: 1,
                 nodes: ["a".to_owned()].into(),
+                visible: BTreeSet::new(),
                 debug: BTreeSet::new(),
                 context: 3,
             },
@@ -720,6 +732,7 @@ mod tests {
                 paths: Some(vec!["a/b.png".into()]),
             },
             UiAction::SetTheme { dark: true },
+            UiAction::SetMaxRuns { n: 4 },
             UiAction::SetPyodide {
                 mode: PyodideMode::Two,
             },
@@ -765,6 +778,7 @@ mod tests {
             UiAction::Demand {
                 graph_version: 0,
                 nodes: BTreeSet::new(),
+                visible: BTreeSet::new(),
                 debug: BTreeSet::new(),
                 context: 2,
             },

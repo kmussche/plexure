@@ -237,6 +237,7 @@ pub struct Start {
     pub file: PathBuf,
     pub database: Option<PathBuf>,
     pub data_storage: Option<PathBuf>,
+    pub max_runs: Option<usize>,
     pub idle_minutes: f64,
     pub wait: f64,
 }
@@ -292,6 +293,9 @@ fn spawn(options: &Start) -> Result<Info, String> {
     }
     if let Some(directory) = &options.data_storage {
         command.arg("--data-storage").arg(directory);
+    }
+    if let Some(n) = options.max_runs {
+        command.arg("--max-runs").arg(n.to_string());
     }
     command
         .arg("--")
@@ -641,10 +645,28 @@ pub fn logs(
 
 pub fn runs(target: &Target, tail: usize, json: bool) -> Result<u8, String> {
     match answer_of(target, Command::Runs { tail })? {
-        Answer::Runs { running, ended } if json => {
-            print_json(&serde_json::json!({"running": running, "ended": ended}));
+        Answer::Runs {
+            running,
+            ended,
+            max_runs,
+            queued,
+        } if json => {
+            let queue = serde_json::json!({"max_runs": max_runs, "queued": queued});
+            print_json(
+                &serde_json::json!({"running": running, "ended": ended, "queue": queue}),
+            );
         }
-        Answer::Runs { running, ended } => print(&command::render_runs(&running, &ended)),
+        Answer::Runs {
+            running,
+            ended,
+            max_runs,
+            queued,
+        } => {
+            print(&command::render_runs(&running, &ended));
+            if let Some(line) = command::queue_line(max_runs, queued) {
+                print(&format!("{line}\n"));
+            }
+        }
         other => return Err(format!("unexpected answer: {other:?}")),
     }
     Ok(0)

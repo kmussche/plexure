@@ -486,6 +486,8 @@ fn a_browser_computes_browser_nodes_from_what_the_server_says() {
     let mut server = Engine::new(Place::Server);
     server.set_graph(browser_sample());
     let mut e = Engine::follower(browser_sample(), 100);
+    // Browsers have one place; it is the order which this is about.
+    e.set_max_runs(8);
     assert!(runs(&mut e).is_empty());
     let follow = |e: &mut Engine, server: &Engine, held| {
         e.follow(
@@ -3252,4 +3254,5 @@ fn a_branch_of_an_unused_parameter_gives_nothing_too() {
 
 mod contexts;
 mod overrides;
+mod queue;
 mod settling;

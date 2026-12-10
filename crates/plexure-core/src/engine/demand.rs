@@ -12,6 +12,9 @@ pub(super) struct Demand {
     /// The names of the nodes whose results are in view, by context: in the
     /// root for the lazy ones, in the others for all.
     demanded: BTreeMap<ContextId, BTreeSet<String>>,
+    /// Of those, by context, the names of the nodes whose results are in a tab
+    /// in front.
+    visible: BTreeMap<ContextId, BTreeSet<String>>,
     /// Nodes asked to be computed once in a context, until their inputs
     /// change: in the root lazy ones.
     wanted: BTreeSet<(ContextId, NodeId)>,
@@ -35,6 +38,25 @@ impl Demand {
             false => self.demanded.insert(context, demanded.clone()),
         };
         true
+    }
+
+    /// Takes the names of the nodes in a tab in front in `context`; whether
+    /// they are others than before.
+    pub(super) fn set_visible(&mut self, context: ContextId, visible: &BTreeSet<String>) -> bool {
+        let empty = BTreeSet::new();
+        if self.visible.get(&context).unwrap_or(&empty) == visible {
+            return false;
+        }
+        match visible.is_empty() {
+            true => self.visible.remove(&context),
+            false => self.visible.insert(context, visible.clone()),
+        };
+        true
+    }
+
+    /// The names of the nodes in a tab in front in `context`.
+    pub(super) fn visible(&self, context: ContextId) -> impl Iterator<Item = &String> {
+        self.visible.get(&context).into_iter().flatten()
     }
 
     pub(super) fn is_demanded(&self, context: ContextId, name: &str) -> bool {
@@ -76,12 +98,14 @@ impl Demand {
     /// Forgets what is in view and wanted in a context which is gone.
     pub(super) fn drop_context(&mut self, context: ContextId) {
         self.demanded.remove(&context);
+        self.visible.remove(&context);
         self.wanted.retain(|&(c, _)| c != context);
     }
 
     /// Forgets what is in view in the contexts below the root.
     pub(super) fn drop_children(&mut self) {
         self.demanded.retain(|&c, _| c == ROOT);
+        self.visible.retain(|&c, _| c == ROOT);
         self.wanted.retain(|&(c, _)| c == ROOT);
     }
 
@@ -120,6 +144,7 @@ impl Demand {
     /// Forgets what is in view and wanted, before switching to an unrelated graph.
     pub(super) fn forget(&mut self) {
         self.demanded.clear();
+        self.visible.clear();
         self.wanted.clear();
     }
 }

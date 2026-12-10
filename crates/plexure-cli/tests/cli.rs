@@ -253,6 +253,8 @@ fn exceptions_have_details_and_stop_downstream_nodes() {
 #[test]
 fn stays_responsive_and_marks_replaced_runs_as_stale() {
     let session = session(&script(MATHS));
+    // A run which waits for a place is replaced without ever having started.
+    session.set_max_runs(8);
     set(&session, "slow.seconds", "30");
     set(&session, "slow.seconds", "0");
     // The new run finishes while the old one is still going.
@@ -278,6 +280,7 @@ def costly() -> dict:
         client,
         graph_version: snapshot.graph_version,
         nodes: nodes.iter().map(|&n| n.to_owned()).collect(),
+        visible: Default::default(),
         debug: Default::default(),
     };
     session.join(1);
@@ -996,6 +999,7 @@ async fn contexts_are_those_of_a_client_and_go_with_it() {
     let demand = UiAction::Demand {
         graph_version: session.snapshot().graph_version,
         nodes: ["double".to_owned()].into(),
+        visible: Default::default(),
         debug: Default::default(),
         context: 1,
     };
@@ -1182,6 +1186,7 @@ fn earlier(root: &std::path::Path, file: &str) -> Restore {
         values: [(key, vec![value])].into(),
         dark: None,
         pyodide: None,
+        max_runs: None,
     }
 }
 
@@ -1646,6 +1651,7 @@ def work(n: int = 3) -> int:
         client: 0,
         graph_version: version,
         nodes: Default::default(),
+        visible: Default::default(),
         debug: names.iter().map(|&n| n.to_owned()).collect(),
     };
     session.demand(debug(&["work"]));
@@ -3647,7 +3653,7 @@ fn reload_while_computing(seed: u64) {
                     values.push((method, Some(text.into())));
                 }
                 let _ = session.set_context(0, id, ROOT_CONTEXT, values);
-                session.demand_in(0, id, shown.clone());
+                session.demand_in(0, id, shown.clone(), Default::default());
             }
         }
         if round % 10 == 9 {
@@ -3686,4 +3692,136 @@ fn computation_settles_after_reloads_with_overrides_and_contexts() {
     for seed in 0..seeds {
         reload_while_computing(seed);
     }
+}
+
+/// `n0` to `n5`, which take a while, each with a value of its own (so that a
+/// session waiting for a UI to restore holds them back).
+const SLOW_NODES: &str = "
+import time
+from plexure import node
+
+@node()
+def n0(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+
+@node()
+def n1(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+
+@node()
+def n2(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+
+@node()
+def n3(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+
+@node()
+def n4(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+
+@node()
+def n5(x: int = 1) -> int:
+    time.sleep(0.4)
+    return x
+";
+
+/// Waits until all of the slow nodes are done; the most runs underway at once
+/// and the most runs waiting for a place which were seen meanwhile.
+fn watch_slow_nodes(session: &Session) -> (usize, usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (mut underway, mut queued) = (0, 0);
+    loop {
+        let snapshot = session.snapshot();
+        underway = underway.max(snapshot.running.len());
+        queued = queued.max(snapshot.queued);
+        let done = snapshot.nodes.iter().all(|n| matches!(n, NodeState::Done { .. }));
+        if done && !snapshot.nodes.is_empty() {
+            return (underway, queued);
+        }
+        assert!(Instant::now() < deadline, "timed out: {snapshot:#?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn at_most_two_runs_are_underway_unless_the_session_says_otherwise() {
+    let session = session(&script(SLOW_NODES));
+    let snapshot = session.snapshot();
+    assert_eq!((snapshot.max_runs, snapshot.max_runs_fixed), (2, false));
+    let (underway, queued) = watch_slow_nodes(&session);
+    assert_eq!(underway, 2);
+    assert!(queued >= 3, "{queued}");
+    assert_eq!(session.snapshot().queued, 0);
+}
+
+#[test]
+fn the_command_line_fixes_how_many_runs_there_are_at_once() {
+    let path = script(SLOW_NODES);
+    let session = Session::new(source(path).with_max_runs(Some(1)));
+    session.wait_loaded();
+    let snapshot = session.snapshot();
+    assert_eq!((snapshot.max_runs, snapshot.max_runs_fixed), (1, true));
+    // No UI changes it, nor what a UI stored.
+    session.set_max_runs(5);
+    assert_eq!(session.snapshot().max_runs, 1);
+    let (underway, _) = watch_slow_nodes(&session);
+    assert_eq!(underway, 1);
+}
+
+#[test]
+fn what_a_ui_chose_applies_when_it_restores_unless_the_command_line_said() {
+    let restore = Restore {
+        max_runs: Some(3),
+        ..Restore::default()
+    };
+    let session = Session::awaiting_restore(source(script(SLOW_NODES)));
+    session.wait_loaded();
+    assert_eq!(session.snapshot().max_runs, 2);
+    session.restore(restore.clone());
+    assert_eq!(session.snapshot().max_runs, 3);
+    let (underway, _) = watch_slow_nodes(&session);
+    assert_eq!(underway, 3);
+    // A change at run time is for every UI.
+    session.set_max_runs(1);
+    assert_eq!(session.snapshot().max_runs, 1);
+
+    let fixed = source(script(SLOW_NODES)).with_max_runs(Some(2));
+    let session = Session::awaiting_restore(fixed);
+    session.wait_loaded();
+    session.restore(restore);
+    assert_eq!(session.snapshot().max_runs, 2);
+}
+
+#[test]
+fn what_any_ui_has_in_front_is_computed_first() {
+    let session = Session::awaiting_restore(source(script(SLOW_NODES)).with_max_runs(Some(1)));
+    session.wait_loaded();
+    let version = wait_until(&session, |s| !s.graph.nodes().is_empty()).graph_version;
+    let demand = |client, node: &str| Demand {
+        client,
+        graph_version: version,
+        nodes: Default::default(),
+        visible: [node.to_owned()].into(),
+        debug: Default::default(),
+    };
+    // Two UIs, each with a tab in front: both count.
+    session.join(1);
+    session.join(2);
+    session.demand(demand(1, "n4"));
+    session.demand(demand(2, "n3"));
+    session.restore(Restore::default());
+    watch_slow_nodes(&session);
+    let order: Vec<String> = session
+        .runs(0)
+        .entries
+        .iter()
+        .map(|e| e.record.node.clone())
+        .collect();
+    assert_eq!(order, ["n3", "n4", "n0", "n1", "n2", "n5"]);
 }

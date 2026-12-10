@@ -158,6 +158,11 @@ pub struct MockState {
     pub sessions: Vec<plexure_core::OpenSession>,
     /// As in snapshots.
     pub pyodide: Option<PyodideMode>,
+    /// As in snapshots; 0 until a UI chooses.
+    pub max_runs: usize,
+    pub max_runs_fixed: bool,
+    /// What the app said is in view and in front, by context, the latest last.
+    pub demands: Vec<(plexure_core::ContextId, Vec<String>, Vec<String>)>,
     /// Whether it is a web UI.
     pub in_browser: bool,
     /// As [`Backend::offline`].
@@ -236,6 +241,9 @@ impl Mock {
             can_change_root: state.can_change_root,
             sessions: state.sessions.clone(),
             pyodide: state.pyodide,
+            max_runs: state.max_runs,
+            max_runs_fixed: state.max_runs_fixed,
+            queued: state.engine.queued(),
             file: state.file.clone(),
             graph_file: state.graph_file.clone(),
             awaiting_restore: state.awaiting_restore,
@@ -688,21 +696,38 @@ impl Backend for Mock {
             }),
             UiAction::Demand {
                 nodes,
+                visible,
                 debug,
                 context: plexure_core::ROOT_CONTEXT,
                 ..
             } => self.update(|s| {
+                s.demands.push((
+                    plexure_core::ROOT_CONTEXT,
+                    nodes.iter().cloned().collect(),
+                    visible.iter().cloned().collect(),
+                ));
                 s.engine.set_demand(&nodes);
+                s.engine.set_visible(&visible);
                 s.engine.set_debug(&debug);
             }),
-            UiAction::Demand { nodes, context, .. } => self.update(|s| {
+            UiAction::Demand {
+                nodes,
+                visible,
+                context,
+                ..
+            } => self.update(|s| {
                 let names: Vec<&str> = nodes.iter().map(String::as_str).collect();
                 s.calls
                     .push(format!("demand {} in {context}", names.join(",")));
+                s.demands.push((
+                    context,
+                    nodes.iter().cloned().collect(),
+                    visible.iter().cloned().collect(),
+                ));
                 let MockState {
                     engine, contexts, ..
                 } = s;
-                contexts.demand(engine, 0, context, nodes);
+                contexts.demand(engine, 0, context, nodes, visible);
             }),
             UiAction::SetContext { id, parent, values } => self.update(|s| {
                 s.calls.push(format!("set context {id} below {parent}"));
@@ -766,6 +791,11 @@ impl Backend for Mock {
                 s.themes.push(dark);
                 s.dark = Some(dark);
                 s.engine.set_dark(dark);
+            }),
+            UiAction::SetMaxRuns { n } => self.update(|s| {
+                s.calls.push(format!("max runs {n}"));
+                s.max_runs = n;
+                s.engine.set_max_runs(n);
             }),
             UiAction::SetPyodide { mode } => {
                 self.0.borrow_mut().calls.push(format!("pyodide {mode:?}"));

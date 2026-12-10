@@ -28,6 +28,7 @@ mod demand;
 mod instances;
 mod memory;
 mod params;
+mod queue;
 mod runs;
 mod stored;
 use crate::recent::RecentValues;
@@ -46,10 +47,12 @@ pub use instances::{ContextId, ROOT};
 use instances::{Instance, Instances, Resolved};
 use memory::Memory;
 use params::Params;
+pub use queue::DEFAULT_MAX_RUNS;
+use queue::{Level, Queue, Rank};
 use runs::Runs;
 pub use runs::{Active, Ended};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stored::{Cleared, Stored, columns_of};
 
 /// The value of a parameter as the user sees it.
@@ -224,6 +227,8 @@ pub struct Engine {
     /// The selected rows of data frames, in the root.
     selected: Vec<Selected>,
     runs: Runs,
+    /// What is ready to run but for a place, see [`Self::set_max_runs`].
+    queue: Queue,
     demand: Demand,
     /// The instance whose call was just confirmed.
     confirmed: Option<Instance>,
@@ -269,6 +274,8 @@ impl Engine {
             chosen: Chosen::new(&graph),
             graph,
             runs: Runs::numbered_from(first_run),
+            // Pyodide has no threads: one run at a time.
+            queue: Queue::limited(1),
             ..Self::default()
         }
     }
@@ -560,6 +567,44 @@ impl Engine {
         }
     }
 
+    /// Says which nodes have their results in a tab in front, by name: what
+    /// they need runs first when there are more runs ready than may be underway.
+    pub fn set_visible(&mut self, visible: &BTreeSet<String>) {
+        self.set_visible_in(ROOT, visible);
+    }
+
+    /// Like [`Self::set_visible`], in `context`.
+    pub fn set_visible_in(&mut self, context: ContextId, visible: &BTreeSet<String>) {
+        if self.contexts.contains(context) && self.demand.set_visible(context, visible) {
+            self.schedule();
+        }
+    }
+
+    /// Lets at most `max` (at least one) runs of node functions be underway at
+    /// once, those of stale runs and of runs asked to stop included, until
+    /// they end; loading stored results is no run of a function. When more
+    /// are ready, those of what is in front come first (see
+    /// [`Self::set_visible`]), then what is in view, then what is not
+    /// (jobs last), upstream before downstream, and the oldest first. A run
+    /// underway is never stopped for another.
+    pub fn set_max_runs(&mut self, max: usize) {
+        let before = self.queue.max();
+        self.queue.set_max(max);
+        if self.queue.max() > before && self.queue.left() > 0 {
+            self.schedule();
+        }
+    }
+
+    /// How many runs of functions may be underway at once.
+    pub fn max_runs(&self) -> usize {
+        self.queue.max()
+    }
+
+    /// How many runs are ready but wait for a place (see [`Self::set_max_runs`]).
+    pub fn queued(&self) -> usize {
+        self.queue.left()
+    }
+
     /// Says which nodes keep what they display, by name. Computes those which
     /// are new to it again, and what depends on them, as their results lack it.
     pub fn set_debug(&mut self, names: &BTreeSet<String>) {
@@ -719,7 +764,12 @@ impl Engine {
 
     /// Forgets a stale run which was requested but never started.
     pub fn abandon(&mut self, run: RunId) {
+        let before = self.runs.underway().count();
         self.runs.abandon(run);
+        // It had a place.
+        if self.runs.underway().count() != before {
+            self.schedule();
+        }
     }
 
     /// Whether this engine computes `node` (in the root).
@@ -1069,6 +1119,7 @@ impl Engine {
         self.selected.clear();
         self.instances = Instances::default();
         self.demand.forget();
+        self.queue.reset();
         self.runs.clear();
         self.requests.clear();
         self.stored.set_database(None);
@@ -1190,6 +1241,7 @@ impl Engine {
         self.params.switch(self.chosen.graph(ROOT), &graph, saved);
         self.contexts.clear();
         self.demand.drop_children();
+        self.queue.reset();
         self.instances = Instances::new(graph.nodes().len());
         self.chosen = Chosen::new(&graph);
         self.graph = graph;
@@ -2372,9 +2424,9 @@ impl Engine {
     }
 
     /// Brings every node that is not running or finished up to date in every
-    /// context, starting runs for those that are ready: first for the
-    /// foreground contexts, then, while none of them has work, for the
-    /// background ones.
+    /// context, finding those which are ready: first for the foreground
+    /// contexts, then, while none of them has work, for the background ones.
+    /// [`Self::dispatch`] starts them, as far as there are places.
     fn schedule(&mut self) {
         // The worker is going: what it would be given is for the next one.
         if self.winding {
@@ -2394,20 +2446,134 @@ impl Engine {
         for &context in &foreground {
             self.schedule_in(context, &mut given);
         }
-        if background.is_empty() {
-            return;
-        }
-        let started = self.runs.next_run();
         for &context in &background {
             self.schedule_in(context, &mut given);
         }
+        let started = self.dispatch();
         // What a background context started may be what a foreground one
         // waits for, or asks to confirm.
-        if self.runs.next_run() != started {
+        if started && !background.is_empty() {
             for &context in &foreground {
                 self.schedule_in(context, &mut given);
             }
+            self.dispatch();
         }
+    }
+
+    /// Starts the runs which are ready, as far as there are places for them
+    /// (see [`Self::set_max_runs`]), the most urgent first when there are not
+    /// enough; the others stay pending, and are looked at again whenever
+    /// something changes, such as a run ending. What only a background
+    /// context wants does not start while a foreground context has a run
+    /// underway. Whether any was started.
+    fn dispatch(&mut self) -> bool {
+        let ready = self.queue.take();
+        let mut waiting = HashSet::new();
+        let mut started = false;
+        let free = self.queue.free(self.runs.active().count());
+        // Only a lack of places makes the order matter.
+        let ready = match ready.len() > free {
+            true => self.ranked(ready),
+            false => ready,
+        };
+        let mut seen = HashSet::new();
+        for ready in ready {
+            // Contexts sharing an instance share its run.
+            if !seen.insert(ready.instance.clone()) {
+                continue;
+            }
+            let background = self.contexts.is_background(ready.context);
+            let pending = self.instances.state_of(&ready.instance) == Some(&NodeState::Pending);
+            if self.queue.free(self.runs.active().count()) == 0
+                || (background && self.foreground_busy())
+                || !pending
+            {
+                waiting.insert(ready.instance);
+                continue;
+            }
+            let id = ready.node();
+            let store = self.store_to(id, ready.key.as_ref());
+            let run = self.start(ready.context, ready.instance.clone(), ready.key, false);
+            let debug = self.runs.get(run).and_then(|a| a.debug);
+            self.requests.push(Request::Run {
+                run,
+                node: id.0,
+                args: ready.args,
+                dark: self.dark,
+                store,
+                debug,
+            });
+            self.instances
+                .set_of(&ready.instance, NodeState::Running { run });
+            started = true;
+        }
+        self.queue.settle(&waiting);
+        started
+    }
+
+    /// Puts what is ready in the order in which places are given: the runs
+    /// which what is in front needs, then those of what is in view, then the
+    /// others, then those of background contexts; in each, upstream before
+    /// downstream, and those which have waited longest first.
+    fn ranked(&self, ready: Vec<queue::Ready>) -> Vec<queue::Ready> {
+        let mut known: HashMap<ContextId, (Vec<Level>, Vec<usize>)> = HashMap::new();
+        let mut ranked: Vec<(Rank, queue::Ready)> = ready
+            .into_iter()
+            .map(|ready| {
+                let (levels, depths) = known
+                    .entry(ready.context)
+                    .or_insert_with(|| self.levels_in(ready.context));
+                let node = ready.node().0;
+                let rank = (levels[node], depths[node], ready.since, node, ready.context);
+                (rank, ready)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, ready)| ready).collect()
+    }
+
+    /// How urgent each node is in `context` (of the context a hidden one
+    /// computes for), and how many nodes there are between it and a source of
+    /// the graph at the most.
+    fn levels_in(&self, context: ContextId) -> (Vec<Level>, Vec<usize>) {
+        let owner = self.contexts.visible(context);
+        let graph = self.chosen.graph(owner);
+        let nodes = graph.nodes().len();
+        let mut depths = vec![0; nodes];
+        for &id in graph.topological_order() {
+            let edges = graph.incoming(Vertex::Node(id));
+            let from = edges.filter(|e| e.kind.orders()).filter_map(|e| e.nodes());
+            depths[id.0] = from.map(|(from, _)| depths[from.0] + 1).max().unwrap_or(0);
+        }
+        if self.contexts.is_background(owner) {
+            return (vec![Level::Background; nodes], depths);
+        }
+        let mut levels = vec![Level::Other; nodes];
+        let mut mark = |found: Vec<NodeId>, level: Level| {
+            for node in found {
+                let upstream = graph.reach([Vertex::Node(node)], Direction::Upstream, |kind| {
+                    kind.carries_result()
+                });
+                let upstream = upstream.into_iter().filter_map(Vertex::node);
+                for id in std::iter::once(node).chain(upstream) {
+                    levels[id.0] = levels[id.0].min(level);
+                }
+            }
+        };
+        let named = |names: &BTreeSet<&String>| -> Vec<NodeId> {
+            let nodes = graph.nodes().iter();
+            nodes
+                .filter(|n| names.contains(&n.name))
+                .map(|n| n.id)
+                .collect()
+        };
+        let in_view: BTreeSet<&String> = self.demand.demanded(owner).collect();
+        let wanted: Vec<NodeId> = self.demand.wanted(owner).collect();
+        let in_view = named(&in_view).into_iter().chain(wanted).collect();
+        mark(in_view, Level::Demanded);
+        let in_front: BTreeSet<&String> = self.demand.visible(owner).collect();
+        mark(named(&in_front), Level::Visible);
+        (levels, depths)
     }
 
     /// Brings every node that is not running or finished up to date in
@@ -2938,6 +3104,11 @@ impl Engine {
                 .confirmed
                 .as_ref()
                 .is_some_and(|confirmed| self.instances.instance_in(context, id) == Some(confirmed))
+            // Confirmed, and waiting for a place.
+            || self
+                .instances
+                .instance_in(context, id)
+                .is_some_and(|instance| self.queue.is_confirmed(instance))
     }
 
     /// The state `id` has now in `context`, with `key` what its result is
@@ -3205,18 +3376,12 @@ impl Engine {
             // Ready, but a foreground context has work.
             NodeState::Pending
         } else if let Some(instance) = self.instances.instance_in(context, id).cloned() {
-            let store = self.store_to(id, key.as_ref());
-            let run = self.start(context, instance, key, false);
-            let debug = self.runs.get(run).and_then(|a| a.debug);
-            self.requests.push(Request::Run {
-                run,
-                node: id.0,
-                args,
-                dark: self.dark,
-                store,
-                debug,
-            });
-            NodeState::Running { run }
+            // Started by [`Self::dispatch`], when there is a place.
+            if self.confirmed.as_ref() == Some(&instance) {
+                self.queue.confirm(instance.clone());
+            }
+            self.queue.push(context, instance, key, args);
+            NodeState::Pending
         } else {
             // What has all its values and decisions is an instance.
             debug_assert!(false, "a node ready to run is an instance");

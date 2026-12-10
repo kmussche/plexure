@@ -72,6 +72,9 @@ pub struct Demand {
     pub graph_version: u64,
     /// By name.
     pub nodes: std::collections::BTreeSet<String>,
+    /// Of `nodes`, those in a tab in front, by name.
+    #[serde(default)]
+    pub visible: std::collections::BTreeSet<String>,
     /// The nodes debug display is on for, by name.
     #[serde(default)]
     pub debug: std::collections::BTreeSet<String>,
@@ -190,6 +193,17 @@ pub struct Snapshot {
     /// [`PyodideMode::default`].
     #[serde(default)]
     pub pyodide: Option<PyodideMode>,
+    /// How many runs of node functions are underway at once at the most: the
+    /// choice of a UI, else what `--max-runs` says, else
+    /// [`crate::DEFAULT_MAX_RUNS`].
+    #[serde(default)]
+    pub max_runs: usize,
+    /// Whether the command line fixed [`Self::max_runs`], which no UI changes.
+    #[serde(default)]
+    pub max_runs_fixed: bool,
+    /// How many runs are ready but wait for a place, see [`Self::max_runs`].
+    #[serde(default)]
+    pub queued: usize,
     /// The session computes browser nodes itself, whatever [`Self::pyodide`]
     /// says: a web UI attached to a session which is not of a web server.
     #[serde(default)]

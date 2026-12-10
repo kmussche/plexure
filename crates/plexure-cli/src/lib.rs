@@ -113,6 +113,11 @@ pub enum Command {
         /// The directory for the files of `persist` results.
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
+        /// How many node functions are computed at once at the most, whatever a UI
+        /// chooses (default 2, or what the UI chose). The others wait, what is in
+        /// front in a UI first.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
+        max_runs: Option<u32>,
         /// Stop the session after this many minutes without commands or runs
         /// (0: never).
         #[arg(long, value_name = "MINUTES", default_value_t = 240.0)]
@@ -387,6 +392,8 @@ pub enum Command {
         database: Option<PathBuf>,
         #[arg(long)]
         data_storage: Option<PathBuf>,
+        #[arg(long)]
+        max_runs: Option<u32>,
         #[arg(long, default_value_t = 0.0)]
         idle_timeout: f64,
     },
@@ -407,6 +414,11 @@ pub enum Command {
         /// database).
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
+        /// How many node functions are computed at once at the most, whatever a UI
+        /// chooses (default 2, or what the UI chose). The others wait, what is in
+        /// front in a UI first.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
+        max_runs: Option<u32>,
     },
     /// Serve the web UI.
     Web {
@@ -438,10 +450,15 @@ pub enum Command {
         /// database).
         #[arg(long, value_name = "DIRECTORY")]
         data_storage: Option<PathBuf>,
+        /// How many node functions are computed at once at the most, whatever a UI
+        /// chooses (default 2, or what the UI chose). The others wait, what is in
+        /// front in a UI first.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=64))]
+        max_runs: Option<u32>,
         /// Have a session which is there (of the commands, or of the native UI)
         /// serve the web UI too, and print where: that of `SCRIPT`, else of
         /// `--session`, else the only one of a file below the current directory.
-        #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage"])]
+        #[arg(long, conflicts_with_all = ["root", "allow_root_change", "database", "data_storage", "max_runs"])]
         attach: bool,
         /// With `--attach`: the session with this id.
         #[arg(

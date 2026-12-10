@@ -540,6 +540,9 @@ mod web {
     type Server = Rc<RefCell<Connection>>;
     /// Batches of the server's log not yet handed to the app.
     type Logs = Rc<RefCell<Vec<LogBatch>>>;
+    /// The last demand of the root: the version of the graph it is of, the nodes in
+    /// view, those in a tab in front, and those debugged.
+    type LastDemand = (u64, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
     type Runs = Rc<RefCell<Vec<RunBatch>>>;
 
     /// The stream of events of the server, which says what to show. Dropping it
@@ -669,7 +672,7 @@ mod web {
         /// See [`Self::client`].
         client: Option<u64>,
         /// What is in view, and the graph that is of.
-        demand: Option<(u64, BTreeSet<String>, BTreeSet<String>)>,
+        demand: Option<LastDemand>,
         /// The contexts this page made, as it last set them, with what each
         /// has in view: the server forgets them when the connection is lost.
         contexts: BTreeMap<ContextId, (UiAction, Option<UiAction>)>,
@@ -818,12 +821,13 @@ mod web {
 
         /// Tells the server what is in view.
         fn post_demand(&mut self, ctx: &Context) {
-            let Some((graph_version, nodes, debug)) = self.demand.clone() else {
+            let Some((graph_version, nodes, visible, debug)) = self.demand.clone() else {
                 return;
             };
             let demand = UiAction::Demand {
                 graph_version,
                 nodes,
+                visible,
                 debug,
                 context: ROOT_CONTEXT,
             };
@@ -1077,12 +1081,19 @@ mod web {
                 UiAction::Demand {
                     graph_version,
                     nodes,
+                    visible,
                     debug,
                     context: ROOT_CONTEXT,
                 } => {
                     self.browser.follower.set_demand(nodes);
+                    self.browser.follower.set_visible(visible);
                     self.browser.follower.set_debug(debug);
-                    self.demand = Some((*graph_version, nodes.clone(), debug.clone()));
+                    self.demand = Some((
+                        *graph_version,
+                        nodes.clone(),
+                        visible.clone(),
+                        debug.clone(),
+                    ));
                 }
                 // This browser tab's own results.
                 UiAction::Recompute {
@@ -1221,7 +1232,7 @@ mod web {
     /// `data-reload-enabled`, `data-reload-highlighted`, the output
     /// table as `data-outputs` (JSON, node name to text), and the center of widgets
     /// (CSS pixels): the toolbar's as `data-reload-pos` / `data-settings-pos` (and,
-    /// while the reload settings are open, `data-change-ignore-pos`, `-highlight-pos`
+    /// while the session settings are open, `data-change-ignore-pos`, `-highlight-pos`
     /// and `-reload-pos`, and `data-pyodide-off-pos`, `-one-pos` and `-two-pos`) /
     /// `data-highlight-pos` (`x,y`)
     /// and the parameter fields' as `data-inputs` (JSON, label to `[x, y]`), with the
