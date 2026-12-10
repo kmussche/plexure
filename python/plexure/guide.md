@@ -150,7 +150,9 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
   the file does not use (see "Keeping results").
 - `job NODE NAME=VALUES...` computes nodes which keep results for every combination
   of values, in the background (see "Jobs"); `job` lists them, `job --cancel ID`
-  ends one. Prefer it to many `show --with` for more than a few values.
+  ends one; `job run|pause|resume ID` runs a listed job again and pauses or resumes it
+  (a job the file declares is started so). Prefer it to many `show --with` for more
+  than a few values.
 
 ## Decorators
 
@@ -826,7 +828,8 @@ values separated by commas, `START:STOP:STEP`, or `*` for every choice (`--paral
 `--confirm NODE` for each node to be confirmed, after asking the user; `--yes` for more
 than 1000 combinations; `--scope PATH`, made if missing, for the scope the values come from,
 else `/Default`). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
-with the file as an automatic one.
+with the file as an automatic one. `plexure job run ID` runs a listed job again from its first
+combination, `plexure job pause ID` and `plexure job resume ID` pause and resume it.
 
 ```sh
 plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
@@ -860,6 +863,93 @@ exporter…" keeps an automatic job which rewrites it whenever it changes, both 
 values the tab shows now (those fixed in the tab, or the parameters), which stay as they
 were if you change the parameters later. From the command line, `plexure job` lists the
 files written. Web clients who may not change the root write below the root only.
+
+#### Jobs in the code
+
+A job can also be declared in the Python file, next to the nodes, with `plexure.job(name,
+...)` at the top level: it is then part of the file, as the nodes are, and is listed with
+the other jobs (the **Jobs** panel, `plexure job`) as one **from the code** (📄 in the
+panel). It can be run, paused, resumed and cancelled there, but not changed or deleted:
+change the file and reload. Jobs of the UI and the command line stay as they are, and a
+saved job with the same name is listed beside it.
+
+```python
+import enum
+
+import numpy as np
+
+import plexure
+from plexure import Parameter, bind, image, node
+
+
+class Method(enum.Enum):
+    FFT = "fft"
+    DIRECT = "direct"
+
+
+method = Parameter[Method]("method", default=Method.FFT)
+frequency = Parameter[float]("frequency", default=1.0)
+
+
+@node(cache=True)
+@bind(method=method, frequency=frequency)
+def spectrum(method: Method, frequency: float) -> np.ndarray:
+    scale = 2.0 if method is Method.FFT else 1.0
+    return np.sin(np.linspace(0, scale * frequency, 64))
+
+
+@node(persist=True, version="1")
+@bind(values=spectrum)
+def peak(values: np.ndarray) -> float:
+    return float(values.max())
+
+
+@node()
+@bind(values=spectrum)
+@image(dims="HxW")
+def picture(values: np.ndarray) -> np.ndarray:
+    return np.outer(values, values)
+
+
+plexure.job(
+    "spectra",
+    targets=[peak, picture],
+    axes={method: plexure.ALL, frequency: [1, 2, 5]},
+    exports={picture: "{method}/f{frequency}/{node}.png"},
+    base="spectra",
+    parallel=2,
+)
+```
+
+The arguments are the fields of a job:
+
+- `targets`: the nodes to compute (functions decorated with `@node`), as in the editor;
+  `confirmed`: the nodes with `confirm=True` the job may run without asking.
+- `axes`: a dict from parameters to their values, in the order the job goes over them
+  (the last changes fastest). The key is the `Parameter`, or its label as `plexure job`
+  names it (`"frequency"`, or `"node.input"` for an implicit parameter), also the node which
+  defines a parameter. The values are a list (as you would enter them: numbers, strings,
+  enum members), `plexure.Range(start, stop, step)` (the end is included if a step hits
+  it), `plexure.ALL` (every choice of a `bool`, enum, `Literal` or parameter with
+  `choices`) or `plexure.RECENT`.
+- `exports`: a dict from nodes returning an image or plot to the path of the file, relative
+  to `base` (the root by default), with placeholders as in the editor; `""` is the
+  default pattern, and `plexure.Export(path, width=800, height=600)` also sets the size a
+  plot is drawn at. Files which exist with other contents are not overwritten until you
+  confirm them.
+- `automatic=True` has it run when the file is loaded and again when what it computes is
+  recomputed or cleared, like a saved automatic job; else it waits until it is started
+  (the "Start" button, `plexure job run ID`). `parallel` is how many combinations are
+  computed at a time.
+
+A job of the code takes the values it does not set from `/Default`, the scope the session
+computes in. It is told apart by its name: after a reload the job of that name goes on
+where it was if its definition did not change, and starts over if it did; one the file no
+longer has goes. If something is wrong with a job (a target which is not a node, a name
+which is no parameter, a path refused), the file still loads: the job is listed with the
+problem and cannot be started until it is fixed. A call with arguments of the wrong type
+raises, as any call does. "Duplicate" in the panel opens the editor on a copy, which is a
+job of your own and can be changed.
 
 ### query: what the database has of a node
 
@@ -1412,7 +1502,8 @@ def video(pattern: str) -> str:
 ## Other functions
 
 - `plexure.graph()`: the graph defined so far, as plain data (`nodes`, `parameters`).
-- `plexure.clear_graph()`: removes all nodes and parameters.
+- `plexure.clear_graph()`: removes all nodes, parameters and jobs.
+- `plexure.jobs()`: the jobs the file declared with `plexure.job`, as plain data.
 
 ## Long computations
 

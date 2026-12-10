@@ -111,3 +111,19 @@ def test_conditional_example_binds_inputs_to_one_of_several_sources():
     compared = by_name["compared"]["inputs"][0]
     assert compared["choices"]["options"] == ["quick", "exact", "3.0"]
     plexure.clear_graph()
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples not available")
+def test_jobs_example_declares_jobs_without_problems():
+    pytest.importorskip("numpy")
+    plexure.clear_graph()
+    runpy.run_path(str(EXAMPLES / "jobs.py"), run_name="example")
+    found = {each["job"]["name"]: each for each in plexure.jobs()}
+    assert list(found) == ["energy", "pictures"]
+    assert not any(each.get("problems") for each in found.values())
+    energy, pictures = found["energy"]["job"], found["pictures"]["job"]
+    assert energy["automatic"] and energy["parallel"] == 2
+    assert [a["values"]["kind"] for a in energy["axes"]] == ["all_choices", "range"]
+    assert not pictures["automatic"]
+    assert pictures["exports"][0]["path"] == "{window}/f{frequency}/{node}.png"
+    plexure.clear_graph()

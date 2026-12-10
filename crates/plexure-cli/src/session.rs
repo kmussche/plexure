@@ -13,7 +13,7 @@ use plexure_core::database::{
 };
 use plexure_core::driver::{self, Asked, Driver, Handled};
 use plexure_core::protocol::{BrowserSources, Event, Failure, Request, RunId};
-use plexure_core::job::{Axis, CONFIRM_ABOVE, ExportTask, Held, Rendered, Written, parse_template};
+use plexure_core::job::{Axis, CONFIRM_ABOVE, CodeJob, ExportTask, Held, Rendered, Written, parse_template};
 use plexure_core::{
     ActionRequest, AnnotateRequest, Bundle, ClientContexts, ContextId, DEFAULT_MAX_RUNS, DataReply, Demand, DirQuery,
     DocQuery, Engine, FileDoc, FileReply, FolderQuery, Folders, FrameData, Graph, ImageData,
@@ -103,6 +103,9 @@ struct Computed {
     /// Its jobs, which make contexts of their own.
     jobs: Jobs,
 }
+
+/// Why a job the file declares is not saved over or deleted.
+const IN_THE_CODE: &str = "the job is defined in the code of the file: change it there";
 
 impl Computed {
     fn engine(&self) -> &Engine {
@@ -1292,6 +1295,9 @@ impl Session {
         job: Job,
     ) -> Result<Job, String> {
         let mut state = self.lock();
+        if job.from_code || state.shown.jobs.is_code(job.id) {
+            return Err(IN_THE_CODE.to_owned());
+        }
         let location = state.shown.location()?;
         let job = state.frozen(client, freeze, job)?;
         let Computed { driver, jobs, .. } = &mut state.shown;
@@ -1307,6 +1313,9 @@ impl Session {
     /// whether there was one.
     pub fn delete_job(&self, id: JobId) -> Result<bool, String> {
         let mut state = self.lock();
+        if state.shown.jobs.is_code(id) {
+            return Err(IN_THE_CODE.to_owned());
+        }
         let Computed { driver, jobs, .. } = &mut state.shown;
         let automatic = jobs.statuses().iter().any(|s| s.job.id == id && s.job.automatic);
         let cancelled = jobs.cancel(driver.engine_mut(), id);
@@ -1333,6 +1342,9 @@ impl Session {
         job: Job,
     ) -> Result<JobId, Vec<String>> {
         let mut state = self.lock();
+        if job.from_code {
+            return Err(vec![IN_THE_CODE.to_owned()]);
+        }
         // Else nothing with parameters would run.
         state.release();
         let job = state.frozen(client, freeze, job).map_err(|why| vec![why])?;
@@ -1354,6 +1366,39 @@ impl Session {
         started
     }
 
+    /// Runs job `id` of the file shown from its first combination: the way to
+    /// start one the file declares, and to run any other again. `confined`:
+    /// the client may only write files below the root. Why it cannot, if it
+    /// cannot.
+    pub fn run_job(&self, id: JobId, confined: bool) -> Result<(), Vec<String>> {
+        let mut state = self.lock();
+        // Else nothing with parameters would run.
+        state.release();
+        let found = state.shown.jobs.statuses().into_iter().find(|s| s.job.id == id);
+        let Some(found) = found else {
+            return Err(vec![format!("there is no job {id}")]);
+        };
+        if confined {
+            state.check_confined(&found.job).map_err(|why| vec![why])?;
+        }
+        // The jobs of the code run in the main scope, which is made if it is gone.
+        if found.job.from_code {
+            state.shown.scope_context(None, true).map_err(|why| vec![why])?;
+        }
+        let Computed { driver, jobs, .. } = &mut state.shown;
+        jobs.run(driver.engine_mut(), id, confined)?;
+        if !found.job.automatic {
+            // It keeps what its scope has now, whatever it has later.
+            let Computed { driver, scopes, jobs, .. } = &mut state.shown;
+            scopes.pull(driver.engine());
+            if let Some(scope) = found.job.scope.or(scopes.main_scope()) {
+                jobs.keep_values(id, scopes.effective(scope));
+            }
+        }
+        self.inner.publish(&mut state);
+        Ok(())
+    }
+
     /// Pauses a job of the file shown, or has it go on.
     pub fn pause_job(&self, id: JobId, paused: bool) {
         let mut state = self.lock();
@@ -1365,6 +1410,15 @@ impl Session {
     /// Ends a job of the file shown; whether there was one. An automatic one
     /// is forgotten (see [`Self::delete_job`]).
     pub fn cancel_job(&self, id: JobId) -> bool {
+        // One of the code is only stopped: the file has it.
+        let mut state = self.lock();
+        if state.shown.jobs.is_code(id) {
+            let Computed { driver, jobs, .. } = &mut state.shown;
+            jobs.cancel(driver.engine_mut(), id);
+            self.inner.publish(&mut state);
+            return true;
+        }
+        drop(state);
         match self.delete_job(id) {
             Ok(found) => found,
             Err(why) => {
@@ -1413,6 +1467,16 @@ impl Session {
                 if !self.cancel_job(*id) {
                     return Err(format!("there is no job {id}"));
                 }
+            }
+            JobAction::Run { id } => {
+                self.run_job(*id, false)
+                    .map_err(|problems| problems.join("\n"))?;
+            }
+            JobAction::Pause { id } | JobAction::Resume { id } => {
+                if !self.lock().shown.jobs.statuses().iter().any(|s| s.job.id == *id) {
+                    return Err(format!("there is no job {id}"));
+                }
+                self.pause_job(*id, matches!(action, JobAction::Pause { .. }));
             }
             JobAction::ConfirmFiles { id, paths } | JobAction::DiscardFiles { id, paths } => {
                 let paths = (!paths.is_empty()).then_some(paths.as_slice());
@@ -2499,6 +2563,11 @@ impl Session {
                     eprintln!("error: job: {}", problems.join("; "));
                 }
             }
+            UiAction::RunJob { id } => {
+                if let Err(problems) = self.run_job(id, confined) {
+                    eprintln!("error: job {id}: {}", problems.join("; "));
+                }
+            }
             UiAction::PauseJob { id } => self.pause_job(id, true),
             UiAction::ResumeJob { id } => self.pause_job(id, false),
             UiAction::CancelJob { id } => {
@@ -2994,6 +3063,7 @@ impl Inner {
         graph: Graph,
         browser: Option<Box<BrowserSources>>,
         sources: Vec<PathBuf>,
+        code_jobs: Vec<CodeJob>,
     ) {
         // The modules it imported now count. Those watched before keep the
         // stamp of when the load started, so a change meanwhile is noticed.
@@ -3028,6 +3098,8 @@ impl Inner {
             // The scopes and contexts are set again, for the parameters of the
             // new graph.
             state.shown.set_graph(graph);
+            let Computed { driver, jobs, .. } = &mut state.shown;
+            jobs.set_code(driver.engine_mut(), code_jobs);
         } else {
             state.park();
             state.graph_version += 1;
@@ -3058,6 +3130,7 @@ impl Inner {
                 ..
             } = &mut state.shown;
             of_it.set_automatic(driver.engine_mut(), jobs);
+            of_it.set_code(driver.engine_mut(), code_jobs);
         }
         state.shown.graph_version = state.graph_version;
         state.shown.source = Some(state.source.clone());
@@ -3143,6 +3216,7 @@ impl Inner {
                 graph,
                 browser,
                 sources,
+                jobs,
             })) = event
             else {
                 return;
@@ -3152,7 +3226,7 @@ impl Inner {
                     let (back, go_on) = self.wind_down(state, id);
                     state = back;
                     if go_on {
-                        self.loaded(&mut state, graph, browser, sources);
+                        self.loaded(&mut state, graph, browser, sources, jobs);
                     }
                 }
                 Err(e) => self.load_failed(&mut state, e.to_string()),

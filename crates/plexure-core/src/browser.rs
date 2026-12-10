@@ -924,6 +924,7 @@ mod tests {
             graph: graph().to_builder(),
             browser: None,
             sources: Vec::new(),
+            jobs: Vec::new(),
         }
     }
 
@@ -1366,6 +1367,7 @@ mod tests {
             graph: graph.to_builder(),
             browser: None,
             sources: Vec::new(),
+            jobs: Vec::new(),
         };
         follower.event(1, Ok(loaded), 0.0);
         follower.take_actions(0.0);

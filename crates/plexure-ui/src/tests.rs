@@ -6151,6 +6151,140 @@ fn a_scope_a_job_uses_cannot_be_deleted_from_the_menu() {
     assert!(harness.state().jobs_in(main).is_empty());
 }
 
+/// A job `name` of `fit` for `p` = 1, 2, as the file declares it.
+fn code_job(name: &str) -> plexure_core::CodeJob {
+    plexure_core::CodeJob {
+        job: plexure_core::Job {
+            name: name.into(),
+            targets: vec!["fit".into()],
+            confirmed: vec!["load".into()],
+            axes: vec![plexure_core::Axis {
+                label: "p".into(),
+                ty: "int".into(),
+                values: plexure_core::JobValues::List {
+                    values: vec!["1".into(), "2".into()],
+                },
+            }],
+            ..plexure_core::Job::default()
+        },
+        problems: Vec::new(),
+    }
+}
+
+/// Declares `jobs` in the mock the way a loaded file does, and opens the Jobs tab.
+fn open_jobs_with(
+    mock: &Mock,
+    harness: &mut Harness<'static, PlexureApp>,
+    jobs: Vec<plexure_core::CodeJob>,
+) {
+    mock.update(|s| {
+        let MockState { engine, jobs: list, .. } = s;
+        list.set_code(engine, jobs);
+    });
+    harness.get_by_label("details of fit").click();
+    steps(harness);
+    harness
+        .get_by_role_and_label(Role::Button, "job fit")
+        .click();
+    steps(harness);
+    harness.get_by_label("Close").click();
+    steps(harness);
+}
+
+#[test]
+fn a_job_of_the_code_is_marked_run_and_stopped_but_not_changed_or_deleted() {
+    let (mock, mut harness) = connected(jobable());
+    steps(&mut harness);
+    mock.update(|s| s.graph_file = Some("/work/sweeps.py".into()));
+    open_jobs_with(&mock, &mut harness, vec![code_job("sweep")]);
+    assert!(has(&harness, "sweep: 0/2 done, not started"));
+    // Marked, with where it is defined; its definition is written out.
+    harness.get_by_label("defined in the code");
+    assert!(has(&harness, "computes fit"));
+    assert!(has(&harness, "p: 1, 2"));
+    // Neither changed nor deleted there, nor dismissed: the file has it.
+    assert!(harness.query_by_label("Edit").is_none());
+    assert!(!has(&harness, "Delete") && !has(&harness, "Dismiss"));
+    assert!(!has(&harness, "Pause"), "nothing to pause before it runs");
+    // Started, it can be paused, resumed and stopped.
+    harness.get_by_label("▶ Start").click();
+    steps(&mut harness);
+    let id = mock.0.borrow().jobs.statuses()[0].job.id;
+    assert!(mock.calls().contains(&format!("run job {id}")));
+    assert!(has(&harness, "sweep: 0/2 done, waiting") || has(&harness, "computing"));
+    harness.get_by_label("⏸ Pause").click();
+    steps(&mut harness);
+    assert!(has(&harness, "paused"));
+    harness.get_by_label("▶ Resume").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "paused"));
+    harness.get_by_label("⏹ Cancel").click();
+    steps(&mut harness);
+    assert!(mock.calls().contains(&format!("cancel job {id}")));
+    // Stopped, it is still there, and waits to be started.
+    assert!(has(&harness, "sweep: 0/2 done, not started"));
+    assert!(mock.0.borrow().jobs.is_code(id));
+}
+
+#[test]
+fn duplicating_a_job_of_the_code_opens_the_editor_on_a_saved_copy() {
+    let (mock, mut harness) = connected(jobable());
+    steps(&mut harness);
+    open_jobs_with(&mock, &mut harness, vec![code_job("sweep")]);
+    harness.get_by_label("🗐 Duplicate").click();
+    steps(&mut harness);
+    // A new job, not a change of the one of the file.
+    assert!(has(&harness, "New job") && !has(&harness, "Change the job"));
+    assert!(enabled(&harness, "start job"));
+    harness.get_by_label("Automatic").click();
+    steps(&mut harness);
+    harness.get_by_label("save job").click();
+    steps(&mut harness);
+    let state = mock.0.borrow();
+    let saved = state.jobs.automatic();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "sweep (copy)");
+    assert!(!saved[0].from_code);
+    assert_eq!(saved[0].axes.len(), 1);
+    // The one of the file is as it was.
+    let code: Vec<_> = state.jobs.statuses().into_iter().filter(|s| s.job.from_code).collect();
+    assert_eq!(code.len(), 1);
+    assert_eq!(code[0].job.name, "sweep");
+    assert!(code[0].idle);
+}
+
+#[test]
+fn a_saved_job_with_the_name_of_one_of_the_code_is_listed_beside_it() {
+    let (mock, mut harness) = connected(jobable());
+    steps(&mut harness);
+    save_job_of_fit(&mock, &mut harness);
+    mock.update(|s| {
+        let MockState { engine, jobs, .. } = s;
+        jobs.set_code(engine, vec![code_job("fit")]);
+    });
+    steps(&mut harness);
+    // Both are called `fit`; only one is from the code.
+    assert_eq!(harness.query_all_by_label_contains("fit: 0/2 done").count(), 2);
+    assert_eq!(harness.query_all_by_label("defined in the code").count(), 1);
+    assert_eq!(harness.query_all_by_label("▶ Start").count(), 1);
+    // The saved one can still be changed and deleted.
+    harness.get_by_label("Edit");
+    harness.get_by_label("🗑 Delete");
+}
+
+#[test]
+fn a_job_of_the_code_with_problems_is_listed_with_them_and_cannot_start() {
+    let (mock, mut harness) = connected(jobable());
+    steps(&mut harness);
+    let mut broken = code_job("broken");
+    broken.problems = vec!["axes: no parameter `nothing`".into()];
+    open_jobs_with(&mock, &mut harness, vec![broken]);
+    assert!(has(&harness, "no parameter `nothing`"));
+    assert!(!has(&harness, "Start"));
+    // It can still be copied, to be put right.
+    harness.get_by_label("🗐 Duplicate");
+}
+
 // --- The Control tab ---------------------------------------------------------------
 
 /// Drags the widget labelled `from` onto the one labelled `to`.

@@ -11,8 +11,9 @@ or :class:`SetProgress` and :class:`ShouldStop`; those of :func:`setter` are
 annotated :class:`SetValue`), show arrays
 with :func:`image`, have the user enter :func:`metadata` about them (draw on them)
 and :func:`query` what was saved,
-choose how plots are drawn with :func:`plot`, and :func:`display` values from
-inside a node while debugging, then run
+choose how plots are drawn with :func:`plot`, :func:`display` values from
+inside a node while debugging, and declare jobs with :func:`job`, which compute (and
+write the pictures of) nodes for many values of their parameters, then run
 ``plexure ui FILE.py`` or ``plexure web FILE.py``.
 
 The user documentation is the file ``guide.md`` next to this module; ``plexure docs``
@@ -27,9 +28,14 @@ import sys as _sys
 from ._display import display
 from ._image import Image
 from ._plexure import (
+    ALL,
+    RECENT,
+    AxisValues,
+    Export,
     Node,
     Override,
     Parameter,
+    Range,
     Transform,
     add,
     bind,
@@ -37,6 +43,8 @@ from ._plexure import (
     conditional,
     graph_json,
     image,
+    job,
+    jobs_json,
     metadata,
     node,
     override,
@@ -53,13 +61,18 @@ from ._types import Cancelled, Run, SetProgress, SetValue, ShouldStop
 
 __version__ = version()
 __all__ = [
+    "ALL",
+    "RECENT",
+    "AxisValues",
     "Cancelled",
+    "Export",
     "Image",
     "Node",
     "Override",
     "Parameter",
     "Point",
     "Polygon",
+    "Range",
     "Rectangle",
     "Run",
     "SetProgress",
@@ -74,6 +87,8 @@ __all__ = [
     "display",
     "graph",
     "image",
+    "job",
+    "jobs",
     "metadata",
     "node",
     "override",
@@ -91,6 +106,12 @@ __all__ = [
 def graph() -> dict:
     """The global compute graph as plain data (``nodes`` and ``parameters``)."""
     return _json.loads(graph_json())
+
+
+def jobs() -> list[dict]:
+    """The jobs the script declared with :func:`job`, as plain data: each is
+    ``{"job": {...}, "problems": [...]}``, the problems being what is wrong with it."""
+    return _json.loads(jobs_json())
 
 
 def show(*, web: bool = False, port: int = 8080) -> None:

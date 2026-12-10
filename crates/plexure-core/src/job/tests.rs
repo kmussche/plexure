@@ -1085,3 +1085,165 @@ fn waiting_files_can_be_discarded_and_go_with_the_pass() {
     jobs.cancel(&mut e, 1);
     assert!(jobs.take_held(1, None).is_empty());
 }
+
+/// A job as the file declares it: by name, without an id.
+fn declared(name: &str, targets: &[&str], axes: Vec<Axis>) -> CodeJob {
+    CodeJob {
+        job: Job {
+            id: 0,
+            name: name.into(),
+            targets: texts(targets),
+            confirmed: texts(&["load"]),
+            axes,
+            ..Job::default()
+        },
+        problems: Vec::new(),
+    }
+}
+
+fn by_name<'a>(statuses: &'a [JobStatus], name: &str) -> &'a JobStatus {
+    statuses.iter().find(|s| s.job.name == name).unwrap()
+}
+
+#[test]
+fn a_job_of_the_code_waits_until_it_is_run() {
+    let mut e = engine();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let sweep = declared("sweep", &["fit"], vec![axis("p", "int", list(&["2", "3"]))]);
+    jobs.set_code(&mut e, vec![sweep]);
+    let id = {
+        let status = status(&jobs);
+        assert!(status.job.from_code && status.idle && !status.finished());
+        assert_eq!((status.total, status.done), (2, 0));
+        status.job.id
+    };
+    // Nothing starts by itself, whatever is advanced.
+    assert_eq!(settle(&mut e, &mut jobs), 0);
+    assert_eq!(status(&jobs).done, 0);
+    assert!(jobs.run(&mut e, id, false).is_ok());
+    assert!(!status(&jobs).idle);
+    settle(&mut e, &mut jobs);
+    let done = status(&jobs);
+    assert!(done.finished() && done.done == 2, "{done:?}");
+    // It stays, and can be run again.
+    assert!(jobs.run(&mut e, id, false).is_ok());
+    assert_eq!(status(&jobs).done, 0);
+    // Cancelling stops it but the file has it: it waits again.
+    assert!(jobs.cancel(&mut e, id));
+    let waiting = status(&jobs);
+    assert!(waiting.idle && waiting.done == 0 && waiting.current.is_empty());
+    assert!(!e.has_context(FIRST_SESSION_CONTEXT));
+    assert!(jobs.is_code(id));
+    assert!(jobs.run(&mut e, id + 1, false).is_err());
+}
+
+#[test]
+fn automatic_jobs_of_the_code_start_like_saved_ones_and_are_not_saved() {
+    let mut e = engine();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut sweep = declared("sweep", &["fit"], vec![axis("p", "int", list(&["2", "3"]))]);
+    sweep.job.automatic = true;
+    jobs.set_code(&mut e, vec![sweep]);
+    assert!(!status(&jobs).idle);
+    settle(&mut e, &mut jobs);
+    assert!(status(&jobs).finished());
+    // Those which are saved with the file are the user's only.
+    assert!(jobs.automatic().is_empty());
+    let saved = jobs.save(&mut e, job(&["fit"], &["load"], Vec::new()));
+    assert_ne!(saved.id, status_of(&jobs, "sweep").job.id);
+    assert_eq!(jobs.automatic().len(), 1);
+    // Saving and resetting the saved ones leaves the code's alone.
+    jobs.set_automatic(&mut e, Vec::new());
+    assert_eq!(jobs.statuses().len(), 1);
+}
+
+fn status_of(jobs: &Jobs, name: &str) -> JobStatus {
+    by_name(&jobs.statuses(), name).clone()
+}
+
+#[test]
+fn a_reload_keeps_what_did_not_change_and_ends_what_is_gone() {
+    let mut e = engine();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let one = declared("one", &["fit"], vec![axis("p", "int", list(&["2", "3"]))]);
+    let two = declared("two", &["fit"], vec![axis("p", "int", list(&["4"]))]);
+    jobs.set_code(&mut e, vec![one.clone(), two.clone()]);
+    let (id_one, id_two) = (
+        status_of(&jobs, "one").job.id,
+        status_of(&jobs, "two").job.id,
+    );
+    assert_ne!(id_one, id_two);
+    jobs.run(&mut e, id_one, false).unwrap();
+    jobs.run(&mut e, id_two, false).unwrap();
+    settle(&mut e, &mut jobs);
+    assert!(status_of(&jobs, "one").finished());
+    // Loaded again: `one` as it was goes on where it is, `two` changed and
+    // starts over, keeping its id; `three` is new.
+    let mut changed = two.clone();
+    changed.job.axes = vec![axis("p", "int", list(&["4", "5"]))];
+    let three = declared("three", &["fit"], Vec::new());
+    jobs.set_code(&mut e, vec![one, changed, three]);
+    let now = jobs.statuses();
+    assert_eq!(by_name(&now, "one").job.id, id_one);
+    assert!(by_name(&now, "one").finished());
+    assert_eq!(by_name(&now, "two").job.id, id_two);
+    assert!(by_name(&now, "two").idle);
+    assert_eq!(by_name(&now, "two").total, 2);
+    let id_three = by_name(&now, "three").job.id;
+    assert!(![id_one, id_two].contains(&id_three));
+    // `two` goes from the file, and its id is not given to the next one.
+    jobs.set_code(&mut e, vec![declared("four", &["fit"], Vec::new())]);
+    let now = jobs.statuses();
+    assert_eq!(now.len(), 1);
+    assert!(![id_one, id_two, id_three].contains(&now[0].job.id));
+}
+
+#[test]
+fn a_job_with_problems_is_listed_and_cannot_run() {
+    let mut e = engine();
+    let mut jobs = Jobs::default();
+    settle(&mut e, &mut jobs);
+    let mut broken = declared("broken", &["fit"], Vec::new());
+    broken.problems = vec!["targets: 5 is not a node".into()];
+    jobs.set_code(&mut e, vec![broken.clone()]);
+    let status = status(&jobs);
+    assert!(status.broken && status.idle);
+    assert_eq!(status.problems[0], "targets: 5 is not a node");
+    let id = status.job.id;
+    let refused = jobs.run(&mut e, id, false).unwrap_err();
+    assert!(refused[0].contains("is not a node"), "{refused:?}");
+    // What the graph says is added after what the file says.
+    let mut gone = declared("gone", &["nowhere"], Vec::new());
+    gone.problems = vec!["first".into()];
+    jobs.set_code(&mut e, vec![gone]);
+    let problems = &status_of(&jobs, "gone").problems;
+    assert_eq!(problems[0], "first");
+    assert!(problems.iter().any(|p| p.contains("`nowhere`")), "{problems:?}");
+    // Reloaded with the problem gone, it can be run.
+    jobs.set_code(&mut e, vec![declared("gone", &["fit"], Vec::new())]);
+    let id = status_of(&jobs, "gone").job.id;
+    assert!(jobs.run(&mut e, id, false).is_ok());
+}
+
+#[test]
+fn jobs_of_the_code_do_not_hold_the_scope_they_run_in() {
+    let mut e = engine();
+    let mut jobs = Jobs::default();
+    jobs.set_code(&mut e, vec![declared("sweep", &["fit"], Vec::new())]);
+    assert!(jobs.using(0, Some(0)).is_empty());
+    jobs.start(&e, job(&["fit"], &["load"], Vec::new())).unwrap();
+    assert_eq!(jobs.using(0, Some(0)), ["fit"]);
+}
+
+#[test]
+fn code_jobs_travel_in_the_protocol() {
+    let sweep = declared("sweep", &["fit"], vec![axis("p", "int", list(&["2"]))]);
+    let json = CodeJob::list_json(std::slice::from_ref(&sweep));
+    // No id, no marks and no problems are written.
+    assert!(!json.contains("from_code") && !json.contains("problems"), "{json}");
+    let back: Vec<CodeJob> = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, [sweep]);
+}

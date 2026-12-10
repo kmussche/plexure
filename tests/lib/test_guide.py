@@ -166,6 +166,21 @@ def compute_every_node(path):
                         if source is None
                         else returned[source]
                     )
+                    choices = parameter.get("choices")
+                    if choices is not None:
+                        # An enum or Literal: by the place of its default.
+                        options = choices["options"]
+                        default = limits.get("default")
+                        index = options.index(default) if default in options else 0
+                        args.append(
+                            {
+                                "kind": "choice",
+                                "name": input["name"],
+                                "indices": [index],
+                                "multiple": choices.get("multiple", False),
+                            }
+                        )
+                        continue
                     text = limits.get("default", "2")
                     # Of choices, the value and not the label is passed.
                     for choice in limits.get("choices", []):

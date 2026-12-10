@@ -181,8 +181,15 @@ pub enum JobAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// Ends a job.
+    /// Ends a job; one declared in the code only stops, to be run again.
     Cancel { id: JobId },
+    /// Runs a job again from its first combination: the way to start one
+    /// declared in the code.
+    Run { id: JobId },
+    /// Has a job start no more combinations.
+    Pause { id: JobId },
+    /// Has a paused job go on.
+    Resume { id: JobId },
     /// Writes the files of a job which exist with other bytes: those of
     /// `paths` (as `plexure job` lists them), all if there are none.
     ConfirmFiles { id: JobId, paths: Vec<String> },
@@ -221,8 +228,15 @@ pub fn render_jobs(jobs: &[JobStatus]) -> String {
     for status in jobs {
         let job = &status.job;
         let kind = if job.automatic { "automatic" } else { "once" };
+        let kind = if job.from_code {
+            format!("{kind}, from the code")
+        } else {
+            kind.to_owned()
+        };
         let state = if status.broken {
             "cannot run".to_owned()
+        } else if status.idle {
+            "not started".to_owned()
         } else if status.finished() {
             "finished".to_owned()
         } else if status.paused {

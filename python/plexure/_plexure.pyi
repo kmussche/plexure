@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping, Sequence
+from os import PathLike
 from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 P = ParamSpec("P")  # noqa: PYI001
@@ -374,3 +375,76 @@ def node_choices() -> list[dict[str, list[Any]]]:
 def node_transforms() -> list[dict[str, Callable[[Any], Any]]]:
     """For every node, the functions applied to what its inputs are given, by
     input name (used by the worker)."""
+
+class Range:
+    """The numbers from ``start`` on, ``step`` apart, up to ``stop`` (included if
+    it is hit): the values of an axis of a :func:`job`."""
+
+    def __init__(self, start: float, stop: float, step: float) -> None: ...
+
+class AxisValues:
+    """What :data:`ALL` and :data:`RECENT` are."""
+
+ALL: AxisValues
+"""Every choice of a parameter (of a ``bool``, an enum, a ``Literal`` or one with
+``choices``): the values of an axis of a :func:`job`."""
+
+RECENT: AxisValues
+"""The values a parameter with ``keep_recent`` has been given before."""
+
+class Export:
+    """Where a :func:`job` writes the picture of a node: the ``path``, and for
+    plots the ``width`` and ``height`` in pixels to draw them at (both, or
+    neither for the figure's own size)."""
+
+    path: str
+    width: int | None
+    height: int | None
+    def __init__(
+        self,
+        path: str | PathLike[str],
+        *,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> None: ...
+
+def job(
+    name: str,
+    *,
+    targets: Node[..., Any] | Sequence[Node[..., Any]],
+    confirmed: Node[..., Any] | Sequence[Node[..., Any]] | None = None,
+    axes: Mapping[
+        Parameter[Any] | Node[..., Any] | str, Sequence[Any] | Range | AxisValues
+    ]
+    | None = None,
+    exports: Mapping[Node[..., Any], str | PathLike[str] | Export] | None = None,
+    base: str | PathLike[str] | None = None,
+    automatic: bool = False,
+    parallel: int = 1,
+) -> None:
+    """Declare a job of this file: the ``targets`` (nodes which keep results with
+    ``cache`` or ``persist``, or images and plots which are exported) are computed
+    for every combination of the values of ``axes`` in the background, and the
+    pictures of ``exports`` are written to files. It is listed with the jobs of
+    the UI and of ``plexure job``, marked as from the code; it can be started,
+    paused and cancelled there but not changed (the file is where it changes).
+
+    ``axes`` maps a ``Parameter``, or the label of a parameter as ``plexure job``
+    names it (``"node.input"`` for an implicit one), to its values: a list (as
+    the UI would show them, enum members as they are), ``plexure.Range(start,
+    stop, step)``, ``plexure.ALL`` or ``plexure.RECENT``; the last axis changes
+    fastest. ``exports`` maps a node to the path of its file, relative to
+    ``base`` (by default the root), with ``{node}``, ``{index}`` and the labels of
+    the axes in braces, or ``""`` for the default; or to :class:`Export`.
+    ``confirmed`` lists the nodes with ``confirm=True`` the job may run without
+    asking. ``automatic`` jobs run when the file is loaded and again when what
+    they compute is recomputed or cleared; the others wait to be started.
+    ``parallel`` is how many combinations are computed at a time.
+
+    What is wrong with a job (a target which is not a node, a parameter which
+    is not there, a bad path) is shown on the job, not raised: the job cannot be
+    started until the file is fixed. A call with wrongly typed arguments raises.
+    """
+
+def jobs_json() -> str:
+    """The jobs declared with :func:`job`, as JSON (used by the worker)."""

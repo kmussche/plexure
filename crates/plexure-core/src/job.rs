@@ -74,6 +74,7 @@ pub struct Axis {
 /// What a job computes; see the module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
     pub id: JobId,
     /// What the user calls it; empty for the names of the targets.
     #[serde(default)]
@@ -108,6 +109,31 @@ pub struct Job {
     /// the engine computes what nothing demands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeId>,
+    /// Declared in the code of the file (`plexure.job`): kept by the file, not
+    /// by the session, so that it cannot be saved over or deleted, only run,
+    /// paused and cancelled. Never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_code: bool,
+}
+
+/// A job the file declares with `plexure.job(...)`, as the worker reports it
+/// when it has imported the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeJob {
+    /// Without an id; `from_code` is set by [`Jobs::set_code`].
+    pub job: Job,
+    /// What is wrong with the declaration, as far as the file itself can
+    /// tell (an object which is no node, a parameter which is not there): the
+    /// job is listed with them and cannot run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+impl CodeJob {
+    /// `jobs` as JSON, as the worker sends them.
+    pub fn list_json(jobs: &[CodeJob]) -> String {
+        serde_json::to_string(jobs).unwrap_or_else(|_| "[]".to_owned())
+    }
 }
 
 fn one() -> u32 {
@@ -127,6 +153,7 @@ impl Default for Job {
             exports: Vec::new(),
             base: None,
             scope: None,
+            from_code: false,
         }
     }
 }
@@ -178,12 +205,16 @@ pub struct JobStatus {
     /// the session, which owns the scopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// A job of the code which was not started (or was cancelled): it waits
+    /// for the user to run it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
 }
 
 impl JobStatus {
     /// Whether every combination was gone over and nothing is underway.
     pub fn finished(&self) -> bool {
-        !self.broken && self.done >= self.total && self.current.is_empty()
+        !self.broken && !self.idle && self.done >= self.total && self.current.is_empty()
     }
 }
 
@@ -813,6 +844,12 @@ struct Running {
     /// What an automatic job last saw of the values in effect in its scope
     /// (those its axes set left out), to start over when they change.
     seen: Option<Vec<(Identity, Option<String>)>>,
+    /// What is wrong with a job of the code before a graph is looked at: it
+    /// cannot run until the file is fixed.
+    declared: Vec<String>,
+    /// A job of the code which waits to be run: not one the file makes
+    /// automatic, or one the user cancelled.
+    idle: bool,
 }
 
 /// A file of a pass which waits for the user.
@@ -840,7 +877,12 @@ pub struct Confirmed {
 
 impl Running {
     fn new(job: Job, engine: &Engine) -> Self {
-        let resolved = job.resolve(engine.graph(), &engine.params());
+        Self::declared(job, Vec::new(), engine)
+    }
+
+    /// A job with `declared` problems, which keep it from running.
+    fn declared(job: Job, declared: Vec<String>, engine: &Engine) -> Self {
+        let resolved = Self::resolved(&job, &declared, engine);
         Self {
             job,
             resolved,
@@ -858,8 +900,29 @@ impl Running {
             held: Vec::new(),
             frozen: Vec::new(),
             seen: None,
+            idle: false,
+            declared,
         }
         .with_exports()
+    }
+
+    /// How `job` stands in the graph of `engine`: it cannot run if `declared`
+    /// has problems, which come first.
+    fn resolved(
+        job: &Job,
+        declared: &[String],
+        engine: &Engine,
+    ) -> Result<ResolvedJob, Vec<String>> {
+        let resolved = job.resolve(engine.graph(), &engine.params());
+        if declared.is_empty() {
+            return resolved;
+        }
+        let mut problems = declared.to_vec();
+        match resolved {
+            Ok(resolved) => problems.extend(resolved.warnings),
+            Err(more) => problems.extend(more),
+        }
+        Err(problems)
     }
 
     fn with_exports(mut self) -> Self {
@@ -1128,7 +1191,7 @@ impl Jobs {
         let ids: BTreeSet<JobId> = kept.iter().map(|r| r.job.id).collect();
         let (gone, mut list): (Vec<Running>, Vec<Running>) = std::mem::take(&mut self.list)
             .into_iter()
-            .partition(|r| r.job.automatic || ids.contains(&r.job.id));
+            .partition(|r| !r.job.from_code && (r.job.automatic || ids.contains(&r.job.id)));
         for mut running in gone {
             running.drop_contexts(engine);
         }
@@ -1155,10 +1218,81 @@ impl Jobs {
         job
     }
 
-    /// The automatic jobs.
+    /// The automatic jobs which are saved with the file (those of its code are
+    /// not).
     pub fn automatic(&self) -> Vec<Job> {
-        let automatic = self.list.iter().filter(|r| r.job.automatic);
+        let automatic = self.list.iter().filter(|r| r.job.automatic && !r.job.from_code);
         automatic.map(|r| r.job.clone()).collect()
+    }
+
+    /// Makes `jobs`, which the file declares, the jobs of its code, found by
+    /// name. One which is there as it is goes on where it is, one which
+    /// changed starts over (it keeps its id), a new one gets an id not used by
+    /// any job, one which is gone is ended. Those the file makes automatic
+    /// start like the saved ones; the others wait to be run (see
+    /// [`Self::run`]). A job with problems is listed and cannot run.
+    pub fn set_code(&mut self, engine: &mut Engine, jobs: Vec<CodeJob>) {
+        let (mut old, others): (Vec<Running>, Vec<Running>) =
+            std::mem::take(&mut self.list).into_iter().partition(|r| r.job.from_code);
+        self.list = others;
+        // Ids of jobs which are gone are not given again.
+        let mut last = old
+            .iter()
+            .chain(&self.list)
+            .map(|r| r.job.id)
+            .max()
+            .unwrap_or(0);
+        for CodeJob { mut job, problems } in jobs {
+            job.from_code = true;
+            job.parallel = job.parallel.max(1);
+            job.scope = None;
+            let found = old.iter().position(|r| r.job.name == job.name);
+            let kept = found.map(|i| old.remove(i));
+            job.id = match &kept {
+                Some(kept) => kept.job.id,
+                None => {
+                    last += 1;
+                    last
+                }
+            };
+            match kept {
+                Some(kept) if kept.job == job && kept.declared == problems => self.list.push(kept),
+                other => {
+                    if let Some(mut changed) = other {
+                        changed.drop_contexts(engine);
+                    }
+                    let mut running = Running::declared(job, problems, engine);
+                    running.idle = !running.job.automatic;
+                    self.list.push(running);
+                }
+            }
+        }
+        for mut gone in old {
+            gone.drop_contexts(engine);
+        }
+    }
+
+    /// Whether `id` is the id of a job of the code.
+    pub fn is_code(&self, id: JobId) -> bool {
+        self.list.iter().any(|r| r.job.id == id && r.job.from_code)
+    }
+
+    /// Runs job `id` from its first combination, whatever it did before (an
+    /// idle job of the code, a job which finished, one which is underway);
+    /// `confined` as for [`Self::start_as`]. Why it cannot, if it cannot.
+    pub fn run(&mut self, engine: &mut Engine, id: JobId, confined: bool) -> Result<(), Vec<String>> {
+        let Some(running) = self.list.iter_mut().find(|r| r.job.id == id) else {
+            return Err(vec![format!("there is no job {id}")]);
+        };
+        if let Err(problems) = &running.resolved {
+            return Err(problems.clone());
+        }
+        running.drop_contexts(engine);
+        running.restart();
+        running.idle = false;
+        running.paused = false;
+        running.confined = confined;
+        Ok(())
     }
 
     /// Has the job `id`, run once, keep `values` (as [`ScopeTree::effective`]
@@ -1172,7 +1306,9 @@ impl Jobs {
     /// The titles of the jobs using scope `scope`: those with it as their
     /// scope, and those with none while `scope` is the main scope `main`.
     pub fn using(&self, scope: ScopeId, main: Option<ScopeId>) -> Vec<String> {
-        let uses = |r: &&Running| r.job.scope.or(main) == Some(scope);
+        // Those of the code run in the main scope, whichever it is, and do
+        // not keep it.
+        let uses = |r: &&Running| !r.job.from_code && r.job.scope.or(main) == Some(scope);
         self.list.iter().filter(uses).map(|r| r.job.title()).collect()
     }
 
@@ -1210,11 +1346,20 @@ impl Jobs {
         found.map(|r| r.paused = paused).is_some()
     }
 
-    /// Ends a job and forgets it; whether there was one.
+    /// Ends a job and forgets it; whether there was one. A job of the code
+    /// is not forgotten (the file has it): it goes back to waiting to be run.
     pub fn cancel(&mut self, engine: &mut Engine, id: JobId) -> bool {
         let Some(i) = self.list.iter().position(|r| r.job.id == id) else {
             return false;
         };
+        if self.list[i].job.from_code {
+            let running = &mut self.list[i];
+            running.drop_contexts(engine);
+            running.restart();
+            running.idle = true;
+            running.paused = false;
+            return true;
+        }
         self.list.remove(i).drop_contexts(engine);
         true
     }
@@ -1225,7 +1370,7 @@ impl Jobs {
     pub fn set_graph(&mut self, engine: &Engine) {
         self.flushes = engine.flushes().clone();
         for running in &mut self.list {
-            running.resolved = running.job.resolve(engine.graph(), &engine.params());
+            running.resolved = Running::resolved(&running.job, &running.declared, engine);
             let underway = std::mem::take(&mut running.underway);
             if running.job.automatic {
                 running.restart();
@@ -1440,7 +1585,7 @@ impl Jobs {
         let mut started = false;
         for running in &mut self.list {
             let parallel = running.job.parallel.max(1) as usize;
-            while !running.paused && running.underway.len() < parallel {
+            while !running.paused && !running.idle && running.underway.len() < parallel {
                 // Not in the middle of what the user does.
                 if engine.foreground_busy() {
                     return started;
@@ -1563,6 +1708,7 @@ impl Jobs {
                         })
                         .collect(),
                     scope: None,
+                    idle: running.idle,
                 }
             })
             .collect()

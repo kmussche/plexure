@@ -3,7 +3,7 @@ use plexure_cli::client::Target;
 use plexure_cli::session::{RootAccess, Session};
 use plexure_cli::source::Source;
 use plexure_cli::{
-    Act, AgentCommand, Cli, Command, JobFiles, PyodideCommand, ScopeCommand, client, control, ui, web,
+    Act, AgentCommand, Cli, Command, JobSub, PyodideCommand, ScopeCommand, client, control, ui, web,
 };
 use plexure_core::agent;
 use plexure_core::command::{
@@ -313,13 +313,22 @@ fn on_session(command: Command) -> Result<u8, String> {
             files: Some(files),
             ..
         } => match files {
-            JobFiles::Confirm {
+            JobSub::Run { id, target, output } => {
+                client::job(&target, JobAction::Run { id }, output.json)
+            }
+            JobSub::Pause { id, target, output } => {
+                client::job(&target, JobAction::Pause { id }, output.json)
+            }
+            JobSub::Resume { id, target, output } => {
+                client::job(&target, JobAction::Resume { id }, output.json)
+            }
+            JobSub::Confirm {
                 id,
                 paths,
                 target,
                 output,
             } => client::job(&target, JobAction::ConfirmFiles { id, paths }, output.json),
-            JobFiles::Discard {
+            JobSub::Discard {
                 id,
                 paths,
                 target,

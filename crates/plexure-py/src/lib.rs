@@ -4,6 +4,8 @@
 //! in this module and is exposed to Python as a JSON document (`graph_json`).
 
 use plexure_core::Query as Queried;
+use plexure_core::command::resolve_parameter;
+use plexure_core::job::{Axis as JobAxis, CodeJob, Export as JobExportSpec, Job as JobSpec, Values as AxisSpec};
 use plexure_core::database::check_mode;
 use plexure_core::graph::{
     Annotate as AnnotateSpec, Branch as GraphBranch, BranchSource, Conditional as GraphConditional,
@@ -19,7 +21,9 @@ use plexure_core::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{
+    PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple, PyType,
+};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -42,6 +46,8 @@ struct Global {
     tables: Vec<LayerClass>,
     /// Of every node whose result can decide a conditional binding, what it returns.
     deciders: Vec<Option<Decider>>,
+    /// The jobs `plexure.job` declared, in order.
+    jobs: Vec<JobDecl>,
     epoch: u64,
 }
 
@@ -68,6 +74,7 @@ static GLOBAL: Mutex<Global> = Mutex::new(Global {
     input_transforms: Vec::new(),
     tables: Vec::new(),
     deciders: Vec::new(),
+    jobs: Vec::new(),
     epoch: 0,
 });
 
@@ -2452,6 +2459,51 @@ fn override_values(
     Override::new(node, values.unwrap_or(&empty))
 }
 
+/// `value` as it would be entered for the parameter `key` of `graph`: the label
+/// of the choice it is, or the text of a number, flag, string or path. `None` if
+/// it is none of those.
+fn entered_text(
+    py: Python<'_>,
+    g: &Global,
+    graph: &plexure_core::Graph,
+    key: ParamKey,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<Option<String>> {
+    let choices = match key {
+        ParamKey::Explicit { parameter } => graph
+            .parameter(parameter)
+            .and_then(|p| p.choices.clone())
+            .zip(g.parameter_values.get(parameter.0).and_then(Option::as_ref)),
+        ParamKey::Implicit { node, input } => graph
+            .node(node)
+            .and_then(|n| n.inputs.get(input))
+            .and_then(|i| i.choices.clone())
+            .zip(
+                g.input_values
+                    .get(node.0)
+                    .and_then(|v| v.get(input))
+                    .and_then(Option::as_ref),
+            ),
+    };
+    Ok(match choices {
+        Some((choices, values)) => {
+            let choice = Choice {
+                choices,
+                values: values.iter().map(|v| v.clone_ref(py)).collect(),
+            };
+            match choice.default_text(value)? {
+                Some(text) => Some(text),
+                // Its label will do.
+                None => value
+                    .extract::<String>()
+                    .ok()
+                    .filter(|label| choice.choices.options.contains(label)),
+            }
+        }
+        None => default_text(graph.parameter_type(key), value),
+    })
+}
+
 /// What an input bound with `override(source, ...)` overrides: the
 /// parameters named in `values` (resolved among those `source` depends on,
 /// with any choice of branches), with the text of each value.
@@ -2482,39 +2534,7 @@ fn resolve_overrides(
             )));
         };
         let value = value.bind(py);
-        let choices = match key {
-            ParamKey::Explicit { parameter } => graph
-                .parameter(parameter)
-                .and_then(|p| p.choices.clone())
-                .zip(g.parameter_values.get(parameter.0).and_then(Option::as_ref)),
-            ParamKey::Implicit { node, input } => graph
-                .node(node)
-                .and_then(|n| n.inputs.get(input))
-                .and_then(|i| i.choices.clone())
-                .zip(
-                    g.input_values
-                        .get(node.0)
-                        .and_then(|v| v.get(input))
-                        .and_then(Option::as_ref),
-                ),
-        };
-        let text = match choices {
-            Some((choices, values)) => {
-                let choice = Choice {
-                    choices,
-                    values: values.iter().map(|v| v.clone_ref(py)).collect(),
-                };
-                match choice.default_text(value)? {
-                    Some(text) => Some(text),
-                    // Its label will do.
-                    None => value
-                        .extract::<String>()
-                        .ok()
-                        .filter(|label| choice.choices.options.contains(label)),
-                }
-            }
-            None => default_text(graph.parameter_type(key), value),
-        };
+        let text = entered_text(py, g, &graph, key, value)?;
         let Some(text) = text else {
             return Err(PyValueError::new_err(format!(
                 "input `{input}` cannot set `{name}` to {}: it is of type `{}`",
@@ -3617,6 +3637,7 @@ fn clear_graph() {
             std::mem::take(&mut g.input_transforms),
             std::mem::take(&mut g.tables),
             std::mem::take(&mut g.deciders),
+            std::mem::take(&mut g.jobs),
         )
     };
     // Dropped without the lock: finalizers may call back into Plexure.
@@ -3780,6 +3801,464 @@ fn table_classes(py: Python<'_>) -> PyResult<Vec<Option<Bound<'_, PyTuple>>>> {
         .collect()
 }
 
+/// The size plots of exports are drawn at, as the export window of the UI has it:
+/// the resolution in percent of the figure's own.
+const EXPORT_DPI_PERCENT: u32 = 200;
+
+/// `plexure.Range(start, stop, step)`: the numbers from `start` on, `step` apart,
+/// up to `stop` (included if it is hit), the values of an axis of a job.
+#[pyclass(module = "plexure", frozen, name = "Range")]
+struct AxisRange {
+    start: Py<PyAny>,
+    stop: Py<PyAny>,
+    step: Py<PyAny>,
+}
+
+#[pymethods]
+impl AxisRange {
+    #[new]
+    fn new(start: Py<PyAny>, stop: Py<PyAny>, step: Py<PyAny>) -> Self {
+        Self { start, stop, step }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let text = |value: &Py<PyAny>| -> PyResult<String> { Ok(value.bind(py).repr()?.to_string()) };
+        Ok(format!(
+            "plexure.Range({}, {}, {})",
+            text(&self.start)?,
+            text(&self.stop)?,
+            text(&self.step)?
+        ))
+    }
+}
+
+/// `plexure.ALL` and `plexure.RECENT`: what an axis of a job takes from the
+/// parameter.
+#[pyclass(module = "plexure", frozen, name = "AxisValues")]
+struct AxisChoice {
+    all: bool,
+}
+
+#[pymethods]
+impl AxisChoice {
+    fn __repr__(&self) -> &'static str {
+        if self.all {
+            "plexure.ALL"
+        } else {
+            "plexure.RECENT"
+        }
+    }
+}
+
+/// `plexure.Export(path, width=, height=)`: where a job writes the result of a
+/// node, with the size to draw a plot at.
+#[pyclass(module = "plexure", frozen, name = "Export")]
+struct ExportOf {
+    #[pyo3(get)]
+    path: String,
+    #[pyo3(get)]
+    width: Option<u32>,
+    #[pyo3(get)]
+    height: Option<u32>,
+}
+
+#[pymethods]
+impl ExportOf {
+    #[new]
+    #[pyo3(signature = (path, *, width=None, height=None))]
+    fn new(path: &Bound<'_, PyAny>, width: Option<u32>, height: Option<u32>) -> PyResult<Self> {
+        let path = path_text(path).ok_or_else(|| {
+            PyTypeError::new_err("the path of an Export is a str or a pathlib.Path")
+        })?;
+        match (width, height) {
+            (None, None) => {}
+            (Some(width), Some(height)) => {
+                for (what, size) in [("width", width), ("height", height)] {
+                    if !plexure_core::PLOT_SIZES.contains(&size) {
+                        return Err(PyValueError::new_err(format!(
+                            "the {what} of an Export is {} to {} pixels, not {size}",
+                            plexure_core::PLOT_SIZES.start(),
+                            plexure_core::PLOT_SIZES.end()
+                        )));
+                    }
+                }
+            }
+            _ => {
+                return Err(PyValueError::new_err(
+                    "an Export has both a width and a height, or neither",
+                ));
+            }
+        }
+        Ok(Self { path, width, height })
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let path = PyString::new(py, &self.path).repr()?;
+        Ok(match (self.width, self.height) {
+            (Some(w), Some(h)) => format!("plexure.Export({path}, width={w}, height={h})"),
+            _ => format!("plexure.Export({path})"),
+        })
+    }
+}
+
+/// The values one parameter takes in a job, as the file wrote them.
+enum DeclaredValues {
+    List(Vec<Py<PyAny>>),
+    Range(Py<PyAny>, Py<PyAny>, Py<PyAny>),
+    All,
+    Recent,
+}
+
+/// What an export of a job is as declared: the node, where, and the size of a plot.
+struct DeclaredExport {
+    node: Py<PyAny>,
+    path: String,
+    size: Option<(u32, u32)>,
+}
+
+/// A job as `plexure.job` was called, checked as far as Python's types go. What it
+/// names is looked up when the file has been imported ([`jobs_json`]).
+struct JobDecl {
+    name: String,
+    targets: Vec<Py<PyAny>>,
+    confirmed: Vec<Py<PyAny>>,
+    axes: Vec<(Py<PyAny>, DeclaredValues)>,
+    exports: Vec<DeclaredExport>,
+    base: Option<String>,
+    automatic: bool,
+    parallel: u32,
+}
+
+/// The items of a list, tuple or set, or `value` alone if it is a node.
+fn nodes_of(what: &str, value: &Bound<'_, PyAny>) -> PyResult<Vec<Py<PyAny>>> {
+    if value.cast::<Node>().is_ok() {
+        return Ok(vec![value.clone().unbind()]);
+    }
+    items_of(value).ok_or_else(|| {
+        PyTypeError::new_err(format!(
+            "`{what}` is a list of nodes, not {}",
+            value
+                .get_type()
+                .qualname()
+                .map_or_else(|_| "?".into(), |n| n.to_string())
+        ))
+    })
+}
+
+/// The items of a list, tuple, set or frozenset.
+fn items_of(value: &Bound<'_, PyAny>) -> Option<Vec<Py<PyAny>>> {
+    let is_sequence = value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PyTuple>()
+        || value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>();
+    if !is_sequence {
+        return None;
+    }
+    let items = value.try_iter().ok()?;
+    items.map(|item| item.map(Bound::unbind)).collect::<PyResult<_>>().ok()
+}
+
+/// What an axis of a job is given: a list of values, `Range(...)`, `ALL` or `RECENT`.
+fn declared_values(value: &Bound<'_, PyAny>) -> PyResult<DeclaredValues> {
+    let py = value.py();
+    if let Ok(range) = value.cast::<AxisRange>() {
+        let range = range.get();
+        return Ok(DeclaredValues::Range(
+            range.start.clone_ref(py),
+            range.stop.clone_ref(py),
+            range.step.clone_ref(py),
+        ));
+    }
+    if let Ok(choice) = value.cast::<AxisChoice>() {
+        return Ok(if choice.get().all {
+            DeclaredValues::All
+        } else {
+            DeclaredValues::Recent
+        });
+    }
+    match items_of(value) {
+        Some(items) => Ok(DeclaredValues::List(items)),
+        None => Err(PyTypeError::new_err(format!(
+            "the values of an axis are a list, plexure.Range(start, stop, step), plexure.ALL \
+             or plexure.RECENT, not {}",
+            value.repr()?
+        ))),
+    }
+}
+
+/// Declares a job of the file: nodes which keep results (or whose images and
+/// plots are exported) computed for many values of their parameters in the
+/// background, and written to files if `exports` says so. It is listed with the
+/// jobs of the file, which can be run, paused and cancelled but not changed
+/// there. What is wrong with it is shown on the job, not raised here.
+///
+/// `axes` maps parameters (the `Parameter`, or its label as `plexure job` names
+/// it) to their values: a list, `plexure.Range(start, stop, step)`,
+/// `plexure.ALL` (every choice) or `plexure.RECENT`. `exports` maps nodes to the
+/// path of the file, with `{node}`, `{index}` and the labels of the axes in
+/// braces (empty: the default), or to `plexure.Export(path, width=, height=)`.
+#[pyfunction]
+#[pyo3(signature = (
+    name, *, targets, confirmed=None, axes=None, exports=None, base=None, automatic=false,
+    parallel=1
+))]
+#[allow(clippy::too_many_arguments)]
+fn job(
+    name: &str,
+    targets: &Bound<'_, PyAny>,
+    confirmed: Option<&Bound<'_, PyAny>>,
+    axes: Option<&Bound<'_, PyDict>>,
+    exports: Option<&Bound<'_, PyDict>>,
+    base: Option<&Bound<'_, PyAny>>,
+    automatic: bool,
+    parallel: i64,
+) -> PyResult<()> {
+    if name.trim().is_empty() {
+        return Err(PyValueError::new_err("a job needs a name"));
+    }
+    let parallel = u32::try_from(parallel)
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| PyValueError::new_err("`parallel` is at least 1"))?;
+    let targets = nodes_of("targets", targets)?;
+    let confirmed = match confirmed {
+        Some(confirmed) => nodes_of("confirmed", confirmed)?,
+        None => Vec::new(),
+    };
+    let mut declared_axes = Vec::new();
+    for (key, values) in axes.into_iter().flat_map(|d| d.iter()) {
+        declared_axes.push((key.unbind(), declared_values(&values)?));
+    }
+    let mut declared_exports = Vec::new();
+    for (node, target) in exports.into_iter().flat_map(|d| d.iter()) {
+        let (path, size) = if let Ok(export) = target.cast::<ExportOf>() {
+            let export = export.get();
+            (export.path.clone(), export.width.zip(export.height))
+        } else if let Some(path) = path_text(&target) {
+            (path, None)
+        } else {
+            return Err(PyTypeError::new_err(format!(
+                "an export is a path or plexure.Export(path, ...), not {}",
+                target.repr()?
+            )));
+        };
+        declared_exports.push(DeclaredExport {
+            node: node.unbind(),
+            path,
+            size,
+        });
+    }
+    let base = match base {
+        Some(base) if !base.is_none() => Some(path_text(base).ok_or_else(|| {
+            PyTypeError::new_err("`base` is a str or a pathlib.Path")
+        })?),
+        _ => None,
+    };
+    global().jobs.push(JobDecl {
+        name: name.to_owned(),
+        targets,
+        confirmed,
+        axes: declared_axes,
+        exports: declared_exports,
+        base,
+        automatic,
+        parallel,
+    });
+    Ok(())
+}
+
+/// The name of `value`, a node of the global graph; or why it is not one.
+fn node_name(g: &Global, value: &Bound<'_, PyAny>) -> Result<String, String> {
+    let Ok(node) = value.cast::<Node>() else {
+        let shown = value.repr().map_or_else(|_| "?".into(), |r| r.to_string());
+        return Err(format!("{shown} is not a node: name the decorated function"));
+    };
+    let node = node.get();
+    if node.epoch != g.epoch || g.graph.nodes.get(node.id.0).is_none() {
+        return Err(format!(
+            "the node `{}` was made before `clear_graph` and is gone",
+            node.name
+        ));
+    }
+    Ok(node.name.clone())
+}
+
+/// The parameter `key` of an axis names, a `Parameter`, a node defining one, or a
+/// label.
+fn axis_key(
+    g: &Global,
+    graph: &plexure_core::Graph,
+    key: &Bound<'_, PyAny>,
+) -> Result<ParamKey, String> {
+    if let Ok(parameter) = key.cast::<Parameter>() {
+        let parameter = parameter.get();
+        let id = *parameter.id.lock().unwrap_or_else(PoisonError::into_inner);
+        return match id {
+            Some(parameter_id) if parameter.epoch == g.epoch => {
+                Ok(ParamKey::Explicit { parameter: parameter_id })
+            }
+            _ => Err(format!(
+                "{} is bound to no input of any node, so no job can vary it",
+                parameter.__repr__()
+            )),
+        };
+    }
+    if let Ok(node) = key.cast::<Node>() {
+        let node = node.get();
+        return match node.parameter {
+            Some(parameter) if node.epoch == g.epoch => Ok(ParamKey::Explicit { parameter }),
+            _ => Err(format!("the node `{}` defines no parameter", node.name)),
+        };
+    }
+    match key.extract::<String>() {
+        Ok(label) => resolve_parameter(graph, &label),
+        Err(_) => Err(format!(
+            "an axis names a Parameter or its label, not {}",
+            key.repr().map_or_else(|_| "?".into(), |r| r.to_string())
+        )),
+    }
+}
+
+/// The text of each of `items`, as it would be entered for `key`; what cannot be
+/// one is told in `problems`.
+fn axis_texts(
+    py: Python<'_>,
+    g: &Global,
+    graph: &plexure_core::Graph,
+    key: ParamKey,
+    items: &[&Py<PyAny>],
+    problems: &mut Vec<String>,
+) -> PyResult<Vec<String>> {
+    let mut texts = Vec::new();
+    for item in items {
+        let item = item.bind(py);
+        match entered_text(py, g, graph, key, item)? {
+            Some(text) => texts.push(text),
+            // Entered as the UI has it: the core checks it against what it takes.
+            None => match item.extract::<String>() {
+                Ok(text) => texts.push(text),
+                Err(_) => problems.push(format!(
+                    "`{}` cannot be {}: it is of type `{}`",
+                    graph.parameter_label(key),
+                    item.repr()?,
+                    graph.parameter_type(key)
+                )),
+            },
+        }
+    }
+    Ok(texts)
+}
+
+/// The jobs the file declared, as the worker reports them: a JSON list of
+/// `{"job": ..., "problems": [...]}` (see `plexure_core::CodeJob`).
+#[pyfunction]
+fn jobs_json(py: Python<'_>) -> PyResult<String> {
+    let g = global();
+    let graph = g.graph.clone().build().map_err(graph_error)?;
+    let mut found: Vec<CodeJob> = Vec::new();
+    for (position, decl) in g.jobs.iter().enumerate() {
+        let mut problems = Vec::new();
+        if g.jobs[..position].iter().any(|d| d.name == decl.name) {
+            problems.push(format!(
+                "another job of the file is called `{}`: names are unique",
+                decl.name
+            ));
+        }
+        let mut names = |what: &str, list: &[Py<PyAny>]| -> Vec<String> {
+            let mut names = Vec::new();
+            for object in list {
+                match node_name(&g, object.bind(py)) {
+                    Ok(name) if !names.contains(&name) => names.push(name),
+                    Ok(_) => {}
+                    Err(why) => problems.push(format!("{what}: {why}")),
+                }
+            }
+            names
+        };
+        let targets = names("targets", &decl.targets);
+        let confirmed = names("confirmed", &decl.confirmed);
+        let mut axes: Vec<JobAxis> = Vec::new();
+        for (key, values) in &decl.axes {
+            let key = match axis_key(&g, &graph, key.bind(py)) {
+                Ok(key) => key,
+                Err(why) => {
+                    problems.push(why);
+                    continue;
+                }
+            };
+            let label = graph.parameter_label(key);
+            if graph.parameter_kind(key).is_none() {
+                problems.push(format!("`{label}` cannot be given a value"));
+                continue;
+            }
+            if axes.iter().any(|a| a.label == label) {
+                problems.push(format!("`{label}` is given values twice"));
+                continue;
+            }
+            let values = match values {
+                DeclaredValues::List(items) => {
+                    let items: Vec<&Py<PyAny>> = items.iter().collect();
+                    let values = axis_texts(py, &g, &graph, key, &items, &mut problems)?;
+                    AxisSpec::List { values }
+                }
+                DeclaredValues::Range(start, stop, step) => {
+                    let ends = [start, stop, step];
+                    let texts = axis_texts(py, &g, &graph, key, &ends, &mut problems)?;
+                    let Ok([start, stop, step]) = <[String; 3]>::try_from(texts) else {
+                        continue;
+                    };
+                    AxisSpec::Range { start, stop, step }
+                }
+                DeclaredValues::All => AxisSpec::AllChoices,
+                DeclaredValues::Recent => AxisSpec::Recent,
+            };
+            axes.push(JobAxis {
+                label,
+                ty: graph.parameter_type(key).to_owned(),
+                values,
+            });
+        }
+        let mut job_exports = Vec::new();
+        for export in &decl.exports {
+            let node = match node_name(&g, export.node.bind(py)) {
+                Ok(node) => node,
+                Err(why) => {
+                    problems.push(format!("exports: {why}"));
+                    continue;
+                }
+            };
+            let plot = export.size.map(|(width, height)| plexure_core::PlotRender {
+                backend: plexure_core::PlotBackend::Agg,
+                size: Some(plexure_core::RenderSize {
+                    width,
+                    height,
+                    dpi_percent: EXPORT_DPI_PERCENT,
+                }),
+            });
+            job_exports.push(JobExportSpec {
+                node,
+                path: export.path.clone(),
+                plot,
+            });
+        }
+        found.push(CodeJob {
+            job: JobSpec {
+                name: decl.name.clone(),
+                targets,
+                confirmed,
+                axes,
+                automatic: decl.automatic,
+                parallel: decl.parallel,
+                exports: job_exports,
+                base: decl.base.clone(),
+                ..JobSpec::default()
+            },
+            problems,
+        });
+    }
+    Ok(CodeJob::list_json(&found))
+}
+
 #[pymodule]
 fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     plexure_ext::register();
@@ -3812,6 +4291,13 @@ fn _plexure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Override>()?;
     m.add_function(wrap_pyfunction!(node_annotations, m)?)?;
     m.add_function(wrap_pyfunction!(table_classes, m)?)?;
+    m.add_function(wrap_pyfunction!(job, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs_json, m)?)?;
+    m.add_class::<AxisRange>()?;
+    m.add_class::<AxisChoice>()?;
+    m.add_class::<ExportOf>()?;
+    m.add("ALL", AxisChoice { all: true }.into_pyobject(m.py())?)?;
+    m.add("RECENT", AxisChoice { all: false }.into_pyobject(m.py())?)?;
     m.add_class::<Node>()?;
     m.add_class::<Parameter>()?;
     Ok(())

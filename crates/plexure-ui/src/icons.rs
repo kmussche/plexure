@@ -9,6 +9,8 @@ pub(crate) const RUNS: &str = "⏳";
 pub(crate) const STATISTICS: &str = "📊";
 /// Parameter jobs.
 pub(crate) const JOB: &str = "🔁";
+/// Declared in the code of the file.
+pub(crate) const CODE: &str = "📄";
 pub(crate) const LOGGING: &str = "📜";
 
 pub(crate) const HIGHLIGHT: &str = "💡";

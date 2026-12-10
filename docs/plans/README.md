@@ -53,7 +53,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 08 | [Scopes: a tree of directories of values, owned by the session; tabs are leaves](08-scope-tree.md) | L | – | done |
 | 09 | [A Control tab with Scopes, Parameters and Nodes](09-control-tab.md) | M | 08 | done |
 | 10 | [The recompute button on every result tab](10-recompute-button-on-every-tab.md) | S | 08 | done |
-| 11 | [Jobs and exporters defined in code](11-jobs-in-code.md) | L | 08 | hold |
+| 11 | [Jobs and exporters defined in code](11-jobs-in-code.md) | L | 08 | done |
 | 12 | [One better file and folder picker](12-file-selectors.md) | L | – | hold |
 | 13 | [Exports: picking the file, placeholders to click, the full path previewed](13-export-dialog-simplified.md) | M | 08, 11, 12 | hold |
 | 14 | [Debug display per node in a scope, a row per display in Nodes](14-debug-displays-in-scopes.md) | M | 08, 09 | hold |

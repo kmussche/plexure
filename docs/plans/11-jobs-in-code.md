@@ -104,3 +104,42 @@ plexure.job(
 Spec "Jobs" and "Exports of jobs", guide (a section with the example above), an example
 in `examples/` (run by the `examples` check), a decision record (jobs in code: a call,
 identified by name, problems on the job).
+
+## Done
+Built as planned; the decision record is 0033. What differs:
+
+- **Scope**: a job of the code has `Job::scope = None` (the main scope, whatever it is
+  called when the job runs, `ensure_main` makes one if it is gone) instead of being found
+  by the path `/Default`. The main scope is kept by id (plan 08), so a renamed Default
+  keeps the code jobs; a load looks for `/Default` by name again, and the code jobs
+  follow. They are left out of `Jobs::using`, so they do not keep the main scope from
+  being deleted.
+- **Ids**: no separate range. A code job gets an id above those of every job in the list
+  and of code jobs which went (`Jobs::set_code`), and **a changed definition keeps its id**
+  (it starts over) instead of getting a new one: identification is by name.
+- **Idle state**: a code job which is not automatic is listed as idle (`JobStatus::idle`,
+  "not started") until run; the plan did not say how a code job is started. New:
+  `UiAction::RunJob { id }`, `Jobs::run`, `Session::run_job`, and `plexure job run|pause|
+  resume ID` (the command line had no pause or resume before). `Jobs::cancel` of a code
+  job stops it and makes it idle instead of forgetting it (UI "Cancel", `plexure job
+  --cancel`); `DeleteJob`/`SaveJob` are refused (`IN_THE_CODE`), also for a `Job` with
+  `from_code` set. Cancel of one of the code is the only "end" there is; there is no
+  Dismiss.
+- **Where names are resolved**: not in `job()` but in `jobs_json()`, once the file has
+  been imported, so a `Parameter` bound after the call, or a node defined after it, works.
+  `job()` checks only Python's own types. Labels are resolved like `plexure job NAME=`
+  does (`command::resolve_parameter`: the label, or `node.input`), a node defining a
+  parameter may also be the key, and a value which is not of the parameter's type but is a
+  `str` is passed on as typed (the core checks it against the limits and says so on the
+  job). `plexure.Export` also takes both `width` and `height` (200 % dpi, as the export
+  window), and `plexure.jobs()` returns what the worker reports.
+- The plan's "fields read only" in the Jobs tab became a read-only summary of the
+  definition under the row (what it computes, the axes and their values, the exports),
+  since the editor is never opened on a code job; "Duplicate" gives "NAME (copy)", not
+  automatic.
+- The guide's test harness (`tests/lib/test_guide.py`) now gives parameters with choices
+  (enums, `Literal`) their default, which the new example needs.
+- `SCHEMA_VERSION` and `FORMAT` are unchanged: nothing of a code job is saved (and
+  `Job::from_code` is not written when false).
+- Plan 13 can show the previews of the exports of a code job from
+  `JobStatus::job.exports` with `JobStatus::job.from_code`, read only.

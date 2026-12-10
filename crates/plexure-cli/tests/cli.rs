@@ -3236,6 +3236,77 @@ fn a_job_stores_every_combination_without_asking_at_most_parallel_at_once() {
     assert!(refused[0].contains("`load`"), "{refused:?}");
 }
 
+/// [`SWEPT`] with the jobs its file declares.
+fn swept_with_jobs(second: &str) -> String {
+    format!(
+        "{SWEPT}
+import plexure
+plexure.job('sweep', targets=[fit], confirmed=[load], axes={{'load.a': [1], 'fit.b': [1, 2]}}, parallel=2)
+plexure.job('{second}', targets=[fit], confirmed=[load], axes={{'nothing': [1]}})
+"
+    )
+}
+
+#[test]
+fn jobs_of_the_code_are_listed_and_run_but_not_saved_over_or_deleted() {
+    let (path, session) = swept_at(script(&swept_with_jobs("broken")), false);
+    let listed = session.snapshot().jobs;
+    assert_eq!(listed.len(), 2, "{listed:#?}");
+    let (sweep, broken) = (&listed[0], &listed[1]);
+    assert!(sweep.job.from_code && sweep.idle && !sweep.broken, "{sweep:#?}");
+    assert_eq!((sweep.total, sweep.done), (2, 0));
+    // The problems of the file are on the job, which cannot run.
+    assert!(broken.broken, "{broken:#?}");
+    assert!(
+        broken.problems.iter().any(|p| p.contains("no parameter `nothing`")),
+        "{:?}",
+        broken.problems
+    );
+    let refused = session.run_job(broken.job.id, false).unwrap_err();
+    assert!(refused[0].contains("no parameter"), "{refused:?}");
+    // Nothing is computed until one is started.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fits(&session), 0);
+    // The file is where it changes.
+    let id = sweep.job.id;
+    assert!(session.save_job(sweep.job.clone()).is_err());
+    let mut copy = sweep.job.clone();
+    copy.id = 0;
+    assert!(session.save_job(copy).is_err(), "still marked as from the code");
+    assert!(session.delete_job(id).is_err());
+    assert_eq!(session.snapshot().jobs.len(), 2);
+    // It runs, and keeps the results like any other job.
+    session.run_job(id, false).unwrap();
+    let finished = wait_until(&session, |s| s.jobs[0].finished());
+    assert_eq!(finished.jobs[0].done, 2, "{:#?}", finished.jobs);
+    wait_until(&session, |_| fits(&session) == 2);
+    // A copy which is not marked is a job of the user's, beside it.
+    let mut own = sweep.job.clone();
+    own.id = 0;
+    own.from_code = false;
+    own.automatic = true;
+    session.save_job(own).unwrap();
+    let both = session.snapshot().jobs;
+    assert_eq!(both.len(), 3);
+    assert_eq!(both.iter().filter(|s| s.job.from_code).count(), 2);
+    // Cancelling one of the code only stops it.
+    assert!(session.cancel_job(id));
+    let after = session.snapshot().jobs;
+    let found = after.iter().find(|s| s.job.id == id).unwrap();
+    assert!(found.idle && found.done == 0, "{found:#?}");
+    // Changed in the file, it is the new one after a reload, with its id; the
+    // one which went is gone, and what the user saved is as it was.
+    std::fs::write(&path, swept_with_jobs("other").replace("[1, 2]", "[1, 2, 3]")).unwrap();
+    session.reload();
+    session.wait_loaded();
+    let reloaded = wait_until(&session, |s| s.jobs.len() == 3).jobs;
+    let sweep = reloaded.iter().find(|s| s.job.name == "sweep" && s.job.from_code).unwrap();
+    assert_eq!((sweep.job.id, sweep.total), (id, 3));
+    assert!(reloaded.iter().any(|s| s.job.name == "other" && s.job.from_code));
+    assert!(reloaded.iter().all(|s| s.job.name != "broken"));
+    assert_eq!(reloaded.iter().filter(|s| !s.job.from_code).count(), 1);
+}
+
 #[test]
 fn saved_jobs_are_in_the_database_and_compute_what_is_missing_after_a_reload() {
     let (path, session) = swept(false);

@@ -292,6 +292,9 @@ pub enum Event {
         /// the files whose change makes a reload due.
         #[serde(default)]
         sources: Vec<PathBuf>,
+        /// The jobs the file declares (`plexure.job`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        jobs: Vec<crate::job::CodeJob>,
     },
     /// Importing failed; sent first, after which the worker exits.
     LoadError {

@@ -164,7 +164,8 @@ so that a session started again has them.
 | `history NODE` | Prints rows of the stored results of a `persist` node, like those of a data frame. |
 | `annotations NODE` | Prints the records of the tables of metadata its images have, for the current parameter values, with what is not saved. Read only. |
 | `database [drop TABLE]` | Lists the tables of the database of results of the file, as the Database panel does (see "Database explorer"); `drop` deletes one, where the panel may. |
-| `job [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--save] [--cancel ID]` | Runs a job once (see "Jobs"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the jobs of the file; `--cancel` ends one. Prints the jobs. `--save` keeps the job with the file as an automatic one instead of running it once. `sweep` is an alias of `job` (the old name). |
+| `job [NODE[,NODE] NAME=VALUES...] [--confirm NODE] [--parallel N] [--yes] [--save] [--cancel ID]` | Runs a job once (see "Jobs"): values separated by commas, `START:STOP:STEP`, or `*` for every choice; each `confirm` node it would run has to be given with `--confirm`. Without nodes, lists the jobs of the file; `--cancel` ends one (a job of the code only stops). Prints the jobs. `--save` keeps the job with the file as an automatic one instead of running it once. `sweep` is an alias of `job` (the old name). |
+| `job run ID`, `job pause ID`, `job resume ID` | Runs the listed job `ID` again from its first combination (this is how a job the file declares is started, see "Jobs in the code"), has it start no more combinations, or lets it go on. Prints the jobs. |
 | `metadata [migrate NAME \| archive NAME]` | Lists the tables of metadata of the file (see "Metadata"): what they are kept by, how many records are saved, how many changes are not, which nodes edit them and why one cannot be used; and the tables the database has records for which the file has no use for. `migrate` and `archive` deal with one whose model changed. |
 | `status` | Prints the parameters (value, default, invalid, choices) and every node: its inputs and bindings (of a conditional one the branch in use), return type and state, with the parameters a waiting one misses. A done node says if its result came from memory or the database, and a `persist` node why it keeps nothing, if so, and whether clearing would start a new table. |
 | `reload` | Imports the file again. |
@@ -2263,8 +2264,53 @@ the background and without changing the values of the inputs.
   only the axes and take every other value from the scope. A job run once keeps the
   values its scope had when it started, whatever is set there later; moving the scope
   moves the combinations with it. A scope a job uses cannot be deleted: the refusal names
-  the jobs, which are never deleted with a scope. Jobs started in code use `/Default`.
+  the jobs, which are never deleted with a scope. Jobs declared in the code of the file use the main scope (see "Jobs in the code").
 - Jobs are per file. Those of a file which is not shown do not start combinations.
+
+### Jobs in the code
+A file declares jobs with `plexure.job(name, *, targets, confirmed=(), axes=None,
+exports=None, base=None, automatic=False, parallel=1)` at its top level, next to the
+nodes. The fields are those of `Job`: `targets` and `confirmed` are node functions,
+`axes` a dict (in the order of the axes, the last changing fastest) from a `Parameter`,
+a node defining one, or a label (as `plexure job` names parameters: the label of an
+explicit parameter, or `node.input`) to the values, `exports` a dict from nodes to a path
+pattern or `plexure.Export(path, width=, height=)` (the size of a plot, both or neither;
+`""` is the default pattern), `base` a directory. The values of an axis are a list (as
+entered; an enum member is its name, a number its text), `plexure.Range(start, stop,
+step)`, `plexure.ALL` (every choice) or `plexure.RECENT`. A call is not a node or an
+edge: the graph does not change.
+- **Reported by the worker**: after importing, `plexure.jobs()` (the binding keeps them with
+  the global graph, `clear_graph()` drops them) is sent with the `loaded` event as `jobs`:
+  each a `Job` without an id and the `problems` the binding found (an object which is not
+  a node, a `Parameter` bound to no input, a label which names no parameter or a value
+  the parameter cannot have, a name which another job of the file has too). A call with
+  arguments of the wrong type, an empty name, `parallel` below 1 or a size outside
+  50 to 8192 raises, as any call does; nothing else does, so the file loads whatever is
+  wrong with a job.
+- **Identified by name**: the session replaces the jobs of the code (those with `from_code`
+  set) on every load, by name. One whose definition is unchanged goes on where it is
+  (progress, what is underway); one which changed starts over, with the id it had; a new one
+  gets an id no job has (ids of jobs which went are not given again in the session); one the
+  file no longer has is ended. They are not saved in the database, and a saved job
+  with the same name is kept beside them: nothing is renamed or hidden.
+- **Running**: those with `automatic` start as saved automatic jobs do (when the session
+  is idle, again after a reload, a Recompute or a Clear of what they compute); the others
+  are listed as `idle` ("not started") until run (`run_job {id}`, "Start" in the panel,
+  `plexure job run ID`), which also runs a finished or underway one again from the first
+  combination. Pause and resume work as for any job. Cancel stops a job of the code and
+  puts it back to idle; it is not forgotten. They run in the main scope (without
+  `Job::scope`, whichever scope that is when they run, made if it is gone); they do not keep
+  that scope from being deleted.
+- **Problems**: a job with problems, or whose `Job::resolve` fails, is listed with them
+  (`problems`, `broken`) and cannot be run until the file is fixed; `run_job` refuses it,
+  naming them.
+- **Not changed there**: `save_job` of a job with `from_code` or the id of one, and
+  `delete_job` of one, are refused (the session says the job is defined in the code).
+  The Jobs panel marks them with 📄 (hover: the file they are defined in), shows what
+  they compute, and has Start (Run again, Restart), Pause/Resume, Cancel and "Duplicate"
+  but no Edit, Delete or Dismiss; Duplicate opens the editor on a new job like it (not
+  automatic, named "NAME (copy)") which is saved or started like any other. `plexure job`
+  lists them as "from the code", and an idle one as "not started".
 
 ### Exports of jobs
 Images and plots are written to files the user names, once or whenever they change. An
@@ -2360,12 +2406,13 @@ written; an interactive plot is written as the code draws it, not at the tab's z
 - Actions: `save_job {job, freeze}` (an automatic job of the file shown: with the id of a saved
   one it replaces it, else the session gives it an id), `delete_job {id}`,
   `start_job {job, freeze}` (once, with an id the session gives), `pause_job {id}`,
-  `resume_job {id}`, `cancel_job {id}` (which also forgets an automatic job). A job is `{id, name, targets, confirmed,
+  `resume_job {id}`, `run_job {id}` (a job the session lists, from its first combination), `cancel_job {id}` (which also forgets an
+  automatic job; one of the code only stops). A job is `{id, name, targets, confirmed,
   axes: [{label, ty, values: {kind: list|range|all_choices|recent, …}}], automatic,
-  parallel, exports: [{node, path, plot}], base, scope}` (`scope` is the id of a scope, left out for the main
+  parallel, exports: [{node, path, plot}], base, scope, from_code}` (`scope` is the id of a scope, left out for the main
   one; one which is not there makes `save_job` and `start_job` fail). Snapshots have `jobs`, the status of each job of the file shown:
   the job, `scope` (its path, if it has one), `total`, `done`, `failed`, the latest `failures`, `paused`, `current` (the
-  combinations underway), `problems` and `broken` (it cannot run), `exports` (per export
+  combinations underway), `problems` and `broken` (it cannot run), `idle` (a job of the code not started), `exports` (per export
   of the job: `written`, `unchanged`, `pending`, `failed`), `export_failures` and `pending`
   (the files waiting for the user).
 

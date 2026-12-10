@@ -184,7 +184,8 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         freeze: Option<ContextId>,
     },
-    /// Forgets a saved job. Refused likewise.
+    /// Forgets a saved job. Refused likewise, and for a job of the code
+    /// (change the file).
     DeleteJob {
         id: JobId,
     },
@@ -195,6 +196,12 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         freeze: Option<ContextId>,
     },
+    /// Runs a job the session lists from its first combination again (or
+    /// for the first time, for one of the code that waits): the only way to
+    /// start a job `plexure.job` declares. Refused if it has problems.
+    RunJob {
+        id: JobId,
+    },
     /// Has a job start no more combinations until it is resumed.
     PauseJob {
         id: JobId,
@@ -202,7 +209,8 @@ pub enum UiAction {
     ResumeJob {
         id: JobId,
     },
-    /// Ends a job and forgets it, also an automatic one.
+    /// Ends a job and forgets it, also an automatic one. A job of the code
+    /// is only stopped: the file has it, and it can be run again.
     CancelJob {
         id: JobId,
     },
@@ -784,6 +792,7 @@ mod tests {
                 },
                 freeze: None,
             },
+            UiAction::RunJob { id: 1 },
             UiAction::PauseJob { id: 1 },
             UiAction::ResumeJob { id: 1 },
             UiAction::CancelJob { id: 1 },

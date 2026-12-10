@@ -982,6 +982,55 @@ fn pipelines_are_told_in_words() {
 }
 
 #[test]
+fn jobs_of_the_code_are_marked_and_run_paused_and_stopped_from_the_command_line() {
+    let project = Project::new();
+    project.write(
+        "import plexure\n\
+         from plexure import Parameter, bind, node\n\
+         scale = Parameter[float]('scale', min=0, max=10)\n\
+         @node(cache=True)\n@bind(factor=scale)\n\
+         def total(factor: float, count: int = 3) -> float:\n    return factor * count\n\
+         plexure.job('totals', targets=[total], axes={scale: plexure.Range(0, 1, 0.5)})\n",
+    );
+    let database = project.dir.join("jobs.sqlite3");
+    let database = database.to_str().unwrap();
+    project.ok(&["start", "model.py", "--database", database]);
+    // Listed, marked, and waiting to be started.
+    let listed = project.ok(&["job"]);
+    assert!(listed.contains("job 1 (once, from the code, not started)"), "{listed}");
+    assert!(listed.contains("totals: 0/3 done"), "{listed}");
+    let json = project.ok(&["job", "--json"]);
+    assert!(json.contains("\"from_code\": true"), "{json}");
+    // Paused before it runs, it starts no combination.
+    project.ok(&["job", "pause", "1"]);
+    let started = project.ok(&["job", "run", "1"]);
+    assert!(started.contains("job 1 (once, from the code"), "{started}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let listed = project.ok(&["job"]);
+        if listed.contains("finished") {
+            assert!(listed.contains("3/3 done, 0 failed"), "{listed}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = project.ok(&["job", "run", "1"]);
+    assert!(again.contains("job 1"), "{again}");
+    project.ok(&["job", "pause", "1"]);
+    project.ok(&["job", "resume", "1"]);
+    // Ending it stops it only: the file has it.
+    let stopped = project.ok(&["job", "--cancel", "1"]);
+    assert!(stopped.contains("job 1 (once, from the code, not started)"), "{stopped}");
+    for command in ["run", "pause", "resume"] {
+        let (code, _, stderr) = project.run(&["job", command, "9"]);
+        assert_eq!(code, 1);
+        assert!(stderr.contains("no job 9"), "{command}: {stderr}");
+    }
+    project.ok(&["stop"]);
+}
+
+#[test]
 fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     let project = Project::new();
     project.write(

@@ -1958,6 +1958,8 @@ class Worker:
                 "graph": graph,
                 "sources": [str(path) for path in _local_paths(script)],
             }
+            if declared := plexure.jobs():
+                loaded["jobs"] = declared
             if any(node.get("browser") for node in graph["nodes"]):
                 loaded["browser"] = _browser_sources(script)
         except BaseException as error:

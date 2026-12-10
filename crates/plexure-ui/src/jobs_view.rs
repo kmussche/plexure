@@ -154,6 +154,16 @@ impl Editor {
         }
     }
 
+    /// A new job like `job`, the one of the code say: saved or run, it is one
+    /// of the user's, which may be changed. It does not run by itself.
+    fn copy_of(job: &Job, main: Option<ScopeId>) -> Self {
+        let mut copy = Self::from_job(job, main);
+        copy.editing = None;
+        copy.automatic = false;
+        copy.name = format!("{} (copy)", job.title());
+        copy
+    }
+
     fn job(&self) -> Job {
         Job {
             id: self.editing.unwrap_or(0),
@@ -166,6 +176,7 @@ impl Editor {
             exports: self.exports.clone(),
             base: self.base.clone(),
             scope: self.scope,
+            from_code: false,
         }
     }
 }
@@ -218,59 +229,10 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
             ui.weak(format!("in {scope}"))
                 .on_hover_text("The scope whose values it takes");
         }
-        let enabled = app.connected();
-        if !status.broken && !status.finished() {
-            let (text, hint, paused) = if status.paused {
-                (
-                    format!("{} Resume", icons::RUN),
-                    "Start combinations again",
-                    false,
-                )
-            } else {
-                (
-                    format!("{} Pause", icons::PAUSE),
-                    "Start no more combinations",
-                    true,
-                )
-            };
-            let button = ui.add_enabled(enabled, egui::Button::new(text).small());
-            if button.on_hover_text(hint).clicked() {
-                action = Some(if paused {
-                    UiAction::PauseJob { id: job.id }
-                } else {
-                    UiAction::ResumeJob { id: job.id }
-                });
-            }
-        }
-        if job.automatic {
-            let edit = ui.add_enabled(enabled, egui::Button::new("Edit").small());
-            if edit.on_hover_text("Change this job").clicked() {
-                let main = app.main_scope().map(|s| s.id);
-                app.jobs.editor = Some(Editor::from_job(job, main));
-            }
-            let delete = ui.add_enabled(
-                enabled,
-                egui::Button::new(format!("{} Delete", icons::CLEAR)).small(),
-            );
-            if delete
-                .on_hover_text("Forget this automatic job")
-                .clicked()
-            {
-                action = Some(UiAction::DeleteJob { id: job.id });
-            }
+        if job.from_code {
+            action = code_buttons(app, ui, status);
         } else {
-            let (text, hint) = if status.finished() || status.broken {
-                ("Dismiss", "Forget this job")
-            } else {
-                ("Cancel", "End this job: what is underway finishes")
-            };
-            let button = ui.add_enabled(
-                enabled,
-                egui::Button::new(format!("{} {text}", icons::CANCEL)).small(),
-            );
-            if button.on_hover_text(hint).clicked() {
-                action = Some(UiAction::CancelJob { id: job.id });
-            }
+            action = saved_buttons(app, ui, status);
         }
     });
     if !status.broken {
@@ -283,7 +245,9 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
             0 => String::new(),
             n => format!(", {n} failed"),
         };
-        let state = if status.finished() {
+        let state = if status.idle {
+            "not started"
+        } else if status.finished() {
             "finished"
         } else if status.paused {
             "paused"
@@ -299,6 +263,9 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
         let label = format!("{title}: {text}");
         ui.add(bar)
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &label));
+    }
+    if job.from_code {
+        definition(ui, job);
     }
     for current in &status.current {
         ui.weak(format!("computing {current}"));
@@ -336,6 +303,138 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
     if let (Some(action), Some(backend)) = (action, &mut app.backend) {
         backend.send(ui.ctx(), action);
         ui.ctx().request_repaint();
+    }
+}
+
+/// The buttons of a job made in the UI or by the command line: pause and
+/// resume, change and delete an automatic one, end one run once.
+fn saved_buttons(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) -> Option<UiAction> {
+    let job = &status.job;
+    let enabled = app.connected();
+    let mut action = None;
+    if !status.broken && !status.finished() {
+        action = pause_button(ui, status, enabled);
+    }
+    if job.automatic {
+        let edit = ui.add_enabled(enabled, egui::Button::new("Edit").small());
+        if edit.on_hover_text("Change this job").clicked() {
+            let main = app.main_scope().map(|s| s.id);
+            app.jobs.editor = Some(Editor::from_job(job, main));
+        }
+        let delete = ui.add_enabled(
+            enabled,
+            egui::Button::new(format!("{} Delete", icons::CLEAR)).small(),
+        );
+        if delete.on_hover_text("Forget this automatic job").clicked() {
+            action = Some(UiAction::DeleteJob { id: job.id });
+        }
+    } else {
+        let (text, hint) = if status.finished() || status.broken {
+            ("Dismiss", "Forget this job")
+        } else {
+            ("Cancel", "End this job: what is underway finishes")
+        };
+        let button = ui.add_enabled(
+            enabled,
+            egui::Button::new(format!("{} {text}", icons::CANCEL)).small(),
+        );
+        if button.on_hover_text(hint).clicked() {
+            action = Some(UiAction::CancelJob { id: job.id });
+        }
+    }
+    action
+}
+
+/// Pause, or resume a paused job.
+fn pause_button(ui: &mut Ui, status: &JobStatus, enabled: bool) -> Option<UiAction> {
+    let id = status.job.id;
+    let (text, hint) = if status.paused {
+        (
+            format!("{} Resume", icons::RUN),
+            "Start combinations again",
+        )
+    } else {
+        (format!("{} Pause", icons::PAUSE), "Start no more combinations")
+    };
+    let button = ui.add_enabled(enabled, egui::Button::new(text).small());
+    button.on_hover_text(hint).clicked().then_some(if status.paused {
+        UiAction::ResumeJob { id }
+    } else {
+        UiAction::PauseJob { id }
+    })
+}
+
+/// The buttons of a job the file declares: it is run, paused, resumed and
+/// stopped, but not changed or deleted (the file is where it changes); a copy
+/// can be, as a job of the user's.
+fn code_buttons(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) -> Option<UiAction> {
+    let job = &status.job;
+    let enabled = app.connected();
+    let file = app.snapshot.graph_file.clone().unwrap_or_default();
+    let name = std::path::Path::new(&file)
+        .file_name()
+        .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
+    ui.label(icons::CODE)
+        .on_hover_text(format!(
+            "Defined in {name} (plexure.job): change it there. It can be run, \
+             paused and stopped here, and copied to a job which can be changed"
+        ))
+        .widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, "defined in the code")
+        });
+    let mut action = None;
+    let running = !status.idle && !status.finished();
+    if !status.broken && running {
+        action = pause_button(ui, status, enabled);
+    }
+    if !status.broken {
+        let (text, hint) = if status.idle {
+            ("Start", "Run it from its first combination")
+        } else if status.finished() {
+            ("Run again", "Run it again from its first combination")
+        } else {
+            ("Restart", "Start over from its first combination")
+        };
+        let run = egui::Button::new(format!("{} {text}", icons::RUN)).small();
+        if ui.add_enabled(enabled, run).on_hover_text(hint).clicked() {
+            action = Some(UiAction::RunJob { id: job.id });
+        }
+        if !status.idle {
+            let stop = egui::Button::new(format!("{} Cancel", icons::CANCEL)).small();
+            let hint = "Stop it: what is underway finishes. It can be started again";
+            if ui.add_enabled(enabled, stop).on_hover_text(hint).clicked() {
+                action = Some(UiAction::CancelJob { id: job.id });
+            }
+        }
+    }
+    let copy = egui::Button::new(format!("{} Duplicate", icons::DUPLICATE)).small();
+    let hint = "Make a job of your own like this one, which can be changed";
+    if ui.add_enabled(enabled, copy).on_hover_text(hint).clicked() {
+        let main = app.main_scope().map(|s| s.id);
+        app.jobs.editor = Some(Editor::copy_of(job, main));
+    }
+    action
+}
+
+/// What a job of the code computes, written out.
+fn definition(ui: &mut Ui, job: &Job) {
+    ui.weak(format!("computes {}", job.targets.join(", ")));
+    for axis in &job.axes {
+        let values = match &axis.values {
+            JobValues::List { values } => values.join(", "),
+            JobValues::Range { start, stop, step } => format!("{start} to {stop} by {step}"),
+            JobValues::AllChoices => "all choices".to_owned(),
+            JobValues::Recent => "recent values".to_owned(),
+        };
+        ui.weak(format!("{}: {values}", axis.label));
+    }
+    for export in &job.exports {
+        let path = if export.path.is_empty() {
+            "the default path"
+        } else {
+            &export.path
+        };
+        ui.weak(format!("writes {} to {path}", export.node));
     }
 }
 

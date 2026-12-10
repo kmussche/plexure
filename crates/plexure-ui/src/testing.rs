@@ -822,12 +822,21 @@ impl Backend for Mock {
             UiAction::SaveJob { job, freeze } => self.update(|s| {
                 s.calls
                     .push(format!("save job of {} freeze {freeze:?}", job.targets.join(",")));
+                // As the session has it: the file is where one of the code changes.
+                if job.from_code || s.jobs.is_code(job.id) {
+                    s.calls.push("refused: defined in the code".into());
+                    return;
+                }
                 let job = s.frozen(job, freeze);
                 let MockState { engine, jobs, .. } = s;
                 jobs.save(engine, job);
             }),
             UiAction::DeleteJob { id } => self.update(|s| {
                 s.calls.push(format!("delete job {id}"));
+                if s.jobs.is_code(id) {
+                    s.calls.push("refused: defined in the code".into());
+                    return;
+                }
                 let MockState { engine, jobs, .. } = s;
                 jobs.cancel(engine, id);
             }),
@@ -839,6 +848,13 @@ impl Backend for Mock {
                 let job = s.frozen(job, freeze);
                 let MockState { engine, jobs, .. } = s;
                 if let Err(problems) = jobs.start(engine, job) {
+                    s.calls.push(format!("refused: {}", problems.join("; ")));
+                }
+            }),
+            UiAction::RunJob { id } => self.update(|s| {
+                s.calls.push(format!("run job {id}"));
+                let MockState { engine, jobs, .. } = s;
+                if let Err(problems) = jobs.run(engine, id, false) {
                     s.calls.push(format!("refused: {}", problems.join("; ")));
                 }
             }),

@@ -92,9 +92,39 @@ pub enum ScopeCommand {
     },
 }
 
-/// What can be done to the files a job would write over others.
+/// What can be done to a job which is listed: run, pause and resume it, and
+/// decide on the files it would write over others.
 #[derive(Debug, Subcommand)]
-pub enum JobFiles {
+pub enum JobSub {
+    /// Run a job from its first combination: how a job the file declares with
+    /// `plexure.job` is started (it waits until then, unless the file makes it
+    /// automatic), and how a finished one is run again.
+    Run {
+        /// The job, as `plexure job` lists it.
+        id: u64,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Have a job start no more combinations (what is underway finishes).
+    Pause {
+        /// The job.
+        id: u64,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Have a paused job go on.
+    Resume {
+        /// The job.
+        id: u64,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Write the files of a job which exist with other contents (`plexure job`
     /// lists them as pending), replacing them: those named, else all. Ask the
     /// user first.
@@ -379,11 +409,14 @@ pub enum Command {
     /// changing the values of the session: `plexure job fit p=1,2,3 q=0:1:0.25
     /// mode=*` (values separated by commas, `START:STOP:STEP`, or `*` for every
     /// choice). Without nodes, list the jobs of the file, with the files they
-    /// would not overwrite without asking (`plexure job confirm ID`).
+    /// would not overwrite without asking (`plexure job confirm ID`). Jobs the
+    /// file declares with `plexure.job` are marked as from the code: they are
+    /// run with `plexure job run ID`, paused, resumed and ended (`--cancel ID`,
+    /// which only stops them) like the others, but not changed or deleted.
     #[command(alias = "sweep", args_conflicts_with_subcommands = true)]
     Job {
         #[command(subcommand)]
-        files: Option<JobFiles>,
+        files: Option<JobSub>,
         /// The nodes to compute, separated by commas.
         nodes: Option<String>,
         /// The values of a parameter, as `NAME=VALUES`; parameters not given
@@ -413,7 +446,8 @@ pub enum Command {
         /// running it once.
         #[arg(long, requires = "nodes")]
         save: bool,
-        /// End the job with this id instead.
+        /// End the job with this id instead (one declared in the code only
+        /// stops, and can be run again).
         #[arg(long, value_name = "ID", conflicts_with = "nodes")]
         cancel: Option<u64>,
         #[command(flatten)]
