@@ -17,10 +17,9 @@ pub(crate) const DATABASE_COLOR: Color32 = Color32::from_rgb(0x2b, 0x9a, 0xb8);
 
 /// A box that was dragged, and how far.
 #[derive(Clone, Copy, Debug)]
-pub enum Dragged {
-    Node(usize, Vec2),
-    Parameter(usize, Vec2),
-    Table(usize, Vec2),
+pub struct Dragged {
+    pub what: Selection,
+    pub delta: Vec2,
 }
 
 /// What the user did with the graph.
@@ -28,6 +27,12 @@ pub enum Dragged {
 pub struct Interaction {
     pub dragged: Option<Dragged>,
     pub clicked: Option<Selection>,
+    /// The keys held when a box was clicked or dragged.
+    pub modifiers: egui::Modifiers,
+    /// The context menu of a box was opened.
+    pub menu_opened: Option<Selection>,
+    /// "Reset layout of selected" was chosen in the context menu of a box.
+    pub reset_selected: bool,
     /// An edge was clicked: it is kept shown.
     pub clicked_edge: Option<Edge>,
     /// Something else was clicked, which ends that.
@@ -219,14 +224,38 @@ fn label(ui: &mut Ui, rect: Rect, text: egui::RichText) {
     ui.put(rect, egui::Label::new(text).truncate().selectable(false));
 }
 
-/// A box which can be clicked and dragged: whether it was clicked, and how far it
-/// was dragged.
-fn box_area(ui: &mut Ui, rect: Rect, id: Id) -> (bool, Option<Vec2>) {
-    let response = ui
-        .interact(rect, id, Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab);
-    let delta = response.dragged().then(|| response.drag_delta());
-    (response.clicked(), delta)
+/// A box which can be clicked and dragged, and has a context menu. Locked, it
+/// cannot be dragged: a drag on it reaches the scene, which pans.
+fn box_area(ui: &mut Ui, rect: Rect, id: Id, locked: bool, what: Selection, done: &mut Interaction) {
+    let sense = if locked {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    };
+    let cursor = if locked {
+        egui::CursorIcon::Default
+    } else {
+        egui::CursorIcon::Grab
+    };
+    let response = ui.interact(rect, id, sense).on_hover_cursor(cursor);
+    if response.clicked() {
+        done.clicked = Some(what);
+    }
+    if response.dragged() {
+        done.dragged = Some(Dragged {
+            what,
+            delta: response.drag_delta(),
+        });
+    }
+    if response.secondary_clicked() {
+        done.menu_opened = Some(what);
+    }
+    response.context_menu(|ui| {
+        if ui.button("Reset layout of selected").clicked() {
+            done.reset_selected = true;
+            ui.close();
+        }
+    });
 }
 
 /// How much of what is not in use shows: the nodes only used by branches which
@@ -471,19 +500,15 @@ fn draw_table(
     layout: &Layout,
     table: &Metadata,
     highlight: &Highlight,
+    locked: bool,
     done: &mut Interaction,
 ) {
     let visuals = ui.visuals().clone();
     let accent = Stroke::new(2.5, visuals.selection.stroke.color);
     let stroke = Stroke::new(1.5, DATABASE_COLOR.gamma_multiply(0.8));
     let rect = layout.tables[table.id.0];
-    let (clicked, delta) = box_area(ui, rect, Id::unique(("table-box", table.id.0)));
-    if clicked {
-        done.clicked = Some(Selection::Table(table.id));
-    }
-    if let Some(delta) = delta {
-        done.dragged = Some(Dragged::Table(table.id.0, delta));
-    }
+    let id = Id::unique(("table-box", table.id.0));
+    box_area(ui, rect, id, locked, Selection::Table(table.id), done);
     let relation = highlight.tables.get(&table.id).copied();
     let painter = ui.painter();
     painter.rect(
@@ -548,6 +573,7 @@ pub(crate) fn draw(
     highlight: &Highlight,
     pinned: Option<Edge>,
     marks: &[NodeMarks],
+    locked: bool,
 ) -> Interaction {
     let visuals = ui.visuals().clone();
     let accent = Stroke::new(2.5, visuals.selection.stroke.color);
@@ -623,13 +649,8 @@ pub(crate) fn draw(
         } else {
             UNUSED_OPACITY
         });
-        let (clicked, delta) = box_area(ui, rect, Id::unique(("parameter-box", i)));
-        if clicked {
-            done.clicked = Some(Selection::Parameter(key));
-        }
-        if let Some(delta) = delta {
-            done.dragged = Some(Dragged::Parameter(i, delta));
-        }
+        let id = Id::unique(("parameter-box", i));
+        box_area(ui, rect, id, locked, Selection::Parameter(key), &mut done);
         let relation = highlight.params.get(&key).copied();
         ui.painter().rect(
             rect,
@@ -667,7 +688,7 @@ pub(crate) fn draw(
 
     ui.set_opacity(1.0);
     for table in graph.metadata() {
-        draw_table(ui, graph, layout, table, highlight, &mut done);
+        draw_table(ui, graph, layout, table, highlight, locked, &mut done);
     }
     for node in graph.nodes() {
         let rect = layout.nodes[node.id.0];
@@ -676,13 +697,8 @@ pub(crate) fn draw(
         } else {
             1.0
         });
-        let (clicked, delta) = box_area(ui, rect, Id::unique(("node-box", node.id.0)));
-        if clicked {
-            done.clicked = Some(Selection::Node(node.id));
-        }
-        if let Some(delta) = delta {
-            done.dragged = Some(Dragged::Node(node.id.0, delta));
-        }
+        let id = Id::unique(("node-box", node.id.0));
+        box_area(ui, rect, id, locked, Selection::Node(node.id), &mut done);
         let relation = highlight.nodes.get(&node.id).copied();
         let doc = node.doc_summary();
         let painter = ui.painter();
@@ -872,6 +888,7 @@ pub(crate) fn draw(
     }
     ui.set_opacity(1.0);
     inspect_edges(ui, graph, layout, &paths, pinned, accent, &mut done);
+    done.modifiers = ui.input(|input| input.modifiers);
     done
 }
 

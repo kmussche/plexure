@@ -15,7 +15,7 @@ use crate::scopes::Scopes;
 use crate::table_view::TableView;
 use crate::table_widget::TableSettings;
 use crate::value_view::{Target, TreeKey, ValueView};
-use crate::{BoxIdentity, BoxKind, HighlightSettings, OnChange, PlexureApp, Selection};
+use crate::{BoxIdentity, BoxKind, GraphSelection, HighlightSettings, OnChange, PlexureApp, Selection};
 use egui::{Context, Pos2, Rect, pos2, vec2};
 use egui_dock::DockState;
 use plexure_core::{
@@ -66,6 +66,8 @@ struct Global {
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
+    /// Whether dragging a box of the graph pans instead of moving it.
+    graph_locked: bool,
     /// What the rows of the output table have; `None` is the default.
     row_items: Option<BTreeSet<RowItem>>,
     hide_pixel_tooltip: bool,
@@ -113,8 +115,11 @@ struct File<T, I, V> {
     placed: Vec<(BoxIdentity, [f32; 2])>,
     /// Top-left corner of the graph in view (graph units) and the zoom.
     view: Option<[f32; 3]>,
-    /// What it is, and its name or the label of the parameter.
-    selection: Option<(BoxKind, String)>,
+    /// What each is, and its name or the label of the parameter, in the order of
+    /// selection.
+    selection: Vec<(BoxKind, String)>,
+    /// The one the views follow, which is among them.
+    primary: Option<(BoxKind, String)>,
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(TreeKey, V)>,
@@ -135,7 +140,8 @@ impl<T, I, V> Default for File<T, I, V> {
             selections: Vec::new(),
             placed: Vec::new(),
             view: None,
-            selection: None,
+            selection: Vec::new(),
+            primary: None,
             tables: Vec::new(),
             images: Vec::new(),
             trees: Vec::new(),
@@ -218,6 +224,7 @@ impl PlexureApp {
             self.highlighting = global.highlighting;
             self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
+            self.graph_locked = global.graph_locked;
             if let Some(items) = global.row_items {
                 self.row_items = items;
             }
@@ -312,9 +319,10 @@ impl PlexureApp {
             .collect();
         self.scene_rect = Rect::ZERO;
         self.restored_view = stored.view;
-        self.selection = stored
-            .selection
-            .and_then(|s| find_selection(&self.snapshot.graph, &s));
+        let graph = &self.snapshot.graph;
+        let find = |s: &(BoxKind, String)| find_selection(graph, s);
+        self.selection = GraphSelection::of(stored.selection.iter().filter_map(find))
+            .with_primary(stored.primary.as_ref().and_then(find));
         self.tables = stored.tables.into_iter().collect();
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
@@ -350,6 +358,7 @@ impl PlexureApp {
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
+            graph_locked: self.graph_locked,
             row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
             log: self.log.filter.clone(),
@@ -427,7 +436,16 @@ impl PlexureApp {
                 placed,
                 view: (view != Rect::ZERO && view.is_finite() && view.width() > 0.0)
                     .then_some([view.min.x, view.min.y, self.graph_to_screen.scaling]),
-                selection: self.selection.and_then(|s| selection_identity(graph, s)),
+                selection: self
+                    .selection
+                    .boxes()
+                    .iter()
+                    .filter_map(|s| selection_identity(graph, *s))
+                    .collect(),
+                primary: self
+                    .selection
+                    .primary()
+                    .and_then(|s| selection_identity(graph, s)),
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),

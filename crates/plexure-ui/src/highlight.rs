@@ -24,6 +24,93 @@ pub enum Selection {
     Table(MetadataId),
 }
 
+/// The boxes the user selected, in the order of selection, and the primary: the one
+/// selected last, which the highlighting of what is related and the views follow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphSelection {
+    boxes: Vec<Selection>,
+    primary: Option<Selection>,
+}
+
+impl GraphSelection {
+    /// A selection of the boxes `boxes`, whose last is the primary.
+    pub(crate) fn of(boxes: impl IntoIterator<Item = Selection>) -> Self {
+        let mut selection = Self::default();
+        for what in boxes {
+            selection.add(what);
+        }
+        selection
+    }
+
+    /// The one the views follow.
+    pub fn primary(&self) -> Option<Selection> {
+        self.primary
+    }
+
+    /// Everything selected, in the order of selection.
+    pub fn boxes(&self) -> &[Selection] {
+        &self.boxes
+    }
+
+    pub fn contains(&self, what: Selection) -> bool {
+        self.boxes.contains(&what)
+    }
+
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    /// Selects only `what`.
+    pub(crate) fn only(&mut self, what: Selection) {
+        self.boxes = vec![what];
+        self.primary = Some(what);
+    }
+
+    /// Adds `what`, which becomes the primary.
+    pub(crate) fn add(&mut self, what: Selection) {
+        self.boxes.retain(|b| *b != what);
+        self.boxes.push(what);
+        self.primary = Some(what);
+    }
+
+    /// Adds `what`, or removes it when it is selected. The primary is the one
+    /// added, else the last of those which remain.
+    pub(crate) fn toggle(&mut self, what: Selection) {
+        if self.contains(what) {
+            self.boxes.retain(|b| *b != what);
+            self.primary = self.boxes.last().copied();
+        } else {
+            self.add(what);
+        }
+    }
+
+    /// Adds what is not selected yet, keeping the primary if there is one.
+    pub(crate) fn extend(&mut self, more: impl IntoIterator<Item = Selection>) {
+        for what in more {
+            if !self.contains(what) {
+                self.boxes.push(what);
+                self.primary.get_or_insert(what);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Selects the primary as it was saved, among `boxes`.
+    pub(crate) fn with_primary(mut self, primary: Option<Selection>) -> Self {
+        if let Some(primary) = primary.filter(|p| self.contains(*p)) {
+            self.primary = Some(primary);
+        }
+        self
+    }
+}
+
 /// Why something is highlighted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
@@ -87,11 +174,11 @@ impl Highlight {
     /// The selection, and with `settings` also what is related to it.
     pub(crate) fn of(
         graph: &Graph,
-        selection: Option<Selection>,
+        selected: &GraphSelection,
         settings: Option<&HighlightSettings>,
     ) -> Self {
         let mut highlight = Self::default();
-        let Some(selection) = selection else {
+        let Some(selection) = selected.primary() else {
             return highlight;
         };
         let start = match selection {
@@ -122,11 +209,14 @@ impl Highlight {
                     .extend(tables.into_iter().map(|t| (t, relation)));
             }
         }
-        match selection {
-            Selection::Parameter(key) => highlight.params.insert(key, Relation::Selected),
-            Selection::Node(node) => highlight.nodes.insert(node, Relation::Selected),
-            Selection::Table(table) => highlight.tables.insert(table, Relation::Selected),
-        };
+        // Every box selected, whatever it is to the primary.
+        for what in selected.boxes() {
+            match *what {
+                Selection::Parameter(key) => highlight.params.insert(key, Relation::Selected),
+                Selection::Node(node) => highlight.nodes.insert(node, Relation::Selected),
+                Selection::Table(table) => highlight.tables.insert(table, Relation::Selected),
+            };
+        }
         highlight
     }
 }

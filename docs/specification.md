@@ -781,9 +781,9 @@ titled with the icon of the button which opens them (see "Layout") and the name,
 "📋 frame".
 
 Clicking a node or parameter selects it: its name in the live output view, or its box in
-the graph view (an implicit parameter: its row in the node's box). There is one selection,
-highlighted in both the graph and the tables; clicking it again clears it. By default only
-the selection itself is highlighted. What is related to it is highlighted too while
+the graph view (an implicit parameter: its row in the node's box). A plain click makes it the
+only one selected; clicking the only one selected clears the selection. By default only the selection
+itself is highlighted (see "Selecting several boxes" for more than one). What is related to it is highlighted too while
 **Highlight related** (💡, off at first) is on. Next to it, **Highlight settings** (⚙) opens
 a popup saying what that includes. Both are in a bar at the bottom of the graph view and
 again in one below the tables of the live output view; the two bars show and change the
@@ -814,8 +814,9 @@ downstream, and a node's highlighting passes through the tables on the way. The 
 places of the boxes are kept per file.
 
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
-again after panning or zooming, and a "⊞" button, "Reset graph layout" (see "Layout of the
-graph"). Resizing the tab, or restarting in a window of another size, keeps the
+again after panning or zooming, a "⊞" button, "Reset graph layout" (see "Layout of the
+graph"; with two or more boxes selected it is "Reset layout of selected") and a lock, "🔓 Lock
+layout" / "🔒 Unlock layout" (see "Selecting several boxes"). Resizing the tab, or restarting in a window of another size, keeps the
 zoom and the top-left corner of the graph; more or less of it comes into view on the right and below.
 
 The settings are:
@@ -931,6 +932,31 @@ cheaply (a layered, "Sugiyama" layout, `plexure-ui/src/layout/`):
   the place it was dragged to, and the edges of it are run through the gaps again.
 - "Reset graph layout" in the bar of the graph drops every kept place and lays the whole graph
   out again, previews which are open (as boxes in the layer after their node) too, and shows all of it.
+
+#### Selecting several boxes
+The selection is a set of boxes (nodes, explicit parameters and tables, and the rows of implicit
+parameters, which cannot be moved) with a **primary**, the one selected last. All are drawn
+selected and move together; what is highlighted besides them (Highlight related) is what is related to the
+primary only, and the views which follow the selection follow the primary.
+- Shift or Ctrl (Cmd on macOS) and a click adds a box, which becomes the primary, or takes it out
+  if it is selected (the primary is then the last of those which remain). A click on empty space
+  clears the selection (not with Shift or Ctrl held), and so does Escape, and Ctrl+A (Cmd+A) selects every
+  box, both while the pointer is over the graph and no text is being edited.
+- A drag on empty space pans. With Shift held it draws a rubber band instead, and the boxes it touches
+  are added to the selection when the button is released (the view does not pan).
+- Dragging a selected box moves all selected boxes by the same offset, and each keeps its place. Dragging
+  a box which is not selected selects it alone (with Shift or Ctrl held, in addition to the others)
+  and moves it. An open preview moves with its node; previews are not selected, but can still be
+  dragged on their own.
+- Right-clicking a box opens a menu with "Reset layout of selected" (a box which is not selected is
+  selected alone first). It, and the bar's "⊞" button when two or more boxes are selected (it then says
+  so), forget the kept places of the selected boxes only and lay them out again around everything else, which stays
+  where it is; open previews of selected nodes are put next to their node again. With one box selected or
+  none the button resets the whole graph.
+- The **lock** (🔓/🔒 in the bar, off at first, one for every file, kept) stops dragging from moving boxes:
+  a drag on a box pans the view like one on empty space. Selecting (also with Shift and the band), previews and
+  both resets keep working.
+The selection with its primary is kept per file; boxes which are not in the graph any more are dropped.
 
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
@@ -1261,7 +1287,7 @@ Nothing has to be saved by hand.
 Kept for Plexure as a whole:
 - the history of root folders;
 - the filters of the Logging view;
-- "Highlight related" and its settings, "When the file changes", the choice for
+- the lock of the graph, "Highlight related" and its settings, "When the file changes", the choice for
   browser nodes, "Runs at once" (if one was chosen) and the theme, if one was chosen;
 - the docking layout last used (without the tabs of data frames, images, plots and
   values), for files that have none of their own yet, and for the native UI the size,

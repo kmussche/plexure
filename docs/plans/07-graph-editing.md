@@ -142,3 +142,17 @@ the 🔒 button so that panning around never moves anything again.
 ## Out of scope
 Selecting previews; aligning or distributing selected boxes; undo of
 moves.
+
+## Done
+Built as planned, with these differences:
+- `Dragged` is a struct (`what: Selection`, `delta`) instead of one variant per kind; the interaction also carries
+  the keys held (`Interaction::modifiers`), the box whose menu was opened (`menu_opened`) and
+  `reset_selected`. A click on empty space is the scene's own response being clicked (not `clicked_elsewhere`, which
+  is also set by a click on a box and only unpins an edge). The preview's drag area senses clicks too, so that a click
+  on a preview is not a click on empty space.
+- The toolbar button's accessible label is "Reset layout of selected" while two or more boxes are selected (the plan
+  only had the tooltip say so).
+- Right-clicking the row of an implicit parameter opens no menu (the row senses clicks above its box); the header and the
+  rest of the box do. Rows can be selected and are in the set, but they have no box to move.
+- Ctrl+A and Escape are read while the pointer is over the graph (the graph has no focus of its own), not while text is edited.
+- `SCHEMA_VERSION` is 43. Decision 0030. `GraphSelection::primary()` is what plan 15 needs; the selected boxes are `boxes()`.

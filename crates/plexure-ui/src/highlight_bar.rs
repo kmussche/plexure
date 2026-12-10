@@ -25,6 +25,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, place: &'static str) {
                     ui.separator();
                     reset_view_button(app, ui);
                     reset_layout_button(app, ui);
+                    lock_button(app, ui);
                 }
             });
         });
@@ -153,14 +154,52 @@ fn reset_view_button(app: &mut PlexureApp, ui: &mut Ui) {
     }
 }
 
-/// Lays the graph out again, forgetting where boxes were placed or moved to.
+/// Lays the graph out again, forgetting where boxes were placed or moved to; with
+/// two or more boxes selected, only those.
 fn reset_layout_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let selected = app.selection.len() >= 2;
+    let (label, hint) = if selected {
+        (
+            "Reset layout of selected",
+            "Reset layout of selected: lay the selected boxes out again, \
+             the others staying where they are",
+        )
+    } else {
+        (
+            "Reset graph layout",
+            "Reset graph layout: lay the whole graph out again, wherever boxes were moved to",
+        )
+    };
     let response = ui.button(icons::RESET_LAYOUT);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset graph layout"));
-    let hint = "Reset graph layout: lay the whole graph out again, wherever boxes were moved to";
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if response.on_hover_text(hint).clicked() {
-        app.reset_graph_layout();
+        if selected {
+            app.reset_selected_layout();
+        } else {
+            app.reset_graph_layout();
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Stops dragging from moving boxes: a drag on a box pans the view.
+fn lock_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let locked = app.graph_locked;
+    let (icon, label) = if locked {
+        (icons::LOCKED, "Unlock layout")
+    } else {
+        (icons::UNLOCKED, "Lock layout")
+    };
+    let response = ui.add(egui::Button::new(icon).selected(locked));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, locked, label));
+    let hint = if locked {
+        "Unlock layout: boxes can be moved again by dragging them"
+    } else {
+        "Lock layout: dragging a box pans the view instead of moving the box. \
+         Selecting and resetting the layout still work"
+    };
+    if response.on_hover_text(hint).clicked() {
+        app.graph_locked = !locked;
         ui.ctx().request_repaint();
     }
 }

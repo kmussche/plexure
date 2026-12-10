@@ -284,7 +284,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         return;
     }
     let highlight = app.current_highlight();
-    let selection = app.selection;
+    let selection = app.selection.primary();
     let rows = StatisticsRows::new(
         counted,
         app.statistics.settings.sort.as_ref(),

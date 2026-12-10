@@ -553,20 +553,20 @@ fn statistics_list_what_runs_took_per_node() {
     // A row selects the node, and a node in the outputs its row.
     harness.get_by_label("select compute").click();
     steps(&mut harness);
-    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(0))));
+    assert_eq!(harness.state().selection.primary(), Some(Selection::Node(NodeId(0))));
     harness.state_mut().docking.fullscreen = None;
     steps(&mut harness);
     harness
         .get_by_role_and_label(Role::Button, "answer")
         .click();
     steps(&mut harness);
-    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
+    assert_eq!(harness.state().selection.primary(), Some(Selection::Node(NodeId(1))));
     harness.state_mut().docking.fullscreen = Some(crate::dock::Tab::Statistics);
     steps(&mut harness);
     // Not one which is no longer in the graph.
     harness.get_by_label("select gone").click();
     steps(&mut harness);
-    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(1))));
+    assert_eq!(harness.state().selection.primary(), Some(Selection::Node(NodeId(1))));
 
     // Forgetting the runs listed does not change them.
     harness.state_mut().docking.fullscreen = None;
@@ -675,12 +675,12 @@ fn a_selected_node_is_a_selected_row_of_the_statistics() {
     assert_eq!(selected(&harness), None);
     harness.get_by_label("select compute").click();
     steps(&mut harness);
-    assert_eq!(harness.state().selection, Some(Selection::Node(NodeId(0))));
+    assert_eq!(harness.state().selection.primary(), Some(Selection::Node(NodeId(0))));
     // Rows are in the order of the names: answer, compute.
     assert_eq!(selected(&harness), Some(1));
     harness.get_by_label("select compute").click();
     steps(&mut harness);
-    assert_eq!(harness.state().selection, None);
+    assert_eq!(harness.state().selection.primary(), None);
     assert_eq!(selected(&harness), None);
 }
 
@@ -7079,7 +7079,7 @@ fn a_table_of_metadata_is_a_box_with_its_keys_and_fields_which_highlights_its_ed
     harness.drop_at(at);
     steps(&mut harness);
     let table = plexure_core::MetadataId(0);
-    assert_eq!(harness.state().selection, Some(Selection::Table(table)));
+    assert_eq!(harness.state().selection.primary(), Some(Selection::Table(table)));
 
     // With the edges of tables followed, the editor is upstream and what queries
     // it downstream.
@@ -7087,13 +7087,13 @@ fn a_table_of_metadata_is_a_box_with_its_keys_and_fields_which_highlights_its_ed
         directions: Directions::Both,
         edges: [EdgeGroup::Annotations].into(),
     };
-    let highlight = Highlight::of(&graph, Some(Selection::Table(table)), Some(&settings));
+    let highlight = Highlight::of(&graph, &GraphSelection::of([Selection::Table(table)]), Some(&settings));
     assert_eq!(highlight.tables.get(&table), Some(&Relation::Selected));
     assert_eq!(highlight.nodes.get(&NodeId(0)), Some(&Relation::Upstream));
     assert_eq!(highlight.nodes.get(&NodeId(1)), Some(&Relation::Downstream));
     assert_eq!(highlight.nodes.len(), 2);
     // And the table is part of the way from a node which queries it.
-    let highlight = Highlight::of(&graph, Some(Selection::Node(NodeId(1))), Some(&settings));
+    let highlight = Highlight::of(&graph, &GraphSelection::of([Selection::Node(NodeId(1))]), Some(&settings));
     assert_eq!(highlight.tables.get(&table), Some(&Relation::Upstream));
 
     // It is where it was moved to after a reload.
@@ -7579,4 +7579,394 @@ fn reset_graph_layout_puts_open_previews_in_the_layers_after_their_nodes() {
     let preview = app.previews.rect_of("frame").unwrap();
     assert!(preview.left() > app.layout.nodes[0].right());
     assert!(boxes.iter().all(|b| !b.intersects(preview)));
+}
+
+/// Presses and releases the primary button at a point of the graph, with keys held.
+fn click_graph(harness: &mut Harness<'static, PlexureApp>, at: egui::Pos2, held: egui::Modifiers) {
+    let pos = harness.state().graph_to_screen() * at;
+    harness.event(egui::Event::ModifiersChanged(held));
+    harness.hover_at(pos);
+    harness.step();
+    harness.drag_at(pos);
+    harness.step();
+    harness.drop_at(pos);
+    steps(harness);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.step();
+}
+
+/// Drags from a point of the graph by `by` (in graph units), with keys held.
+fn drag_graph(
+    harness: &mut Harness<'static, PlexureApp>,
+    from: egui::Pos2,
+    by: egui::Vec2,
+    held: egui::Modifiers,
+) {
+    let scale = harness.state().graph_to_screen().scaling;
+    let pos = harness.state().graph_to_screen() * from;
+    let to = pos + by * scale;
+    harness.event(egui::Event::ModifiersChanged(held));
+    harness.hover_at(pos);
+    harness.step();
+    harness.drag_at(pos);
+    harness.step();
+    for t in [0.25, 0.5, 1.0] {
+        harness.hover_at(pos + (to - pos) * t);
+        harness.step();
+    }
+    harness.drop_at(to);
+    steps(harness);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.step();
+}
+
+/// A point in view where there is no box.
+fn empty_spot(app: &PlexureApp) -> egui::Pos2 {
+    let view = app.scene_rect;
+    let boxes = boxes_of(app);
+    for i in 0..40 {
+        for j in 0..40 {
+            let at = view.min + view.size() * egui::vec2(i as f32 / 40.0, j as f32 / 40.0);
+            if boxes.iter().all(|b| !b.expand(30.0).contains(at)) {
+                return at;
+            }
+        }
+    }
+    panic!("no empty place in {view:?}");
+}
+
+const NO_KEYS: egui::Modifiers = egui::Modifiers::NONE;
+
+fn selected_boxes(harness: &Harness<'static, PlexureApp>) -> Vec<Selection> {
+    harness.state().selection.boxes().to_vec()
+}
+
+#[test]
+fn shift_and_ctrl_click_add_and_remove_a_plain_click_selects_one_and_empty_space_clears() {
+    let (_, mut harness) = connected(sample());
+    let compute = harness.state().layout().nodes[0].center();
+    let answer = harness.state().layout().nodes[1].center();
+    let scale = harness.state().layout().parameters[0].center();
+    let node = |i| Selection::Node(NodeId(i));
+    let param = Selection::Parameter(SCALE);
+
+    click_graph(&mut harness, compute, NO_KEYS);
+    click_graph(&mut harness, answer, egui::Modifiers::SHIFT);
+    click_graph(&mut harness, scale, egui::Modifiers::COMMAND);
+    assert_eq!(selected_boxes(&harness), [node(0), node(1), param]);
+    // The last one clicked is the primary, and all are drawn selected.
+    assert_eq!(harness.state().selection.primary(), Some(param));
+    let highlight = harness.state().highlight();
+    assert_eq!(highlight.nodes.get(&NodeId(0)), Some(&Relation::Selected));
+    assert_eq!(highlight.nodes.get(&NodeId(1)), Some(&Relation::Selected));
+    assert_eq!(highlight.params.get(&SCALE), Some(&Relation::Selected));
+
+    // Taking one out; the primary is the last of the others.
+    click_graph(&mut harness, scale, egui::Modifiers::SHIFT);
+    assert_eq!(selected_boxes(&harness), [node(0), node(1)]);
+    assert_eq!(harness.state().selection.primary(), Some(node(1)));
+    // Shift on empty space changes nothing.
+    let empty = empty_spot(harness.state());
+    click_graph(&mut harness, empty, egui::Modifiers::SHIFT);
+    assert_eq!(selected_boxes(&harness), [node(0), node(1)]);
+
+    // A plain click: that one alone; again, none.
+    click_graph(&mut harness, compute, NO_KEYS);
+    assert_eq!(selected_boxes(&harness), [node(0)]);
+    click_graph(&mut harness, compute, NO_KEYS);
+    assert!(harness.state().selection.is_empty());
+
+    // Empty space clears.
+    click_graph(&mut harness, compute, NO_KEYS);
+    click_graph(&mut harness, answer, egui::Modifiers::SHIFT);
+    click_graph(&mut harness, empty, NO_KEYS);
+    assert!(harness.state().selection.is_empty());
+}
+
+#[test]
+fn escape_unselects_and_ctrl_a_selects_every_box_but_not_while_typing() {
+    let (_, mut harness) = connected(sample());
+    let every = harness.state().every_box();
+    assert_eq!(every.len(), 5);
+    let over = harness.state().graph_to_screen() * empty_spot(harness.state());
+    harness.hover_at(over);
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    steps(&mut harness);
+    assert_eq!(selected_boxes(&harness).len(), 5);
+    harness.key_press(egui::Key::Escape);
+    steps(&mut harness);
+    assert!(harness.state().selection.is_empty());
+
+    // Not while a field has the keyboard.
+    harness.get_by_label("value of scale").focus();
+    steps(&mut harness);
+    harness.hover_at(over);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    steps(&mut harness);
+    assert!(harness.state().selection.is_empty());
+}
+
+#[test]
+fn the_outputs_follow_the_primary() {
+    let (_, mut harness) = connected(sample());
+    harness.state_mut().highlighting = true;
+    let compute = harness.state().layout().nodes[0].center();
+    let scale = harness.state().layout().parameters[0].center();
+    click_graph(&mut harness, compute, NO_KEYS);
+    click_graph(&mut harness, scale, egui::Modifiers::SHIFT);
+    let highlight = harness.state().highlight();
+    // What is related to `scale` is highlighted (bar, downstream), not what is
+    // related to `compute` (answer).
+    assert_eq!(highlight.nodes.get(&NodeId(2)), Some(&Relation::Downstream));
+    assert_eq!(highlight.nodes.get(&NodeId(1)), None);
+    assert_eq!(highlight.nodes.get(&NodeId(0)), Some(&Relation::Selected));
+    let selected = |harness: &Harness<'static, PlexureApp>, name: &str| {
+        let node = harness.get_by_role_and_label(Role::Button, name);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&harness, "compute") && selected(&harness, "scale"));
+}
+
+#[test]
+fn shift_drag_on_empty_space_selects_what_the_band_touches_and_a_plain_drag_pans() {
+    let (_, mut harness) = connected(tables_and_stored_results());
+    steps(&mut harness);
+    let boxes = harness.state().layout().clone();
+    let all = boxes_of(harness.state());
+    let union = all.iter().fold(all[0], |a, b| a.union(*b));
+    // The band starts in empty space above the left of the boxes and ends in the
+    // table and the first node, not touching the others.
+    let table = boxes.tables[0];
+    let node = boxes.nodes[0];
+    let rect = node.union(table);
+    let start = egui::pos2(rect.left() - 12.0, union.top() - 12.0);
+    assert!(all.iter().all(|b| !b.contains(start)), "{start:?} {all:?}");
+    let by = rect.right_bottom() - start - egui::vec2(2.0, 2.0);
+    let view = harness.state().scene_rect;
+    drag_graph(&mut harness, start, by, egui::Modifiers::SHIFT);
+    let selected = selected_boxes(&harness);
+    assert!(selected.contains(&Selection::Node(NodeId(0))), "{selected:?}");
+    assert!(selected.contains(&Selection::Table(plexure_core::MetadataId(0))));
+    let band = Rect::from_two_pos(start, start + by);
+    for what in harness.state().every_box() {
+        let touched = harness.state().box_rect(what).unwrap().intersects(band);
+        assert_eq!(selected.contains(&what), touched, "{what:?}");
+    }
+    // The view did not pan, and the band is gone.
+    assert_eq!(harness.state().scene_rect, view);
+    assert!(harness.state().banding.is_none());
+
+    // A plain drag pans.
+    drag_graph(&mut harness, start, egui::vec2(40.0, 30.0), NO_KEYS);
+    assert_ne!(harness.state().scene_rect.min, view.min);
+}
+
+#[test]
+fn dragging_a_selected_box_moves_all_selected_and_an_unselected_one_alone() {
+    let (_, mut harness) = connected(tables_and_stored_results());
+    steps(&mut harness);
+    let before = harness.state().layout().clone();
+    let node = |i| Selection::Node(NodeId(i));
+    let table = Selection::Table(plexure_core::MetadataId(0));
+    click_graph(&mut harness, before.nodes[0].center(), NO_KEYS);
+    click_graph(&mut harness, before.tables[0].center(), egui::Modifiers::SHIFT);
+    let by = egui::vec2(25.0, 140.0);
+    drag_graph(&mut harness, before.nodes[0].center(), by, NO_KEYS);
+    let after = harness.state().layout().clone();
+    let scale = harness.state().graph_to_screen().scaling;
+    // Moved by the same offset, and the others stay.
+    let moved = after.nodes[0].min - before.nodes[0].min;
+    assert!((moved - by).length() < 2.0 / scale, "{moved:?}");
+    assert!((after.tables[0].min - before.tables[0].min - moved).length() < 1e-3);
+    assert_eq!(after.nodes[1], before.nodes[1]);
+    assert_eq!(selected_boxes(&harness), [node(0), table]);
+    // Kept for the next time.
+    let identity = node_identity(&harness.state().snapshot.graph, 0);
+    assert_eq!(harness.state().placed[&identity], after.nodes[0].min);
+
+    // An unselected box is selected alone and moved alone.
+    drag_graph(&mut harness, before.nodes[1].center(), by, NO_KEYS);
+    assert_eq!(selected_boxes(&harness), [node(1)]);
+    let last = harness.state().layout().clone();
+    assert!((last.nodes[1].min - after.nodes[1].min - moved).length() < 1e-3);
+    assert_eq!(last.nodes[0], after.nodes[0]);
+    assert_eq!(last.tables[0], after.tables[0]);
+}
+
+#[test]
+fn parameters_move_with_the_group_and_so_do_open_previews() {
+    let (_mock, mut harness) = previewed();
+    click_eye(&mut harness, 0);
+    click_eye(&mut harness, 1);
+    let layout = harness.state().layout().clone();
+    let preview = harness.state().previews.rect_of("frame").unwrap();
+    let other = harness.state().previews.rect_of("value").unwrap();
+    click_graph(&mut harness, layout.nodes[0].center(), NO_KEYS);
+    click_graph(&mut harness, layout.nodes[4].center(), egui::Modifiers::SHIFT);
+    let by = egui::vec2(10.0, 220.0);
+    drag_graph(&mut harness, layout.nodes[4].center(), by, NO_KEYS);
+    let app = harness.state();
+    let moved = app.layout.nodes[0].min - layout.nodes[0].min;
+    assert!(moved.y > 100.0, "{moved:?}");
+    assert!((app.layout.nodes[4].min - layout.nodes[4].min - moved).length() < 1e-3);
+    // The preview of a moved node moves with it, that of another does not.
+    assert_eq!(app.previews.rect_of("frame").unwrap(), preview.translate(moved));
+    assert_eq!(app.previews.rect_of("value").unwrap(), other);
+}
+
+#[test]
+fn a_parameter_box_moves_with_the_selection() {
+    let (_, mut harness) = connected(sample());
+    let before = harness.state().layout().clone();
+    click_graph(&mut harness, before.nodes[2].center(), NO_KEYS);
+    click_graph(&mut harness, before.parameters[0].center(), egui::Modifiers::SHIFT);
+    drag_graph(&mut harness, before.parameters[0].center(), egui::vec2(0.0, 90.0), NO_KEYS);
+    let after = harness.state().layout().clone();
+    let moved = after.parameters[0].min - before.parameters[0].min;
+    assert!(moved.y > 40.0);
+    assert!((after.nodes[2].min - before.nodes[2].min - moved).length() < 1e-3);
+}
+
+#[test]
+fn locked_a_drag_on_a_box_pans_and_moves_nothing_but_selecting_and_resetting_work() {
+    let (_, mut harness) = connected(sample());
+    assert!(!harness.state().graph_locked);
+    harness.get_by_label("Lock layout").click();
+    steps(&mut harness);
+    assert!(harness.state().graph_locked);
+    harness.get_by_label("Unlock layout");
+    let before = harness.state().layout().clone();
+    let view = harness.state().scene_rect;
+    let compute = before.nodes[0].center();
+    drag_graph(&mut harness, compute, egui::vec2(30.0, 60.0), NO_KEYS);
+    assert_eq!(harness.state().layout().nodes, before.nodes);
+    assert_ne!(harness.state().scene_rect.min, view.min);
+    assert!(harness.state().placed.values().all(|p| before.boxes().any(|b| b.min == *p)));
+
+    // A click still selects, also several, and the band works.
+    let compute = harness.state().layout().nodes[0].center();
+    click_graph(&mut harness, compute, NO_KEYS);
+    let answer = harness.state().layout().nodes[1].center();
+    click_graph(&mut harness, answer, egui::Modifiers::SHIFT);
+    assert_eq!(selected_boxes(&harness).len(), 2);
+
+    // Resets work: place a box elsewhere in the state, then reset the selection.
+    let app = harness.state_mut();
+    let identity = node_identity(&app.snapshot.graph, 0);
+    app.placed.insert(identity, egui::pos2(-300.0, 700.0));
+    app.relayout();
+    steps(&mut harness);
+    harness.get_by_label("Reset layout of selected").click();
+    steps(&mut harness);
+    assert_eq!(harness.state().layout().nodes[0], before.nodes[0]);
+    harness.get_by_label("Unlock layout").click();
+    steps(&mut harness);
+    assert!(!harness.state().graph_locked);
+}
+
+#[test]
+fn reset_layout_of_selected_moves_only_the_selected_boxes_by_menu_and_toolbar() {
+    let (_, mut harness) = connected(sample());
+    let laid_out = harness.state().layout().clone();
+    let far = |app: &mut PlexureApp, i: usize, by: egui::Vec2| {
+        let identity = node_identity(&app.snapshot.graph, i);
+        let at = app.layout.nodes[i].min + by;
+        app.placed.insert(identity, at);
+    };
+    {
+        let app = harness.state_mut();
+        far(app, 0, egui::vec2(10.0, 600.0));
+        far(app, 1, egui::vec2(20.0, 700.0));
+        far(app, 3, egui::vec2(30.0, 800.0));
+        app.relayout();
+        app.scene_rect = Rect::ZERO;
+    }
+    steps(&mut harness);
+    let moved = harness.state().layout().clone();
+    assert_ne!(moved.nodes[0], laid_out.nodes[0]);
+
+    // With one selected the toolbar resets all.
+    click_graph(&mut harness, moved.nodes[0].center(), NO_KEYS);
+    harness.get_by_label("Reset graph layout");
+    // Two selected: the toolbar button resets those, and says so.
+    click_graph(&mut harness, moved.nodes[1].center(), egui::Modifiers::SHIFT);
+    harness.get_by_label("Reset layout of selected").click();
+    steps(&mut harness);
+    let now = harness.state().layout().clone();
+    assert_eq!(now.nodes[0], laid_out.nodes[0]);
+    assert_eq!(now.nodes[1], laid_out.nodes[1]);
+    // Not selected: stays where it was moved to.
+    assert_eq!(now.nodes[3], moved.nodes[3]);
+
+    // The context menu of a box: right-clicking one which is not selected selects it
+    // alone first.
+    let app = harness.state_mut();
+    far(app, 0, egui::vec2(10.0, 600.0));
+    app.relayout();
+    app.scene_rect = Rect::ZERO;
+    steps(&mut harness);
+    let header = harness.state().layout().nodes[3].center_top() + egui::vec2(0.0, 10.0);
+    let at = harness.state().graph_to_screen() * header;
+    harness.hover_at(at);
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: NO_KEYS,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: NO_KEYS,
+    });
+    steps(&mut harness);
+    assert_eq!(selected_boxes(&harness), [Selection::Node(NodeId(3))]);
+    harness.get_by_label("Reset layout of selected").click();
+    steps(&mut harness);
+    // It is laid out again, around what stays, and no longer where it was moved to.
+    let app = harness.state();
+    assert_ne!(app.layout.nodes[3], moved.nodes[3]);
+    let others = boxes_of(app);
+    let again = app.layout.nodes[3];
+    assert!(others.iter().filter(|b| **b != again).all(|b| !b.intersects(again)));
+    // The others stayed.
+    assert_ne!(harness.state().layout().nodes[0], laid_out.nodes[0]);
+}
+
+#[test]
+fn the_selection_with_its_primary_and_the_lock_are_as_they_were_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    let compute = harness.state().layout().nodes[0].center();
+    let scale = harness.state().layout().parameters[0].center();
+    let answer = harness.state().layout().nodes[1].center();
+    click_graph(&mut harness, compute, NO_KEYS);
+    click_graph(&mut harness, scale, egui::Modifiers::SHIFT);
+    click_graph(&mut harness, answer, egui::Modifiers::SHIFT);
+    // The primary is not the last in the order.
+    harness.state_mut().selection.toggle(Selection::Node(NodeId(2)));
+    harness.state_mut().selection.toggle(Selection::Node(NodeId(2)));
+    harness.state_mut().selection.toggle(Selection::Node(NodeId(1)));
+    harness.state_mut().selection.toggle(Selection::Node(NodeId(1)));
+    harness.get_by_label("Lock layout").click();
+    steps(&mut harness);
+    let selection = harness.state().selection.clone();
+    assert_eq!(selection.len(), 3);
+    drop(harness);
+
+    let mock = of_file(sample());
+    let harness = started(&mock, &memory);
+    assert_eq!(harness.state().selection, selection);
+    assert!(harness.state().graph_locked);
+    // A box which is gone from the graph is dropped.
+    drop(harness);
+    let mut smaller = GraphBuilder::new();
+    smaller.add_node("compute", None, vec![], "int").unwrap();
+    let mock = of_file(smaller.build().unwrap());
+    let harness = started(&mock, &memory);
+    assert_eq!(selected_boxes(&harness), [Selection::Node(NodeId(0))]);
 }

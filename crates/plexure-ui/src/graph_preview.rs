@@ -142,6 +142,27 @@ impl Previews {
         Some(Rect::from_min_size(preview.pos?, preview.size))
     }
 
+    /// Moves the preview of a node (if it is open and has a place) with its node.
+    pub(crate) fn shift(&mut self, node: &str, delta: Vec2) {
+        if let Some(at) = self.open.get_mut(node).and_then(|p| p.pos.as_mut()) {
+            *at += delta;
+        }
+    }
+
+    /// Lets the preview of a node be put next to it again.
+    pub(crate) fn forget_place(&mut self, node: &str) {
+        if let Some(preview) = self.open.get_mut(node) {
+            preview.pos = None;
+        }
+    }
+
+    /// Whether a preview is drawn at the point (graph units).
+    pub(crate) fn covers(&self, at: Pos2) -> bool {
+        self.open
+            .values()
+            .any(|p| p.pos.is_some_and(|pos| Rect::from_min_size(pos, p.size).contains(at)))
+    }
+
     /// Puts previews where a layout of the graph put them.
     pub(crate) fn place(&mut self, places: impl IntoIterator<Item = (String, Pos2)>) {
         for (name, at) in places {
@@ -423,7 +444,7 @@ pub(crate) fn draw(ui: &mut Ui, layout: &Layout, drawn: &[Drawn]) -> Outcome {
             let id = ui.scope_id().with(("preview-drag", &preview.name));
             let rect = Rect::from_min_size(preview.at, preview.drawn_size);
             let response = ui
-                .interact(rect, id, Sense::drag())
+                .interact(rect, id, Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::Grab);
             if response.dragged() {
                 dragged = response.drag_delta();

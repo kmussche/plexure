@@ -51,7 +51,9 @@ pub use docs_view::GUIDE;
 use egui::emath::TSTransform;
 use egui::{Context, Rect, Ui, Vec2, pos2, vec2};
 use graph_view::Dragged;
-pub use highlight::{Directions, Highlight, HighlightSettings, Relation, Selection};
+pub use highlight::{
+    Directions, GraphSelection, Highlight, HighlightSettings, Relation, Selection,
+};
 pub use image_view::ShownImage;
 pub use image_view::{ImageView, pixel_tooltip_toggle};
 use layout::Layout;
@@ -60,7 +62,7 @@ use persist::Persistence;
 pub use persist::{Store, Window};
 use plexure_core::PyodideMode;
 use plexure_core::{Graph, NodeId, NodeState, ParamKey, Snapshot, file_key, is_browser_run};
-use plexure_core::{MAX_RUN_ENTRIES, MetadataId, ParamId, RunRecord, Vertex};
+use plexure_core::{MAX_RUN_ENTRIES, MetadataId, RunRecord, Vertex};
 use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery, UiReply};
 pub use plot_view::ShownPlot;
 pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
@@ -208,7 +210,7 @@ impl Request {
 }
 
 /// The selection, and what is highlighted besides it.
-type HighlightKey = (Option<Selection>, Option<HighlightSettings>);
+type HighlightKey = (GraphSelection, Option<HighlightSettings>);
 
 /// A box the user moved, identified so that it survives reloads.
 type BoxIdentity = (BoxKind, String, String);
@@ -264,7 +266,12 @@ pub struct PlexureApp {
     row_items: BTreeSet<row_items::RowItem>,
     /// Whether images leave out the tooltip of the pixel under the pointer.
     hide_pixel_tooltip: bool,
-    selection: Option<Selection>,
+    /// The boxes selected; the views follow the primary one.
+    selection: GraphSelection,
+    /// Whether boxes cannot be moved by dragging them (a drag pans instead).
+    graph_locked: bool,
+    /// Where (in graph units) the rubber band of the drag under way started.
+    banding: Option<egui::Pos2>,
     /// What is highlighted, and for which selection and settings it was found.
     highlighted: Option<(HighlightKey, Rc<Highlight>)>,
     /// Whether to also highlight what is related to the selection.
@@ -384,7 +391,9 @@ impl Default for PlexureApp {
             row_items: row_items::RowItem::defaults(),
             hide_pixel_tooltip: false,
             drafts: HashMap::new(),
-            selection: None,
+            selection: GraphSelection::default(),
+            graph_locked: false,
+            banding: None,
             highlighted: None,
             highlighting: false,
             highlight_settings: HighlightSettings::default(),
@@ -577,7 +586,7 @@ impl PlexureApp {
             self.confirm_clear = None;
             self.database.graph_changed();
             self.drafts.clear();
-            self.selection = None;
+            self.selection.clear();
             self.highlighted = None;
             if new_file {
                 // The job being made is of another file.
@@ -726,12 +735,12 @@ impl PlexureApp {
 
     pub fn highlight(&self) -> Highlight {
         let (selection, settings) = self.highlight_key();
-        Highlight::of(&self.snapshot.graph, selection, settings.as_ref())
+        Highlight::of(&self.snapshot.graph, &selection, settings.as_ref())
     }
 
     fn highlight_key(&self) -> HighlightKey {
         let settings = self.highlighting.then(|| self.highlight_settings.clone());
-        (self.selection, settings)
+        (self.selection.clone(), settings)
     }
 
     /// [`Self::highlight`], only found again when something else is asked: with
@@ -754,9 +763,109 @@ impl PlexureApp {
         file_key(self.snapshot.root.as_deref(), file)
     }
 
-    /// Selects something, or clears the selection if it is already selected.
+    /// Selects something alone, or clears the selection if it is all there is.
     fn toggle_selection(&mut self, what: Selection) {
-        self.selection = (self.selection != Some(what)).then_some(what);
+        if self.selection.boxes() == [what] {
+            self.selection.clear();
+        } else {
+            self.selection.only(what);
+        }
+    }
+
+    /// A click on something: Shift or Ctrl adds it to the selection or takes it
+    /// out, else it is the only one selected.
+    fn click_selection(&mut self, what: Selection, modifiers: egui::Modifiers) {
+        if modifiers.shift || modifiers.command {
+            self.selection.toggle(what);
+        } else {
+            self.toggle_selection(what);
+        }
+    }
+
+    /// Every box of the graph.
+    fn every_box(&self) -> Vec<Selection> {
+        let graph = &self.snapshot.graph;
+        let nodes = graph.nodes().iter().map(|n| Selection::Node(n.id));
+        let parameters = graph.parameters().iter().map(|p| {
+            Selection::Parameter(ParamKey::Explicit { parameter: p.id })
+        });
+        let tables = graph.metadata().iter().map(|t| Selection::Table(t.id));
+        nodes.chain(parameters).chain(tables).collect()
+    }
+
+    /// The place of a box in the graph, if what is selected is one: not the row of
+    /// an implicit parameter.
+    fn box_rect(&self, what: Selection) -> Option<Rect> {
+        match what {
+            Selection::Node(node) => self.layout.nodes.get(node.0).copied(),
+            Selection::Parameter(ParamKey::Explicit { parameter }) => {
+                self.layout.parameters.get(parameter.0).copied()
+            }
+            Selection::Parameter(ParamKey::Implicit { .. }) => None,
+            Selection::Table(table) => self.layout.tables.get(table.0).copied(),
+        }
+    }
+
+    /// The boxes of the graph the rectangle (graph units) touches.
+    fn boxes_in(&self, band: Rect) -> Vec<Selection> {
+        let touched = |what: &Selection| self.box_rect(*what).is_some_and(|r| r.intersects(band));
+        self.every_box().into_iter().filter(touched).collect()
+    }
+
+    /// Moves a box (and the preview of a node) by `delta`, and keeps its place.
+    fn move_box(&mut self, what: Selection, delta: Vec2) {
+        let graph = &self.snapshot.graph;
+        let (identity, rect, vertex) = match what {
+            Selection::Node(NodeId(i)) => {
+                let Some(rect) = self.layout.nodes.get_mut(i) else {
+                    return;
+                };
+                *rect = rect.translate(delta);
+                let name = graph.nodes()[i].name.clone();
+                self.previews.shift(&name, delta);
+                (node_identity(graph, i), *rect, Vertex::Node(NodeId(i)))
+            }
+            Selection::Parameter(ParamKey::Explicit { parameter }) => {
+                let i = parameter.0;
+                let Some(rect) = self.layout.parameters.get_mut(i) else {
+                    return;
+                };
+                *rect = rect.translate(delta);
+                (parameter_identity(graph, i), *rect, Vertex::Parameter(parameter))
+            }
+            Selection::Parameter(ParamKey::Implicit { .. }) => return,
+            Selection::Table(MetadataId(i)) => {
+                let Some(rect) = self.layout.tables.get_mut(i) else {
+                    return;
+                };
+                *rect = rect.translate(delta);
+                (table_identity(graph, i), *rect, Vertex::Table(MetadataId(i)))
+            }
+        };
+        self.placed.insert(identity, rect.min);
+        self.layout.reroute(graph, vertex);
+    }
+
+    /// Lays the selected boxes out again, everything else staying where it is. Their
+    /// open previews go next to them again.
+    pub(crate) fn reset_selected_layout(&mut self) {
+        let graph = &self.snapshot.graph;
+        for what in self.selection.boxes() {
+            match *what {
+                Selection::Node(NodeId(i)) => {
+                    self.placed.remove(&node_identity(graph, i));
+                    self.previews.forget_place(&graph.nodes()[i].name);
+                }
+                Selection::Parameter(ParamKey::Explicit { parameter }) => {
+                    self.placed.remove(&parameter_identity(graph, parameter.0));
+                }
+                Selection::Parameter(ParamKey::Implicit { .. }) => {}
+                Selection::Table(MetadataId(i)) => {
+                    self.placed.remove(&table_identity(graph, i));
+                }
+            }
+        }
+        self.relayout();
     }
 
     /// Where the nodes and explicit parameters are, in graph coordinates.
@@ -1620,6 +1729,18 @@ impl PlexureApp {
         let marks = self.node_marks();
         let previews = self.update_previews(ui.ctx());
         self.keep_top_left(ui.available_size());
+        let area = ui.available_rect_before_wrap();
+        self.graph_keys(ui, area);
+        self.band_started(ui, area);
+        let band = self.band(ui);
+        let locked = self.graph_locked;
+        // A drag with Shift on empty space draws the band instead of panning.
+        let buttons = if self.banding.is_some() {
+            egui::DragPanButtons::all()
+                - egui::DragPanButtons::PRIMARY
+        } else {
+            egui::DragPanButtons::all()
+        };
         let Self {
             snapshot,
             layout,
@@ -1627,18 +1748,40 @@ impl PlexureApp {
             graph_to_screen,
             ..
         } = self;
-        let (interaction, shown) = egui::Scene::new()
+        let scene = egui::Scene::new()
             .zoom_range(0.1..=3.0)
+            .drag_pan_buttons(buttons)
             .show(ui, scene_rect, |ui| {
                 *graph_to_screen = ui
                     .ctx()
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or(TSTransform::IDENTITY);
-                let done =
-                    graph_view::draw(ui, &snapshot.graph, layout, &highlight, pinned, &marks);
-                (done, graph_preview::draw(ui, layout, &previews))
-            })
-            .inner;
+                let done = graph_view::draw(
+                    ui,
+                    &snapshot.graph,
+                    layout,
+                    &highlight,
+                    pinned,
+                    &marks,
+                    locked,
+                );
+                let shown = graph_preview::draw(ui, layout, &previews);
+                if let Some(band) = band {
+                    let color = ui.visuals().selection.stroke.color;
+                    let painter = ui.painter();
+                    painter.rect_filled(band, 0.0, color.gamma_multiply(0.15));
+                    painter.rect_stroke(
+                        band,
+                        0.0,
+                        egui::Stroke::new(1.0, color),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                (done, shown)
+            });
+        let empty_clicked = scene.response.clicked();
+        let (interaction, shown) = scene.inner;
+        self.band_ended(ui);
         let toggled = interaction
             .preview_toggled
             .and_then(|id| self.snapshot.graph.node(id))
@@ -1660,37 +1803,105 @@ impl PlexureApp {
             live_view::toggle_stored(self, node);
             ui.ctx().request_repaint();
         }
+        let modifiers = interaction.modifiers;
+        let adding = modifiers.shift || modifiers.command;
         if let Some(what) = interaction.clicked {
-            self.toggle_selection(what);
+            self.click_selection(what, modifiers);
             // The live view was already drawn with the old selection.
             ui.ctx().request_repaint();
+        } else if empty_clicked && interaction.clicked_edge.is_none() && !adding {
+            self.selection.clear();
+            ui.ctx().request_repaint();
         }
-        let Self {
-            snapshot,
-            layout,
-            placed,
-            ..
-        } = self;
-        let (identity, rect, vertex) = match interaction.dragged {
-            None => return,
-            Some(Dragged::Node(i, delta)) => {
-                layout.nodes[i] = layout.nodes[i].translate(delta);
-                let id = node_identity(&snapshot.graph, i);
-                (id, layout.nodes[i], Vertex::Node(NodeId(i)))
+        if let Some(what) = interaction.menu_opened
+            && !self.selection.contains(what)
+        {
+            self.selection.only(what);
+            ui.ctx().request_repaint();
+        }
+        if interaction.reset_selected {
+            self.reset_selected_layout();
+            ui.ctx().request_repaint();
+        }
+        if let Some(Dragged { what, delta }) = interaction.dragged {
+            // A drag of something not selected selects it (with Shift or Ctrl, in
+            // addition to what is).
+            if !self.selection.contains(what) {
+                if adding {
+                    self.selection.add(what);
+                } else {
+                    self.selection.only(what);
+                }
+                ui.ctx().request_repaint();
             }
-            Some(Dragged::Parameter(i, delta)) => {
-                layout.parameters[i] = layout.parameters[i].translate(delta);
-                let id = parameter_identity(&snapshot.graph, i);
-                (id, layout.parameters[i], Vertex::Parameter(ParamId(i)))
+            let moved: Vec<_> = self.selection.boxes().to_vec();
+            for what in moved {
+                self.move_box(what, delta);
             }
-            Some(Dragged::Table(i, delta)) => {
-                layout.tables[i] = layout.tables[i].translate(delta);
-                let id = table_identity(&snapshot.graph, i);
-                (id, layout.tables[i], Vertex::Table(MetadataId(i)))
-            }
+        }
+    }
+
+    /// Ctrl+A selects every box and Escape unselects all, while the pointer is over
+    /// the graph and no text is being edited.
+    fn graph_keys(&mut self, ui: &Ui, area: Rect) {
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.contains(p));
+        if !over || ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let (all, escape) = ui.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        if all {
+            let boxes = self.every_box();
+            self.selection.extend(boxes);
+        } else if escape {
+            self.selection.clear();
+        }
+        if all || escape {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Whether Shift and the primary button went down on empty space: that starts the
+    /// rubber band.
+    fn band_started(&mut self, ui: &Ui, area: Rect) {
+        let (pressed, pos, shift) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.press_origin(),
+                i.modifiers.shift,
+            )
+        });
+        let Some(pos) = pos.filter(|p| pressed && shift && area.contains(*p)) else {
+            return;
         };
-        placed.insert(identity, rect.min);
-        layout.reroute(&snapshot.graph, vertex);
+        let at = self.graph_to_screen.inverse() * pos;
+        let on_box = self.layout.boxes().any(|r| r.contains(at));
+        if !on_box && !self.previews.covers(at) {
+            self.banding = Some(at);
+        }
+    }
+
+    /// The rectangle of the rubber band being drawn, in graph units.
+    fn band(&self, ui: &Ui) -> Option<Rect> {
+        let start = self.banding?;
+        let end = ui.input(|i| i.pointer.latest_pos())?;
+        Some(Rect::from_two_pos(start, self.graph_to_screen.inverse() * end))
+    }
+
+    /// Selects what the rubber band touches when the button is released.
+    fn band_ended(&mut self, ui: &Ui) {
+        if self.banding.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+            if let Some(band) = self.band(ui) {
+                let touched = self.boxes_in(band);
+                self.selection.extend(touched);
+            }
+            self.banding = None;
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Hands on what the nodes await, see [`NodeOverlays`].
