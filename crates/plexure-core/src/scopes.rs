@@ -61,6 +61,10 @@ pub struct Scope {
     /// as much as any other: a parameter it does not set is not there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(Identity, Option<String>)>,
+    /// The nodes debug display is on for here, by name: in this scope and in
+    /// everything below it (see [`ScopeTree::debugged`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub debug: BTreeSet<String>,
 }
 
 impl Scope {
@@ -216,6 +220,7 @@ impl ScopeTree {
             name,
             parent,
             values: Vec::new(),
+            debug: BTreeSet::new(),
         };
         self.scopes.insert(id, scope);
         Ok(id)
@@ -417,6 +422,68 @@ impl ScopeTree {
         Ok(())
     }
 
+    /// Turns debug display on or off for the node called `node`, in scope `id`
+    /// and everything below it.
+    pub fn set_debug(&mut self, id: ScopeId, node: &str, on: bool) -> Result<(), String> {
+        let scope = self.found_mut(id)?;
+        match on {
+            true => scope.debug.insert(node.to_owned()),
+            false => scope.debug.remove(node),
+        };
+        Ok(())
+    }
+
+    /// The nodes debug display is on for in scope `id`: those it names itself
+    /// and those the scopes above it do.
+    pub fn debugged(&self, id: ScopeId) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut at = Some(id);
+        // Not forever, were the tree to have a loop.
+        for _ in 0..=self.scopes.len() {
+            let Some(scope) = at.and_then(|id| self.scopes.get(&id)) else {
+                break;
+            };
+            names.extend(scope.debug.iter().cloned());
+            at = scope.parent;
+        }
+        names
+    }
+
+    /// The nodes debug display is on for in the context `context` of the
+    /// engine, which is that of a scope or below one: the set of the scope it
+    /// is, or of the closest scope above it. Empty for the contexts the session
+    /// makes for jobs, and for any other which has no scope above it.
+    pub fn debugged_in(&self, engine: &Engine, context: ContextId) -> BTreeSet<String> {
+        let mut at = context;
+        for _ in 0..=engine.context_ids().len() {
+            if at >= crate::FIRST_SESSION_CONTEXT {
+                return BTreeSet::new();
+            }
+            if let Some(scope) = self.scope_of(at) {
+                return self.debugged(scope);
+            }
+            match engine.context_parent(at) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        BTreeSet::new()
+    }
+
+    /// Tells the engine which nodes keep what they display in each of its
+    /// contexts: the scopes and the contexts of clients below them (the
+    /// main scope's among them, but not the root's, which is dormant; the
+    /// session's own contexts have none).
+    pub fn apply_debug(&self, engine: &mut Engine) {
+        for context in engine.context_ids() {
+            if context == ROOT || context >= crate::FIRST_SESSION_CONTEXT {
+                continue;
+            }
+            let names = self.debugged_in(engine, context);
+            engine.set_debug_in(context, &names);
+        }
+    }
+
     /// The engine's context of scope `id`.
     pub fn context(id: ScopeId) -> ContextId {
         FIRST_SCOPE_CONTEXT.saturating_add(id)
@@ -441,6 +508,9 @@ impl ScopeTree {
                 nodes: engine.node_states_in(context).unwrap_or_default(),
                 cached: engine.cached_in(context),
                 selected: engine.selected_in(context).to_vec(),
+                debug: scope.debug.clone(),
+                debugged: self.debugged(scope.id),
+                displays: engine.displays_in(context),
             }
         };
         self.scopes().into_iter().map(snapshot).collect()

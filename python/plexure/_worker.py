@@ -1671,6 +1671,7 @@ class Displays:
             "count": len(self.labels),
             "text": self.preview(),
             "figures": any(self.figures),
+            "dropped": self.dropped,
         }
         self.send({"event": "debug", "run": self.run, "shown": shown})
 

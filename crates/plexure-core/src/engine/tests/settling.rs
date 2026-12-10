@@ -11,7 +11,7 @@ use super::*;
 use crate::contexts::{ClientContexts, FIRST_SESSION_CONTEXT};
 use crate::driver::Driver;
 use crate::graph::Override;
-use crate::protocol::Event;
+use crate::protocol::{Displayed, Event};
 use std::collections::VecDeque;
 
 const METHOD: ParamKey = ParamKey::Explicit {
@@ -115,6 +115,11 @@ struct Worker {
     results: BTreeSet<RunId>,
     /// Told to stop.
     told: BTreeSet<RunId>,
+    /// The runs which were asked to keep what they display, and may say
+    /// something.
+    debugging: BTreeSet<RunId>,
+    /// What stands for the displays it keeps, as the engine told it.
+    trees: BTreeSet<RunId>,
 }
 
 struct World {
@@ -207,13 +212,28 @@ impl World {
         for request in self.driver.take_requests(self.now) {
             match request {
                 Request::Run {
-                    run, node, args, ..
+                    run,
+                    node,
+                    args,
+                    debug,
+                    ..
                 } => {
                     assert!(
                         self.sent_to.insert(run, self.generation).is_none(),
                         "run {run} was sent twice\n{:#?}",
                         self.log
                     );
+                    if debug.is_some() {
+                        // What a job or an override computes keeps nothing.
+                        let context = self.driver.engine().active().find(|a| a.run == run);
+                        let context = context.map(|a| a.context);
+                        assert!(
+                            context.is_none_or(|c| c < FIRST_SESSION_CONTEXT),
+                            "run {run} of a context of the session keeps displays\n{:#?}",
+                            self.log
+                        );
+                        self.worker.debugging.insert(run);
+                    }
                     // Lost on the way.
                     if self.lost() {
                         continue;
@@ -243,7 +263,11 @@ impl World {
                 Request::Forget { runs } => {
                     for run in runs {
                         self.worker.results.remove(&run);
+                        self.worker.trees.remove(&run);
                     }
+                }
+                Request::Alias { run, .. } => {
+                    self.worker.trees.insert(run);
                 }
                 Request::Underway { id } => {
                     let runs = self.worker.runs.keys().copied().collect();
@@ -263,6 +287,16 @@ impl World {
         let (&run, &node) = self.worker.runs.iter().nth(at).unwrap();
         self.worker.runs.remove(&run);
         let told = self.worker.told.remove(&run);
+        // What it displayed on the way.
+        if self.worker.debugging.remove(&run) && self.dice.below(2) == 0 {
+            let shown = Displayed {
+                count: 1,
+                text: format!("run {run}"),
+                ..Displayed::default()
+            };
+            self.note(format!("displayed by {run}"));
+            self.write(Event::Debug { run, shown });
+        }
         // Only what has a way to stop does.
         let stops = told && self.driver.engine().is_cancellable(run);
         match (stops, self.dice.below(10)) {
@@ -322,6 +356,7 @@ impl World {
     fn step(&mut self) {
         let before = self.driver.engine().active().count();
         self.step_any();
+        self.check_displays();
         let underway = self.driver.engine().active().count();
         let allowed = self.driver.engine().max_runs().max(before);
         assert!(
@@ -330,6 +365,21 @@ impl World {
             self.driver.engine().max_runs(),
             self.log
         );
+    }
+
+    /// What the engine says contexts have displayed, the worker keeps.
+    fn check_displays(&self) {
+        let engine = self.driver.engine();
+        for context in engine.context_ids() {
+            for (node, display) in engine.displays_in(context) {
+                assert!(
+                    self.worker.trees.contains(&display.run),
+                    "context {context} shows {node:?} by {}, which the worker does not keep\n{:#?}",
+                    display.run,
+                    self.log
+                );
+            }
+        }
     }
 
     fn step_any(&mut self) {
@@ -432,7 +482,22 @@ impl World {
     }
 
     fn step_basic(&mut self) {
-        match self.dice.below(14) {
+        match self.dice.below(16) {
+            14 | 15 => {
+                // Debug display, in any context there is (the session's own and
+                // hidden ones keep none).
+                let nodes = ["solve", "wave", "mix", "compare"];
+                let ids = self.driver.engine().context_ids();
+                let context = *self.dice.pick(&ids);
+                let names: BTreeSet<String> = nodes
+                    .iter()
+                    .filter(|_| self.dice.below(2) == 0)
+                    .map(|n| n.to_string())
+                    .collect();
+                self.note(format!("debug in {context}: {names:?}"));
+                self.driver.engine_mut().set_debug_in(context, &names);
+                self.flush();
+            }
             0 => {
                 let (key, text) = match self.dice.below(3) {
                     0 => (METHOD, *self.dice.pick(&["fast", "exact", "slow"])),
@@ -545,6 +610,7 @@ impl World {
             rounds += 1;
             assert!(rounds < 10_000, "never ends\n{:#?}", self.log);
         }
+        self.check_displays();
         let engine = self.driver.engine();
         let active: Vec<_> = engine.active().map(|a| (a.run, a.node)).collect();
         let sent: Vec<_> = active.iter().map(|(r, _)| self.sent_to.get(r)).collect();
@@ -605,6 +671,12 @@ fn computation_settles_when_requests_and_answers_are_lost_on_the_way() {
 #[test]
 fn computation_settles_with_results_kept_when_things_are_lost_too() {
     explore(3000..3100, 60, true, 8);
+}
+
+#[test]
+fn computation_settles_with_debug_display_in_contexts_and_things_lost() {
+    explore(8000..8100, 80, true, 8);
+    explore_with(9000..9100, 80, false, 0, 2);
 }
 
 #[test]

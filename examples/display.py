@@ -4,9 +4,12 @@ Run `python examples/display.py` to open it in the native UI, or
 `python examples/display.py --web` to serve it in the web UI. Then:
 
 1. Open the "…" menu of `relax` and choose "Debug display". The node runs again, and
-   Inputs & Outputs has a "Debug" section with a row for it.
-2. Press 🐞 in that row: the tab lists what `relax` displayed, by label. `error`
-   shows how the loop developed (a label which is used again replaces the value of
+   Nodes (in Control) has a row for each value it displayed under it. Debug display is
+   turned on in the scope Control shows and holds in it and below it: make a scope
+   "tuning" below /Default, select it and turn it on there, and /Default keeps using its
+   cache.
+2. Press 🐞 in the "🐞 displays" row: the tab lists what `relax` displayed, by label.
+   `error` shows how the loop developed (a label which is used again replaces the value of
    the label), `step 0`... keep what each step had, up to 25.
 3. Change `steps` or `rate`: the tab is updated as the node runs again.
 4. Turn it on for `picture` too: `plexure.display` shows an array as an image when the

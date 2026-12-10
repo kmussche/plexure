@@ -249,6 +249,9 @@ pub struct Displayed {
     /// Figures were drawn for them, in the colors of the run.
     #[serde(default)]
     pub figures: bool,
+    /// How many values were not kept, as there is a limit.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 /// Why a run failed.

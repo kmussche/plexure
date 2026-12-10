@@ -211,6 +211,10 @@ impl Follower {
         let key = (snapshot.session, snapshot.graph_version, off);
         let newer = snapshot.revision != self.server.revision;
         self.server = snapshot;
+        // What nodes display is kept for the main scope, which browsers compute.
+        if let Some(main) = self.server.scopes.iter().find(|s| s.main) {
+            self.debug.clone_from(&main.debugged);
+        }
         self.received = now;
         self.changed = true;
         let session = self.key.map(|(session, ..)| session);

@@ -1615,12 +1615,16 @@ returns it, so `y = plexure.display(f(x), "f of x")` works. It is for looking in
 a node does: show anything which can be a result (data frames, arrays, images, plots, dicts
 and lists of those, plain values), as it is when `display` is called.
 
-- Turn it on per node with "Debug display" in the node's "…" menu (kept per file, like open
-  tabs). Until then `display` does nothing. Turning it on runs the node again, and what
-  depends on it.
-- Nodes (in Control) then has, under the row of such a node, a collapsible "🐞 displays"
-  saying what it displayed. Its 🐞 button opens a tab with the values, named by their
-  labels; data frames and images in it open in tabs of their own.
+- Turn it on per node with "Debug display" in the node's "…" menu, in the scope Control
+  shows: it holds in that scope and in the scopes and tabs below it (kept with the file),
+  and not in the others, which keep using their cache. Where a scope above has it on, the
+  entry is on and disabled ("on in /Default/tuning"): turn it off there. Until it is on,
+  `display` does nothing. Turning it on runs the node again where it is on, and what
+  depends on it. Jobs never keep displays.
+- Nodes (in Control) then has, under the row of such a node, "🐞 displays" and a row for
+  each value it displayed: its label, its text, and a button opening a data frame, image
+  or plot in a tab. The 🐞 button of that row opens a tab with all the values, named by
+  their labels.
 - The tab is updated as the node runs, also if it fails or is cancelled, and again when it
   runs next. Nothing is stored: after a reload it is empty until the node has run.
 - A value displayed again with the same label replaces the first, so a loop shows how
@@ -1726,7 +1730,7 @@ the file.
 - In a scope, an inherited value is weak and says where it comes from ("from /Default"), or "default";
   entering a value sets it in the scope, "↺" beside it inherits it again. The outputs show
   the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
-  of `/Default` only.
+  turned on in a scope and holds below it.
 - Only what a scope shown or with open tabs needs is computed; results which do not depend
   on what it sets are shared with the others.
 
@@ -1751,8 +1755,8 @@ next to the others (the same plot for two `method`s, say):
 - Recompute, Confirm and Run in the bar and selecting a row (it fixes what the row selects
   in the tab) act with the values of the tab; what callbacks of an interactive plot set
   goes to the scope the tab is below, so that it reaches all its tabs. Editing metadata
-  works in every tab (it edits the records of the key values the tab has); debug display
-  only in tabs of `/Default`.
+  works in every tab (it edits the records of the key values the tab has); a tab shows what
+  the node displayed with its values if debug display is on in the scope it is below.
 - What does not depend on the values a tab fixes is not computed again for it. The values
   are kept per file; one of a parameter which is gone is dropped (⚠ in the bar).
 - Drag tabs to dock them elsewhere. "View" shows and hides the panels and the file

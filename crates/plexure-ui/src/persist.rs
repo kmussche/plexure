@@ -124,8 +124,6 @@ struct File<T, I, V> {
     tables: Vec<(Target, T)>,
     images: Vec<(Target, I)>,
     trees: Vec<(TreeKey, V)>,
-    /// The nodes debug display is on for.
-    debug: Vec<String>,
     /// What plugins keep of their open tabs: entries by key, by plugin.
     plugins: BTreeMap<String, Vec<(String, serde_json::Value)>>,
     /// The docking layout.
@@ -145,7 +143,6 @@ impl<T, I, V> Default for File<T, I, V> {
             tables: Vec::new(),
             images: Vec::new(),
             trees: Vec::new(),
-            debug: Vec::new(),
             plugins: BTreeMap::new(),
             layout: None,
             scopes: Scopes::default(),
@@ -324,7 +321,6 @@ impl PlexureApp {
         self.tables = stored.tables.into_iter().collect();
         self.images = stored.images.into_iter().collect();
         self.trees = stored.trees.into_iter().collect();
-        self.debug = stored.debug.into_iter().collect();
         self.scopes = stored.scopes;
         let mut kept = stored.plugins;
         for plugin in &mut self.plugins {
@@ -419,7 +415,6 @@ impl PlexureApp {
                 tables: self.tables.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 images: self.images.iter().map(|(t, v)| (t.clone(), v)).collect(),
                 trees: self.trees.iter().map(|(n, v)| (n.clone(), v)).collect(),
-                debug: self.debug.iter().cloned().collect(),
                 plugins: self
                     .plugins
                     .iter()

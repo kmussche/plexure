@@ -62,8 +62,8 @@ pub struct NodeAction {
     pub node: NodeId,
 }
 
-/// Which results a UI has in view, for lazy nodes, and which nodes it wants the
-/// displays of: what [`crate::UiAction::Demand`] comes to.
+/// Which results a UI has in view, for lazy nodes: what
+/// [`crate::UiAction::Demand`] comes to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Demand {
     /// Tells the UIs of a server apart.
@@ -75,9 +75,6 @@ pub struct Demand {
     /// Of `nodes`, those in a tab in front, by name.
     #[serde(default)]
     pub visible: std::collections::BTreeSet<String>,
-    /// The nodes debug display is on for, by name.
-    #[serde(default)]
-    pub debug: std::collections::BTreeSet<String>,
 }
 
 /// Whether the web UI computes browser nodes in the browser, and with how many web
@@ -226,7 +223,7 @@ pub struct Snapshot {
     /// Of the nodes which can be annotated.
     #[serde(default)]
     pub annotations: BTreeMap<NodeId, NodeAnnotations>,
-    /// What the nodes with debug display have displayed.
+    /// What the nodes with debug display have displayed in the main scope.
     #[serde(default)]
     pub displays: BTreeMap<NodeId, Display>,
     /// The contexts the UI it is for made (see [`crate::UiAction::SetContext`]),
@@ -275,6 +272,19 @@ pub struct ScopeSnapshot {
     /// The rows selected in data frames there.
     #[serde(default)]
     pub selected: Vec<Selected>,
+    /// The nodes debug display is turned on for in this scope, by name: it
+    /// holds there and in everything below (the scopes above may turn on
+    /// more).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub debug: std::collections::BTreeSet<String>,
+    /// The nodes debug display is on for there: those of `debug` and those the
+    /// scopes above it have on.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub debugged: std::collections::BTreeSet<String>,
+    /// What the nodes with debug display have displayed there (the state of
+    /// the instance the node is there, which contexts may share).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub displays: BTreeMap<NodeId, Display>,
 }
 
 /// A context below the root, as the UI which made it sees it.
@@ -301,6 +311,10 @@ pub struct ContextSnapshot {
     /// The records of the nodes which have some, for the key values there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotations: BTreeMap<NodeId, NodeAnnotations>,
+    /// What the nodes with debug display (on in the scope it is below) have
+    /// displayed there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub displays: BTreeMap<NodeId, Display>,
 }
 
 impl Snapshot {

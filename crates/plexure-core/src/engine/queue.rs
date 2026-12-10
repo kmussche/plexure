@@ -158,7 +158,7 @@ mod tests {
         Instance {
             node: NodeId(node),
             key: Key::default(),
-            debug: false,
+            debug: Vec::new(),
             browser: false,
         }
     }

@@ -521,3 +521,177 @@ fn rows_selected_in_a_child_set_its_values() {
     e.set_parameter_in(1, p.key, Some("8".into()));
     assert!(e.selected_in(1).is_empty());
 }
+
+/// The runs of `node` asked for with a place for what they display.
+fn debug_runs(e: &mut Engine, node: usize) -> Vec<RunId> {
+    let requests = e.take_requests();
+    let found = requests.iter().filter_map(|r| match r {
+        Request::Run {
+            run,
+            node: n,
+            debug: Some(_),
+            ..
+        } if *n == node => Some(*run),
+        _ => None,
+    });
+    found.collect()
+}
+
+/// A context below `parent`, showing `mix`.
+fn below(e: &mut Engine, id: ContextId, parent: ContextId, values: &[(ParamKey, &str)]) {
+    let values = super::contexts::values(values);
+    let set = e.set_context(id, parent, values, Priority::Foreground, BTreeSet::new());
+    set.unwrap();
+    e.set_demand_in(id, &names(&["mix"]));
+}
+
+#[test]
+fn debug_in_a_context_runs_the_node_there_and_below_it_without_a_cache_key() {
+    let mut e = waves(true);
+    finish(&mut e);
+    child(&mut e, 1, &[], Priority::Foreground);
+    child(&mut e, 2, &[], Priority::Foreground);
+    below(&mut e, 3, 1, &[]);
+    // Everyone shares the root's results.
+    assert!(finish(&mut e).is_empty());
+
+    // The scope says it for the context and for what is below it.
+    e.set_debug_in(1, &names(&["wave"]));
+    e.set_debug_in(3, &names(&["wave"]));
+    let runs = debug_runs(&mut e, WAVE);
+    // Where they agree on the values they share the run.
+    assert_eq!(runs.len(), 1);
+    e.displayed(runs[0], shown(1));
+    e.done(runs[0], output("w"));
+    finish(&mut e);
+    let (one, three) = (e.displays_in(1), e.displays_in(3));
+    assert_eq!(one[&NodeId(WAVE)].of, runs[0]);
+    assert_eq!(one, three);
+    // The sibling and the root keep nothing.
+    assert!(e.displays_in(2).is_empty());
+    assert!(e.displays().is_empty());
+    assert_eq!(e.debug_in(1), names(&["wave"]));
+
+    // Where it is on, results are not found again: the function is called.
+    e.set_parameter_in(1, FREQUENCY, Some("2".into()));
+    finish(&mut e);
+    e.set_parameter_in(1, FREQUENCY, Some("1".into()));
+    assert!(finish(&mut e).contains(&WAVE));
+    // Where it is not, they are taken from the cache.
+    e.set_parameter_in(2, FREQUENCY, Some("2".into()));
+    finish(&mut e);
+    e.set_parameter_in(2, FREQUENCY, Some("1".into()));
+    assert!(!finish(&mut e).contains(&WAVE));
+}
+
+#[test]
+fn a_context_joining_a_debugged_result_has_its_display_without_a_run() {
+    let mut e = waves(true);
+    finish(&mut e);
+    child(&mut e, 1, &[], Priority::Foreground);
+    e.set_debug_in(1, &names(&["wave"]));
+    let runs = debug_runs(&mut e, WAVE);
+    assert_eq!(runs.len(), 1);
+    e.displayed(runs[0], shown(1));
+    e.done(runs[0], output("w"));
+    finish(&mut e);
+    e.take_requests();
+
+    // A tab opened below it, which says it debugs too: nothing is computed.
+    below(&mut e, 2, 1, &[]);
+    e.set_debug_in(2, &names(&["wave"]));
+    assert!(debug_runs(&mut e, WAVE).is_empty());
+    assert_eq!(e.displays_in(2), e.displays_in(1));
+    assert_eq!(e.displays_in(2)[&NodeId(WAVE)].of, runs[0]);
+    // The display is not forgotten while one of them has it.
+    let source = e.displays_in(2)[&NodeId(WAVE)].source;
+    e.set_debug_in(1, &names(&[]));
+    assert!(e.displays_in(1).is_empty());
+    let forgotten = e.take_requests().into_iter().any(|r| match r {
+        Request::Forget { runs } => runs.contains(&source),
+        _ => false,
+    });
+    assert!(!forgotten);
+}
+
+#[test]
+fn contexts_with_other_values_keep_displays_of_their_own() {
+    let mut e = waves(false);
+    finish(&mut e);
+    child(&mut e, 1, &[(FREQUENCY, "2")], Priority::Foreground);
+    child(&mut e, 2, &[(FREQUENCY, "3")], Priority::Foreground);
+    finish(&mut e);
+    e.set_debug_in(1, &names(&["wave"]));
+    e.set_debug_in(2, &names(&["wave"]));
+    let runs = debug_runs(&mut e, WAVE);
+    assert_eq!(runs.len(), 2);
+    for &run in &runs {
+        e.displayed(run, shown(1));
+        e.done(run, output("w"));
+    }
+    finish(&mut e);
+    e.take_requests();
+    let (one, two) = (
+        e.displays_in(1)[&NodeId(WAVE)].clone(),
+        e.displays_in(2)[&NodeId(WAVE)].clone(),
+    );
+    assert_ne!(one.of, two.of);
+
+    // Turning it off in one drops only what that one displayed.
+    e.set_debug_in(1, &names(&[]));
+    assert!(e.displays_in(1).is_empty());
+    assert_eq!(e.displays_in(2)[&NodeId(WAVE)], two);
+    let forgotten: Vec<RunId> = e
+        .take_requests()
+        .into_iter()
+        .flat_map(|r| match r {
+            Request::Forget { runs } => runs,
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(forgotten.contains(&one.run) && forgotten.contains(&one.source));
+    assert!(!forgotten.contains(&two.run) && !forgotten.contains(&two.source));
+
+    // A context which is dropped takes its displays with it.
+    e.drop_context(2);
+    assert!(e.displays_in(2).is_empty());
+    let forgotten: Vec<RunId> = e
+        .take_requests()
+        .into_iter()
+        .flat_map(|r| match r {
+            Request::Forget { runs } => runs,
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(forgotten.contains(&two.run) && forgotten.contains(&two.source));
+}
+
+#[test]
+fn the_contexts_of_jobs_never_keep_displays() {
+    let mut e = waves(true);
+    finish(&mut e);
+    child(&mut e, 1, &[], Priority::Foreground);
+    e.set_debug_in(1, &names(&["wave"]));
+    let own = debug_runs(&mut e, WAVE);
+    e.done(own[0], output("w"));
+    finish(&mut e);
+    // A combination of a job below it, with other values, as the session makes
+    // it: it is told to keep displays, and does not.
+    let job = crate::FIRST_SESSION_CONTEXT;
+    let values = super::contexts::values(&[(FREQUENCY, "5")]);
+    e.set_context(job, 1, values, Priority::Background, BTreeSet::new())
+        .unwrap();
+    e.set_demand_in(job, &names(&["mix"]));
+    e.set_debug_in(job, &names(&["wave"]));
+    assert!(e.debug_in(job).is_empty());
+    let requests = e.take_requests();
+    let ran = requests
+        .iter()
+        .any(|r| matches!(r, Request::Run { node, debug: None, .. } if *node == WAVE));
+    assert!(ran);
+    assert!(
+        !requests
+            .iter()
+            .any(|r| matches!(r, Request::Run { debug: Some(_), .. }))
+    );
+}

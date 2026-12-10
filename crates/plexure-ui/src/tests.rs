@@ -3770,10 +3770,10 @@ fn the_rows_of_outputs_have_the_buttons_and_icons_which_were_chosen() {
 
     // Debug display ends both, as results are neither cached nor stored.
     let mut harness = started(&mock, &memory);
-    harness.state_mut().set_debug("answer", true);
+    debug_in_main(&mock, "answer", true);
     steps(&mut harness);
     assert!(harness.query_by_label("answer: cached").is_none());
-    harness.state_mut().set_debug("answer", false);
+    debug_in_main(&mock, "answer", false);
     steps(&mut harness);
     harness.get_by_label("answer: cached");
 
@@ -5847,24 +5847,35 @@ fn say(mock: &Mock, run: u64, count: u64, text: &str) {
         count,
         text: text.into(),
         figures: false,
+        dropped: 0,
     };
     mock.update(|s| s.engine.displayed(run, shown));
 }
 
-/// Clicks "Debug display" in the menu of `work`, and checks what it came to.
+/// Clicks "Debug display" in the menu of `work`, and checks what it came to in
+/// the scope shown.
 fn turn_debug(harness: &mut Harness<'static, PlexureApp>, of: &str, on: bool) {
     open_details(harness, of);
     harness.get_by_label("debug display of work").click();
     harness.run_steps(3);
-    assert_eq!(harness.state().debug.contains("work"), on);
+    let scope = harness.state().selected_scope().expect("a scope").clone();
+    assert_eq!(scope.debug.contains("work"), on);
+}
+
+/// Has debug display on for `work` in the main scope, as the session would.
+fn debug_in_main(mock: &Mock, name: &str, on: bool) {
+    mock.update(|s| {
+        let id = s.scopes.main_scope().expect("a main scope");
+        s.scopes.set_debug(id, name, on).unwrap();
+        s.scopes.apply_debug(&mut s.engine);
+    });
 }
 
 #[test]
-fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
+fn what_a_node_displays_is_listed_per_value_under_the_node_and_opened_in_a_tab() {
     let (mock, mut harness) = displaying();
     assert!(!has(&harness, "🐞 displays (0)"));
     turn_debug(&mut harness, "work", true);
-    // Under the node, collapsible.
     harness.get_by_label("🐞 displays (0)");
     // The node runs again, to display.
     let run = mock.run_of(0);
@@ -5873,7 +5884,15 @@ fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
 
     say(&mock, run, 2, "loss=1.5, steps=[1, 2]");
     steps(&mut harness);
-    harness.get_by_label("loss=1.5, steps=[1, 2]");
+    steps(&mut harness);
+    // A row for each value, with the button of its kind.
+    harness.get_by_label("🐞 displays (2)");
+    harness.get_by_label("'count'");
+    harness.get_by_label("1000 rows × 2 columns");
+    harness.get_by_label("show table of debug:work['frame']");
+    harness.get_by_label("show image of debug:work['picture']");
+    assert!(harness.query_by_label("show table of debug:work['count']").is_none());
+    // The row of the tree has the button for all of it.
     harness.get_by_label("show displays of work").click();
     steps(&mut harness);
     steps(&mut harness);
@@ -5891,12 +5910,15 @@ fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
     let next = mock.0.borrow().engine.displays()[&NodeId(0)].run;
     assert_ne!(next, shown);
     assert!(mock.0.borrow().value_queries.iter().all(|q| q.run == next));
-    harness.get_by_label("loss=1.2");
+    harness.get_by_label("🐞 displays (3)");
 
-    // What is in the tree opens like what a result has.
-    harness
-        .get_by_label("show table of debug:work['frame']")
-        .click();
+    // A table in the tree opens its tab, from the row under the node as from
+    // the tab of the tree.
+    let buttons: Vec<_> = harness
+        .query_all_by_label("show table of debug:work['frame']")
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    buttons[0].click();
     steps(&mut harness);
     assert_eq!(
         harness.state().shown_tables()[0].rows[0],
@@ -5907,7 +5929,24 @@ fn what_a_node_displays_is_listed_under_debug_and_opened_in_a_tab() {
 
     // Off, it is not listed.
     turn_debug(&mut harness, "work", false);
-    assert!(!has(&harness, "loss=1.2"));
+    assert!(!has(&harness, "🐞 displays (3)"));
+}
+
+#[test]
+fn values_not_kept_are_counted_at_the_end_of_the_rows() {
+    let (mock, mut harness) = displaying();
+    turn_debug(&mut harness, "work", true);
+    let run = mock.run_of(0);
+    let shown = plexure_core::Displayed {
+        count: 2,
+        text: "a=1".into(),
+        figures: false,
+        dropped: 3,
+    };
+    mock.update(|s| s.engine.displayed(run, shown));
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("(+3 not kept)");
 }
 
 #[test]
@@ -5920,7 +5959,7 @@ fn a_tab_of_displays_says_why_there_is_nothing_to_show() {
         figure: false,
     });
     steps(&mut harness);
-    harness.get_by_label("Debug display is off for this node.");
+    harness.get_by_label("Debug display is off for this node here.");
     turn_debug(&mut harness, "work", true);
     steps(&mut harness);
     assert!(has(&harness, "Waiting for the node to run…"));
@@ -5933,34 +5972,81 @@ fn a_tab_of_displays_says_why_there_is_nothing_to_show() {
 }
 
 #[test]
-fn debug_display_comes_back_after_a_restart_and_says_what_it_does_to_stored_results() {
+fn debug_display_says_what_it_does_to_stored_results() {
     let mut g = GraphBuilder::new();
     let node = g.add_node("work", None, vec![], "int").unwrap();
     g.nodes[node.0].storage = plexure_core::Storage {
         cache: true,
         ..plexure_core::Storage::default()
     };
-    let graph = g.build().unwrap();
-    let memory = Memory::default();
-    let mock = of_file(graph.clone());
-    let mut harness = started(&mock, &memory);
+    let (mock, mut harness) = connected(g.build().unwrap());
     assert!(!has(&harness, "details of work, with warnings"));
     turn_debug(&mut harness, "work", true);
     // Told to the session, which runs the node again with a place for it.
     assert!(mock.0.borrow().engine.displays().is_empty());
     open_details(&mut harness, "work, with warnings");
     harness.get_by_label_contains("neither taken from the cache");
-    drop(harness);
+}
 
-    let mock = of_file(graph);
-    let harness = started(&mock, &memory);
-    assert!(harness.state().debug.contains("work"));
-    harness.get_by_label("🐞 displays (0)");
-    // Not for another file.
-    mock.update(|s| s.graph_file = Some("b.py".into()));
-    let mut harness = harness;
+#[test]
+fn debug_display_is_turned_on_in_the_scope_shown_and_holds_below_it() {
+    let (mock, mut harness) = displaying();
+    new_scope(&mut harness);
+    // In the scope below, for it and what is below it, not for the one above.
+    turn_debug(&mut harness, "work", true);
+    let snapshot = harness.state().snapshot().clone();
+    let named = |name: &str| snapshot.scopes.iter().find(|s| s.name == name).unwrap().clone();
+    assert!(named("scope 2").debug.contains("work"));
+    assert!(named("Default").debug.is_empty() && named("Default").debugged.is_empty());
+    assert!(named("scope 2").debugged.contains("work"));
+    assert_eq!(
+        calls_starting(&mock, "debug"),
+        ["debug work true in 1"]
+    );
+    // It runs there, as the scope shows it: its own instance of the node.
+    let run = mock.run_of(0);
+    say(&mock, run, 1, "x=1");
     steps(&mut harness);
-    assert!(harness.state().debug.is_empty());
+    steps(&mut harness);
+    harness.get_by_label("🐞 displays (1)");
+    // The tab of what it displayed is a leaf of the scope, and reads from it.
+    harness.get_by_label("show displays of work").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(!has(&harness, "Debug display is off for this node here."));
+    let scope = harness.state().selected_scope().unwrap().clone();
+    let tab = (crate::value_view::debug_key("work"), 0);
+    let fixed = harness.state().trees[&tab].fixed.clone();
+    assert_eq!(fixed.scope, Some(scope.id));
+    assert_eq!(fixed.context(), Some(scope.context));
+    // Not in the scope above, which keeps using what it computed.
+    harness.get_by_label("go to Default").click();
+    steps(&mut harness);
+    assert!(!has(&harness, "🐞 displays (1)"));
+    assert!(mock.0.borrow().engine.displays().is_empty());
+}
+
+#[test]
+fn where_a_scope_above_has_debug_display_on_it_is_on_and_disabled_below() {
+    let (mock, mut harness) = displaying();
+    harness
+        .state_mut()
+        .row_items
+        .insert(crate::row_items::RowItem::Debug);
+    steps(&mut harness);
+    assert!(enabled(&harness, "debug display of work"));
+    debug_in_main(&mock, "work", true);
+    steps(&mut harness);
+    // On where it was turned on, and it is turned off there.
+    assert!(enabled(&harness, "debug display of work"));
+    new_scope(&mut harness);
+    assert!(!enabled(&harness, "debug display of work"));
+    let scope = harness.state().selected_scope().unwrap().clone();
+    assert!(scope.debug.is_empty() && scope.debugged.contains("work"));
+    harness.get_by_label("🐞 displays (0)");
+    harness.get_by_label("go to Default").click();
+    steps(&mut harness);
+    assert!(enabled(&harness, "debug display of work"));
 }
 
 #[test]
@@ -6128,7 +6214,6 @@ fn snapshots_bring_the_contexts_the_app_made() {
             graph_version: 0,
             nodes: ["bar".to_owned()].into(),
             visible: Default::default(),
-            debug: Default::default(),
             context: 1,
         },
     );
@@ -7411,22 +7496,6 @@ fn the_selected_scope_is_kept_with_the_file() {
         Some("scope 2")
     );
     assert!(has_tab(&harness, "📋 curves · scope 2"));
-}
-
-#[test]
-fn debug_display_is_of_the_main_scope_only() {
-    let (_mock, mut harness) = tab_values_graph();
-    harness
-        .state_mut()
-        .row_items
-        .insert(crate::row_items::RowItem::Debug);
-    steps(&mut harness);
-    assert!(enabled(&harness, "debug display of curves"));
-    new_scope(&mut harness);
-    assert!(!enabled(&harness, "debug display of curves"));
-    harness.get_by_label("go to Default").click();
-    steps(&mut harness);
-    assert!(enabled(&harness, "debug display of curves"));
 }
 
 /// Opens the menu of the tab with `title`.

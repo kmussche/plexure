@@ -18,7 +18,7 @@ use egui::{
 use plexure_core::database::unversioned;
 use plexure_core::{
     Choices, ContextId, Kind, Limits, NodeId, NodeState, Origin, Param, ParamKey, ParamState,
-    Progress, Run, ValueType, ViewKind,
+    Progress, Run, ValueQuery, ValueType, ViewKind,
 };
 use plexure_core::UiAction;
 
@@ -1118,8 +1118,7 @@ fn outputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight, width: f32)
                 });
             }
         }
-        // Of the main scope only.
-        if app.debug.contains(&label) && app.panel_context().is_none() {
+        if app.debugged_in(app.panel_context(), &label) {
             debug_entry(app, ui, id, width);
         }
     }
@@ -1131,7 +1130,7 @@ pub(crate) fn keeping(app: &PlexureApp, id: NodeId) -> (bool, bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return (false, false);
     };
-    if app.debug.contains(&node.name) {
+    if app.debugged_in(app.panel_context(), &node.name) {
         return (false, false);
     }
     let database = node.storage.persist && !app.snapshot.storing.disabled.contains_key(&id);
@@ -1497,7 +1496,7 @@ fn warnings(app: &PlexureApp, id: NodeId) -> Vec<String> {
         warnings.push(warning);
     }
     warnings.extend(app.snapshot.storing.warnings.get(&id).cloned());
-    if app.debug.contains(&node.name) && node.storage.any() {
+    if app.debugged_in(app.panel_context(), &node.name) && node.storage.any() {
         warnings.push(
             "Debug display is on: the results of this node are neither taken from \
              the cache or the database, nor kept there."
@@ -1688,7 +1687,12 @@ fn show_result_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32)
 /// The button showing the data frame of node `name` in a tab of the inputs'
 /// scope.
 fn scoped_table_button(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
-    let (tab, fixed) = app.in_scope(Tab::Table(Target::result(name)));
+    scoped_target_table(app, ui, Target::result(name));
+}
+
+/// Likewise for what is inside a result.
+fn scoped_target_table(app: &mut PlexureApp, ui: &mut Ui, target: Target) {
+    let (tab, fixed) = app.in_scope(Tab::Table(target));
     let Tab::Table(target) = tab else {
         return;
     };
@@ -1702,7 +1706,12 @@ fn scoped_table_button(app: &mut PlexureApp, ui: &mut Ui, name: &str) {
 
 /// Likewise for images and plots.
 fn scoped_image_button(app: &mut PlexureApp, ui: &mut Ui, name: &str, figure: bool) {
-    let (tab, fixed) = app.in_scope(Tab::Image(Target::result(name)));
+    scoped_target_image(app, ui, Target::result(name), figure);
+}
+
+/// Likewise for what is inside a result.
+fn scoped_target_image(app: &mut PlexureApp, ui: &mut Ui, target: Target, figure: bool) {
+    let (tab, fixed) = app.in_scope(Tab::Image(target));
     let Tab::Image(target) = tab else {
         return;
     };
@@ -1901,81 +1910,155 @@ fn value_button(app: &mut PlexureApp, ui: &mut Ui, node: String, what: &str) {
     }
 }
 
-/// Turns debug display on or off for a node.
+/// Turns debug display on or off for a node in the scope shown (and so below
+/// it). Where a scope above has it on, the entry is pressed and disabled, and
+/// says which: it is turned off there.
 fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
-    let (name, on) = (node.name.clone(), app.debug.contains(&node.name));
+    let name = node.name.clone();
+    let scope = app.selected_scope();
+    let from = scope.and_then(|scope| app.debug_from(scope, &name));
+    let here = scope.map(|s| s.id);
+    let own = from.is_some_and(|from| Some(from.id) == here);
+    let above = from.filter(|_| !own).map(|from| from.path.clone());
+    let on = from.is_some();
     let label = format!("debug display of {name}");
     let button = entry_button(compact, icons::DEBUG, "Debug display").selected(on);
-    if app.panel_context().is_some() {
+    if let Some(path) = above {
         let response = ui.add_enabled(false, button);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &label));
-        response.on_disabled_hover_text(
-            "Debug display is of the values of the main scope only: select it in Control",
-        );
+        response.on_disabled_hover_text(format!("on in {path}"));
         return;
     }
-    let hint = "Keep what this node shows with plexure.display() and show it under \
-                the node in Nodes. The node runs again, and while this is on its results are \
-                neither cached nor stored";
+    let hint = "Keep what this node shows with plexure.display() in this scope and \
+                below it, and show it under the node in Nodes. The node runs again \
+                there, and while this is on its results are neither cached nor stored";
     // Turning it off needs no session.
     if menu_entry(ui, on || app.can_compute(id), button, &label, hint) {
-        app.set_debug(&name, !on);
+        app.set_debug(ui.ctx(), &name, !on);
         ui.ctx().request_repaint();
     }
 }
 
-/// Under the row of a node debug display is on for, a collapsible with what it
-/// displayed and the button which shows it.
+/// The key of the tab of everything a node displayed, as a tab like others
+/// below the scope shown.
+fn debug_tab_button(app: &mut PlexureApp, ui: &mut Ui, node: &str) {
+    let (tab, fixed) = app.in_scope(Tab::Value((crate::value_view::debug_key(node), 0)));
+    let Tab::Value(key) = tab else {
+        return;
+    };
+    let open = app.trees.get(&key).is_some_and(|t| t.open);
+    let buttons = &mut app.value_buttons;
+    if show_icon_button(ui, buttons, open, icons::DEBUG, "displays", node) {
+        app.requests.push(Request {
+            fixed,
+            ..Request::new(Tab::Value(key), false)
+        });
+    }
+}
+
+/// The room a row under a node leaves at the left.
+const INDENT: f32 = 16.0;
+
+/// Under the row of a node debug display is on for, what it displayed: a row
+/// with the button which shows all of it in a tab, then a row per value, with
+/// its text and the button of its kind (a table, an image or a plot).
 fn debug_entry(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, width: f32) {
     let Some(node) = app.snapshot.graph.node(id) else {
         return;
     };
     let label = node.name.clone();
-    let count = app
-        .snapshot
-        .displays
-        .get(&id)
-        .map_or(0, |display| display.shown.count);
-    let title = format!("{} displays ({count})", icons::DEBUG);
-    egui::CollapsingHeader::new(title)
-        .id_salt((id.0, "debug"))
-        .default_open(true)
-        .show(ui, |ui| {
-            let gap = ui.spacing().item_spacing.x;
-            let room = ui.available_width().min(width);
-            let (row, _) = ui.allocate_exact_size(egui::vec2(room, ROW_HEIGHT), Sense::hover());
-            let columns =
-                |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
-            let show = columns(row.right() - BUTTON_WIDTH, row.right());
-            let text = columns(row.left(), show.left() - gap);
-            let display = app.snapshot.displays.get(&id).cloned();
-            cell(ui, (id.0, "debug value"), text, |ui| match &display {
-                Some(display) if display.shown.count > 0 => {
-                    let shown = first_line(&display.shown.text);
-                    let response = ui.add(egui::Label::new(&shown).truncate());
-                    response.on_hover_text(&display.shown.text);
-                }
-                _ => {
-                    let why = match crate::value_view::not_displayed(app, id) {
-                        NotThere::Computing(why) | NotThere::Gone(why) => why,
-                    };
-                    ui.weak(why);
-                }
-            });
-            cell(ui, (id.0, "debug show"), show, |ui| {
-                if display.is_some() {
-                    let key = (crate::value_view::debug_key(&label), 0);
-                    let open = app.trees.get(&key).is_some_and(|t| t.open);
-                    let buttons = &mut app.value_buttons;
-                    if show_icon_button(ui, buttons, open, icons::DEBUG, "displays", &label) {
-                        app.requests.push(Request::new(Tab::Value(key), false));
-                    }
-                }
-            });
+    let context = app.panel_context();
+    let display = app.displays_in(context).get(&id).cloned();
+    let gap = ui.spacing().item_spacing.x;
+    let room = ui.available_width().min(width);
+    let row = |ui: &mut Ui| {
+        let (row, _) = ui.allocate_exact_size(egui::vec2(room, ROW_HEIGHT), Sense::hover());
+        let columns = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, row.y_range());
+        let show = columns(row.right() - BUTTON_WIDTH, row.right());
+        let text = columns(row.left() + INDENT, show.left() - gap);
+        (text, show)
+    };
+    let shown = display.as_ref().filter(|d| d.shown.count > 0);
+    let (text, show) = row(ui);
+    let title = format!("{} displays ({})", icons::DEBUG, shown.map_or(0, |d| d.shown.count));
+    cell(ui, (id.0, "debug title"), text, |ui| {
+        ui.label(title);
+    });
+    cell(ui, (id.0, "debug show"), show, |ui| {
+        if display.is_some() {
+            debug_tab_button(app, ui, &label);
+        }
+    });
+    let Some(display) = shown else {
+        let (text, _) = row(ui);
+        let why = match crate::value_view::not_displayed(app, id, context) {
+            NotThere::Computing(why) | NotThere::Gone(why) => why,
+        };
+        cell(ui, (id.0, "debug none"), text, |ui| {
+            ui.weak(why);
         });
+        return;
+    };
+    let query = ValueQuery {
+        run: display.run,
+        path: Vec::new(),
+        offset: 0,
+    };
+    let page = app.values.get(query).as_deref().cloned();
+    let page = match page {
+        None => {
+            let (text, _) = row(ui);
+            cell(ui, (id.0, "debug loading"), text, |ui| {
+                ui.weak("…");
+            });
+            return;
+        }
+        Some(Err(error)) => {
+            let (text, _) = row(ui);
+            let color = ui.visuals().error_fg_color;
+            cell(ui, (id.0, "debug error"), text, |ui| {
+                ui.colored_label(color, error);
+            });
+            return;
+        }
+        Some(Ok(page)) => page,
+    };
+    let tab_key = crate::value_view::debug_key(&label);
+    for (index, item) in page.children.iter().enumerate() {
+        let (text, show) = row(ui);
+        let value = first_line(&item.text);
+        cell(ui, (id.0, "debug value", index), text, |ui| {
+            ui.label(RichText::new(&item.key).monospace().strong());
+            let response = ui.add(egui::Label::new(&value).truncate());
+            if value != item.text {
+                response.on_hover_text(&item.text);
+            }
+        });
+        let target = Target {
+            node: tab_key.clone(),
+            path: vec![index as u64],
+            label: item.label(&tab_key),
+            stored: false,
+            instance: 0,
+        };
+        cell(ui, (id.0, "debug button", index), show, |ui| {
+            if item.table.is_some() {
+                scoped_target_table(app, ui, target);
+            } else if let Some(image) = &item.image {
+                scoped_target_image(app, ui, target, image.figure);
+            }
+        });
+    }
+    if display.shown.dropped > 0 {
+        let (text, _) = row(ui);
+        let note = format!("(+{} not kept)", display.shown.dropped);
+        cell(ui, (id.0, "debug dropped"), text, |ui| {
+            ui.weak(note);
+        });
+    }
 }
 
 /// A warning triangle (drawn, as egui's fonts have no such glyph).

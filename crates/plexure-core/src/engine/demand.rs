@@ -18,11 +18,14 @@ pub(super) struct Demand {
     /// Nodes asked to be computed once in a context, until their inputs
     /// change: in the root lazy ones.
     wanted: BTreeSet<(ContextId, NodeId)>,
-    /// The names of the nodes whose displays are kept. Their results are neither
-    /// cached nor stored, as what a run displays is only there if it runs.
-    debug: BTreeSet<String>,
-    /// What those have displayed, by node.
-    displays: BTreeMap<NodeId, Display>,
+    /// The names of the nodes whose displays are kept in a context, by context
+    /// (not the contexts below it: whoever says which nodes keep their displays
+    /// names every context). Their results are neither cached nor stored, as
+    /// what a run displays is only there if it runs.
+    debug: BTreeMap<ContextId, BTreeSet<String>>,
+    /// What those have displayed, by context and node. Contexts which agree on
+    /// a node's values and keep its display share the run and what it shows.
+    displays: BTreeMap<(ContextId, NodeId), Display>,
 }
 
 impl Demand {
@@ -95,11 +98,23 @@ impl Demand {
         self.wanted.clear();
     }
 
-    /// Forgets what is in view and wanted in a context which is gone.
-    pub(super) fn drop_context(&mut self, context: ContextId) {
+    /// Forgets what is in view and wanted in a context which is gone, and what
+    /// it kept the displays of; returns what it had displayed.
+    pub(super) fn drop_context(&mut self, context: ContextId) -> Vec<Display> {
         self.demanded.remove(&context);
         self.visible.remove(&context);
         self.wanted.retain(|&(c, _)| c != context);
+        self.debug.remove(&context);
+        let shown: Vec<(ContextId, NodeId)> = self
+            .displays
+            .keys()
+            .filter(|(c, _)| *c == context)
+            .copied()
+            .collect();
+        shown
+            .into_iter()
+            .filter_map(|key| self.displays.remove(&key))
+            .collect()
     }
 
     /// Forgets what is in view in the contexts below the root but `main` (see
@@ -109,34 +124,88 @@ impl Demand {
         self.demanded.retain(|&c, _| kept(c));
         self.visible.retain(|&c, _| kept(c));
         self.wanted.retain(|&(c, _)| kept(c));
+        self.debug.retain(|&c, _| kept(c));
     }
 
-    /// Takes the names of the nodes which keep what they display: those which
-    /// were, if they are others than now.
-    pub(super) fn set_debug(&mut self, names: &BTreeSet<String>) -> Option<BTreeSet<String>> {
-        (self.debug != *names).then(|| std::mem::replace(&mut self.debug, names.clone()))
-    }
-
-    pub(super) fn is_debug(&self, name: &str) -> bool {
-        self.debug.contains(name)
-    }
-
-    /// Forgets what `node` displayed; returns the runs to have the worker forget.
-    pub(super) fn drop_display(&mut self, node: NodeId) -> Vec<RunId> {
-        match self.displays.remove(&node) {
-            Some(display) => vec![display.run, display.source],
-            None => Vec::new(),
+    /// Takes the names of the nodes which keep what they display in `context`:
+    /// those which did, if they are others than now.
+    pub(super) fn set_debug(
+        &mut self,
+        context: ContextId,
+        names: &BTreeSet<String>,
+    ) -> Option<BTreeSet<String>> {
+        let before = self.debug.get(&context).cloned().unwrap_or_default();
+        if before == *names {
+            return None;
         }
+        match names.is_empty() {
+            true => self.debug.remove(&context),
+            false => self.debug.insert(context, names.clone()),
+        };
+        Some(before)
     }
 
-    /// What nodes have displayed.
-    pub(super) fn displays(&self) -> &BTreeMap<NodeId, Display> {
-        &self.displays
+    pub(super) fn is_debug(&self, context: ContextId, name: &str) -> bool {
+        self.debug
+            .get(&context)
+            .is_some_and(|names| names.contains(name))
     }
 
-    /// What `node` has displayed now: what it displayed before.
-    pub(super) fn show(&mut self, node: NodeId, display: Display) -> Option<Display> {
-        self.displays.insert(node, display)
+    /// Whether any node keeps what it displays in `context`.
+    pub(super) fn is_debugging(&self, context: ContextId) -> bool {
+        self.debug.contains_key(&context)
+    }
+
+    /// The names of the nodes which keep what they display in `context`.
+    pub(super) fn debug(&self, context: ContextId) -> BTreeSet<String> {
+        self.debug.get(&context).cloned().unwrap_or_default()
+    }
+
+    /// Forgets what `node` displayed in `context`; returns what it was.
+    pub(super) fn drop_display(&mut self, context: ContextId, node: NodeId) -> Option<Display> {
+        self.displays.remove(&(context, node))
+    }
+
+    /// What nodes have displayed in `context`.
+    pub(super) fn displays(&self, context: ContextId) -> BTreeMap<NodeId, Display> {
+        let shown = self.displays.range((context, NodeId(0))..);
+        let of_it = shown.take_while(|((c, _), _)| *c == context);
+        of_it.map(|(&(_, node), d)| (node, d.clone())).collect()
+    }
+
+    /// What `node` displayed in `context`.
+    pub(super) fn display(&self, context: ContextId, node: NodeId) -> Option<&Display> {
+        self.displays.get(&(context, node))
+    }
+
+    /// What some context has displayed in the run `run`, of `node`.
+    pub(super) fn display_of(&self, node: NodeId, run: RunId) -> Option<&Display> {
+        let shown = self.displays.iter();
+        let mut found = shown.filter(|((_, n), d)| *n == node && d.of == run);
+        found.next().map(|(_, d)| d)
+    }
+
+    /// What `node` has displayed now in `context`: what it displayed before.
+    pub(super) fn show(
+        &mut self,
+        context: ContextId,
+        node: NodeId,
+        display: Display,
+    ) -> Option<Display> {
+        self.displays.insert((context, node), display)
+    }
+
+    /// Whether any display is made of the run `run`, as the tree of it or what
+    /// the worker keeps it as.
+    pub(super) fn uses(&self, run: RunId) -> bool {
+        let uses = |d: &Display| d.run == run || d.source == run;
+        self.displays.values().any(uses)
+    }
+
+    /// Whether a display of `run` has figures in it.
+    pub(super) fn has_figures_of(&self, run: RunId) -> bool {
+        let figures = |d: &&Display| d.of == run && d.shown.figures;
+        self.displays.values().find(figures).is_some()
     }
 
     pub(super) fn clear_displays(&mut self) {

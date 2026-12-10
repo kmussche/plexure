@@ -231,7 +231,6 @@ struct Demanded {
     nodes: BTreeSet<String>,
     /// The nodes in a tab in front.
     visible: BTreeSet<String>,
-    debug: BTreeSet<String>,
 }
 
 /// Application state of the Plexure UI.
@@ -241,9 +240,6 @@ pub struct PlexureApp {
     received: f64,
     /// What [`Backend::demand`] was last told.
     demanded: Option<Demanded>,
-    /// The nodes debug display is on for, by name: what they display with
-    /// `plexure.display` is kept and shown.
-    debug: BTreeSet<String>,
     layout: Layout,
     /// Where every box of the graph is, whether the layout put it there or the user
     /// moved it. A box which is in it stays where it was when the graph is laid out
@@ -380,7 +376,6 @@ impl Default for PlexureApp {
             snapshot: Snapshot::default(),
             received: 0.0,
             demanded: None,
-            debug: BTreeSet::new(),
             layout: Layout::default(),
             placed: HashMap::new(),
             scene_rect: Rect::ZERO,
@@ -523,7 +518,6 @@ impl PlexureApp {
             self.tables.clear();
             self.images.clear();
             self.trees.clear();
-            self.debug.clear();
             self.scopes = scopes::Scopes::default();
             self.plugins.iter_mut().for_each(|p| p.clear());
             self.values.clear();
@@ -570,8 +564,13 @@ impl PlexureApp {
                 NodeState::Done { run, .. } => Some(*run),
                 _ => None,
             })
-            // What nodes displayed.
+            // What nodes displayed, there and in the scopes and tabs.
             .chain(self.snapshot.displays.values().map(|d| d.run))
+            .chain(
+                (self.snapshot.scopes.iter().flat_map(|s| s.displays.values()))
+                    .chain(self.snapshot.contexts.iter().flat_map(|c| c.displays.values()))
+                    .map(|d| d.run),
+            )
             // Trees keep showing these until their new results are there.
             .chain(drawn)
             .collect();
@@ -1326,10 +1325,9 @@ impl PlexureApp {
             graph_version: self.snapshot.graph_version,
             nodes,
             visible,
-            debug: self.debug.clone(),
         };
         // Nothing to say, unless something was said before.
-        let nothing = demand.nodes.is_empty() && demand.visible.is_empty() && demand.debug.is_empty();
+        let nothing = demand.nodes.is_empty() && demand.visible.is_empty();
         if self.demanded.is_none() && nothing {
             return;
         }
@@ -1342,7 +1340,6 @@ impl PlexureApp {
                     graph_version: demand.graph_version,
                     nodes: demand.nodes.clone(),
                     visible: demand.visible.clone(),
-                    debug: demand.debug.clone(),
                     context: ROOT_CONTEXT,
                 },
             );
@@ -1392,15 +1389,6 @@ impl PlexureApp {
             .flatten()
             .chain(plugins.flatten())
             .collect()
-    }
-
-    /// Turns debug display on or off for a node, by name.
-    pub(crate) fn set_debug(&mut self, node: &str, on: bool) {
-        if on {
-            self.debug.insert(node.to_owned());
-        } else {
-            self.debug.remove(node);
-        }
     }
 
     /// Notes that the tab was closed. Of the tabs of one thing, the first is

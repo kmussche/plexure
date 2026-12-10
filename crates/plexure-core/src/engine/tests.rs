@@ -2792,6 +2792,7 @@ fn shown(count: u64) -> Displayed {
         count,
         text: format!("{count} things"),
         figures: false,
+        dropped: 0,
     }
 }
 

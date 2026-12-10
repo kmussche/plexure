@@ -541,8 +541,8 @@ mod web {
     /// Batches of the server's log not yet handed to the app.
     type Logs = Rc<RefCell<Vec<LogBatch>>>;
     /// The last demand of the root: the version of the graph it is of, the nodes in
-    /// view, those in a tab in front, and those debugged.
-    type LastDemand = (u64, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
+    /// view, and those in a tab in front.
+    type LastDemand = (u64, BTreeSet<String>, BTreeSet<String>);
     type Runs = Rc<RefCell<Vec<RunBatch>>>;
 
     /// The stream of events of the server, which says what to show. Dropping it
@@ -821,14 +821,13 @@ mod web {
 
         /// Tells the server what is in view.
         fn post_demand(&mut self, ctx: &Context) {
-            let Some((graph_version, nodes, visible, debug)) = self.demand.clone() else {
+            let Some((graph_version, nodes, visible)) = self.demand.clone() else {
                 return;
             };
             let demand = UiAction::Demand {
                 graph_version,
                 nodes,
                 visible,
-                debug,
                 context: ROOT_CONTEXT,
             };
             self.post(demand, ctx);
@@ -1085,18 +1084,11 @@ mod web {
                     graph_version,
                     nodes,
                     visible,
-                    debug,
                     context: ROOT_CONTEXT,
                 } => {
                     self.browser.follower.set_demand(nodes);
                     self.browser.follower.set_visible(visible);
-                    self.browser.follower.set_debug(debug);
-                    self.demand = Some((
-                        *graph_version,
-                        nodes.clone(),
-                        visible.clone(),
-                        debug.clone(),
-                    ));
+                    self.demand = Some((*graph_version, nodes.clone(), visible.clone()));
                 }
                 // This browser tab's own results.
                 UiAction::Recompute {

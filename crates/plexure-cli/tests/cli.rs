@@ -284,7 +284,6 @@ def costly() -> dict:
         graph_version: snapshot.graph_version,
         nodes: nodes.iter().map(|&n| n.to_owned()).collect(),
         visible: Default::default(),
-        debug: Default::default(),
     };
     session.join(1);
     session.join(2);
@@ -1003,7 +1002,6 @@ async fn contexts_are_those_of_a_client_and_go_with_it() {
         graph_version: session.snapshot().graph_version,
         nodes: ["double".to_owned()].into(),
         visible: Default::default(),
-        debug: Default::default(),
         context: 1,
     };
     send(&router, post(1, demand)).await;
@@ -1844,15 +1842,8 @@ def work(n: int = 3) -> int:
     let snapshot = wait_until(&session, |s| finished(s, "work"));
     // Nothing is kept unless asked.
     assert!(snapshot.displays.is_empty());
-    let version = snapshot.graph_version;
-    let debug = |names: &[&str]| Demand {
-        client: 0,
-        graph_version: version,
-        nodes: Default::default(),
-        visible: Default::default(),
-        debug: names.iter().map(|&n| n.to_owned()).collect(),
-    };
-    session.demand(debug(&["work"]));
+    let main = scope(&snapshot, "/Default").id;
+    session.set_debug(main, "work", true).unwrap();
     let snapshot = wait_until(&session, |s| {
         s.displays.values().any(|d| d.shown.count == 4) && finished(s, "work")
     });
@@ -1908,12 +1899,84 @@ def work(n: int = 3) -> int:
     assert!(data.page.is_err());
 
     // Without debug display what was displayed is dropped and nothing computes again.
-    session.demand(debug(&[]));
+    session.set_debug(main, "work", false).unwrap();
     let snapshot = wait_until(&session, |s| s.displays.is_empty());
     assert!(matches!(node(&snapshot, "work"), NodeState::Done { .. }));
     let (_, _, body) = send(&router, fetch(next.run)).await;
     let data: ValueData = serde_json::from_slice(&body).unwrap();
     assert!(data.page.is_err());
+}
+
+#[test]
+fn debug_display_in_a_scope_holds_below_it_and_is_kept_with_the_file() {
+    let code = "
+import plexure
+from plexure import node
+
+@node()
+def work(n: int = 3) -> int:
+    plexure.display(n, 'n')
+    return n
+";
+    let path = script(code);
+    let database = path.with_file_name("results.sqlite3");
+    let new_session = || {
+        let session = Session::new(source(path.clone()).with_database(Some(database.clone())));
+        session.wait_loaded();
+        session
+    };
+    let session = new_session();
+    let snapshot = wait_until(&session, |s| finished(s, "work"));
+    let main = scope(&snapshot, "/Default").id;
+    let main_run = match node(&snapshot, "work") {
+        NodeState::Done { run, .. } => *run,
+        other => panic!("{other:?}"),
+    };
+    let tuning = session.create_scope(Some(main), "tuning").unwrap();
+    let fine = session.create_scope(Some(tuning), "fine").unwrap();
+    let sibling = session.create_scope(Some(main), "other").unwrap();
+    session.set_debug(tuning, "work", true).unwrap();
+    let snapshot = session.snapshot();
+    assert!(scope(&snapshot, "/Default/tuning").debug.contains("work"));
+    assert!(scope(&snapshot, "/Default/tuning/fine").debug.is_empty());
+    assert!(scope(&snapshot, "/Default/tuning/fine").debugged.contains("work"));
+    assert!(scope(&snapshot, "/Default").debugged.is_empty());
+    let work = ["work".to_owned()];
+    for id in [tuning, fine, sibling] {
+        let context = plexure_core::ScopeTree::context(id);
+        session.demand_in(0, context, work.clone().into(), Default::default());
+    }
+    let snapshot = wait_until(&session, |s| {
+        let shows = |path: &str| scope(s, path).displays.values().any(|d| d.shown.count == 1);
+        shows("/Default/tuning") && shows("/Default/tuning/fine")
+    });
+    // Below the scope, in it and where it is below that; not where it is not.
+    assert!(scope(&snapshot, "/Default").displays.is_empty());
+    assert!(snapshot.displays.is_empty());
+    assert!(scope(&snapshot, "/Default/other").displays.is_empty());
+    // The main scope kept its result, which did not run again.
+    assert!(matches!(node(&snapshot, "work"), NodeState::Done { run, .. } if *run == main_run));
+    // Scopes agreeing on the values and both debugging share the run.
+    let of = |path: &str| scope(&snapshot, path).displays.values().next().unwrap().of;
+    assert_eq!(of("/Default/tuning"), of("/Default/tuning/fine"));
+    // Nothing of the sibling keeps displays: it uses the result of the main one.
+    drop(session);
+
+    // Kept with the scopes.
+    let session = new_session();
+    let snapshot = session.snapshot();
+    assert!(scope(&snapshot, "/Default/tuning").debug.contains("work"));
+    assert!(scope(&snapshot, "/Default/tuning/fine").debugged.contains("work"));
+    let context = scope(&snapshot, "/Default/tuning").context;
+    session.demand_in(0, context, work.into(), Default::default());
+    let snapshot = wait_until(&session, |s| {
+        scope(s, "/Default/tuning").displays.values().any(|d| d.shown.count == 1)
+    });
+    assert!(snapshot.displays.is_empty());
+    // Off there, what it displayed goes with it, and nothing else does.
+    session.set_debug(tuning, "work", false).unwrap();
+    let snapshot = wait_until(&session, |s| scope(s, "/Default/tuning").displays.is_empty());
+    assert!(scope(&snapshot, "/Default/tuning").debugged.is_empty());
 }
 
 #[test]
@@ -4224,7 +4287,6 @@ fn what_any_ui_has_in_front_is_computed_first() {
         graph_version: version,
         nodes: Default::default(),
         visible: [node.to_owned()].into(),
-        debug: Default::default(),
     };
     // Two UIs, each with a tab in front: both count.
     session.join(1);

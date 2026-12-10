@@ -49,7 +49,6 @@ struct Wanted {
     nodes: BTreeSet<String>,
     /// Of those, the ones in a tab in front.
     visible: BTreeSet<String>,
-    debug: BTreeSet<String>,
 }
 
 /// The nodes a UI has in view in a context, by name, and of those the ones in a
@@ -249,9 +248,16 @@ impl Computed {
         (nodes, visible)
     }
 
+    /// Tells the engine which nodes keep what they display in each of the
+    /// contexts: those a scope has on, in it and below it.
+    fn apply_debug(&mut self) {
+        self.scopes.apply_debug(self.driver.engine_mut());
+    }
+
     /// Tells the engine what the clients have in view in the scopes, but the
     /// main one, which the state tells with what is in view in the root.
     fn apply_scope_demands(&mut self) {
+        self.apply_debug();
         let main = self.contexts.main();
         let scopes = &self.scopes;
         for demands in self.scope_demands.values_mut() {
@@ -648,14 +654,12 @@ impl State {
             of_it().flat_map(|w| w.nodes.iter().cloned()).collect();
         let mut visible: BTreeSet<String> =
             of_it().flat_map(|w| w.visible.iter().cloned()).collect();
-        let debug = of_it().flat_map(|w| w.debug.iter().cloned()).collect();
         // The main scope is the root, and a UI may name it as a scope.
         let (nodes, in_front) = self.shown.scope_demand(self.shown.contexts.main());
         demanded.extend(nodes);
         visible.extend(in_front);
         self.shown.engine_mut().set_demand(&demanded);
         self.shown.engine_mut().set_visible(&visible);
-        self.shown.engine_mut().set_debug(&debug);
         self.shown.apply_scope_demands();
     }
 
@@ -1038,7 +1042,6 @@ impl Session {
             version,
             nodes: demand.nodes,
             visible: demand.visible,
-            debug: demand.debug,
         };
         state.demands.insert(demand.client, wanted);
         if version == state.shown.graph_version {
@@ -1132,6 +1135,8 @@ impl Session {
             driver, contexts, ..
         } = &mut state.shown;
         let set = contexts.set(driver.engine_mut(), client, id, parent, values);
+        // It keeps the displays of the scope it is below.
+        state.shown.apply_debug();
         self.inner.publish(&mut state);
         set.map(|_| ())
     }
@@ -1185,6 +1190,12 @@ impl Session {
     /// top).
     pub fn move_scope(&self, id: ScopeId, parent: Option<ScopeId>) -> Result<(), String> {
         self.edit_scopes(|scopes, _, _| scopes.move_to(id, parent))
+    }
+
+    /// Turns debug display on or off for the node called `node` in scope `id`
+    /// and everything below it.
+    pub fn set_debug(&self, id: ScopeId, node: &str, on: bool) -> Result<(), String> {
+        self.edit_scopes(|scopes, _, _| scopes.set_debug(id, node, on))
     }
 
     /// Deletes scope `id`. The scopes and the contexts of the UIs below it move
@@ -2497,16 +2508,13 @@ impl Session {
                 graph_version,
                 nodes,
                 visible,
-                debug,
                 context: ROOT_CONTEXT,
             } => self.demand(Demand {
                 client,
                 graph_version,
                 nodes,
                 visible,
-                debug,
             }),
-            // Debug display is of the root only.
             UiAction::Demand {
                 nodes,
                 visible,
@@ -2538,6 +2546,11 @@ impl Session {
             UiAction::DeleteScope { id } => {
                 if let Err(why) = self.delete_scope(id) {
                     eprintln!("error: scope {id}: {why}");
+                }
+            }
+            UiAction::SetDebug { scope, node, on } => {
+                if let Err(why) = self.set_debug(scope, &node, on) {
+                    eprintln!("error: scope {scope}: {why}");
                 }
             }
             UiAction::SaveJob { job, freeze } => {
@@ -2777,7 +2790,7 @@ fn snapshot_of(state: &State, client: Option<u64>) -> Snapshot {
         params: shown.engine().params(),
         selected: shown.engine().selected().to_vec(),
         annotations: shown.driver.annotation_views(),
-        displays: shown.engine().displays().clone(),
+        displays: shown.engine().displays(),
         nodes: shown.engine().node_states().to_vec(),
         cached: shown.engine().cached(),
         flushes: shown.engine().flushes().clone(),

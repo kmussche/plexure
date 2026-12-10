@@ -319,12 +319,16 @@ pub(crate) fn not_done_in(
 }
 
 /// Why `node` has nothing displayed to show.
-pub(crate) fn not_displayed(app: &PlexureApp, id: plexure_core::NodeId) -> NotThere {
+pub(crate) fn not_displayed(
+    app: &PlexureApp,
+    id: plexure_core::NodeId,
+    context: Option<ContextId>,
+) -> NotThere {
     let name = app.snapshot.graph.node(id).map_or("", |n| n.name.as_str());
-    if !app.debug.contains(name) {
-        return NotThere::Gone("Debug display is off for this node.".into());
+    if !app.debugged_in(context, name) {
+        return NotThere::Gone("Debug display is off for this node here.".into());
     }
-    match app.snapshot.nodes.get(id.0) {
+    match app.state_in(id, context) {
         Some(
             NodeState::Pending
             | NodeState::Running { .. }
@@ -391,8 +395,8 @@ pub(crate) fn target_item(
         return Ok((stored.revision, item));
     }
     let run = if debug {
-        let Some(display) = app.snapshot.displays.get(&id) else {
-            return Err(not_displayed(app, id));
+        let Some(display) = app.displays_in(context).get(&id) else {
+            return Err(not_displayed(app, id, context));
         };
         display.run
     } else {
@@ -490,11 +494,11 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, tree_key: &TreeKey) {
         .map(|n| n.id);
     // What the node displayed is there until the node displays something else.
     let displayed = id
-        .and_then(|id| app.snapshot.displays.get(&id))
+        .and_then(|id| app.displays_in(context).get(&id))
         .map(|d| d.run)
         .filter(|_| debug);
     let not_there = |app: &PlexureApp, id| match debug {
-        true => not_displayed(app, id),
+        true => not_displayed(app, id, context),
         false => not_done_in(app, id, context),
     };
     // A result which is not a tree is shown as text, also while it is computed
@@ -571,7 +575,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, tree_key: &TreeKey) {
             }
         }
         (_, Some(id)) if debug => {
-            let (NotThere::Computing(why) | NotThere::Gone(why)) = not_displayed(app, id);
+            let (NotThere::Computing(why) | NotThere::Gone(why)) = not_displayed(app, id, context);
             ui.weak(why);
         }
         (_, Some(id)) => {

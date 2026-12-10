@@ -22,7 +22,7 @@ use crate::tab_values::{Fixed, FixedValues};
 use crate::value_view::Target;
 use egui::containers::menu::SubMenuButton;
 use egui::{RichText, Ui};
-use plexure_core::{ContextId, ParamKey, ROOT_CONTEXT, ScopeSnapshot, UiAction};
+use plexure_core::{ContextId, NodeId, ParamKey, ROOT_CONTEXT, ScopeSnapshot, UiAction};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use plexure_core::ScopeId;
@@ -134,6 +134,82 @@ impl PlexureApp {
     pub(crate) fn setter_context(&self, scope: Option<ScopeId>) -> ContextId {
         let scope = scope.and_then(|id| self.scope(id));
         scope.map_or(ROOT_CONTEXT, address)
+    }
+
+    /// The scope which `context` is, or is below: a context of a tab is below
+    /// its scope. `None` is the main scope, which the fields of the snapshot
+    /// are, and the root of the tabs.
+    pub(crate) fn scope_at(&self, context: Option<ContextId>) -> Option<&ScopeSnapshot> {
+        let mut at = context.filter(|&c| c != ROOT_CONTEXT);
+        // Not forever, if the session were to say a context is its own parent.
+        for _ in 0..=self.snapshot.contexts.len() {
+            let Some(id) = at else {
+                return self.main_scope();
+            };
+            if let Some(scope) = self.snapshot.scopes.iter().find(|s| s.context == id) {
+                return Some(scope);
+            }
+            at = (self.snapshot.contexts.iter().find(|c| c.id == id))
+                .map(|c| c.parent)
+                .filter(|&p| p != ROOT_CONTEXT);
+        }
+        None
+    }
+
+    /// The scope which turned debug display on for the node `name` in what
+    /// `scope` is or is below: the closest one, which is `scope` itself if it
+    /// did, else one above it.
+    pub(crate) fn debug_from<'a>(
+        &'a self,
+        scope: &'a ScopeSnapshot,
+        name: &str,
+    ) -> Option<&'a ScopeSnapshot> {
+        let mut at = Some(scope);
+        for _ in 0..=self.snapshot.scopes.len() {
+            let here = at?;
+            if here.debug.contains(name) {
+                return Some(here);
+            }
+            at = here.parent.and_then(|id| self.scope(id));
+        }
+        None
+    }
+
+    /// Whether the node `name` keeps what it displays in `context` (see
+    /// [`Self::scope_at`]): debug display is on for it in the scope or above.
+    pub(crate) fn debugged_in(&self, context: Option<ContextId>, name: &str) -> bool {
+        let scope = self.scope_at(context);
+        scope.is_some_and(|scope| self.debug_from(scope, name).is_some())
+    }
+
+    /// What the nodes with debug display have displayed in a context of the
+    /// app (or a scope), `None` for the main scope.
+    pub(crate) fn displays_in(
+        &self,
+        context: Option<ContextId>,
+    ) -> &std::collections::BTreeMap<NodeId, plexure_core::Display> {
+        let tab = context.and_then(|c| self.snapshot.contexts.iter().find(|s| s.id == c));
+        let scope = context.and_then(|c| self.snapshot.scopes.iter().find(|s| s.context == c));
+        match (tab, scope) {
+            (Some(found), _) => &found.displays,
+            (None, Some(found)) => &found.displays,
+            (None, None) => &self.snapshot.displays,
+        }
+    }
+
+    /// Turns debug display on or off for the node `name` in the scope shown,
+    /// which holds below it too. Where it is on in a scope above, it is turned
+    /// off there.
+    pub(crate) fn set_debug(&mut self, ctx: &egui::Context, name: &str, on: bool) {
+        let Some(scope) = self.selected_scope().map(|s| s.id) else {
+            return;
+        };
+        let action = UiAction::SetDebug {
+            scope,
+            node: name.to_owned(),
+            on,
+        };
+        self.send_scope_action(ctx, action);
     }
 
     /// Shows scope `id` in the inputs.

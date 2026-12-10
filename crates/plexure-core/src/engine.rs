@@ -8,6 +8,7 @@
 //! share. It runs nothing itself: it emits [`Request`]s for a worker and is told
 //! the outcomes, so it needs no Python, threads or clock.
 
+use crate::FIRST_SESSION_CONTEXT;
 use crate::cache::DataSource;
 use crate::cache::{Entry, Key};
 use crate::database::{self, Database};
@@ -484,23 +485,24 @@ impl Engine {
         self.runs.note_ended(active, outcome);
     }
 
-    /// Has the worker forget what a run displayed, unless it is what is shown. A
-    /// run which displayed nothing replaces what an earlier one did.
+    /// Has the worker forget what a run displayed, unless it is what is shown.
+    /// A run which displayed nothing replaces what an earlier one did, in the
+    /// contexts which resolve the node to the instance it ran for.
     fn end_display(&mut self, active: &Active) {
         let Some(source) = active.debug else {
             return;
         };
-        if self
-            .displays()
-            .get(&active.node)
-            .is_some_and(|d| d.source == source)
-        {
+        if self.demand.uses(source) {
             return;
         }
-        let mut runs = vec![source];
+        let mut dropped = Vec::new();
         if !active.stale {
-            runs.extend(self.drop_display(active.node));
+            for context in self.instances.resolving(&active.instance) {
+                dropped.extend(self.drop_display(context, active.node));
+            }
         }
+        let mut runs = vec![source];
+        runs.extend(self.unused_displays(dropped));
         self.requests.push(Request::Forget { runs });
     }
 
@@ -609,12 +611,28 @@ impl Engine {
     }
 
     /// Says which nodes keep what they display (in the main context), by name.
-    /// Computes those which are new to it again, and what depends on them, as
-    /// their results lack it.
+    /// See [`Self::set_debug_in`].
     pub fn set_debug(&mut self, names: &BTreeSet<String>) {
-        let Some(old) = self.demand.set_debug(names) else {
+        self.set_debug_in(self.main, names);
+    }
+
+    /// Says which nodes keep what they display in `context`, by name: not in
+    /// the contexts below it, which are told apart (a session names those
+    /// below a scope which keeps them too). Computes those which are new to
+    /// it again there, and what depends on them, as their results lack it.
+    /// Contexts which agree on the values of a node and both keep its display
+    /// share the run. Jobs (the session's own contexts) and hidden contexts
+    /// never keep displays, so that what they compute is stored as usual.
+    pub fn set_debug_in(&mut self, context: ContextId, names: &BTreeSet<String>) {
+        if context >= FIRST_SESSION_CONTEXT {
+            return;
+        }
+        let Some(old) = self.demand.set_debug(context, names) else {
             return;
         };
+        if !self.contexts.contains(context) {
+            return;
+        }
         let mut again = BTreeSet::new();
         let mut dropped = Vec::new();
         let nodes: Vec<(NodeId, bool, bool)> = self
@@ -624,54 +642,101 @@ impl Engine {
             .map(|n| (n.id, old.contains(&n.name), names.contains(&n.name)))
             .collect();
         for (node, was, is) in nodes {
-            if !self.owns(node) || was == is {
+            if !self.owns_in(context, node) || was == is {
                 continue;
             }
             if is {
-                again.extend(self.with_downstream(self.here(), node));
+                again.extend(self.with_downstream(context, node));
             } else {
-                dropped.extend(self.drop_display(node));
+                dropped.extend(self.drop_display(context, node));
             }
         }
-        if !dropped.is_empty() {
-            self.requests.push(Request::Forget { runs: dropped });
+        let unused = self.unused_displays(dropped);
+        if !unused.is_empty() {
+            self.requests.push(Request::Forget { runs: unused });
         }
-        // The main context has other instances of them now; others keep theirs.
-        self.let_go(self.main, again);
+        // The context has other instances of them now; others keep theirs.
+        self.let_go(context, again);
         self.schedule();
     }
 
-    /// Whether what `node` displays is kept: debug display is on for it, and this
-    /// engine computes it.
-    fn is_debugged(&self, node: NodeId) -> bool {
-        self.owns(node)
+    /// The nodes which keep what they display in `context`, by name.
+    pub fn debug_in(&self, context: ContextId) -> BTreeSet<String> {
+        self.demand.debug(context)
+    }
+
+    /// Whether what `node` displays is kept in `context`: debug display is on
+    /// for it there, and this engine computes it.
+    fn is_debugged_in(&self, context: ContextId, node: NodeId) -> bool {
+        self.owns_in(context, node)
             && self
                 .graph
                 .node(node)
-                .is_some_and(|n| self.demand.is_debug(&n.name))
+                .is_some_and(|n| self.demand.is_debug(context, &n.name))
     }
 
-    /// Forgets what `node` displayed; returns the runs to have the worker forget.
-    fn drop_display(&mut self, node: NodeId) -> Vec<RunId> {
-        self.demand.drop_display(node)
+    /// The nodes debug display is on for in `context` among `node` and what it
+    /// takes its results from, which an instance of it tells apart.
+    fn debugged_upstream(&self, context: ContextId, node: NodeId) -> Vec<NodeId> {
+        if !self.demand.is_debugging(context) {
+            return Vec::new();
+        }
+        let upstream = self.chosen.graph(context).upstream_nodes(node);
+        let found = upstream.into_iter().chain([node]);
+        let mut found: Vec<NodeId> = found
+            .filter(|&n| self.is_debugged_in(context, n))
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
-    /// What nodes have displayed.
-    pub fn displays(&self) -> &BTreeMap<NodeId, Display> {
-        self.demand.displays()
+    /// Forgets what `node` displayed in `context`; returns the display it was.
+    fn drop_display(&mut self, context: ContextId, node: NodeId) -> Option<Display> {
+        self.demand.drop_display(context, node)
+    }
+
+    /// Of displays which are no longer kept, the runs of them which no display
+    /// kept still is made of, for the worker to forget.
+    fn unused_displays(&self, dropped: impl IntoIterator<Item = Display>) -> Vec<RunId> {
+        let mut runs: Vec<RunId> = dropped
+            .into_iter()
+            .flat_map(|d| [d.run, d.source])
+            .collect();
+        runs.sort_unstable();
+        runs.dedup();
+        runs.retain(|&run| !self.demand.uses(run));
+        runs
+    }
+
+    /// What nodes have displayed in the main context.
+    pub fn displays(&self) -> BTreeMap<NodeId, Display> {
+        self.displays_in(self.here())
+    }
+
+    /// What nodes have displayed in `context`.
+    pub fn displays_in(&self, context: ContextId) -> BTreeMap<NodeId, Display> {
+        self.demand.displays(context)
     }
 
     /// A run, which was asked to keep what it displays, has displayed something
-    /// new.
+    /// new: in every context which resolves its node to the instance it is for
+    /// and keeps its display.
     pub fn displayed(&mut self, run: RunId, shown: Displayed) {
         let Some(active) = self.runs.get(run) else {
             return;
         };
-        let (node, stale) = (active.node, active.stale);
+        let (node, stale, instance) = (active.node, active.stale, active.instance.clone());
         let Some(source) = active.debug else {
             return;
         };
-        if stale || !self.is_debugged(node) {
+        if stale {
+            return;
+        }
+        let contexts: Vec<ContextId> = (self.instances.resolving(&instance).into_iter())
+            .filter(|&context| self.is_debugged_in(context, node))
+            .collect();
+        if contexts.is_empty() {
             return;
         }
         // Fetched anew by those who look at it, which asks for another run.
@@ -686,11 +751,13 @@ impl Engine {
             of: run,
             shown,
         };
-        if let Some(old) = self.demand.show(node, display) {
-            let mut runs = vec![old.run];
-            if old.source != source {
-                runs.push(old.source);
-            }
+        let mut old = Vec::new();
+        for context in contexts {
+            old.extend(self.demand.show(context, node, display.clone()));
+        }
+        // The source stays while what replaces it is of it.
+        let runs = self.unused_displays(old);
+        if !runs.is_empty() {
             self.requests.push(Request::Forget { runs });
         }
     }
@@ -816,11 +883,8 @@ impl Engine {
             self.let_go(ROOT, all);
         }
         // What is told apart in the main context: they are other instances.
-        let apart: BTreeSet<NodeId> = self
-            .graph
-            .nodes()
-            .iter()
-            .filter(|n| n.browser || self.demand.is_debug(&n.name))
+        let apart: BTreeSet<NodeId> = (self.graph.nodes().iter())
+            .filter(|n| n.browser)
             .map(|n| n.id)
             .collect();
         if !apart.is_empty() {
@@ -895,7 +959,7 @@ impl Engine {
         let idle = self.instances.iter_in(context);
         let idle = idle.filter(|(_, state)| matches!(state, NodeState::Idle));
         idle.map(|(id, _)| id)
-            .filter(|&id| graph.nodes()[id.0].storage.cache && !self.is_debugged(id))
+            .filter(|&id| graph.nodes()[id.0].storage.cache && !self.is_debugged_in(context, id))
             .filter(|&id| {
                 let (_, key) = self.identify(context, id);
                 key.is_some_and(|key| {
@@ -1943,8 +2007,10 @@ impl Engine {
             let graph = self.chosen.graph(context);
             let mut nodes = BTreeSet::new();
             for (node, state) in self.instances.iter_in(context) {
-                let displayed = context == self.main
-                    && self.displays().get(&node).is_some_and(|d| d.shown.figures);
+                let displayed = self
+                    .demand
+                    .display(context, node)
+                    .is_some_and(|d| d.shown.figures);
                 if self.owns_in(context, node)
                     && (displayed
                         || matches!(state, NodeState::Done { output, .. } if output.figures))
@@ -2183,7 +2249,9 @@ impl Engine {
     fn forget_unused(&mut self, mut runs: Vec<RunId>) {
         runs.sort_unstable();
         runs.dedup();
-        runs.retain(|&run| !self.instances.shows(run) && !self.memory.holds(run));
+        runs.retain(|&run| {
+            !self.instances.shows(run) && !self.memory.holds(run) && !self.demand.uses(run)
+        });
         if !runs.is_empty() {
             self.requests.push(Request::Forget { runs });
         }
@@ -2218,7 +2286,7 @@ impl Engine {
     /// same values chose again. So it may be found (see [`Self::found`]).
     fn identify(&self, context: ContextId, node: NodeId) -> (Resolved, Option<Key>) {
         let graph = self.chosen.graph(context);
-        let debug = context == self.main && self.is_debugged(node);
+        let debug = self.debugged_upstream(context, node);
         let browser = context == self.main && self.place == Place::Server && !self.owns(node);
         let value = |param| self.resolved_in(context, param);
         let Some(mut key) = Key::of(graph, node, value) else {
@@ -2247,7 +2315,8 @@ impl Engine {
             }
         }
         // What a run displays is only there if the function is called.
-        let kept = self.graph.node(node).is_some_and(|n| n.storage.any()) && !debug;
+        let kept = self.graph.node(node).is_some_and(|n| n.storage.any())
+            && !self.is_debugged_in(context, node);
         let stored = (kept && complete).then(|| key.clone());
         if let Some(decider) = self.deciding(context, node) {
             return (Resolved::Deciding(decider), stored);
@@ -2286,7 +2355,7 @@ impl Engine {
             let instance = Instance {
                 node,
                 key: key.clone(),
-                debug: false,
+                debug: Vec::new(),
                 browser: false,
             };
             let gone = self
@@ -2454,11 +2523,7 @@ impl Engine {
         let (dropped, warning) = self.store(&active, &output, value);
         unused.extend(dropped);
         // Figures drawn before the colors changed are drawn again.
-        let drawn = output.figures
-            || self
-                .displays()
-                .get(&active.node)
-                .is_some_and(|d| d.of == run && d.shown.figures);
+        let drawn = output.figures || self.demand.has_figures_of(run);
         let outdated = drawn && active.dark != self.dark;
         if !active.stale {
             if let Some(warning) = warning {
@@ -2657,6 +2722,41 @@ impl Engine {
                 self.schedule_in(context, &mut given);
             }
             self.dispatch();
+        }
+        self.adopt_displays();
+    }
+
+    /// A context which keeps the display of a node, and resolves it to a result
+    /// of a run which another context asked to display, has that display too:
+    /// it joined the instance when it was done (a tab opened below a scope
+    /// which debugs, or one whose values another already computed), so no run
+    /// will make it again.
+    fn adopt_displays(&mut self) {
+        let contexts = self.contexts.ids();
+        for context in contexts {
+            if !self.demand.is_debugging(context) {
+                continue;
+            }
+            let mut old = Vec::new();
+            for node in (0..self.graph.nodes().len()).map(NodeId) {
+                if !self.is_debugged_in(context, node) {
+                    continue;
+                }
+                let Some(NodeState::Done { run, .. }) = self.instances.get_in(context, node) else {
+                    continue;
+                };
+                let run = *run;
+                if self.demand.display(context, node).is_some_and(|d| d.of == run) {
+                    continue;
+                }
+                if let Some(display) = self.demand.display_of(node, run).cloned() {
+                    old.extend(self.demand.show(context, node, display));
+                }
+            }
+            let runs = self.unused_displays(old);
+            if !runs.is_empty() {
+                self.requests.push(Request::Forget { runs });
+            }
         }
     }
 
@@ -2970,7 +3070,7 @@ impl Engine {
             let instance = Instance {
                 node: id,
                 key: key.clone(),
-                debug: false,
+                debug: Vec::new(),
                 browser: false,
             };
             if self
@@ -3029,7 +3129,7 @@ impl Engine {
         loading: bool,
     ) -> RunId {
         let node = instance.node;
-        let debugged = !loading && instance.debug;
+        let debugged = !loading && instance.debug.contains(&node);
         let (name, params) = if loading {
             Default::default()
         } else {
@@ -3146,12 +3246,14 @@ impl Engine {
             return;
         }
         let mut forget = Vec::new();
+        let mut displays = Vec::new();
         for context in removed {
             let states = self.instances.drop_context(context);
             self.discard_states(states, &mut forget);
             self.chosen.remove(context);
-            self.demand.drop_context(context);
+            displays.extend(self.demand.drop_context(context));
         }
+        forget.extend(self.unused_displays(displays));
         self.forget_unused(forget);
         self.schedule();
     }
@@ -3160,12 +3262,14 @@ impl Engine {
     /// but schedules nothing; returns the runs for the worker to forget.
     fn remove_context(&mut self, id: ContextId) -> Vec<RunId> {
         let mut forget = Vec::new();
+        let mut displays = Vec::new();
         for context in self.contexts.remove(id) {
             let states = self.instances.drop_context(context);
             self.discard_states(states, &mut forget);
             self.chosen.remove(context);
-            self.demand.drop_context(context);
+            displays.extend(self.demand.drop_context(context));
         }
+        forget.extend(self.unused_displays(displays));
         forget
     }
 

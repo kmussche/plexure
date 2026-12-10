@@ -332,6 +332,7 @@ impl ClientContexts {
                     cached: engine.cached_in(engine_id),
                     selected: engine.selected_in(engine_id).to_vec(),
                     annotations: BTreeMap::new(),
+                    displays: engine.displays_in(engine_id),
                 }
             })
             .collect()

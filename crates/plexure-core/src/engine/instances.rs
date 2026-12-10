@@ -37,9 +37,11 @@ pub(super) struct Instance {
     /// the stored data it queries, as far as they are there. Unlike the key a
     /// result is kept by, there is one for every instance.
     pub(super) key: Key,
-    /// Debug display is on for it: what it displays is only there if its
-    /// function is called, so it is not the instance of the same values without.
-    pub(super) debug: bool,
+    /// The nodes debug display is on for, of it and what it takes its results
+    /// from: what a node displays is only there if its function is called, so
+    /// it is not the instance of the same values without. Contexts which share
+    /// the results of a node so share those of what it takes them from.
+    pub(super) debug: Vec<NodeId>,
     /// Computed by browsers, as the root of a server leaves its browser nodes to
     /// them: not what the server computes for the same values in other contexts.
     pub(super) browser: bool,
@@ -462,7 +464,7 @@ mod tests {
                 params: vec![(P, Value::Float(value))],
                 data: Vec::new(),
             },
-            debug: false,
+            debug: Vec::new(),
             browser: false,
         }
     }

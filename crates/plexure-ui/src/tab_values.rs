@@ -216,6 +216,16 @@ pub(crate) fn tab_node(tab: &Tab) -> Option<&str> {
     (!debug).then_some(node)
 }
 
+/// Whether a tab is about what a node displayed (see [`tab_node`]).
+fn is_debug_tab(tab: &Tab) -> bool {
+    let key = match tab {
+        Tab::Table(target) | Tab::Image(target) if !target.stored => &target.node,
+        Tab::Value((key, _)) => key,
+        _ => return false,
+    };
+    split_key(key).1
+}
+
 /// What tells tabs of one thing apart.
 fn instance(tab: &Tab) -> u32 {
     match tab {
@@ -579,7 +589,17 @@ impl PlexureApp {
         let mut wanted = BTreeMap::new();
         let mut visit = |tab: Tab, open: bool, fixed: &mut Fixed| {
             let Some(node) = tab_node(&tab) else {
+                // What a node displayed has no values to fix, and is read from
+                // the scope the tab is a leaf of.
                 fixed.id = None;
+                if open && is_debug_tab(&tab) {
+                    let known = fixed.scope.is_some_and(|s| scopes.iter().any(|x| x.id == s));
+                    if !known && !scopes.is_empty() {
+                        fixed.scope = selected;
+                    }
+                    let scope = fixed.scope.and_then(|s| scopes.iter().find(|x| x.id == s));
+                    fixed.id = scope.filter(|s| !s.main).map(address);
+                }
                 return;
             };
             if let Some(keys) = &keys {
@@ -704,7 +724,6 @@ impl PlexureApp {
                         graph_version: version,
                         nodes: demand.1.clone(),
                         visible: demand.2.clone(),
-                        debug: BTreeSet::new(),
                         context: id,
                     },
                 );
@@ -727,7 +746,6 @@ impl PlexureApp {
                         graph_version: version,
                         nodes: BTreeSet::new(),
                         visible: BTreeSet::new(),
-                        debug: BTreeSet::new(),
                         context,
                     },
                 );
@@ -742,7 +760,6 @@ impl PlexureApp {
                         graph_version: version,
                         nodes: now.1.clone(),
                         visible: BTreeSet::new(),
-                        debug: BTreeSet::new(),
                         context,
                     },
                 );
@@ -933,13 +950,6 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
         duplicate = copy.on_hover_text(hint).clicked();
         if let Some(context) = context {
             actions(app, ui, id, context, &name);
-            if app.debug.contains(node) {
-                let note = ui.add_enabled(false, egui::Button::new(icons::DEBUG).small());
-                note.on_disabled_hover_text(
-                    "Debug display is of the values of the main scope only: what the node \
-                     displays with the values of this tab is not kept",
-                );
-            }
         }
     });
     if editing {
@@ -1098,7 +1108,7 @@ impl PlexureApp {
                 let (cache, database) = crate::live_view::keeping(self, node.id);
                 let persist = database.then_some(Ok(())).or_else(|| {
                     let off = self.snapshot.storing.disabled.get(&node.id)?;
-                    (node.storage.persist && !self.debug.contains(&node.name))
+                    (node.storage.persist && !self.debugged_in(self.panel_context(), &node.name))
                         .then(|| Err(off.clone()))
                 });
                 let result = match self.state_in(node.id, context) {

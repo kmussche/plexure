@@ -111,12 +111,10 @@ pub enum UiAction {
         context: ContextId,
     },
     /// Says which results of the graph shown are in view, by node name: lazy
-    /// nodes are only computed for those. And for which nodes debug display is
-    /// on, by name, which are computed again to keep what they display. It has a
-    /// graph version of its own: that of what the UI has in view, which can differ
-    /// for a frame from that of the latest snapshot after a reload. Of a context
-    /// the UI made, what it has in view is what is computed there, and `debug`
-    /// does not count (debug display is of the root only).
+    /// nodes are only computed for those. It has a graph version of its own: that
+    /// of what the UI has in view, which can differ for a frame from that of the
+    /// latest snapshot after a reload. Of a context the UI made, what it has in
+    /// view is what is computed there.
     Demand {
         graph_version: u64,
         nodes: BTreeSet<String>,
@@ -125,9 +123,17 @@ pub enum UiAction {
         /// than may be underway.
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         visible: BTreeSet<String>,
-        debug: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "is_root")]
         context: ContextId,
+    },
+    /// Turns debug display on or off for the node called `node` in a scope
+    /// (see [`crate::scopes`]): it then holds there and in every scope and
+    /// tab below, where the node is computed again to keep what it displays
+    /// (`plexure.display`). The session keeps it with the scope.
+    SetDebug {
+        scope: ScopeId,
+        node: String,
+        on: bool,
     },
     /// Makes a context of this UI, or replaces it: below `parent` (the root,
     /// a scope, or another of its contexts), setting `values` (as text, `None` is no value)
@@ -292,7 +298,8 @@ impl UiAction {
             | Self::CreateScope { .. }
             | Self::RenameScope { .. }
             | Self::MoveScope { .. }
-            | Self::DeleteScope { .. } => true,
+            | Self::DeleteScope { .. }
+            | Self::SetDebug { .. } => true,
             Self::SetParameter { context, .. }
             | Self::SelectRow { context, .. }
             | Self::Unselect { context, .. }
@@ -680,14 +687,12 @@ mod tests {
                 graph_version: 1,
                 nodes: ["a".to_owned()].into(),
                 visible: ["a".to_owned()].into(),
-                debug: BTreeSet::new(),
                 context: ROOT,
             },
             UiAction::Demand {
                 graph_version: 1,
                 nodes: ["a".to_owned()].into(),
                 visible: BTreeSet::new(),
-                debug: BTreeSet::new(),
                 context: 3,
             },
             UiAction::SetParameter {
@@ -747,6 +752,11 @@ mod tests {
                 parent: None,
             },
             UiAction::DeleteScope { id: 1 },
+            UiAction::SetDebug {
+                scope: 1,
+                node: "solve".into(),
+                on: true,
+            },
             UiAction::SaveJob {
                 job: crate::job::Job {
                     id: 3,
@@ -830,6 +840,11 @@ mod tests {
             },
             UiAction::DropContext { id: 1 },
             UiAction::DeleteScope { id: 1 },
+            UiAction::SetDebug {
+                scope: 1,
+                node: "solve".into(),
+                on: false,
+            },
             UiAction::Recompute {
                 node: NodeId(0),
                 context: 1,
@@ -838,7 +853,6 @@ mod tests {
                 graph_version: 0,
                 nodes: BTreeSet::new(),
                 visible: BTreeSet::new(),
-                debug: BTreeSet::new(),
                 context: 2,
             },
         ];

@@ -105,6 +105,7 @@ impl MockState {
         self.contexts.set_main(self.engine.main());
         let contexts = self.scopes.scopes().into_iter().map(|s| ScopeTree::context(s.id));
         self.contexts.set_scope_contexts(contexts.collect::<Vec<_>>());
+        self.scopes.apply_debug(&mut self.engine);
     }
 
     /// `job` with the values of context `freeze` fixed, as a session does.
@@ -250,7 +251,7 @@ impl Mock {
             nodes: state.engine.node_states().to_vec(),
             cached: state.engine.cached(),
             flushes: state.engine.flushes().clone(),
-            displays: state.engine.displays().clone(),
+            displays: state.engine.displays(),
             selected: state.engine.selected().to_vec(),
             annotations: state.annotations.clone(),
             storing: plexure_core::Storing {
@@ -780,7 +781,6 @@ impl Backend for Mock {
             UiAction::Demand {
                 nodes,
                 visible,
-                debug,
                 context: plexure_core::ROOT_CONTEXT,
                 ..
             } => self.update(|s| {
@@ -791,7 +791,6 @@ impl Backend for Mock {
                 ));
                 s.engine.set_demand(&nodes);
                 s.engine.set_visible(&visible);
-                s.engine.set_debug(&debug);
             }),
             UiAction::Demand {
                 nodes,
@@ -827,6 +826,13 @@ impl Backend for Mock {
                 contexts
                     .set(engine, 0, id, parent, values)
                     .expect("a context which can be made");
+                s.scopes.apply_debug(&mut s.engine);
+            }),
+            UiAction::SetDebug { scope, node, on } => self.update(|s| {
+                s.calls.push(format!("debug {node} {on} in {scope}"));
+                if s.scopes.set_debug(scope, &node, on).is_ok() {
+                    s.scopes.apply_debug(&mut s.engine);
+                }
             }),
             UiAction::DropContext { id } => self.update(|s| {
                 s.calls.push(format!("drop context {id}"));

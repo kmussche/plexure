@@ -915,7 +915,7 @@ reachable.
 
 The two icons show the effective state of the node: ⚡ where it has `cache`, 🗄 where it has
 `persist` and persistence is not off (see "Caching and persistence"); neither while debug display
-is on for the node, as then nothing is cached or stored. Their tooltip says so, and where
+is on for the node in the scope shown, as then nothing is cached or stored. Their tooltip says so, and where
 the shown result came from. Nodes to which they do not apply have no icon, and the other
 items keep their columns.
 
@@ -932,12 +932,18 @@ The menu of a node has:
   does clicking outside it.
 
 ### Debug displays in the output table
-Under the row of each node with debug display on (see "Debug display") in the output table
-is a collapsible, open at first, titled "🐞 displays (N)" with the number of values kept.
-Its row has what the node displayed as text (`label=value, ...`, cut off if it does not
-fit, with all of it on hover; else why there is none, such as "Waiting for the node to
-run…"), and a 🐞 button which shows it in a tab. The button is there once the node
-displayed something. There is no separate section.
+Under the row of each node with debug display on in the scope shown (on there or in a scope
+above it, see "Debug display") in Nodes are rows of what it displayed there:
+- a row "🐞 displays (N)" with the number of values kept and a 🐞 button which shows all of
+  them in a tab (see "Showing it"); the button is there once the node displayed something;
+- then one row for each value, in the order they were displayed, with its label, its text as
+  an output row shows it (cut off if it does not fit, with all of it on hover), and the
+  button of its kind where it has one: a table 📊, an image 🖼 or a plot 📈, which opens
+  that table, image or plot in a tab below the scope shown, as the buttons of results do;
+- a last row "(+N not kept)" if values were not kept (see "What is kept");
+- instead of the value rows, why there is nothing to show, such as "Waiting for the node to
+  run…".
+There is no separate section.
 
 ### Layout of the graph
 The graph is laid out in layers, left to right, with no more edge crossings than can be had
@@ -1062,8 +1068,6 @@ results and of what a node displayed have no values of their own.
   is below, so that it reaches the other tabs of that scope too. Editing metadata
   ("Annotations" of an image tab) edits the records of the key values the tab has, whatever
   its scope.
-- Of the main scope only: debug display (🐞 in the bar says that what the node displays
-  with the values of the tab is not kept).
 - Tabs are kept per file across restarts and reloads with their scope (by id) and their
   values by the name and type of the parameter (see "Keeping state"). One whose parameter
   is gone is dropped, with a warning (⚠) in the bar. One whose scope is gone is below
@@ -1104,8 +1108,9 @@ the tree is the session's, the same in every UI.
 - The outputs show the nodes as computed with the scope's values, and what is done there
   (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
   is below it (see "Values per tab").
-- Of the main scope only: debug display (disabled in the outputs of another scope, saying
-  why) and the browser nodes computed by browsers.
+- Debug display is turned on for a node in the scope shown (see "Debug display"), and holds
+  below it; where it is inherited the entry is disabled, saying where it was turned on.
+  The browser nodes computed by browsers are of the main scope.
 - Which scope a UI shows is its own: two UIs of one session can show different ones, and
   what one changes in a scope the other sees at once. A scope which is deleted or not there
   after a reload is replaced by the main scope. The command line addresses scopes by path
@@ -1345,7 +1350,6 @@ Kept per file (by its full path), also while another file is shown:
 - which table, image, plot and value tabs are open, including those of what nodes displayed,
   and the scope it is below and the parameter values it fixes (see "Values per tab");
 - which scope Control shows (see "Scopes"; the scopes themselves are the session's);
-- for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns, widths, row numbers and first row of a table; index,
   zoom and position of an image; which values of a tree are open and how many are shown.
@@ -1592,10 +1596,24 @@ outside Plexure). Nothing is kept for runs of nodes which are not shown by the s
 
 ### Turning it on
 "Debug display" in the menu of a node (a checkbox-like entry, pressed while it is on) turns
-it on or off for that node. It is kept per file like the open tabs, by the name of the node
-(for the schema version, see "Keeping state"). Turning it on computes the node again, with
-what depends on it, as its result lacks what it displays; turning it off drops what was
-displayed and computes nothing. While it is on:
+it on or off for that node, in the scope shown in Control. It then holds in that scope and in
+every scope and tab below it, like a value inherited down the tree (see "Scopes"): the node
+is computed with a place for what it displays wherever it is, and in a scope which is not
+below, such as `/Default` when it was turned on in `/Default/tuning`, it is not debugged and
+keeps using its cache. A node is debugged by name, also one which displays nothing itself
+(what it takes its inputs from may). Where a scope above has it on, the entry is pressed and
+disabled, and says on hover where ("on in /Default/tuning"): it is turned off where it was
+turned on. Tabs have no entry of their own: a tab shows what a node computed with the values
+of its context, and the run is a debug run when the node is debugged in the scope the tab
+is below. It is kept with the scope, by the name of the node, in the database of the file
+(see "Scopes of the session"), so it comes back with a restart, in every UI. Turning it on
+computes the node again in those contexts, with what depends on it, as its result lacks what
+it displays; turning it off drops what was displayed there (not in contexts which still have
+it on) and computes nothing. The combinations of jobs and the hidden contexts of overrides
+never keep displays, even below a scope which does: jobs keep storing their results, and
+nothing is kept which no one shows. Contexts which agree on the values of a node, and on
+which of it and of what it takes its results from are debugged, share one run, as they
+share any. While it is on:
 - the results of the node are not taken from the memory cache or the database, and not put
   there: the function is called for every change of the inputs. The menu of the node warns
   of this if it has `cache` or `persist`;
@@ -1606,7 +1624,7 @@ displayed and computes nothing. While it is on:
 Per run, at most 25 things: the values by their label. A value shown under a label which was
 used replaces the value of that label, keeping its place; calls without a label are named
 "display 1", "display 2" and so on in the order of the calls. A value with a new label after
-there are 25 is not kept; the collapsible under the node in the output table says how many were not ("(+3 not
+there are 25 is not kept; the last row under the node in Nodes says how many were not ("(+3 not
 kept)"). A value is described when `display` is called, as a result is when the node is
 done: later changes to it do not show. A value which cannot be shown is shown as an error
 in its place, and does not fail the node. A figure is drawn then, in the colors of the run,
@@ -1624,9 +1642,11 @@ while debug display is on).
 
 ### Showing it
 The values of a run are the children of one structured value (see "Structured values"),
-named by their labels, which the 🐞 button under the node in the output table shows in a tab titled
-"🐞 <node> displays". Data frames, images and plots in it have buttons which open tabs, as
-those in results do. The tab shows nothing else of the node.
+named by their labels, which the 🐞 button under the node in Nodes shows in a tab titled
+"🐞 <node> displays", a tab like others: below the scope shown when it was opened, and showing
+what the node displayed with the values of its context. Data frames, images and plots in it
+have buttons which open tabs, as those in results do (and as the rows under the node do).
+The tab shows nothing else of the node.
 
 The tab is updated while the node runs: a report is sent when something is displayed, at
 most four times a second, and once more when the run ends, whether it succeeded, failed or
@@ -1637,8 +1657,8 @@ stands for, `Alias`) and keeps the old tree on screen until all that is open of 
 there. Runs which are stale when they report are dropped.
 
 Tabs which are open stay open, and are kept per file, when debug display is turned off or the
-file is reloaded: they say that debug display is off or that the node has not displayed
-anything.
+file is reloaded: they say that debug display is off for the node there or that the node has
+not displayed anything.
 
 ## Caching and persistence
 
@@ -2127,7 +2147,7 @@ engine's root, which sets nothing and computes nothing.
   Otherwise it is nothing special, but it is the **main scope**: the one that computes
   every node not on demand, whose values the commands without a scope
   set, below which `--with` contexts and jobs without a scope go, and which the browser
-  nodes and debug display are of. It stays the main scope when renamed or moved. When
+  nodes are of. It stays the main scope when renamed or moved. When
   it is deleted nothing is, until `/Default` is made again by a command without a scope or
   by loading the file again.
 - **Moving** a scope puts it, with what is below it, below another scope or at the top;
@@ -2138,7 +2158,8 @@ engine's root, which sets nothing and computes nothing.
   scope at the top go below the main scope, else they only have the defaults). It is
   refused while a job uses the scope (see "Jobs"), naming the jobs; a job without a
   scope uses the main one.
-- The values are kept per file in the database of results (`plexure_scopes`, one
+- The values, and the nodes debug display is on for (by name), are kept per file in the
+  database of results (`plexure_scopes`, one
   document per script, like the jobs; nothing is written while the file has only the
   `/Default` the session made), by label and type of the parameter, so a value outlives
   reloads and parameters which are gone for a while. A `.git` clone shares them like it
@@ -2154,8 +2175,10 @@ engine's root, which sets nothing and computes nothing.
 - Setting and unsetting a value, selecting a row (`@select` and tables of stored results,
   see "Selecting from results"; the parameters set are those of the context, and the
   selection is kept per context), Recompute, Resume, Confirm and what is in view.
-- Of the main scope only: **debug display** (a node with it on there shares its
-  computation with no other context), **editing metadata** (changes, drafts, Save and
+- **Debug display** is kept by the scopes: a node with it on in a scope is debugged there
+  and in every scope and tab below it (a context agreeing on its values and debugging it
+  shares its computation, one which does not debug it does not), and never in jobs or
+  hidden contexts. Of the main scope only: **editing metadata** (changes, drafts, Save and
   Revert; what a node querying a table is given is read with the values of its own
   context, and editing is of the key values of the context it is made in), recent
   values (what is entered in a context is not remembered), and unselecting. What the callbacks of an interactive plot set (`setter`) is set in the
@@ -2191,7 +2214,8 @@ web):
 | `set_context {id, parent, values}` | Makes a context, or replaces it: below `parent` (`0`, the main scope, by default, a scope, or another context of the UI), setting `values`, a list of pairs of a parameter and its value as text (`null` is no value). Ids are the UI's own, any but `0`. A context which cannot be made (an unknown parent, one below itself) is not made. |
 | `drop_context {id}` | Drops it and the contexts below it. |
 | `unset_parameter {key, context}` | Has the context, or the scope, inherit the parameter again. |
-| `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the main scope if left out (`0`), so a client which knows nothing of contexts acts on the main scope. Of a context or scope, `demand` says what it has in view, by name; its `debug` does not count. |
+| `set_parameter`, `select_row`, `recompute`, `resume`, `confirm`, `demand` | Take a `context`, the main scope if left out (`0`), so a client which knows nothing of contexts acts on the main scope. Of a context or scope, `demand` says what it has in view, by name. |
+| `set_debug {scope, node, on}` | Turns debug display on or off for the node called `node` in the scope `scope` (its id) and below it. |
 | `create_scope {parent, name}` | Makes a scope below the scope `parent` (an id of a scope; left out at the top). |
 | `rename_scope {id, name}`, `move_scope {id, parent}`, `delete_scope {id}` | As "Scopes of the session" says. What cannot be done is not, and the session says why on its standard error. |
 

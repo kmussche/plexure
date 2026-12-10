@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// Version of everything that is stored. Stored data of any other version is
 /// discarded as a whole, so increase this whenever the meaning or shape of
 /// something stored changes.
-pub const SCHEMA_VERSION: u32 = 46;
+pub const SCHEMA_VERSION: u32 = 47;
 
 /// The value of one parameter, identified such that it survives restarts, as
 /// an engine saves and restores them (see `Engine::saved_values`).
