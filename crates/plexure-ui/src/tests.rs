@@ -3078,15 +3078,13 @@ fn another_file_resets_where_boxes_were_moved_to() {
     mock.update(|s| s.graph_file = Some("a.py".into()));
     let mut app = PlexureApp::from_snapshot(mock.snapshot());
     let at = app.layout.nodes[0].min;
-    app.moved.insert(
-        node_identity(&app.snapshot.graph, 0),
-        at + egui::vec2(50.0, 0.0),
-    );
+    let identity = node_identity(&app.snapshot.graph, 0);
+    app.placed.insert(identity.clone(), at + egui::vec2(50.0, 0.0));
     app.apply(mock.snapshot());
-    assert_eq!(app.moved.len(), 1);
+    assert_eq!(app.placed[&identity], at + egui::vec2(50.0, 0.0));
     mock.update(|s| s.graph_file = Some("b.py".into()));
     app.apply(mock.snapshot());
-    assert!(app.moved.is_empty());
+    assert_eq!(app.placed[&identity], at);
     assert_eq!(app.layout.nodes[0].min, at);
 }
 
@@ -3657,7 +3655,7 @@ fn toggles_values_and_layout_are_as_they_were_after_a_restart() {
     mock.update(|s| s.engine.set_parameter(SCALE, Some("2.5".into())));
     let app = harness.state_mut();
     app.hide_pixel_tooltip = true;
-    app.moved
+    app.placed
         .insert(node_identity(&sample(), 0), egui::pos2(-40.0, 300.0));
     app.relayout();
     app.toggle_selection(Selection::Node(NodeId(1)));
@@ -3788,7 +3786,7 @@ fn each_file_keeps_its_own_layout() {
     let mut harness = started(&mock, &memory);
     let moved = egui::pos2(-40.0, 300.0);
     let app = harness.state_mut();
-    app.moved.insert(node_identity(&sample(), 0), moved);
+    app.placed.insert(node_identity(&sample(), 0), moved);
     app.relayout();
     let show = |mock: &Mock, file: &str| {
         mock.update(|s| {
@@ -3984,7 +3982,7 @@ fn panels_can_be_closed_and_shown_again() {
     toggle_view(&mut harness, "Graph");
     harness.get_by_label("View").click();
     steps(&mut harness);
-    harness.get_by_label("Reset layout").click();
+    harness.get_by_label("Reset tab layout").click();
     steps(&mut harness);
     assert!(has_tab(&harness, "Graph"));
 }
@@ -7102,7 +7100,7 @@ fn a_table_of_metadata_is_a_box_with_its_keys_and_fields_which_highlights_its_ed
     let moved = egui::pos2(-40.0, 500.0);
     harness
         .state_mut()
-        .moved
+        .placed
         .insert(table_identity(&graph, 0), moved);
     harness.state_mut().relayout();
     assert_eq!(harness.state().layout().tables[0].min, moved);
@@ -7460,4 +7458,125 @@ fn an_exporter_of_a_tab_with_values_has_its_context_fixed() {
             values: vec!["13".into()]
         }
     );
+}
+
+/// The boxes of the layout.
+fn boxes_of(app: &PlexureApp) -> Vec<Rect> {
+    app.layout().boxes().copied().collect()
+}
+
+#[test]
+fn a_reload_which_adds_a_node_places_only_what_is_new() {
+    let mock = of_file(sample());
+    let mut app = PlexureApp::from_snapshot(mock.snapshot());
+    // A box which was moved stays moved, one which was not stays where it was put.
+    let moved = app.layout.nodes[1].min + egui::vec2(15.0, 300.0);
+    let identity = node_identity(&app.snapshot.graph, 1);
+    app.placed.insert(identity, moved);
+    app.relayout();
+    let before = boxes_of(&app);
+    let mut graph = sample().to_builder();
+    let own = vec![input("x", "int", Binding::Node { node: NodeId(0) })];
+    graph.add_node("extra", None, own, "int").unwrap();
+    let mut snapshot = mock.snapshot();
+    snapshot.graph = graph.build().unwrap();
+    snapshot.nodes.push(NodeState::Waiting);
+    app.apply(snapshot);
+    let after = boxes_of(&app);
+    // The boxes are nodes, then parameters, then tables: the new node is last of
+    // the nodes.
+    let nodes = sample().nodes().len();
+    assert_eq!(app.layout.nodes[1].min, moved);
+    assert_eq!(&after[..nodes], &before[..nodes]);
+    assert_eq!(&after[nodes + 1..], &before[nodes..]);
+    let new = after[nodes];
+    assert!(after.iter().filter(|b| **b != new).all(|b| !b.intersects(new)));
+    // And the place of the new one is kept for the next time.
+    let extra = node_identity(&app.snapshot.graph, nodes);
+    assert_eq!(app.placed[&extra], new.min);
+}
+
+#[test]
+fn reset_graph_layout_forgets_where_boxes_were_moved_to() {
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &Memory::default());
+    let laid_out = boxes_of(harness.state());
+    let identity = node_identity(&sample(), 1);
+    let app = harness.state_mut();
+    app.placed
+        .insert(identity.clone(), app.layout.nodes[1].min + egui::vec2(40.0, 500.0));
+    app.relayout();
+    assert_ne!(boxes_of(app), laid_out);
+    app.scene_rect = Rect::from_min_size(egui::pos2(900.0, 900.0), egui::vec2(100.0, 100.0));
+    steps(&mut harness);
+    harness.get_by_label("Reset graph layout").click();
+    steps(&mut harness);
+    assert_eq!(boxes_of(harness.state()), laid_out);
+    assert_eq!(harness.state().placed[&identity], laid_out[1].min);
+    // All of it is in view again.
+    let view = harness.state().scene_rect;
+    assert!(view.contains_rect(laid_out[1]), "{view:?}");
+}
+
+#[test]
+fn opening_a_preview_puts_it_where_nothing_is_and_moves_nothing() {
+    let (_mock, mut harness) = previewed();
+    let boxes = boxes_of(harness.state());
+    let placed = harness.state().placed.clone();
+    click_eye(&mut harness, 0);
+    click_eye(&mut harness, 1);
+    assert_eq!(boxes_of(harness.state()), boxes);
+    assert_eq!(harness.state().placed, placed);
+    let app = harness.state();
+    let first = app.previews.rect_of("frame").unwrap();
+    let second = app.previews.rect_of("value").unwrap();
+    // Right of its node, and in the way of nothing, one another included.
+    assert!(first.left() > app.layout.nodes[0].right());
+    assert!(second.left() > app.layout.nodes[1].right());
+    assert!(!first.intersects(second));
+    assert!(boxes.iter().all(|b| !b.intersects(first) && !b.intersects(second)));
+}
+
+#[test]
+fn a_preview_is_dragged_on_its_own_and_is_next_to_its_node_when_opened_again() {
+    let (_mock, mut harness) = previewed();
+    click_eye(&mut harness, 0);
+    steps(&mut harness);
+    let opened = harness.state().previews.rect_of("frame").unwrap();
+    let boxes = boxes_of(harness.state());
+    // By the middle of it, which is drawn by the frame (not a button).
+    let from = harness.state().graph_to_screen() * opened.center();
+    let by = egui::vec2(60.0, 90.0);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + by);
+    harness.step();
+    harness.drop_at(from + by);
+    steps(&mut harness);
+    let dragged = harness.state().previews.rect_of("frame").unwrap();
+    let scale = harness.state().graph_to_screen().scaling;
+    let moved = dragged.min - opened.min;
+    assert!((moved - by / scale).length() < 2.0, "{moved:?} for {by:?}");
+    // Nothing else moved, and it is not kept.
+    assert_eq!(boxes_of(harness.state()), boxes);
+    click_labelled(&mut harness, "close the preview of frame");
+    click_eye(&mut harness, 0);
+    steps(&mut harness);
+    assert_eq!(harness.state().previews.rect_of("frame"), Some(opened));
+}
+
+#[test]
+fn reset_graph_layout_puts_open_previews_in_the_layers_after_their_nodes() {
+    let (_mock, mut harness) = previewed();
+    click_eye(&mut harness, 0);
+    let boxes = boxes_of(harness.state());
+    harness.state_mut().reset_graph_layout();
+    steps(&mut harness);
+    let app = harness.state();
+    assert_eq!(boxes_of(app), boxes);
+    let preview = app.previews.rect_of("frame").unwrap();
+    assert!(preview.left() > app.layout.nodes[0].right());
+    assert!(boxes.iter().all(|b| !b.intersects(preview)));
 }

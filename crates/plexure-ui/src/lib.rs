@@ -60,7 +60,7 @@ use persist::Persistence;
 pub use persist::{Store, Window};
 use plexure_core::PyodideMode;
 use plexure_core::{Graph, NodeId, NodeState, ParamKey, Snapshot, file_key, is_browser_run};
-use plexure_core::{MAX_RUN_ENTRIES, RunRecord};
+use plexure_core::{MAX_RUN_ENTRIES, MetadataId, ParamId, RunRecord, Vertex};
 use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery, UiReply};
 pub use plot_view::ShownPlot;
 pub use plugin::{FrameDrawing, Host, PluginPanel, PluginTab, UiPlugin};
@@ -243,8 +243,10 @@ pub struct PlexureApp {
     /// `plexure.display` is kept and shown.
     debug: BTreeSet<String>,
     layout: Layout,
-    /// Where the user moved boxes to.
-    moved: HashMap<BoxIdentity, egui::Pos2>,
+    /// Where every box of the graph is, whether the layout put it there or the user
+    /// moved it. A box which is in it stays where it was when the graph is laid out
+    /// again; the others are laid out around those.
+    placed: HashMap<BoxIdentity, egui::Pos2>,
     /// Visible part of the graph scene; a zero rect means "fit everything".
     scene_rect: Rect,
     /// The size of the graph's tab when it was last drawn (not saved).
@@ -373,7 +375,7 @@ impl Default for PlexureApp {
             demanded: None,
             debug: BTreeSet::new(),
             layout: Layout::default(),
-            moved: HashMap::new(),
+            placed: HashMap::new(),
             scene_rect: Rect::ZERO,
             scene_size: Vec2::ZERO,
             restored_view: None,
@@ -507,7 +509,7 @@ impl PlexureApp {
             self.save();
         }
         if new_file {
-            self.moved.clear();
+            self.placed.clear();
             self.scene_rect = Rect::ZERO;
             self.tables.clear();
             self.images.clear();
@@ -601,25 +603,25 @@ impl PlexureApp {
         &self.recent_roots
     }
 
-    /// Lays out the graph, with boxes where the user moved them to.
+    /// Lays out the graph: the boxes which were placed before stay where they were
+    /// (the user may have moved them), the others are laid out around them.
     fn relayout(&mut self) {
-        let graph = &self.snapshot.graph;
-        self.layout = Layout::new(graph);
-        for (i, rect) in self.layout.nodes.iter_mut().enumerate() {
-            if let Some(&min) = self.moved.get(&node_identity(graph, i)) {
-                *rect = Rect::from_min_size(min, rect.size());
-            }
-        }
-        for (i, rect) in self.layout.parameters.iter_mut().enumerate() {
-            if let Some(&min) = self.moved.get(&parameter_identity(graph, i)) {
-                *rect = Rect::from_min_size(min, rect.size());
-            }
-        }
-        for (i, rect) in self.layout.tables.iter_mut().enumerate() {
-            if let Some(&min) = self.moved.get(&table_identity(graph, i)) {
-                *rect = Rect::from_min_size(min, rect.size());
-            }
-        }
+        self.layout = Layout::new(&self.snapshot.graph, &mut self.placed, &[]);
+    }
+
+    /// Forgets where every box was placed and lays the whole graph out again, the
+    /// open previews too. Shows all of it.
+    pub(crate) fn reset_graph_layout(&mut self) {
+        self.placed.clear();
+        let extras = self.previews.extras(&self.snapshot.graph);
+        let boxes: Vec<_> = extras.iter().map(|(_, extra)| *extra).collect();
+        self.layout = Layout::new(&self.snapshot.graph, &mut self.placed, &boxes);
+        let places = extras
+            .into_iter()
+            .zip(&self.layout.extras)
+            .map(|((name, _), rect)| (name, rect.min));
+        self.previews.place(places);
+        self.scene_rect = Rect::ZERO;
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -1509,7 +1511,7 @@ impl PlexureApp {
         });
     }
 
-    /// Which panels are shown, and the way back to the default layout.
+    /// Which panels are shown, and the way back to the default layout of the tabs.
     fn view_menu(&mut self, ui: &mut Ui) {
         ui.menu_button("View", |ui| {
             if self.snapshot.root.is_some() {
@@ -1530,7 +1532,7 @@ impl PlexureApp {
                 }
             }
             ui.separator();
-            if ui.button("Reset layout").clicked() {
+            if ui.button("Reset tab layout").clicked() {
                 self.docking.reset();
                 ui.close();
             }
@@ -1625,7 +1627,7 @@ impl PlexureApp {
             graph_to_screen,
             ..
         } = self;
-        let (interaction, closed) = egui::Scene::new()
+        let (interaction, shown) = egui::Scene::new()
             .zoom_range(0.1..=3.0)
             .show(ui, scene_rect, |ui| {
                 *graph_to_screen = ui
@@ -1641,7 +1643,8 @@ impl PlexureApp {
             .preview_toggled
             .and_then(|id| self.snapshot.graph.node(id))
             .map(|node| node.name.clone());
-        for name in closed.iter().chain(&toggled) {
+        self.previews.apply(&shown);
+        for name in shown.closed.iter().chain(&toggled) {
             self.previews.toggle(name);
             ui.ctx().request_repaint();
         }
@@ -1665,25 +1668,29 @@ impl PlexureApp {
         let Self {
             snapshot,
             layout,
-            moved,
+            placed,
             ..
         } = self;
-        let (identity, rect) = match interaction.dragged {
+        let (identity, rect, vertex) = match interaction.dragged {
             None => return,
             Some(Dragged::Node(i, delta)) => {
                 layout.nodes[i] = layout.nodes[i].translate(delta);
-                (node_identity(&snapshot.graph, i), layout.nodes[i])
+                let id = node_identity(&snapshot.graph, i);
+                (id, layout.nodes[i], Vertex::Node(NodeId(i)))
             }
             Some(Dragged::Parameter(i, delta)) => {
                 layout.parameters[i] = layout.parameters[i].translate(delta);
-                (parameter_identity(&snapshot.graph, i), layout.parameters[i])
+                let id = parameter_identity(&snapshot.graph, i);
+                (id, layout.parameters[i], Vertex::Parameter(ParamId(i)))
             }
             Some(Dragged::Table(i, delta)) => {
                 layout.tables[i] = layout.tables[i].translate(delta);
-                (table_identity(&snapshot.graph, i), layout.tables[i])
+                let id = table_identity(&snapshot.graph, i);
+                (id, layout.tables[i], Vertex::Table(MetadataId(i)))
             }
         };
-        moved.insert(identity, rect.min);
+        placed.insert(identity, rect.min);
+        layout.reroute(&snapshot.graph, vertex);
     }
 
     /// Hands on what the nodes await, see [`NodeOverlays`].

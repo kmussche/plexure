@@ -48,7 +48,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 03 | [The Statistics tab uses the table machinery](03-statistics-on-the-table-machinery.md) | M | – | done |
 | 04 | [The graph keeps its top-left corner when the tab is resized](04-graph-zoom-is-top-left-fixed.md) | S | – | done |
 | 05 | [At most a few runs at once, what is visible first](05-visible-results-first.md) | M | 01 | done |
-| 06 | [A better graph layout](06-graph-layout.md) | L | – | hold |
+| 06 | [A better graph layout](06-graph-layout.md) | L | – | done |
 | 07 | [Graph editing: lock, multi-select](07-graph-editing.md) | M | 06 | hold |
 | 08 | [Scopes: a tree of directories of values, owned by the session; tabs are leaves](08-scope-tree.md) | L | – | hold |
 | 09 | [A Control tab with Scopes, Parameters and Nodes](09-control-tab.md) | M | 08 | hold |

@@ -24,6 +24,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui, place: &'static str) {
                 if place == "graph" {
                     ui.separator();
                     reset_view_button(app, ui);
+                    reset_layout_button(app, ui);
                 }
             });
         });
@@ -148,6 +149,18 @@ fn reset_view_button(app: &mut PlexureApp, ui: &mut Ui) {
         .clicked()
     {
         app.scene_rect = Rect::ZERO;
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Lays the graph out again, forgetting where boxes were placed or moved to.
+fn reset_layout_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let response = ui.button(icons::RESET_LAYOUT);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reset graph layout"));
+    let hint = "Reset graph layout: lay the whole graph out again, wherever boxes were moved to";
+    if response.on_hover_text(hint).clicked() {
+        app.reset_graph_layout();
         ui.ctx().request_repaint();
     }
 }

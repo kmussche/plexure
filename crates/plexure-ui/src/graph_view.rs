@@ -7,7 +7,7 @@ use crate::pyodide_icon;
 use crate::{Highlight, Relation, Selection};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use plexure_core::{Binding, Edge, EdgeKind, Graph, Metadata, Node, NodeId, ParamKey, Vertex};
+use plexure_core::{Binding, Edge, EdgeKind, Graph, Metadata, Node, ParamKey, Vertex};
 use plexure_core::{Origin, Query};
 
 pub(crate) const PARAM_COLOR: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x2b);
@@ -129,6 +129,38 @@ fn show_edge_text(ui: &mut Ui, graph: &Graph, edge: &Edge) {
     for line in lines {
         ui.label(line);
     }
+}
+
+/// The curve of an edge from `from` to `to` through the points `via`: a Catmull-Rom
+/// spline which leaves and arrives horizontally, as a polyline.
+fn spline(from: Pos2, via: &[Pos2], to: Pos2) -> Vec<Pos2> {
+    let mut points = vec![from];
+    points.extend(via);
+    points.push(to);
+    let last = points.len() - 1;
+    // How the curve is going at every point.
+    let reach = |a: Pos2, b: Pos2| ((b.x - a.x).abs() * 0.5).max(30.0) * 3.0;
+    let tangent = |i: usize| match i {
+        0 => egui::vec2(reach(points[0], points[1]), 0.0),
+        i if i == last => egui::vec2(reach(points[last - 1], points[last]), 0.0),
+        i => (points[i + 1] - points[i - 1]) * 0.5,
+    };
+    let mut out = vec![from];
+    for i in 0..last {
+        let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+            [
+                points[i],
+                points[i] + tangent(i) / 3.0,
+                points[i + 1] - tangent(i + 1) / 3.0,
+                points[i + 1],
+            ],
+            false,
+            Color32::TRANSPARENT,
+            Stroke::NONE,
+        );
+        out.extend(curve.flatten(Some(0.5)).into_iter().skip(1));
+    }
+    out
 }
 
 /// The distance of `point` to the polyline.
@@ -524,29 +556,16 @@ pub(crate) fn draw(
     let font = FontId::proportional(13.0);
     let mut done = Interaction::default();
 
-    let bezier = |from: Pos2, to: Pos2, stroke: Stroke| {
-        let dx = ((to.x - from.x).abs() * 0.5).max(30.0);
-        egui::epaint::CubicBezierShape::from_points_stroke(
-            [
-                from,
-                from + egui::vec2(dx, 0.0),
-                to - egui::vec2(dx, 0.0),
-                to,
-            ],
-            false,
-            Color32::TRANSPARENT,
-            stroke,
-        )
-    };
-    let curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
-        ui.painter().add(bezier(from, to, stroke));
-        ui.painter().circle_filled(to, 3.5, stroke.color);
-    };
-    let dashed_curve = |ui: &Ui, from: Pos2, to: Pos2, stroke: Stroke| {
-        let points = bezier(from, to, stroke).flatten(Some(0.5));
+    let curve = |ui: &Ui, points: &[Pos2], stroke: Stroke| {
+        ui.painter().add(egui::Shape::line(points.to_vec(), stroke));
         ui.painter()
-            .extend(egui::Shape::dashed_line(&points, stroke, 6.0, 4.0));
-        ui.painter().circle_filled(to, 3.5, stroke.color);
+            .circle_filled(points[points.len() - 1], 3.5, stroke.color);
+    };
+    let dashed_curve = |ui: &Ui, points: &[Pos2], stroke: Stroke| {
+        ui.painter()
+            .extend(egui::Shape::dashed_line(points, stroke, 6.0, 4.0));
+        ui.painter()
+            .circle_filled(points[points.len() - 1], 3.5, stroke.color);
     };
 
     // The view is fitted to what is allocated, which painting alone is not.
@@ -560,80 +579,36 @@ pub(crate) fn draw(
     }
 
     // Edges first, so the boxes cover their ends.
-    // Where the edges from a node start, and those to it which no input has end.
-    let header = |node: NodeId| {
-        let rect = layout.nodes[node.0];
-        rect.top() + HEADER_HEIGHT / 2.0
-    };
     let mut paths: Vec<(Edge, Vec<Pos2>)> = Vec::new();
-    for edge in graph.edges() {
-        let from = match edge.from {
-            Vertex::Node(node) => {
-                let rect = layout.nodes[node.0];
-                let results = matches!(edge.kind, EdgeKind::Query(_))
-                    .then(|| results_row(rect, &graph.nodes()[node.0]))
-                    .flatten();
-                match results {
-                    Some(row) => out_port(rect, row.center().y),
-                    None => out_port(rect, header(node)),
-                }
-            }
-            Vertex::Parameter(parameter) => {
-                let p = layout.parameters[parameter.0];
-                out_port(p, p.center().y)
-            }
-            Vertex::Table(table) => {
-                let rect = layout.tables[table.0];
-                out_port(rect, rect.top() + HEADER_HEIGHT / 2.0)
-            }
-        };
-        let to = match edge.to {
-            Vertex::Node(node) => {
-                let rect = layout.nodes[node.0];
-                match edge.input {
-                    Some(input) => {
-                        let doc = graph.nodes()[node.0].doc_summary().is_some();
-                        let row = row_rect(rect, doc, input);
-                        Pos2::new(row.left(), row.center().y)
-                    }
-                    None => Pos2::new(rect.left(), header(node)),
-                }
-            }
-            Vertex::Parameter(parameter) => {
-                let p = layout.parameters[parameter.0];
-                Pos2::new(p.left(), p.center().y)
-            }
-            Vertex::Table(table) => {
-                let rect = layout.tables[table.0];
-                Pos2::new(rect.left(), rect.top() + HEADER_HEIGHT / 2.0)
-            }
-        };
-        paths.push((edge, bezier(from, to, edge_stroke).flatten(Some(0.5))));
+    for (i, edge) in graph.edges().enumerate() {
+        let (from, to) = layout.ends(graph, &edge);
+        let via = layout.edges.get(i).map_or(&[][..], Vec::as_slice);
+        let points = spline(from, via, to);
         match edge.kind {
             EdgeKind::Data | EdgeKind::Override | EdgeKind::DisplayData | EdgeKind::Decision => {
-                curve(ui, from, to, edge_stroke)
+                curve(ui, &points, edge_stroke)
             }
             // Dashed: not the result of the node, but all that is stored.
             // A table of metadata is not a result of the node either.
             EdgeKind::Query(_) | EdgeKind::Table | EdgeKind::Edits => {
-                dashed_curve(ui, from, to, edge_stroke)
+                dashed_curve(ui, &points, edge_stroke)
             }
             EdgeKind::Argument | EdgeKind::Definition | EdgeKind::Condition => {
-                curve(ui, from, to, param_stroke)
+                curve(ui, &points, param_stroke)
             }
             // Faint and dashed: what could feed an input, but another does.
             EdgeKind::Branch => {
                 let stroke = Stroke::new(1.0, edge_stroke.color.gamma_multiply(0.5));
-                dashed_curve(ui, from, to, stroke);
+                dashed_curve(ui, &points, stroke);
             }
             // Dotted: from a node to what it sets.
             EdgeKind::Setter | EdgeKind::Feedback | EdgeKind::Select => {
-                let points = bezier(from, to, param_stroke).flatten(Some(0.5));
                 ui.painter()
                     .extend(egui::Shape::dashed_line(&points, param_stroke, 2.0, 4.0));
                 ui.painter().circle_filled(to, 3.5, param_stroke.color);
             }
         }
+        paths.push((edge, points));
     }
 
     for parameter in graph.parameters() {

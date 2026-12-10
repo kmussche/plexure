@@ -39,6 +39,10 @@ rec {
       (root + "/LICENSE")
       (root + "/python/plexure/guide.md")
       (root + "/crates/plexure-ui/assets/pyodide-icon.svg")
+      # The graphs of the examples, which the tests of the layout lay out.
+      (lib.fileset.fileFilter (file: file.hasExt "json") (
+        root + "/crates/plexure-ui/src/layout/fixtures"
+      ))
     ];
   };
 

@@ -107,3 +107,30 @@ UI (`egui_kittest`):
 ## Out of scope
 Layout top to bottom; grouping by module or by a user's clusters; animating changes of
 place.
+
+## Done
+Built as planned, with these differences (reasons in decision 0029):
+- **Layering is the layout's own** (`layout::layers`), not `Graph::layers`: a table is
+  placed before the nodes which only query it (as long as that is no cycle, which an
+  editor querying its own table would be), which `Graph::layers` (unchanged) does not do
+  (it left them in the column of the table, so those edges ran inside a column). A
+  parameter is in the layer before its first consumer, also one a node defines.
+- Edges going back or inside a layer (an editor querying its table, feedback) have a
+  point in every layer from their end to their start, not only in between, so that they run
+  round the boxes.
+- Dragging a box does not run the algorithm: `Layout::reroute` spreads the points of its
+  edges evenly between the ends and out of boxes.
+- A preview is put in the nearest free place right of its node looking both up and down
+  (the plan said scanning down), and is dragged by any part of it which is not a button
+  (labels in it are no longer selectable text). Its size is that of when it was last drawn.
+- Test fixtures: the graphs of the examples are JSON in `layout/fixtures/`, written by
+  `scripts/layout-fixtures.py` (the examples which need a display, GStreamer or a browser
+  are left out). Crossings of the edges drawn as straight lines through their ports and points,
+  old layout against new: 44 before, 15 now over 24 examples (annotations 4 to 0,
+  parameters 6 to 2, conditional 15 to 9, queries 5 to 1, selection 4 to 2, proposals, arrays, basic,
+  command_line, files, structured 1 to 0; persistence 1 stays); none worse.
+- The whitepaper has no figure made by the layout, so it is unchanged. `SCHEMA_VERSION` is 42.
+- For the next plan: `Layout::new(graph, &mut placed, extras)` lays out all boxes; those with
+  an entry in `placed` are fixed, so "reset layout of selected" is removing their entries from
+  `placed` and calling `PlexureApp::relayout`. `reset_graph_layout` is the whole version.
+  `Layout::reroute(graph, vertex)` re-runs the edges of one box after a move.

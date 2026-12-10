@@ -422,8 +422,10 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
 
 #### Previews of results in the graph
 Clicking the eye of a node (hover: "Click to show a preview of the result") opens a small preview
-next to the node box, to its right below the header, and clicking it again, or the ✖ of the
-preview, closes it. Not a click on the box: that selects the node. Several can be open; they are
+next to the node box: to its right, level with the header, or if a box or another preview is there
+the nearest place where none is. Nothing else moves. It is dragged on its own, by any part of it
+which is not a button, and its place is not kept: closed and opened again (or after a restart) it
+is next to its node again. Clicking the eye again, or the ✖ of the preview, closes it. Not a click on the box: that selects the node. Several can be open; they are
 drawn in the scene over the graph, so they move and zoom with it. They are of the session of the UI
 (by node name, not saved) and close when their node is gone after a reload. What they show is of
 the result the Outputs show (the root, or the scope chosen in the inputs):
@@ -753,9 +755,9 @@ the oldest Arrow layout (`compat_level=pl.CompatLevel.oldest()`).
 
 ## User interface
 Below a toolbar, the graphical user interface consists of dockable tabs (see "Layout"):
-- The **graph view** shows the graph structure in a typical graph layout (like a node
-  editor): an edge goes from a node to the parameter it defines, whose box is between the
-  node and those bound to it. Node positions are editable. Browser nodes (see "Nodes in the browser") are
+- The **graph view** shows the graph structure in a layered layout (like a node editor, see
+  "Layout of the graph"): an edge goes from a node to the parameter it defines, whose box is
+  between the node and those bound to it. Box positions are editable. Browser nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **live output view** ("Inputs & Outputs") shows two tables: an input table (see
   "Input table"), and below it an output table (see "Output table").
@@ -804,14 +806,16 @@ Each table declared with `@metadata` is a box of its own, in the colour of the d
 class name and 🗄 in its header and a row for each key parameter (`key NAME`), for the shape field
 (`field: Rectangle  · shape`) and for each other field. Edges go from each node which edits it
 (`@image(annotate=Table)`) into the header and from the header to each input which queries it.
-The box is in the column after the last node which edits it (the first if none does), so edges to
-what queries it may go leftwards. It can be moved like other boxes, and clicking it selects it:
+The box is in the column after the last node which edits it (the first if none does), and the nodes
+which only query it are after it; one which edits and queries it is not, so that edge goes leftwards,
+round the boxes between. It can be moved like other boxes, and clicking it selects it:
 with "Metadata queries" among the edges to highlight, the editors are upstream and what queries it
 downstream, and a node's highlighting passes through the tables on the way. The selection and the
-places of moved boxes are kept per file.
+places of the boxes are kept per file.
 
 The bar of the graph view also has a "↺" button, "Reset view", which shows the whole graph
-again after panning or zooming. Resizing the tab, or restarting in a window of another size, keeps the
+again after panning or zooming, and a "⊞" button, "Reset graph layout" (see "Layout of the
+graph"). Resizing the tab, or restarting in a window of another size, keeps the
 zoom and the top-left corner of the graph; more or less of it comes into view on the right and below.
 
 The settings are:
@@ -907,6 +911,27 @@ fit, with all of it on hover; else why there is none, such as "Waiting for the n
 run…"), and a 🐞 button which shows it in a tab. The button is there once the node
 displayed something. There is no separate section.
 
+### Layout of the graph
+The graph is laid out in layers, left to right, with no more edge crossings than can be had
+cheaply (a layered, "Sugiyama" layout, `plexure-ui/src/layout/`):
+- A node is in a layer after what it takes from. A table of metadata is after the nodes
+  editing it and before those which only query it. An explicit parameter is in the layer
+  before the first node which uses it (and after the node defining or setting it), so its edges
+  are short; one used far apart has a long edge. Parameters are against the right of their
+  column, next to their nodes.
+- Every edge drawn counts for crossings, those which do not order the computation (editing and
+  querying a table, feedback, branches, what is shown on another node) too. The order of the boxes
+  in a layer is chosen to reduce crossings, taking the rows of the input an edge arrives at into
+  account, and the boxes are put so that edges are straight where they can be.
+- An edge over several layers runs as a smooth curve through the gaps left for it between the
+  boxes, not across them; one going backwards goes round them.
+- The place of every box is kept (per file, also when the user did not move it). A reload (or
+  a change of the file) places only what is new: kept boxes stay, and a new one is where the
+  layout puts it, moved down past any kept box it would overlap. A box which is dragged keeps
+  the place it was dragged to, and the edges of it are run through the gaps again.
+- "Reset graph layout" in the bar of the graph drops every kept place and lays the whole graph
+  out again, previews which are open (as boxes in the layer after their node) too, and shows all of it.
+
 ### Layout
 By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
 Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
@@ -924,7 +949,7 @@ context menu). Two tabs are limited:
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
 Graph, Inputs & Outputs, Runs, Statistics, Logging, Jobs and Database (which return to where they are by default; the file
-browser to the side and width it last had), and "Reset layout" restores the default
+browser to the side and width it last had), and "Reset tab layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
 space, until one is opened.
@@ -1253,7 +1278,8 @@ Kept per file (by its full path), also while another file is shown:
   type as on reload. A value which was entered wins over defaults, also changed ones; one
   which was not follows the default. For a parameter defined by a node, also what that last
   returned, until it returns again;
-- where boxes were moved to, the visible part of the graph and the selection;
+- where the boxes of the graph are (placed by the layout or moved), the visible part of the graph
+  and the selection;
 - the docking layout: where the tabs and floating windows are, their sizes and which
   tab of each group is in front;
 - which table, image, plot and value tabs are open, including those of what nodes displayed,

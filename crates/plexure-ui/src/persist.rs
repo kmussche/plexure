@@ -109,8 +109,8 @@ struct File<T, I, V> {
     values: Vec<SavedValue>,
     /// The selected rows of data frames.
     selections: Vec<SavedSelection>,
-    /// Where boxes were moved to.
-    moved: Vec<(BoxIdentity, [f32; 2])>,
+    /// Where the boxes of the graph are.
+    placed: Vec<(BoxIdentity, [f32; 2])>,
     /// Top-left corner of the graph in view (graph units) and the zoom.
     view: Option<[f32; 3]>,
     /// What it is, and its name or the label of the parameter.
@@ -133,7 +133,7 @@ impl<T, I, V> Default for File<T, I, V> {
         Self {
             values: Vec::new(),
             selections: Vec::new(),
-            moved: Vec::new(),
+            placed: Vec::new(),
             view: None,
             selection: None,
             tables: Vec::new(),
@@ -305,8 +305,8 @@ impl PlexureApp {
         let Some(stored) = parse::<StoredFile>(&self.persistence.entries, &key) else {
             return;
         };
-        self.moved = stored
-            .moved
+        self.placed = stored
+            .placed
             .into_iter()
             .map(|(identity, [x, y])| (identity, pos2(x, y)))
             .collect();
@@ -413,18 +413,18 @@ impl PlexureApp {
                     .map(|f| f.selections)
                     .unwrap_or_default()
             };
-            let mut moved: Vec<_> = self
-                .moved
+            let mut placed: Vec<_> = self
+                .placed
                 .iter()
                 .map(|(identity, p)| (identity.clone(), [p.x, p.y]))
                 .collect();
             // The same every time, to tell whether anything changed.
-            moved.sort_by(|a, b| a.0.cmp(&b.0));
+            placed.sort_by(|a, b| a.0.cmp(&b.0));
             let view = self.scene_rect;
             let file = File {
                 values,
                 selections,
-                moved,
+                placed,
                 view: (view != Rect::ZERO && view.is_finite() && view.width() > 0.0)
                     .then_some([view.min.x, view.min.y, self.graph_to_screen.scaling]),
                 selection: self.selection.and_then(|s| selection_identity(graph, s)),

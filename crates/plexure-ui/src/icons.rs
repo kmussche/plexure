@@ -14,6 +14,8 @@ pub(crate) const LOGGING: &str = "📜";
 pub(crate) const HIGHLIGHT: &str = "💡";
 pub(crate) const SETTINGS: &str = "⚙";
 pub(crate) const RESET_VIEW: &str = "↺";
+/// Lays the graph out again.
+pub(crate) const RESET_LAYOUT: &str = "⊞";
 
 pub(crate) const TABLE: &str = "📋";
 pub(crate) const PLOT: &str = "📈";
@@ -82,6 +84,7 @@ pub(crate) const ALL: &[&str] = &[
     HIGHLIGHT,
     SETTINGS,
     RESET_VIEW,
+    RESET_LAYOUT,
     TABLE,
     PLOT,
     IMAGE,

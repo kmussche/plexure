@@ -66,3 +66,4 @@ with what changed while building them, are recorded here.
 | [0023](0023-metadata-tables-are-vertices-of-the-graph.md) | Metadata tables are vertices of the graph; stored results a row of their node |
 | [0024](0024-jobs-are-background-contexts-and-write-exports.md) | Jobs are background contexts, kept in the database, and write exports (replaces 0010) |
 | [0025](0025-exports-never-overwrite-silently.md) | Exports are relative to a base directory, unique by placeholders, never overwrite silently |
+| [0029](0029-the-graph-is-laid-out-in-layers-and-places-are-kept.md) | The graph is laid out in layers; the place of every box is kept |

@@ -1580,7 +1580,7 @@ def answer(question: float) -> float:
 - The toolbar's 🌙 switches between dark and light.
 - Click a node or parameter to select it; ⬅ and ➡ below the graph and below the output
   table show what it depends on and what depends on it, with 🔗 also through the nodes
-  which define parameters. Drag boxes to rearrange the graph. Hover an edge to see what
+  which define parameters. Drag boxes to rearrange the graph: where they are is kept, a reload only places what is new, and ⊞ below the graph lays it all out again (↺ shows all of it). Hover an edge to see what
   kind of relation it is and between what; click it to keep that shown. The header of a node
   has marks for `cache=True` (⚡), `persist=True` (🗄) and `confirm=True` (✔), strong when the
   result the node has now came from the cache or the database, and an eye (👁) when it has a result:
