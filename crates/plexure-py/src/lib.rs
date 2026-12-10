@@ -1399,6 +1399,8 @@ enum Source {
     Cancel,
     /// An input annotated `plexure.Run`.
     Run,
+    /// An input annotated `plexure.Parameters`.
+    Parameters,
     Setter(Target),
     Node(Py<Node>),
     /// A node computed with some parameters set otherwise.
@@ -1423,6 +1425,7 @@ impl Source {
             Self::Progress => Self::Progress,
             Self::Cancel => Self::Cancel,
             Self::Run => Self::Run,
+            Self::Parameters => Self::Parameters,
             Self::Setter(t) => Self::Setter(t.clone_ref(py)),
             Self::Node(n) => Self::Node(n.clone_ref(py)),
             Self::Override(o) => Self::Override(o.clone_ref(py)),
@@ -2763,7 +2766,7 @@ struct Decorations<'a> {
 }
 
 /// The inputs of a signature, not bound, whose annotation is `plexure.SetProgress`,
-/// `plexure.ShouldStop` or `plexure.Run`, with what they are bound to.
+/// `plexure.ShouldStop`, `plexure.Run` or `plexure.Parameters`, with what they are bound to.
 fn given_by_annotation(
     py: Python<'_>,
     signature: &Bound<'_, PyAny>,
@@ -2773,6 +2776,7 @@ fn given_by_annotation(
     let progress = types.getattr("SetProgress")?;
     let stop = types.getattr("ShouldStop")?;
     let run = types.getattr("Run")?;
+    let parameters = types.getattr("Parameters")?;
     let mut out = Vec::new();
     for item in signature
         .getattr("parameters")?
@@ -2790,6 +2794,8 @@ fn given_by_annotation(
             Source::Cancel
         } else if annotation.is(&run) {
             Source::Run
+        } else if annotation.is(&parameters) {
+            Source::Parameters
         } else {
             continue;
         };
@@ -2937,6 +2943,7 @@ fn register(
                         | Source::Progress
                         | Source::Cancel
                         | Source::Run
+                        | Source::Parameters
                         | Source::Conditional(_)
                 )
             );
@@ -2947,7 +2954,8 @@ fn register(
             _ => None,
         };
         // Functions of Plexure's, whatever the annotation says.
-        let given = matches!(bound, Some(Source::Progress | Source::Cancel | Source::Run));
+        let given = matches!(bound, Some(Source::Progress | Source::Cancel | Source::Run | Source::Parameters)
+        );
         // What the user chooses from, if the input chooses its branch itself.
         let selector = match bound {
             Some(Source::Conditional(c)) => Some(c.get().selector(py)),
@@ -3230,6 +3238,7 @@ fn register(
             Some((_, Source::Progress)) => Binding::Progress,
             Some((_, Source::Cancel)) => Binding::Cancel,
             Some((_, Source::Run)) => Binding::Run,
+            Some((_, Source::Parameters)) => Binding::Parameters,
             Some((_, Source::Conditional(c))) => {
                 let c = c.get();
                 let (condition, by_node) = match &c.condition {

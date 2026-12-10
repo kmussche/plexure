@@ -66,6 +66,33 @@ pub enum Arg {
     Cancel { name: String },
     /// Both in one object, `plexure.Run`.
     Run { name: String },
+    /// The values of the parameters the node depends on, a read-only mapping by
+    /// label (`plexure.Parameters`).
+    Parameters {
+        name: String,
+        values: Vec<ParamArg>,
+    },
+}
+
+/// One value of [`Arg::Parameters`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ParamArg {
+    /// Converted from text to the type `ty`.
+    Value {
+        label: String,
+        ty: String,
+        text: String,
+    },
+    /// Chosen from the values of input `input` of node `node` (by position in the
+    /// graph), which are those of the parameter.
+    Choice {
+        label: String,
+        node: usize,
+        input: String,
+        indices: Vec<u32>,
+        multiple: bool,
+    },
 }
 
 /// What a node bound to annotations is given them as.

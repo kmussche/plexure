@@ -1,7 +1,7 @@
 """Types of the functions nodes are given, to annotate their inputs with."""
 
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Protocol, TypeVar
 
 _T = TypeVar("_T")
@@ -122,3 +122,28 @@ class Run:
             yield item
             n += 1
             self.progress(n, total)
+
+
+class Parameters(Mapping[str, object]):
+    """What a node gets for an input annotated ``plexure.Parameters``: the values
+    of the parameters its result depends on, by the label the inputs show them
+    under. It is read only.
+
+    >>> Parameters({"n": 3})
+    {'n': 3}
+    """
+
+    def __init__(self, values: Mapping[str, object] | None = None) -> None:
+        self._values = dict(values or {})
+
+    def __getitem__(self, key: str) -> object:
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __repr__(self) -> str:
+        return repr(self._values)

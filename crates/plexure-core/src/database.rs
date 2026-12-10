@@ -617,9 +617,11 @@ pub fn table(graph: &Graph, id: NodeId, script: &str) -> Result<Table, String> {
                     "setter": graph.parameter(parameter).map(|p| p.display_name())
                 }),
                 Binding::Conditional(ref c) => conditional_of(graph, c),
-                Binding::Implicit | Binding::Progress | Binding::Cancel | Binding::Run => {
-                    Json::Null
-                }
+                Binding::Implicit
+                | Binding::Progress
+                | Binding::Cancel
+                | Binding::Run
+                | Binding::Parameters => Json::Null,
             };
             // What the function gets which no column says.
             let fixed = graph

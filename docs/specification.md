@@ -1478,9 +1478,22 @@ The types are
 
 Such inputs are no parameters and no data dependencies, whatever their names. Adding them does
 not change which stored results a `persist` node finds. The graph view labels them
-"progress", "cancel" and "run". A node is cancellable if it has an input annotated `Run` or
+"progress", "cancel" and "run". An input annotated `Parameters` (a read-only `Mapping[str, object]`)
+is given the values of the parameters the node's result depends on, see "Parameters of a node"
+below. A node is cancellable if it has an input annotated `Run` or
 `ShouldStop`. (`SetValue[T]` of `setter()` is bound explicitly, as it needs its parameter.)
 A binding with `bind` of an input with these annotations takes precedence.
+
+### Parameters of a node
+An input annotated `plexure.Parameters` needs no `bind` and is no parameter or data dependency.
+The engine gives the run, in `Arg::Parameters`, the values of the node's parameter set with the
+branches in use (its own implicit parameters included) as the node would get them: keys are the
+labels the inputs show (the parameter's name, `node.input` for an implicit one), values are
+converted by the worker as for bound inputs (enum members, `Path`). Parameters not in use, and
+optional ones left unused, are absent. For each input with `override(...)` the overridden
+parameters are given too, with the values it sets. The mapping is read only. Since the parameter
+set already decides the cache key, persisted columns, Recompute and invalidation, nothing changes
+there; the binding itself is part of the persist fingerprint. It is not given in the browser.
 
 ### Run
 `Run` has `progress(n, total=None)` (as `SetProgress`), `advance(k=1)` (adds to the amount

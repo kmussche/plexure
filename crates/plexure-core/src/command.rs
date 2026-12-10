@@ -811,7 +811,11 @@ fn inputs(graph: &Graph, node: NodeId) -> String {
                     format!("{name}=one of {} by {by}{in_use}", labels.join("|"))
                 }
                 // Not something it is computed from.
-                Binding::Setter { .. } | Binding::Progress | Binding::Cancel | Binding::Run => {
+                Binding::Setter { .. }
+                | Binding::Progress
+                | Binding::Cancel
+                | Binding::Run
+                | Binding::Parameters => {
                     return None;
                 }
             };

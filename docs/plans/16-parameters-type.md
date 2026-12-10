@@ -59,3 +59,18 @@ def spectrum(signal: Signal, params: plexure.Parameters) -> Figure:
 ## Docs
 Spec "Creating the compute graph" (inputs found by annotation), guide (an example, run
 by `test_guide.py`), an example in `examples/`.
+
+## Done
+As planned, with these differences:
+- The values travel as a new `Arg::Parameters { name, values: Vec<ParamArg> }` of
+  `Request::Run` (not a field of the request): `ParamArg::Value` (type and text) or
+  `ParamArg::Choice` (the node and input holding the Python values, indices). The worker
+  (`Worker.parameters`) converts them as for bound inputs.
+- The engine builds it in `next_state` (`Engine::parameter_args`) from the parameter set of the
+  instance's context; waits like any other parameter value. Parameters of the node's own
+  overrides (not in its set) are added with the values the override sets, for that node's
+  inputs only (not those of overrides further upstream).
+- The binding is `Binding::Parameters`; it stays in the persist fingerprint (as `null`), unlike
+  `Run`. Not for browser nodes: no special case was needed, but it is untested in Pyodide.
+- Tests: `engine/tests/parameters.rs`, `tests/lib/test_worker.py`, `test_guide.py` handles the
+  new binding; example `examples/parameters_mapping.py`.

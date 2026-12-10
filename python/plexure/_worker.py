@@ -48,7 +48,7 @@ from plexure._plexure import (
     node_transforms,
     table_classes,
 )
-from plexure._types import Run
+from plexure._types import Parameters, Run
 
 # Longer result texts are cut off.
 MAX_TEXT = 10_000
@@ -1974,6 +1974,20 @@ class Worker:
         self.send(loaded)
         return True
 
+    def parameters(self, entries: list[dict]) -> Parameters:
+        """The values of ``entries`` (of a ``Parameters`` argument) as Python
+        values, by label."""
+        values = {}
+        for entry in entries:
+            if entry["kind"] == "choice":
+                options = self.choices[entry["node"]][entry["input"]]
+                values[entry["label"]] = _combine(
+                    options, entry["indices"], entry["multiple"]
+                )
+            else:
+                values[entry["label"]] = CONVERT[entry["ty"]](entry["text"])
+        return Parameters(values)
+
     def start(self, request: dict) -> None:
         """Gathers the arguments right away, then calls the function on a thread."""
         run, node = request["run"], request["node"]
@@ -2007,6 +2021,8 @@ class Worker:
                     reporter = reporter or Reporter(self.send, run, self.threads)
                     canceller = canceller or Canceller()
                     values[arg["name"]] = Run(reporter, canceller)
+                elif arg["kind"] == "parameters":
+                    values[arg["name"]] = self.parameters(arg["values"])
                 elif arg["kind"] == "setter":
                     values[arg["name"]] = _setter.Setter(
                         arg["parameter"],

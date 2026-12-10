@@ -57,7 +57,7 @@ from ._plexure import (
 )
 from ._shapes import Point, Polygon, Rectangle
 from ._transform import transform
-from ._types import Cancelled, Run, SetProgress, SetValue, ShouldStop
+from ._types import Cancelled, Parameters, Run, SetProgress, SetValue, ShouldStop
 
 __version__ = version()
 __all__ = [
@@ -70,6 +70,7 @@ __all__ = [
     "Node",
     "Override",
     "Parameter",
+    "Parameters",
     "Point",
     "Polygon",
     "Range",

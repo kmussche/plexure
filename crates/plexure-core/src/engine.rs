@@ -19,7 +19,7 @@ use crate::graph::{
 };
 use crate::history::{Outcome, RunParam};
 use crate::protocol::{
-    AnnotationForm, Arg, Displayed, Failure, Output, Request, RunId, StoreTo, Written,
+    AnnotationForm, Arg, Displayed, Failure, Output, ParamArg, Request, RunId, StoreTo, Written,
 };
 use crate::table::DATAFRAME;
 
@@ -3363,6 +3363,81 @@ impl Engine {
             .ok_or_else(|| vec![Wait::Waiting])
     }
 
+    /// The values of the parameters `id` depends on in `context`, with those its
+    /// inputs override, for an input given `plexure.Parameters`: those not in
+    /// use are left out.
+    fn parameter_args(&self, context: ContextId, id: NodeId) -> Result<Vec<ParamArg>, Vec<Wait>> {
+        let graph = self.chosen.graph(context);
+        let mut keys: BTreeMap<ParamKey, Option<String>> = graph
+            .parameter_set(id)
+            .iter()
+            .map(|&key| (key, None))
+            .collect();
+        // The parameters overridden are not in the set of the node, but its
+        // result depends on them.
+        for input in &graph.nodes()[id.0].inputs {
+            for o in &input.overrides {
+                keys.insert(o.key, Some(o.value.clone()));
+            }
+        }
+        let mut waits = Vec::new();
+        let mut values = Vec::new();
+        for (key, fixed) in keys {
+            let Some(kind) = graph.parameter_kind(key) else {
+                continue;
+            };
+            if graph.unused_parameter(key).is_some() {
+                continue;
+            }
+            let text = match fixed {
+                Some(text) => text,
+                None => match self.value_of(context, key) {
+                    Ok(text) => text,
+                    Err(more) => {
+                        waits.extend(more);
+                        continue;
+                    }
+                },
+            };
+            let label = graph.parameter_label(key);
+            match kind {
+                Kind::Value(_) => values.push(ParamArg::Value {
+                    label,
+                    ty: graph.parameter_type(key).to_owned(),
+                    text,
+                }),
+                Kind::Choice(choices) => {
+                    let Some(indices) = choices.indices(&text) else {
+                        waits.push(Wait::Waiting);
+                        continue;
+                    };
+                    // Python has the values with an input which has them.
+                    let holder = graph.parameter_inputs(key).find_map(|(n, i)| {
+                        let input = graph.nodes().get(n.0)?.inputs.get(i)?;
+                        input.choices.as_ref()?;
+                        Some((n.0, input.name.clone()))
+                    });
+                    let Some((node, input)) = holder else {
+                        waits.push(Wait::Waiting);
+                        continue;
+                    };
+                    values.push(ParamArg::Choice {
+                        label,
+                        node,
+                        input,
+                        indices,
+                        multiple: choices.multiple,
+                    });
+                }
+            }
+        }
+        if waits.is_empty() {
+            Ok(values)
+        } else {
+            Err(waits)
+        }
+    }
+
     /// What input `input` of `id`, bound by `conditional`, is for now.
     fn branch(
         &self,
@@ -3616,6 +3691,20 @@ impl Engine {
                 args.push(Arg::Run {
                     name: input.name.clone(),
                 });
+                continue;
+            }
+            if matches!(binding, Binding::Parameters) {
+                match self.parameter_args(context, id) {
+                    Ok(values) => args.push(Arg::Parameters {
+                        name: input.name.clone(),
+                        values,
+                    }),
+                    Err(waits) => {
+                        for wait in waits {
+                            hold!(wait);
+                        }
+                    }
+                }
                 continue;
             }
             if let Binding::Node { node: from } = *binding {

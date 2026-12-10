@@ -1549,6 +1549,28 @@ def total(run: Run, count: int = 20) -> int:
 - Not for browser nodes in the browser, where it is always `False`.
 - To call the node yourself, pass `Run.null()`: `total(Run.null())`.
 
+### Parameters: what a node depends on
+
+An input annotated `plexure.Parameters` is given a read-only mapping of the values of every
+parameter the node's result depends on, by the label the inputs show: for a figure's title, a
+file name or a log line. No `bind` is needed.
+
+```python
+from plexure import Parameters, node
+
+@node()
+def title(params: Parameters, width: int = 3, label: str = "a") -> str:
+    return ", ".join(f"{k}={v}" for k, v in params.items())
+```
+
+- Its keys are those of the explicit parameters and `node.input` for implicit ones, those
+  upstream and the node's own. Values are as an input would get them (enum members, `Path`).
+- Parameters not in use (of a branch of a `conditional` which is not chosen, or which a node
+  left unused) are left out. Through `override(node, ...)` the overridden values are given.
+- It is no parameter and no data dependency; what the result depends on is what decided its key
+  already. Not for browser nodes in the browser.
+- To call the node yourself, pass `plexure.Parameters({"width": 3})`.
+
 ### Confirming: @node(confirm=True)
 
 For what should not run by accident, such as what takes hours or costs money.

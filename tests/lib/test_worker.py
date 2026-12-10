@@ -3171,3 +3171,69 @@ def test_equal_scales_stay_when_zooming_with_filled_area():
 def test_layout_of_interactive_plots_is_chosen_for_one_request_only():
     require("matplotlib")
     _in_child("_layout_is_chosen_for_one_request_only")
+
+
+PARAMETERS = """
+import enum
+
+import plexure
+from plexure import Parameters, node
+
+class Mode(enum.Enum):
+    FAST = 1
+    SLOW = 2
+
+@node()
+def shown(params: Parameters, count: int = 3, mode: Mode = Mode.FAST) -> str:
+    try:
+        params["x"] = 1
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("it can be changed")
+    return repr(dict(params))
+"""
+
+
+def test_a_parameters_input_is_given_the_values_by_label(start):
+    worker, loaded = start(PARAMETERS)
+    assert loaded["event"] == "loaded"
+    node = loaded["graph"]["nodes"][0]
+    assert [i["binding"]["kind"] for i in node["inputs"]] == [
+        "parameters",
+        "implicit",
+        "implicit",
+    ]
+    args = [
+        {
+            "kind": "parameters",
+            "name": "params",
+            "values": [
+                {"kind": "value", "label": "shown.count", "ty": "int", "text": "7"},
+                {
+                    "kind": "choice",
+                    "label": "shown.mode",
+                    "node": 0,
+                    "input": "mode",
+                    "indices": [1],
+                    "multiple": False,
+                },
+            ],
+        },
+        {"kind": "value", "name": "count", "ty": "int", "text": "7"},
+        {"kind": "choice", "name": "mode", "indices": [1], "multiple": False},
+    ]
+    send(worker, op="run", run=1, node=0, args=args)
+    event = receive(worker)
+    assert event["event"] == "done", event
+    assert event["output"]["text"] == "{'shown.count': 7, 'shown.mode': <Mode.SLOW: 2>}"
+    worker.stdin.close()
+    assert worker.wait(timeout=10) == 0
+
+
+def test_parameters_is_read_only_and_a_mapping():
+    values = plexure.Parameters({"a": 1})
+    assert values["a"] == 1 and len(values) == 1 and list(values) == ["a"]
+    assert repr(values) == "{'a': 1}"
+    with pytest.raises(TypeError):
+        values["b"] = 2  # type: ignore[index]

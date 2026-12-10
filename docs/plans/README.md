@@ -58,7 +58,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 13 | [Exports: picking the file, placeholders to click, the full path previewed](13-export-dialog-simplified.md) | M | 08, 11, 12 | done |
 | 14 | [Debug display per node in a scope, a row per display in Nodes](14-debug-displays-in-scopes.md) | M | 08, 09 | done |
 | 15 | [The Logging tab follows the selected node and scope](15-log-filter.md) | M | 07, 08, 09 | done |
-| 16 | [`plexure.Parameters`: the values of all parameters a node depends on](16-parameters-type.md) | S | – | hold |
+| 16 | [`plexure.Parameters`: the values of all parameters a node depends on](16-parameters-type.md) | S | – | done |
 | 17 | [An option to hide the data types in table headers](17-hide-column-types.md) | S | 03 | hold |
 | 18 | [Jobs and Database open in the bottom area](18-panels-open-at-the-bottom.md) | S | – | hold |
 | 19 | [Files: the shutdown button in front of each file](19-files-off-button.md) | S | – | hold |

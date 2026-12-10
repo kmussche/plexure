@@ -70,6 +70,9 @@ pub enum Binding {
     /// Both of them in one object (`plexure.Run`): progress, whether to stop and
     /// tracking a loop. No data dependency.
     Run,
+    /// The values of the parameters the node depends on (`plexure.Parameters`).
+    /// No data dependency.
+    Parameters,
     /// One of several sources, by the value of a parameter, of which only the
     /// chosen one is computed.
     Conditional(Conditional),
@@ -942,7 +945,8 @@ impl Graph {
             | Binding::Setter { .. }
             | Binding::Progress
             | Binding::Cancel
-            | Binding::Run => None,
+            | Binding::Run
+            | Binding::Parameters => None,
             Binding::Parameter { parameter } => Some(ParamKey::Explicit { parameter }),
             Binding::Implicit => Some(ParamKey::Implicit { node, input }),
         }
