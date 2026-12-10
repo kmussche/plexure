@@ -60,7 +60,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 15 | [The Logging tab follows the selected node and scope](15-log-filter.md) | M | 07, 08, 09 | done |
 | 16 | [`plexure.Parameters`: the values of all parameters a node depends on](16-parameters-type.md) | S | – | done |
 | 17 | [An option to hide the data types in table headers](17-hide-column-types.md) | S | 03 | done |
-| 18 | [Jobs and Database open in the bottom area](18-panels-open-at-the-bottom.md) | S | – | hold |
+| 18 | [Jobs and Database open in the bottom area](18-panels-open-at-the-bottom.md) | S | – | done |
 | 19 | [Files: the shutdown button in front of each file](19-files-off-button.md) | S | – | hold |
 | 20 | [Files: modules sorted and grouped](20-files-modules-grouped.md) | S | – | hold |
 | 21 | [Choice dict: default by key](21-choice-dictionary-default-by-key.md) | S | – | hold |

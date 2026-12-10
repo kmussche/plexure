@@ -2825,6 +2825,12 @@ fn open_details(harness: &mut Harness<'static, PlexureApp>, of: &str) {
 }
 
 /// Ticks or unticks an entry of the "View" menu.
+/// The bottom area, where the Jobs and Database panels open, is a fifth of the window (see
+/// `BOTTOM_HEIGHT`): a window this tall gives them room for their editors and rows.
+fn tall_window(harness: &mut Harness<'static, PlexureApp>) {
+    harness.set_size(egui::vec2(1200.0, 3200.0));
+}
+
 fn toggle_view(harness: &mut Harness<'static, PlexureApp>, entry: &str) {
     harness.get_by_label("View").click();
     steps(harness);
@@ -6174,6 +6180,7 @@ fn hovering_an_edge_says_what_it_is_and_clicking_keeps_it() {
 fn the_database_panel_lists_the_tables_and_asks_before_deleting() {
     use plexure_core::database::{Inventory, TableAction, TableEntry, TableKind, Usage};
     let (mock, mut harness) = connected(sample());
+    tall_window(&mut harness);
     let entry = |name: &str, kind, usage, rows| TableEntry {
         name: name.into(),
         kind,
@@ -6200,12 +6207,13 @@ fn the_database_panel_lists_the_tables_and_asks_before_deleting() {
     });
     let asked = |mock: &Mock| mock.0.borrow().database_queries.clone();
     assert!(asked(&mock).is_empty());
-    // In the main area, beside the graph.
+    // In the bottom area, beside Runs and not the graph.
     toggle_view(&mut harness, "Database");
     steps(&mut harness);
     let state = harness.state_mut().docking.state();
     let node = |tab: &dock::Tab| state.find_tab(tab).map(|path| path.node_path());
-    assert_eq!(node(&dock::Tab::Database), node(&dock::Tab::Graph));
+    assert_eq!(node(&dock::Tab::Database), node(&dock::Tab::Runs));
+    assert_ne!(node(&dock::Tab::Database), node(&dock::Tab::Graph));
     assert_eq!(asked(&mock).len(), 1);
     harness.get_by_label("/db/a.sqlite3 (8.0 kB)");
     harness.get_by_label("a.py@f@1");
@@ -6245,6 +6253,52 @@ fn the_database_panel_lists_the_tables_and_asks_before_deleting() {
         harness
             .query_by_label(&format!("drop {archived}"))
             .is_none()
+    );
+}
+
+#[test]
+fn jobs_and_database_open_in_the_bottom_area() {
+    let (_mock, mut harness) = connected(sample());
+    let node = |harness: &mut Harness<'static, PlexureApp>, tab: &dock::Tab| {
+        harness
+            .state_mut()
+            .docking
+            .state()
+            .find_tab(tab)
+            .map(|path| path.node_path())
+    };
+    for (entry, tab) in [("Jobs", dock::Tab::Jobs), ("Database", dock::Tab::Database)] {
+        toggle_view(&mut harness, entry);
+        steps(&mut harness);
+        assert_eq!(
+            node(&mut harness, &tab),
+            node(&mut harness, &dock::Tab::Runs),
+            "{entry} beside Runs"
+        );
+        assert_ne!(node(&mut harness, &tab), node(&mut harness, &dock::Tab::Graph));
+    }
+    // A tab the user moved to the main area is brought to the front where it is.
+    harness.state_mut().docking.remove(&dock::Tab::Jobs);
+    harness.state_mut().docking.open_in_main(dock::Tab::Jobs);
+    assert_eq!(
+        node(&mut harness, &dock::Tab::Jobs),
+        node(&mut harness, &dock::Tab::Graph)
+    );
+    harness
+        .state_mut()
+        .requests
+        .push(crate::Request::new(dock::Tab::Jobs, false));
+    steps(&mut harness);
+    assert_eq!(
+        node(&mut harness, &dock::Tab::Jobs),
+        node(&mut harness, &dock::Tab::Graph)
+    );
+    // Closed and opened again, it returns to the bottom area.
+    toggle_view(&mut harness, "Jobs");
+    toggle_view(&mut harness, "Jobs");
+    assert_eq!(
+        node(&mut harness, &dock::Tab::Jobs),
+        node(&mut harness, &dock::Tab::Runs)
     );
 }
 
@@ -6371,6 +6425,7 @@ fn enabled(harness: &Harness<'static, PlexureApp>, label: &str) -> bool {
 #[test]
 fn the_job_editor_offers_what_keeps_results_and_asks_for_confirm_nodes() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     harness.get_by_label("details of fit").click();
     steps(&mut harness);
@@ -6468,6 +6523,7 @@ fn save_job_of_fit(mock: &Mock, harness: &mut Harness<'static, PlexureApp>) {
 #[test]
 fn a_job_is_in_the_scope_shown_when_it_is_made_and_the_scope_can_be_changed() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     // Alone, the scope needs no saying; with several, the editor has a choice.
     new_scope(&mut harness);
@@ -6503,6 +6559,7 @@ fn a_job_is_in_the_scope_shown_when_it_is_made_and_the_scope_can_be_changed() {
 #[test]
 fn a_scope_a_job_uses_cannot_be_deleted_from_the_menu() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     new_scope(&mut harness);
     let shown = harness.state().selected_scope().map(|s| s.id).unwrap();
@@ -6560,6 +6617,7 @@ fn open_jobs_with(
 #[test]
 fn a_job_of_the_code_is_marked_run_and_stopped_but_not_changed_or_deleted() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     mock.update(|s| s.graph_file = Some("/work/sweeps.py".into()));
     open_jobs_with(&mock, &mut harness, vec![code_job("sweep")]);
@@ -6595,6 +6653,7 @@ fn a_job_of_the_code_is_marked_run_and_stopped_but_not_changed_or_deleted() {
 #[test]
 fn duplicating_a_job_of_the_code_opens_the_editor_on_a_saved_copy() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     open_jobs_with(&mock, &mut harness, vec![code_job("sweep")]);
     harness.get_by_label("🗐 Duplicate").click();
@@ -6622,6 +6681,7 @@ fn duplicating_a_job_of_the_code_opens_the_editor_on_a_saved_copy() {
 #[test]
 fn a_saved_job_with_the_name_of_one_of_the_code_is_listed_beside_it() {
     let (mock, mut harness) = connected(jobable());
+    tall_window(&mut harness);
     steps(&mut harness);
     save_job_of_fit(&mock, &mut harness);
     mock.update(|s| {
@@ -8332,6 +8392,7 @@ fn a_pattern_without_the_parameter_which_varies_is_refused_in_the_job_editor() {
     g.nodes[shot.0].view = Some(ViewKind::Image);
     g.nodes[shot.0].storage.cache = true;
     let (_mock, mut harness) = connected(g.build().unwrap());
+    tall_window(&mut harness);
     steps(&mut harness);
     harness.get_by_label("details of shot").click();
     steps(&mut harness);
@@ -8409,6 +8470,7 @@ fn count_of(harness: &Harness<'static, PlexureApp>, label: &str) -> usize {
 #[test]
 fn files_which_would_be_overwritten_wait_for_a_click_which_can_discard_them() {
     let (mock, mut harness) = export_with_a_file_in_the_way();
+    tall_window(&mut harness);
     assert!(has(
         &harness,
         "1 file exists with other contents and is not overwritten"
@@ -8417,7 +8479,7 @@ fn files_which_would_be_overwritten_wait_for_a_click_which_can_discard_them() {
     assert_eq!(count_of(&harness, "confirm shot.png"), 2);
     harness
         .get_all_by_label("discard shot.png")
-        .next()
+        .last()
         .unwrap()
         .click();
     steps(&mut harness);
@@ -8432,9 +8494,10 @@ fn files_which_would_be_overwritten_wait_for_a_click_which_can_discard_them() {
 #[test]
 fn confirm_all_sends_every_path_of_the_job() {
     let (mock, mut harness) = export_with_a_file_in_the_way();
+    tall_window(&mut harness);
     harness
         .get_all_by_label("confirm all files")
-        .next()
+        .last()
         .unwrap()
         .click();
     steps(&mut harness);

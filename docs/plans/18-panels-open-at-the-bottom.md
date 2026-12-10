@@ -29,3 +29,14 @@ area, beside Runs; with no bottom area one is made; a moved tab is opened where 
 
 ## Docs
 Spec "Layout".
+
+## Done
+As planned, with one addition: `main_tabs` (the tabs that make the main area when there
+is no graph) skips bottom panels, so that a Jobs or Database tab in the bottom area is
+never the place the documents go. Tests: the View-menu test for Database now expects it
+beside Runs; `jobs_and_database_open_in_the_bottom_area` (kittest) and
+`jobs_and_database_go_to_the_bottom_area_or_make_one` (dock) cover the rest. The spec
+("Layout" and the Database panel) is updated. The bottom area is 18% of the window, so
+the tests of the Jobs and Database panels use a taller window (`tall_window`), and two
+export tests click the last of the two "confirm"/"discard" buttons (the panel's, not the
+window's, which the first one did not answer).

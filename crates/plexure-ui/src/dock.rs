@@ -81,7 +81,12 @@ impl Tab {
     fn is_bottom_panel(&self) -> bool {
         matches!(
             self,
-            Self::Runs | Self::Statistics | Self::Logging | Self::Panel { .. }
+            Self::Runs
+                | Self::Statistics
+                | Self::Logging
+                | Self::Jobs
+                | Self::Database
+                | Self::Panel { .. }
         )
     }
 
@@ -141,7 +146,10 @@ fn main_tabs(state: &DockState<Tab>) -> Vec<TabPath> {
     state
         .iter_all_tabs()
         .filter(|(path, tab)| {
-            tab.belongs_in_main() && path.surface.is_main() && Some(path.node_path()) != files
+            tab.belongs_in_main()
+                && !tab.is_bottom_panel()
+                && path.surface.is_main()
+                && Some(path.node_path()) != files
         })
         .map(|(path, _)| path)
         .collect()
@@ -287,8 +295,13 @@ impl Docking {
             return;
         }
         match tab {
-            Tab::Graph | Tab::Database | Tab::Jobs => self.add_to_main(tab),
-            Tab::Runs | Tab::Statistics | Tab::Logging | Tab::Panel { .. } => {
+            Tab::Graph => self.add_to_main(tab),
+            Tab::Runs
+            | Tab::Statistics
+            | Tab::Logging
+            | Tab::Jobs
+            | Tab::Database
+            | Tab::Panel { .. } => {
                 // With the other panels of the bottom area, if one is there.
                 let other = self
                     .state
@@ -952,6 +965,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn jobs_and_database_go_to_the_bottom_area_or_make_one() {
+        let mut docking = Docking::default();
+        for tab in [Tab::Runs, Tab::Logging, Tab::Statistics] {
+            docking.remove(&tab);
+        }
+        let node = |docking: &Docking, tab: &Tab| {
+            docking.state.find_tab(tab).unwrap().node_path()
+        };
+        // With no bottom area, one is made below the main area.
+        docking.add_panel(Tab::Jobs);
+        assert!(is_valid(&docking.state));
+        assert_ne!(node(&docking, &Tab::Jobs), node(&docking, &Tab::Graph));
+        // The next one joins it.
+        docking.add_panel(Tab::Database);
+        assert!(is_valid(&docking.state));
+        assert_eq!(node(&docking, &Tab::Database), node(&docking, &Tab::Jobs));
+        assert_ne!(node(&docking, &Tab::Jobs), node(&docking, &Tab::Graph));
     }
 
     #[test]

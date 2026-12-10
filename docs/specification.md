@@ -994,8 +994,10 @@ The selection with its primary is kept per file; boxes which are not in the grap
 ### Layout
 By default the graph is in the **main** area, Control in the **right** area,
 Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
-front; Statistics, when shown, is a third), and the file browser, when open, in the
-**left** area. The Database panel, when shown, is a tab of the main area.
+front; Statistics, Jobs and Database, when shown, are further tabs of it), and the file
+browser, when open, in the **left** area. A panel which is opened goes to the bottom area
+beside the tabs there, or makes one below the main area if there is none; a tab the user
+moved stays where it is.
 
 As in other docking interfaces, tabs can be dragged to reorder them, to move them into
 another group, or to split a group in two; dragging the line between two areas resizes
@@ -2046,7 +2048,7 @@ entries for:
   too.
 
 ### Database explorer
-The **Database** panel (🗄, from the "View" menu, a tab of the main area like the graph) and `plexure
+The **Database** panel (🗄, from the "View" menu, a tab of the bottom area beside Runs) and `plexure
 database` list every table of the database of results of the file shown (see "Which
 file"), also when the file has no `persist` node: the path and size of the database file,
 the data storage, and per table its name, node (or model) and version, number of rows,
