@@ -434,9 +434,56 @@ impl ExportStatus {
     }
 }
 
+/// The whole path of a file of `relative` (a rendered pattern) below the base
+/// directory `base` of a job, as the session makes it: `base` is relative to
+/// `root`, or absolute, and without one the files go to `root`. Worked out in
+/// the text only (`.` and `..` go, nothing is looked up), so that a frontend can
+/// show it.
+pub fn full_path(root: &str, base: Option<&str>, relative: &str) -> String {
+    let base = base.map(str::trim).filter(|b| !b.is_empty());
+    let mut parts: Vec<&str> = Vec::new();
+    let mut absolute = root.starts_with('/');
+    let joined = match base {
+        Some(b) if b.starts_with('/') => vec![b, relative],
+        Some(b) => vec![root, b, relative],
+        None => vec![root, relative],
+    };
+    for (i, piece) in joined.iter().enumerate() {
+        if piece.starts_with('/') && i > 0 {
+            parts.clear();
+        }
+        if piece.starts_with('/') {
+            absolute = true;
+        }
+        for name in piece.split('/') {
+            match name {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() && !absolute {
+                        parts.push("..");
+                    }
+                }
+                name => parts.push(name),
+            }
+        }
+    }
+    let path = parts.join("/");
+    if absolute { format!("/{path}") } else { path }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_paths_are_below_the_base_below_the_root() {
+        assert_eq!(full_path("/r/p", None, "a/x.png"), "/r/p/a/x.png");
+        assert_eq!(full_path("/r/p", Some("out/f"), "x.png"), "/r/p/out/f/x.png");
+        assert_eq!(full_path("/r/p", Some("../o"), "x.png"), "/r/o/x.png");
+        assert_eq!(full_path("/r/p", Some("/abs/"), "x.png"), "/abs/x.png");
+        assert_eq!(full_path("", None, "x.png"), "x.png");
+        assert_eq!(full_path("", Some("o"), "./x.png"), "o/x.png");
+    }
 
     fn labels<'a>(names: &[&'a str]) -> BTreeSet<&'a str> {
         names.iter().copied().collect()

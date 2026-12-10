@@ -53,7 +53,6 @@ pub(crate) enum Mode {
     /// Either of them.
     Either,
     /// A name for a new file in a folder.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for what saves files"))]
     Save,
 }
 
@@ -66,6 +65,8 @@ pub(crate) enum Purpose {
     Root,
     /// The base directory of an export, as the full path of the folder.
     ExportFolder(BaseOf),
+    /// The file of an export: its folder and its name.
+    ExportFile,
 }
 
 impl Purpose {
@@ -73,7 +74,7 @@ impl Purpose {
         match self {
             Self::Parameter { .. } => PlaceKind::Path,
             Self::Root => PlaceKind::Root,
-            Self::ExportFolder(_) => PlaceKind::Export,
+            Self::ExportFolder(_) | Self::ExportFile => PlaceKind::Export,
         }
     }
 }
@@ -294,7 +295,6 @@ impl FilePicker {
 
     /// Picks a name for a file in a folder, which may end in one of
     /// `extensions` (the first is added to a name which does not).
-    #[cfg_attr(not(test), allow(dead_code, reason = "for what saves files"))]
     pub fn for_saving(purpose: Purpose, title: &str, dir: &str, extensions: &[&str]) -> Self {
         let limits = Limits {
             extensions: extensions.iter().map(|e| (*e).to_owned()).collect(),
@@ -935,6 +935,10 @@ fn deliver(app: &mut PlexureApp, ctx: &Context, purpose: &Purpose, picked: Picke
         Purpose::ExportFolder(BaseOf::Job) => crate::jobs_view::base_chosen(app, &picked.path),
         Purpose::ExportFolder(BaseOf::Export) => {
             crate::export_dialog::base_chosen(app, &picked.path);
+        }
+        Purpose::ExportFile => {
+            let name = picked.name.unwrap_or_default();
+            crate::export_dialog::file_chosen(app, &picked.path, &name);
         }
     }
 }

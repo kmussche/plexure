@@ -65,3 +65,23 @@ name (with a `Mock` listing); the Jobs tab shows the preview of a code job's exp
 
 ## Docs
 Spec "Exports of jobs" (the dialog and the Jobs tab), guide where exports are shown.
+
+## Done
+- As planned. "Export…" has a "Browse…" button beside the file field (`FilePicker::for_saving`,
+  `Purpose::ExportFile`, extensions `.png`, `.tif` and `.svg` for plots, started in the base
+  directory); the folder picked becomes the base (relative to the root when below it, by
+  `base_of`) and the name the field. The save mode of the picker lost its `dead_code` allowances.
+- The placeholders are buttons (`export_fields::placeholder_buttons`, in the window and in each
+  export row of the job editor), inserting at the cursor kept in the field's `TextEditState`
+  (at the end if the field was not used), `Job::labels` giving the labels of the axes.
+- The preview is the whole path: `job::full_path(root, base, relative)` (pure, in
+  `plexure-core`, text only) used by `export_fields::first_file`; the problem of the pattern
+  stands beside it (`Job::export_problems`). `jobs_view::previews` shows it per export of every
+  job in the Jobs tab, jobs of the code too (resolved with the parameters of the main scope,
+  which is all the UI has there).
+- "Export…" and "Add exporter…" make the job in the scope the tab is a leaf of
+  (`ExportDialog::scope`, `None` for the main scope), with the values frozen as before.
+- No new decision record: nothing was decided beyond the plan. Spec, guide and AGENTS.md updated.
+- Tests: `egui_kittest` for insertion at the cursor, the preview following the field and the
+  root, a refused pattern beside the preview, "Browse…" setting base and name, the Jobs tab
+  previewing a code job's export; a unit test of `full_path`.

@@ -2405,8 +2405,12 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   values, the number of combinations, "At once", "Automatic", and Start or Save. For the
   targets which are images or plots it has the base directory (its path, "Folder…" and
   "Root", the root by default) and for each a checkbox "Export", which shows a field for the
-  pattern, empty with the default pattern as its hint, and the reason under it if it is
-  refused (Save and Start are disabled meanwhile). A job with pending files shows a row
+  pattern, empty with the default pattern as its hint, a row of buttons for the
+  placeholders (`{node}`, `{index}` and the label of each parameter of the axes; a click
+  inserts one at the cursor, at the end if the field was not used), and the whole path of
+  the first file (the base directory made absolute, as the session will) with the reason
+  beside it if the pattern is refused (Save and Start are disabled meanwhile). Every job
+  of the Jobs tab, those of the code too, shows that whole path for each of its exports. A job with pending files shows a row
   for each, with the confirm button (✔, like that of nodes asking to be confirmed) and a
   discard button, and "Confirm all (N)" and "Discard all"; the export window of a tab, once
   the job is sent, stays open with the same rows until the job has finished with nothing
@@ -2416,8 +2420,11 @@ written; an interactive plot is written as the code draws it, not at the tab's z
   or plugin views) has "Export…" and "Add exporter…". The window has the base directory
   (the root by default, "Folder…" picks another), the file pattern (empty, with the default
   `{node}.png`, `{index}` added for a batch, as its hint), for a plot its own size or a fixed one,
-  the `confirm` nodes the result needs (to be ticked), and the first file the path makes,
-  or what is refused. "Export" starts a job once and "Add exporter" saves an automatic one,
+  the `confirm` nodes the result needs (to be ticked), and the whole path of the first file,
+  or what is refused. "Browse…" beside the file field opens the file picker in save mode
+  (the extensions of the format, `.svg` too for plots): the folder picked becomes the base
+  directory and the name the pattern, which stays relative to it; typing works as well. The
+  placeholders are buttons below the field, as in the job editor. "Export" starts a job once and "Add exporter" saves an automatic one,
   named like the tab, both with `freeze` set to the context the tab is shown from (its
   fixed values, else its scope's) and the target's parameters fixed to what that
   context has. The job editor has a checkbox and pattern field for each target which is an

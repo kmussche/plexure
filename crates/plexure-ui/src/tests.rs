@@ -8036,6 +8036,130 @@ fn the_export_window_shows_the_first_file_and_starts_a_job_of_the_values_shown()
     assert!(has(&harness, "shot: writing"));
 }
 
+/// The "Export…" window of `shot`, with the session's root at `/work`.
+fn open_export_window() -> (Mock, Harness<'static, PlexureApp>) {
+    let (mock, mut harness) = export_graph();
+    mock.update(|s| s.root = Some("/work".into()));
+    steps(&mut harness);
+    tab_menu(&mut harness, &format!("{} shot", icons::IMAGE));
+    harness.get_by_label("Export…").click();
+    steps(&mut harness);
+    (mock, harness)
+}
+
+#[test]
+fn a_placeholder_button_inserts_at_the_cursor() {
+    let (_mock, mut harness) = open_export_window();
+    type_in_field(&mut harness, "path of the export", "shot.png");
+    harness.key_press(egui::Key::Home);
+    steps(&mut harness);
+    harness.get_by_label("insert {frequency}").click();
+    steps(&mut harness);
+    let value = |h: &Harness<'static, PlexureApp>| h.get_by_label("path of the export").value();
+    assert_eq!(value(&harness).as_deref(), Some("{frequency}shot.png"));
+    // The cursor is behind what was inserted: the next goes after it.
+    harness.get_by_label("insert {index}").click();
+    steps(&mut harness);
+    assert_eq!(
+        value(&harness).as_deref(),
+        Some("{frequency}{index}shot.png")
+    );
+    // A field which was not used takes it at the end.
+    harness.get_by_label("path of the export").focus();
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.key_press(egui::Key::Backspace);
+    steps(&mut harness);
+    harness.get_by_label("insert {node}").click();
+    steps(&mut harness);
+    assert_eq!(value(&harness).as_deref(), Some("{node}"));
+}
+
+#[test]
+fn the_export_window_previews_the_whole_path() {
+    let (_mock, mut harness) = open_export_window();
+    // Without a base directory: the root.
+    assert!(has(&harness, "First file: /work/shot.png"));
+    type_in_field(&mut harness, "path of the export", "d/f{frequency}.png");
+    assert!(has(&harness, "First file: /work/d/f1.png"));
+    // A pattern which is refused says why beside the path.
+    harness.get_by_label("path of the export").focus();
+    steps(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    type_in_field(&mut harness, "path of the export", "../x.png");
+    assert!(has(&harness, "has to stay inside the base directory"));
+}
+
+#[test]
+fn browse_picks_the_folder_and_the_name_of_the_file() {
+    let (_mock, mut harness) = open_export_window();
+    harness.get_by_label("browse for the file").click();
+    steps(&mut harness);
+    // In save mode, in the root, with the kinds of file of an image.
+    harness.get_by_label("name of the file");
+    harness.get_by_label("pick data/").click();
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    harness.get_by_label("name of the file").focus();
+    steps(&mut harness);
+    harness.get_by_label("name of the file").type_text("fig");
+    steps(&mut harness);
+    harness.get_by_label("Save").click();
+    steps(&mut harness);
+    assert_eq!(
+        harness.get_by_label("path of the export").value().as_deref(),
+        Some("fig.png")
+    );
+    assert!(has(&harness, "First file: /work/data/fig.png"));
+}
+
+#[test]
+fn the_jobs_tab_previews_the_files_of_a_job_of_the_code() {
+    let (mock, mut harness) = export_graph();
+    mock.update(|s| {
+        s.root = Some("/work".into());
+        let MockState { engine, jobs, .. } = s;
+        let job = plexure_core::Job {
+            name: "plots".into(),
+            targets: vec!["shot".into()],
+            axes: vec![plexure_core::Axis {
+                label: "frequency".into(),
+                ty: "int".into(),
+                values: plexure_core::JobValues::List {
+                    values: vec!["1".into(), "2".into()],
+                },
+            }],
+            exports: vec![plexure_core::Export {
+                node: "shot".into(),
+                path: "f{frequency}/x.png".into(),
+                plot: None,
+            }],
+            base: Some("out".into()),
+            ..plexure_core::Job::default()
+        };
+        let code = plexure_core::CodeJob { job, problems: Vec::new() };
+        jobs.set_code(engine, vec![code]);
+    });
+    harness
+        .state_mut()
+        .requests
+        .push(crate::Request::new(Tab::Jobs, false));
+    steps(&mut harness);
+    assert!(has(&harness, "First file: /work/out/f1/x.png"));
+    // A pattern the job cannot have is told beside it.
+    mock.update(|s| {
+        let MockState { engine, jobs, .. } = s;
+        let mut code = plexure_core::CodeJob {
+            job: jobs.statuses()[0].job.clone(),
+            problems: Vec::new(),
+        };
+        code.job.exports[0].path = "x.png".into();
+        jobs.set_code(engine, vec![code]);
+    });
+    steps(&mut harness);
+    assert!(has(&harness, "`{frequency}` is missing"));
+}
+
 #[test]
 fn a_pattern_without_the_parameter_which_varies_is_refused_in_the_job_editor() {
     use plexure_core::ViewKind;
@@ -8066,6 +8190,8 @@ fn a_pattern_without_the_parameter_which_varies_is_refused_in_the_job_editor() {
     assert!(!has(&harness, "path of shot"));
     harness.get_by_label("export shot").click();
     steps(&mut harness);
+    // The placeholders are buttons, and the path of the first file is shown.
+    harness.get_by_label("insert {node}");
     harness.get_by_label("vary frequency").click();
     steps(&mut harness);
     type_in_field(&mut harness, "values of frequency", "1, 2, 3");

@@ -14,7 +14,7 @@ mod export;
 
 pub use export::{
     Export, ExportStatus, ExportTask, Format, Held, Part, PendingFile, Piece, Rendered, Written,
-    check as check_export, default_pattern, parse_template, sanitize,
+    check as check_export, default_pattern, full_path, parse_template, sanitize,
 };
 
 use crate::contexts::FIRST_SESSION_CONTEXT;
@@ -393,6 +393,12 @@ impl Job {
             .map(|(key, values)| (wide.parameter_label(*key), values.len()))
             .collect();
         (labels, varying)
+    }
+
+    /// The labels of the axes of this job as they are now: what `{label}` of a
+    /// path may be.
+    pub fn labels(&self, graph: &Graph, params: &[Param]) -> Vec<String> {
+        self.quiet_axes(&graph.all_branches(), params).0
     }
 
     /// The pattern the export of `node` has while its path is empty (see

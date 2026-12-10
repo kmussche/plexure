@@ -26,6 +26,7 @@ pub mod layout;
 mod live_view;
 mod log_view;
 mod export_dialog;
+mod export_fields;
 mod persist;
 mod pick_list;
 mod plot_view;

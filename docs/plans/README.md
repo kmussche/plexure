@@ -55,7 +55,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 10 | [The recompute button on every result tab](10-recompute-button-on-every-tab.md) | S | 08 | done |
 | 11 | [Jobs and exporters defined in code](11-jobs-in-code.md) | L | 08 | done |
 | 12 | [One better file and folder picker](12-file-selectors.md) | L | – | done |
-| 13 | [Exports: picking the file, placeholders to click, the full path previewed](13-export-dialog-simplified.md) | M | 08, 11, 12 | hold |
+| 13 | [Exports: picking the file, placeholders to click, the full path previewed](13-export-dialog-simplified.md) | M | 08, 11, 12 | done |
 | 14 | [Debug display per node in a scope, a row per display in Nodes](14-debug-displays-in-scopes.md) | M | 08, 09 | hold |
 | 15 | [The Logging tab follows the selected node and scope](15-log-filter.md) | M | 07, 08, 09 | hold |
 | 16 | [`plexure.Parameters`: the values of all parameters a node depends on](16-parameters-type.md) | S | – | hold |

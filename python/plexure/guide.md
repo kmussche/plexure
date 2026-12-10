@@ -846,7 +846,8 @@ A job can also write the images and plots it computes to files. In the job edito
 **base directory** is the root unless you choose another with "Folder…". Every ticked
 node which gives an image or plot has a checkbox "Export", and a field for the pattern
 of its files, relative to the base directory, such as
-`{node}/threshold_{threshold}.png`. `{threshold}` is the value of the parameter with that
+`{node}/threshold_{threshold}.png` (click a placeholder button under the field to put it
+in at the cursor; below it is the whole path of the first file). `{threshold}` is the value of the parameter with that
 label in the combination (`{{` and `}}` are braces) and `{index}` the number of an image
 of a batch (every image is written, so a batch needs it). Leave the field empty to use
 the default, shown in grey: `{node}`, then `_{label}` for each parameter which has more
@@ -865,7 +866,9 @@ command line, `plexure job` lists them, and `plexure job confirm ID [PATH…]` o
 For one picture, use the context menu of its tab: "Export…" writes it once and "Add
 exporter…" keeps an automatic job which rewrites it whenever it changes, both with the
 values the tab shows now (those fixed in the tab, or the parameters), which stay as they
-were if you change the parameters later. From the command line, `plexure job` lists the
+were if you change the parameters later. "Browse…" next to the file field opens the file
+picker to choose the folder and the name; the placeholders are buttons under the field and
+the whole path of the first file is shown below it. From the command line, `plexure job` lists the
 files written. Web clients who may not change the root write below the root only.
 
 #### Jobs in the code

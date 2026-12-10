@@ -4,6 +4,8 @@
 //! `plexure_core::job::freeze`).
 
 use crate::dock::Tab;
+use crate::export_fields::{first_file, placeholder_buttons, preview};
+use crate::file_picker::{FilePicker, Purpose};
 use crate::jobs_view::{BaseOf, base_of, base_row, pending_rows};
 use crate::{PlexureApp, image_view, tab_values};
 use egui::{Context, RichText};
@@ -23,6 +25,9 @@ const FIXED_DPI_PERCENT: u32 = 200;
 pub(crate) struct ExportDialog {
     graph_version: u64,
     node: String,
+    /// The scope the tab is a leaf of, which the job is below: not the tab
+    /// itself, which is closed at will; `None` is the main scope.
+    scope: Option<plexure_core::ScopeId>,
     /// What the exporter is called in the Jobs panel: the title of the tab.
     title: String,
     /// The context of the app whose values are fixed; `None` is the root.
@@ -84,6 +89,7 @@ impl ExportDialog {
                 plot: self.render(),
             }],
             base: self.base.clone(),
+            scope: self.scope,
             ..Job::default()
         }
     }
@@ -126,6 +132,11 @@ impl PlexureApp {
         let fixed = settings.backend == PlotBackend::Agg
             && settings.resolution == PlotResolution::Fixed;
         let context = self.fixed(tab).and_then(|f| f.context());
+        let main = self.main_scope().map(|s| s.id);
+        let scope = self
+            .fixed(tab)
+            .and_then(|f| f.scope)
+            .filter(|scope| Some(*scope) != main);
         self.export_dialog = Some(ExportDialog {
             graph_version: self.snapshot.graph_version,
             title: tab_values::short_title(self, tab).unwrap_or_else(|| node.clone()),
@@ -134,6 +145,7 @@ impl PlexureApp {
             sent: None,
             node,
             context,
+            scope,
             exporter,
             plot,
             fixed_size: fixed,
@@ -299,43 +311,34 @@ fn body(
     base_row(app, ui, &mut base, BaseOf::Export);
     dialog.base = base;
     let default = job.default_pattern(graph, params, &dialog.node);
+    let field_id = ui.scope_id().with("export path field");
     ui.horizontal(|ui| {
         ui.label("File:");
         let edit = egui::TextEdit::singleline(&mut dialog.path)
+            .id(field_id)
             .hint_text(default)
-            .desired_width(280.0);
+            .desired_width(240.0);
         let field = ui.add(edit);
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "path of the export")
         });
-        field.on_hover_text("Empty: the pattern shown");
+        field.on_hover_text(
+            "Relative to the base directory, with folders if you like; .png, .tif or .svg \
+             for plots. Empty: the pattern shown",
+        );
+        let browse = ui.button("Browse…");
+        browse.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "browse for the file")
+        });
+        if browse
+            .on_hover_text("Choose the folder and the name of the file")
+            .clicked()
+        {
+            browse_file(app, dialog);
+        }
     });
-    let wide = graph.all_branches();
-    let labels: Vec<String> = job::freeze_axes(
-        &wide,
-        app.params_in(dialog.context),
-        std::slice::from_ref(&dialog.node),
-        true,
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|a| a.label)
-    .collect();
-    let names = ["node".to_owned(), "index".to_owned()];
-    let all: Vec<String> = names
-        .iter()
-        .chain(&labels)
-        .map(|n| format!("{{{n}}}"))
-        .collect();
-    ui.weak(format!(
-        "relative to the base directory, with directories if you like; .png, .tif{} · {}",
-        if dialog.plot { ", .svg" } else { "" },
-        all.join(" ")
-    ))
-    .on_hover_text(
-        "The file name may name the node, the number of an image of a batch and the \
-         parameters this depends on",
-    );
+    let labels = job.labels(graph, params);
+    placeholder_buttons(ui, field_id, &mut dialog.path, &labels);
     if dialog.plot {
         ui.horizontal(|ui| {
             ui.radio_value(&mut dialog.fixed_size, false, "Figure's own size");
@@ -376,24 +379,51 @@ fn body(
             }
         });
     }
+    let problem = job.export_problems(graph, params).into_iter().next().flatten();
     match resolved {
         Ok(resolved) => {
-            let file = resolved
-                .exports
-                .first()
-                .map(|export| resolved.path(graph, export, 0).path(0));
-            if let Some(file) = file {
-                ui.label(format!("First file: {file}"));
-            }
+            let file = first_file(app, graph, job, resolved, 0);
+            preview(ui, file.as_deref(), problem.as_deref());
             for warning in &resolved.warnings {
                 ui.label(RichText::new(warning).color(ui.visuals().warn_fg_color));
             }
         }
         Err(problems) => {
             let color = ui.visuals().error_fg_color;
-            for problem in problems {
-                ui.label(RichText::new(problem).color(color));
+            preview(ui, None, problem.as_deref());
+            for other in problems.iter().filter(|p| Some(*p) != problem.as_ref()) {
+                ui.label(RichText::new(other).color(color));
             }
         }
+    }
+}
+
+/// Opens the picker for the file of the export, in save mode, in the base
+/// directory.
+fn browse_file(app: &mut PlexureApp, dialog: &ExportDialog) {
+    let root = app.snapshot.root.clone().unwrap_or_default();
+    let start = plexure_core::job::full_path(&root, dialog.base.as_deref(), "");
+    let extensions: &[&str] = if dialog.plot {
+        &[".png", ".tif", ".svg"]
+    } else {
+        &[".png", ".tif"]
+    };
+    let mut picker = FilePicker::for_saving(
+        Purpose::ExportFile,
+        "Choose the file",
+        &start,
+        extensions,
+    );
+    picker.graph_version = Some(app.snapshot.graph_version);
+    app.file_picker = Some(picker);
+}
+
+/// The file the user picked: its folder is the base directory and its name the
+/// pattern, which stays relative to the base.
+pub(crate) fn file_chosen(app: &mut PlexureApp, folder: &str, name: &str) {
+    let base = base_of(app.snapshot.root.as_deref(), folder);
+    if let Some(dialog) = &mut app.export_dialog {
+        dialog.base = base;
+        dialog.path = name.to_owned();
     }
 }

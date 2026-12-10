@@ -274,6 +274,7 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
     for problem in &status.problems {
         ui.label(RichText::new(problem).color(warning));
     }
+    previews(app, ui, job);
     for export in &status.exports {
         let mut text = format!(
             "{} to {}: {} written, {} unchanged",
@@ -303,6 +304,29 @@ fn job_row(app: &mut PlexureApp, ui: &mut Ui, status: &JobStatus) {
     if let (Some(action), Some(backend)) = (action, &mut app.backend) {
         backend.send(ui.ctx(), action);
         ui.ctx().request_repaint();
+    }
+}
+
+/// Where the first file of each export of `job` goes, in full, with what is
+/// wrong with its pattern.
+fn previews(app: &PlexureApp, ui: &mut Ui, job: &Job) {
+    if job.exports.is_empty() {
+        return;
+    }
+    let graph = &app.snapshot.graph;
+    let params = &app.snapshot.params;
+    let resolved = job.resolve(graph, params);
+    let problems = job.export_problems(graph, params);
+    for (i, export) in job.exports.iter().enumerate() {
+        let file = resolved
+            .as_ref()
+            .ok()
+            .and_then(|r| crate::export_fields::first_file(app, graph, job, r, i));
+        let problem = problems.get(i).cloned().flatten();
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("{}:", export.node));
+            crate::export_fields::preview(ui, file.as_deref(), problem.as_deref());
+        });
     }
 }
 
@@ -600,7 +624,7 @@ fn export_row(
     name: &str,
     at: Option<usize>,
     default: &str,
-    reason: Option<&str>,
+    shown: Shown<'_>,
 ) {
     let mut on = at.is_some();
     let check = ui.checkbox(&mut on, format!("Export {name}"));
@@ -625,10 +649,12 @@ fn export_row(
     let Some(i) = at else {
         return;
     };
+    let id = ui.scope_id().with(("export path", name));
     ui.horizontal(|ui| {
         ui.label("    Pattern:");
         let field = ui.add(
             egui::TextEdit::singleline(&mut exports[i].path)
+                .id(id)
                 .hint_text(default)
                 .desired_width(280.0),
         );
@@ -640,10 +666,16 @@ fn export_row(
              Empty: the pattern shown",
         );
     });
-    if let Some(reason) = reason {
-        let color = ui.visuals().error_fg_color;
-        ui.label(RichText::new(reason).color(color));
-    }
+    crate::export_fields::placeholder_buttons(ui, id, &mut exports[i].path, shown.labels);
+    crate::export_fields::preview(ui, shown.file.as_deref(), shown.reason);
+}
+
+/// What an export row says besides its field: the placeholders there are, the
+/// whole path of the first file and why the pattern is refused.
+struct Shown<'a> {
+    labels: &'a [String],
+    file: Option<String>,
+    reason: Option<&'a str>,
 }
 
 /// The parameter of the graph a draft names.
@@ -728,11 +760,22 @@ fn editor(app: &mut PlexureApp, ui: &mut Ui) {
         editor.base = base;
         let before = editor.job();
         let problems = before.export_problems(&graph, &params);
+        let labels = before.labels(&graph, &params);
+        let resolved = before.resolve(&graph, &params);
         for name in &exportable {
             let at = editor.exports.iter().position(|e| &e.node == name);
             let default = before.default_pattern(&graph, &params, name);
             let reason = at.and_then(|i| problems.get(i).cloned().flatten());
-            export_row(ui, &mut editor.exports, name, at, &default, reason.as_deref());
+            let file = at.and_then(|i| {
+                let resolved = resolved.as_ref().ok()?;
+                crate::export_fields::first_file(app, &graph, &before, resolved, i)
+            });
+            let shown = Shown {
+                labels: &labels,
+                file,
+                reason: reason.as_deref(),
+            };
+            export_row(ui, &mut editor.exports, name, at, &default, shown);
         }
     }
     let confirm = job::confirm_nodes(&graph, &targets);
