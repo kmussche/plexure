@@ -76,7 +76,9 @@ A file which imports without defining any node gets no session: it is shown, wit
 empty graph, but its worker ends right away, also when a reload leaves no nodes.
 Choosing it again or reloading imports it anew.
 
-A file with a session has a power button at the right of its row in the file browser;
+A file with a session has a power button in front of its name in the file browser (files
+without one keep an empty place of its width, so that the names line up, and folders are
+indented to match);
 hovering over it shows the RAM the session uses (and in the web UI that of this tab's
 Pyodide worker for it). It **shuts down** the session: the processes and results are
 gone, the values are kept (see "Keeping state"). Shutting down the file shown leaves no

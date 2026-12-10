@@ -30,3 +30,10 @@ sends `Shutdown`; names of files with and without a session start at the same x.
 
 ## Docs
 Spec, where the Files panel describes ending sessions.
+
+## Done
+As planned, with two details from the code: the empty slot is an allocated, invisible
+button-sized space (`add_space` leaves out the item spacing that the button gets, so the
+names did not line up). Folders are indented by the slot plus twice the button padding,
+so that folder names start where file names do (the arrow sits to the right of the
+power button's column). Test: `the_shutdown_button_is_in_front_of_the_name_and_names_line_up`.

@@ -345,12 +345,20 @@ fn directory(
                 browser.dirs_open.get(&child).copied().unwrap_or_else(|| {
                     current.is_some_and(|c| c.starts_with(&format!("{child}/")))
                 });
-            let header = CollapsingHeader::new(format!("{}/", entry.name))
-                .id_salt(("files", &child))
-                .default_open(default_open)
-                .show(ui, |ui| {
-                    directory(browser, ui, &child, current, sessions, actions);
-                });
+            // The name of a folder starts where those of the files do: after the slot of
+            // their button and the padding inside it. Their contents are indented as well.
+            let padding = ui.spacing().button_padding.x;
+            let indent = slot_width(ui) + 2.0 * padding;
+            let header = ui.scope(|ui| {
+                ui.spacing_mut().indent = indent;
+                CollapsingHeader::new(format!("{}/", entry.name))
+                    .id_salt(("files", &child))
+                    .default_open(default_open)
+                    .show(ui, |ui| {
+                        directory(browser, ui, &child, current, sessions, actions);
+                    })
+            });
+            let header = header.inner;
             if header.header_response.clicked()
                 && let Some(state) = CollapsingState::load(ui.ctx(), header.header_response.id)
             {
@@ -519,6 +527,11 @@ fn path_text(ui: &Ui, found: &fuzzy::Match) -> LayoutJob {
     text
 }
 
+/// The width of the button ending a session, which files without one leave empty.
+fn slot_width(ui: &Ui) -> f32 {
+    ui.spacing().interact_size.y
+}
+
 /// A file to choose, with the button ending its session if it has one.
 fn file_row(
     browser: &mut FileBrowser,
@@ -532,19 +545,19 @@ fn file_row(
     let selected = current == Some(path.as_str());
     let response = ui
         .horizontal(|ui| {
-            let button = egui::Button::selectable(selected, text);
-            let response = ui.add_enabled(!browser.offline, button);
+            // In front of the name, or an empty slot of its width, so that names line up.
             if let Some(memory) = sessions.get(&path) {
-                let right = egui::Layout::right_to_left(egui::Align::Center);
-                ui.with_layout(right, |ui| {
-                    let button = ui
-                        .add_enabled_ui(!browser.offline, |ui| shutdown_button(ui, &path, memory));
-                    if button.inner.clicked() {
-                        actions.shutdown = Some(path.clone());
-                    }
-                });
+                let button =
+                    ui.add_enabled_ui(!browser.offline, |ui| shutdown_button(ui, &path, memory));
+                if button.inner.clicked() {
+                    actions.shutdown = Some(path.clone());
+                }
+            } else {
+                let size = Vec2::splat(slot_width(ui));
+                ui.allocate_exact_size(size, Sense::hover());
             }
-            response
+            let button = egui::Button::selectable(selected, text);
+            ui.add_enabled(!browser.offline, button)
         })
         .inner;
     response.widget_info(|| {

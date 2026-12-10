@@ -3032,10 +3032,10 @@ fn files_with_a_session_can_be_shut_down() {
         }];
     });
     steps(&mut harness);
-    // To the right of its name.
+    // In front of its name.
     let name = harness.get_by_label("open top.py").rect();
     let button = harness.get_by_label("shut down top.py").rect();
-    assert!(button.left() > name.right(), "{name:?} {button:?}");
+    assert!(button.right() <= name.left(), "{name:?} {button:?}");
     assert!(!has(&harness, "shut down sub/inner.py"));
 
     harness.get_by_label("shut down top.py").hover();
@@ -3057,6 +3057,36 @@ fn files_with_a_session_can_be_shut_down() {
         calls[calls.len() - 2..],
         ["shutdown top.py", "shutdown /elsewhere/model.py"]
     );
+}
+
+#[test]
+fn the_shutdown_button_is_in_front_of_the_name_and_names_line_up() {
+    let (mock, mut harness) = browsing();
+    // A file of the root without a session, to compare with the one having one.
+    mock.update(|s| {
+        s.dirs.get_mut("").unwrap().push(plexure_core::Entry {
+            name: "plain.py".into(),
+            is_dir: false,
+        });
+        s.sessions = vec![plexure_core::OpenSession {
+            file: "top.py".into(),
+            graph_version: 1,
+        }];
+    });
+    harness.get_by_label("Refresh").click();
+    steps(&mut harness);
+    let name = harness.get_by_label("open top.py").rect();
+    let button = harness.get_by_label("shut down top.py").rect();
+    assert!(button.right() <= name.left(), "{name:?} {button:?}");
+    // Without a session the name starts at the same x, after an empty slot.
+    let plain = harness.get_by_label("open plain.py").rect();
+    assert_eq!(plain.left(), name.left());
+    assert!(!has(&harness, "shut down plain.py"));
+
+    harness.get_by_label("shut down top.py").click();
+    steps(&mut harness);
+    let calls = mock.calls();
+    assert_eq!(calls.last().map(String::as_str), Some("shutdown top.py"));
 }
 
 #[test]
