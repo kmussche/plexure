@@ -951,7 +951,7 @@ fn the_graph_and_the_tables_have_linked_highlight_toggles() {
         .iter()
         .cloned()
         .collect();
-    let live = tab_rect(&harness, "Inputs & Outputs");
+    let live = tab_rect(&harness, "Control");
     // One bar in each of the two panels, at their bottom.
     for button in ["highlight", "settings"] {
         assert!(rects[&format!("graph {button}")].right() < live.left());
@@ -3878,7 +3878,7 @@ fn titled(name: &str) -> String {
     let icon = match name {
         "Graph" => icons::GRAPH,
         "Files" => icons::FILES,
-        "Inputs & Outputs" => icons::LIVE,
+        "Control" => icons::LIVE,
         "Runs" => icons::RUNS,
         "Statistics" => icons::STATISTICS,
         "Jobs" => icons::JOB,
@@ -3959,7 +3959,7 @@ fn documents_open_as_tabs_of_the_main_area() {
 #[test]
 fn panels_can_be_closed_and_shown_again() {
     let (_, mut harness) = connected(sample());
-    let panels = ["Graph", "Inputs & Outputs", "Runs", "Logging"];
+    let panels = ["Graph", "Control", "Runs", "Logging"];
     for title in panels {
         assert!(has_tab(&harness, title), "{title}");
     }
@@ -4020,7 +4020,7 @@ fn the_file_browser_can_only_be_moved_to_the_left_or_right() {
     }
 
     // Into the group of the inputs, on the right.
-    let inputs = tab_rect(&harness, "Inputs & Outputs");
+    let inputs = tab_rect(&harness, "Control");
     drag_tab(
         &mut harness,
         "Files",
@@ -4037,7 +4037,7 @@ fn the_layout_is_as_it_was_after_restarts() {
     harness.get_by_label("show table of frame").click();
     steps(&mut harness);
     // The running computations join the group of the inputs, the table floats.
-    let inputs = tab_rect(&harness, "Inputs & Outputs");
+    let inputs = tab_rect(&harness, "Control");
     drag_tab(
         &mut harness,
         "Runs",
@@ -4058,7 +4058,7 @@ fn the_layout_is_as_it_was_after_restarts() {
     steps(&mut harness);
     harness.get_by_label("sort by n").click();
     steps(&mut harness);
-    let titles = ["Graph", "Inputs & Outputs", "Runs", "📋 frame"];
+    let titles = ["Graph", "Control", "Runs", "📋 frame"];
     let places = |harness: &Harness<'static, PlexureApp>| titles.map(|t| tab_rect(harness, t));
     let before = places(&harness);
     drop(harness);
@@ -6117,12 +6117,176 @@ fn a_scope_a_job_uses_cannot_be_deleted_from_the_menu() {
     save_job_of_fit(&mock, &mut harness);
     assert_eq!(mock.0.borrow().jobs.automatic()[0].scope, Some(shown));
     assert_eq!(harness.state().jobs_in(shown), ["fit"]);
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
+    open_scopes(&mut harness);
+    scope_menu(&mut harness);
     assert!(!enabled(&harness, "delete scope"));
     // The main scope, which the other has no job in, can still go.
     let main = harness.state().main_scope().map(|s| s.id).unwrap();
     assert!(harness.state().jobs_in(main).is_empty());
+}
+
+// --- The Control tab ---------------------------------------------------------------
+
+/// Drags the widget labelled `from` onto the one labelled `to`.
+fn drag_onto(harness: &mut Harness<'static, PlexureApp>, from: &str, to: &str) {
+    let start = harness.get_by_label(from).rect().center();
+    let end = harness.get_by_label(to).rect().center();
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    for t in [0.25, 0.5, 1.0] {
+        harness.hover_at(start + (end - start) * t);
+        harness.step();
+    }
+    harness.drop_at(end);
+    steps(harness);
+}
+
+#[test]
+fn the_control_tab_has_scopes_parameters_and_nodes() {
+    let (_mock, mut harness) = tab_values_graph();
+    assert!(has_tab(&harness, "☰ Control"));
+    assert!(!has_tab(&harness, "☰ Inputs & Outputs"));
+    // Parameters and Nodes are open, Scopes is closed with the scope in its title.
+    harness.get_by_label_contains("Scopes");
+    harness.get_by_role_and_label(Role::Button, "Parameters");
+    harness.get_by_role_and_label(Role::Button, "Nodes");
+    let shown = harness.query_all_by_label("sample a").count();
+    assert!(shown > 1);
+    harness.get_by_label("show table of curves");
+    harness.get_by_label_contains("Scopes · /Default");
+    assert!(harness.query_by_label("go to Default").is_none());
+    // Opening it shows the tree.
+    harness.get_by_label_contains("Scopes").click();
+    steps(&mut harness);
+    harness.get_by_label("go to Default");
+    // Closing Parameters hides the fields.
+    harness.get_by_role_and_label(Role::Button, "Parameters").click();
+    steps(&mut harness);
+    assert_eq!(harness.query_all_by_label("sample a").count(), shown - 1);
+    harness.get_by_label("show table of curves");
+}
+
+#[test]
+fn the_tree_has_scopes_and_the_tabs_of_this_ui_as_leaves() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    new_scope(&mut harness);
+    new_scope(&mut harness);
+    // scope 3 is below scope 2; a tab is below Default, the first scope.
+    harness.get_by_label("go to Default").click();
+    steps(&mut harness);
+    new_scope(&mut harness);
+    harness.get_by_label("go to scope 2");
+    harness.get_by_label("go to scope 3");
+    harness.get_by_label("go to scope 4");
+    harness.get_by_label("go to tab 📋 curves");
+    // The header names the selected scope while the section is closed.
+    harness.get_by_label_contains("Scopes · /Default/scope 4");
+    harness.get_by_label("go to scope 3").click();
+    steps(&mut harness);
+    harness.get_by_label_contains("Scopes · /Default/scope 2/scope 3");
+    harness.get_by_label_contains("Scopes").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("go to scope 3").is_none());
+    harness.get_by_label_contains("Scopes · /Default/scope 2/scope 3");
+}
+
+#[test]
+fn the_sections_are_as_they_were_after_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    harness.get_by_label_contains("Scopes").click();
+    steps(&mut harness);
+    harness.get_by_role_and_label(Role::Button, "Nodes").click();
+    steps(&mut harness);
+    let sections = harness.state().sections;
+    assert!(sections.scopes && sections.parameters && !sections.nodes);
+    harness.state_mut().save();
+    drop(harness);
+    let harness = started(&mock, &memory);
+    assert_eq!(harness.state().sections, sections);
+}
+
+#[test]
+fn a_tab_is_dragged_to_another_scope_in_the_tree() {
+    let (mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    new_scope(&mut harness);
+    let tab = Tab::Table(Target::result("curves"));
+    assert_eq!(scope_of_tab(&harness, &tab), "Default");
+    drag_onto(&mut harness, "go to tab 📋 curves", "go to scope 2");
+    assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
+    assert_eq!(
+        calls_starting(&mock, "set context").last().unwrap(),
+        "set context 1 below 1073741825"
+    );
+    // A drop on the scope it is in changes nothing.
+    let before = calls_starting(&mock, "set context").len();
+    drag_onto(&mut harness, "go to tab 📋 curves", "go to scope 2");
+    assert_eq!(calls_starting(&mock, "set context").len(), before);
+}
+
+#[test]
+fn a_scope_is_dragged_onto_another_in_the_tree() {
+    let (mock, mut harness) = tab_values_graph();
+    new_scope(&mut harness);
+    harness.get_by_label("go to Default").click();
+    steps(&mut harness);
+    scope_menu(&mut harness);
+    harness.get_by_label("new scope below").click();
+    steps(&mut harness);
+    harness.get_by_label("name of new scope").type_text("other");
+    steps(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness);
+    drag_onto(&mut harness, "go to other", "go to scope 2");
+    assert_eq!(calls_starting(&mock, "move"), ["move scope 2 below Some(1)"]);
+    // Not onto itself or one of its own: nothing is sent.
+    drag_onto(&mut harness, "go to scope 2", "go to other");
+    assert_eq!(calls_starting(&mock, "move").len(), 1);
+}
+
+#[test]
+fn a_tab_is_closed_and_moved_from_its_row_in_the_tree() {
+    let (_mock, mut harness) = tab_values_graph();
+    harness.get_by_label("show table of curves").click();
+    steps(&mut harness);
+    new_scope(&mut harness);
+    let tab = Tab::Table(Target::result("curves"));
+    harness
+        .get_by_label("go to tab 📋 curves")
+        .click_secondary();
+    steps(&mut harness);
+    harness.get_by_label_contains("Move to…").click();
+    steps(&mut harness);
+    harness.get_by_label("move tab to /Default/scope 2").click();
+    steps(&mut harness);
+    assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
+    harness
+        .get_by_label("go to tab 📋 curves")
+        .click_secondary();
+    steps(&mut harness);
+    harness.get_by_label("close tab").click();
+    steps(&mut harness);
+    assert!(harness.query_by_label("go to tab 📋 curves").is_none());
+    assert!(!has_tab(&harness, "📋 curves · scope 2"));
+}
+
+#[test]
+fn inherited_values_say_where_they_come_from() {
+    let (_mock, mut harness) = tab_values_graph();
+    new_scope(&mut harness);
+    harness.get_by_label("from /Default");
+    harness.get_by_label("Values of /Default/scope 2");
+    type_into(&mut harness, "frequency", "2");
+    harness.get_by_label("inherit frequency");
+    new_scope(&mut harness);
+    harness.get_by_label("from /Default/scope 2");
 }
 
 // --- Values per tab ------------------------------------------------------------
@@ -6217,7 +6381,7 @@ fn a_tab_with_fixed_values_is_shown_from_a_context_of_its_own() {
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
     harness.get_by_label(&format!("{ROWS} rows × 1 columns"));
-    harness.get_by_label("as in the inputs");
+    harness.get_by_label("as in the parameters");
     // A tab is a scope of its own, with no values at first.
     assert_eq!(
         mock.calls(),
@@ -6499,7 +6663,7 @@ fn a_fixed_value_of_a_parameter_which_is_gone_is_dropped_with_a_warning() {
     assert!(has_tab(&harness, "📋 curves"));
     // The tab is a scope without values now.
     assert_eq!(contexts(&harness), [(1, vec![])]);
-    harness.get_by_label("as in the inputs");
+    harness.get_by_label("as in the parameters");
     harness.get_by_label("warning");
 }
 
@@ -6517,14 +6681,31 @@ fn metadata_and_debug_display_are_not_of_tabs_with_values() {
 
 // --- Scopes -----------------------------------------------------------------------
 
-/// Makes a scope below the one the inputs show, with the name proposed, and
+/// Makes a scope below the one the parameters show, with the name proposed, and
 /// shows it.
 fn new_scope(harness: &mut Harness<'static, PlexureApp>) {
-    harness.get_by_label("scopes").click();
-    steps(harness);
-    harness.get_by_label("new scope").click();
+    open_scopes(harness);
+    scope_menu(harness);
+    harness.get_by_label("new scope below").click();
     steps(harness);
     harness.get_by_label("create scope").click();
+    steps(harness);
+}
+
+/// Opens the Scopes section of the Control tab, if it is not.
+fn open_scopes(harness: &mut Harness<'static, PlexureApp>) {
+    if !harness.state().sections.scopes {
+        harness.get_by_label_contains("Scopes").click();
+        steps(harness);
+    }
+}
+
+/// Opens the context menu of the scope shown, in the tree.
+fn scope_menu(harness: &mut Harness<'static, PlexureApp>) {
+    let name = harness.state().selected_scope().unwrap().name.clone();
+    harness
+        .get_by_label(&format!("go to {name}"))
+        .click_secondary();
     steps(harness);
 }
 
@@ -6582,11 +6763,11 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     // With one scope, the inputs are as they were.
     assert_eq!(scope_names(&harness), [("Default".to_owned(), 0)]);
     assert!(!has(&harness, "go to Default"));
-    assert!(!has(&harness, "from Default"));
+    assert!(!has(&harness, "from /Default"));
     new_scope(&mut harness);
     harness.get_by_label("go to scope 2");
     // The value comes from the scope above it.
-    assert_eq!(harness.query_all_by_label("from Default").count(), 1);
+    assert_eq!(harness.query_all_by_label("from /Default").count(), 1);
     assert_eq!(
         calls_starting(&mock, "create"),
         ["create scope scope 2 below Some(0)"]
@@ -6599,7 +6780,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
 
     type_into(&mut harness, "frequency", "2");
     assert_eq!(scope_values(&harness, "scope 2"), [(FREQUENCY, Some("12".into()))]);
-    assert_eq!(harness.query_all_by_label("from Default").count(), 0);
+    assert_eq!(harness.query_all_by_label("from /Default").count(), 0);
     harness.get_by_label("inherit frequency");
     // The scope above is as it was.
     assert_eq!(scope_values(&harness, "Default"), [(FREQUENCY, Some("1".into()))]);
@@ -6608,7 +6789,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
 
     // A scope below it takes the value from there.
     new_scope(&mut harness);
-    harness.get_by_label("from scope 2");
+    harness.get_by_label("from /Default/scope 2");
     harness.get_by_label("go to scope 3");
     assert_eq!(
         scope_names(&harness),
@@ -6639,9 +6820,9 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
 #[test]
 fn a_new_scope_is_named_before_it_is_made() {
     let (mock, mut harness) = tab_values_graph();
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
-    harness.get_by_label("new scope").click();
+    open_scopes(&mut harness);
+    scope_menu(&mut harness);
+    harness.get_by_label("new scope below").click();
     steps(&mut harness);
     // Nothing is made while the name is asked for.
     assert!(calls_starting(&mock, "create").is_empty());
@@ -6651,7 +6832,8 @@ fn a_new_scope_is_named_before_it_is_made() {
     assert!(!has(&harness, "name of new scope"));
 
     // The field has the focus: Enter makes the scope with the name typed.
-    harness.get_by_label("new scope").click();
+    scope_menu(&mut harness);
+    harness.get_by_label("new scope below").click();
     steps(&mut harness);
     harness
         .get_by_label("name of new scope")
@@ -6669,9 +6851,8 @@ fn a_new_scope_is_named_before_it_is_made() {
     // A name taken by a scope next to it makes nothing.
     harness.get_by_label("go to Default").click();
     steps(&mut harness);
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
-    harness.get_by_label("new scope").click();
+    scope_menu(&mut harness);
+    harness.get_by_label("new scope below").click();
     steps(&mut harness);
     harness
         .get_by_label("name of new scope")
@@ -6698,9 +6879,8 @@ fn a_scope_is_renamed_moved_and_deleted_through_the_menu() {
     new_scope(&mut harness);
     new_scope(&mut harness);
     // scope 3 is below scope 2, which is below Default.
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
-    harness.get_by_label("name of scope").focus();
+    scope_menu(&mut harness);
+    harness.get_by_label("rename scope").click();
     steps(&mut harness);
     harness.get_by_label("name of scope").type_text("!");
     steps(&mut harness);
@@ -6709,10 +6889,10 @@ fn a_scope_is_renamed_moved_and_deleted_through_the_menu() {
     assert_eq!(calls_starting(&mock, "rename"), ["rename scope 2 to scope 3!"]);
     harness.get_by_label("go to scope 3!");
 
-    // The menu stays open until a click outside it.
-    harness.get_by_label_contains("Move scope…").click();
+    scope_menu(&mut harness);
+    harness.get_by_label_contains("Move to…").click();
     steps(&mut harness);
-    harness.get_by_label("move scope below /Default").click();
+    harness.get_by_label("move scope to /Default").click();
     steps(&mut harness);
     assert_eq!(calls_starting(&mock, "move"), ["move scope 2 below Some(0)"]);
     assert_eq!(
@@ -6721,8 +6901,7 @@ fn a_scope_is_renamed_moved_and_deleted_through_the_menu() {
     );
 
     // The scope above it is shown again once it is deleted.
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
+    scope_menu(&mut harness);
     harness.get_by_label("delete scope").click();
     steps(&mut harness);
     assert_eq!(calls_starting(&mock, "delete"), ["delete scope 2"]);
@@ -6764,9 +6943,7 @@ fn a_tab_opens_below_the_selected_scope_and_stays_when_the_selection_changes() {
     assert!(calls_starting(&mock, "set context").contains(&"set context 2 below 0".to_owned()));
 
     // The values of the scope are those of its tabs.
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
-    harness.get_by_label("switch to /Default/scope 2").click();
+    harness.get_by_label("go to scope 2").click();
     steps(&mut harness);
     type_into(&mut harness, "frequency", "2");
     let snapshot = harness.state().snapshot();
@@ -6809,8 +6986,7 @@ fn a_tab_whose_scope_is_deleted_goes_below_the_scope_above_it() {
     steps(&mut harness);
     let tab = Tab::Table(Target::result("curves"));
     assert_eq!(scope_of_tab(&harness, &tab), "scope 3");
-    harness.get_by_label("scopes").click();
-    steps(&mut harness);
+    scope_menu(&mut harness);
     harness.get_by_label("delete scope").click();
     steps(&mut harness);
     assert_eq!(calls_starting(&mock, "delete"), ["delete scope 2"]);

@@ -261,6 +261,22 @@ fn icon_and_name(app: &PlexureApp, tab: &Tab) -> Option<(String, String)> {
     }
 }
 
+/// What a tab is called as a leaf of the tree of scopes: its icon, its name
+/// (or the title the user gave it), ` (k)` for a duplicate and ` 📌n` for the
+/// values it fixes.
+pub(crate) fn leaf_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
+    let (icon, name) = icon_and_name(app, tab)?;
+    let fixed = app.fixed(tab);
+    let name = fixed.and_then(|f| f.title.as_deref()).unwrap_or(&name);
+    let copy = match instance(tab) {
+        0 => String::new(),
+        n => format!(" ({})", n + 1),
+    };
+    let values = fixed.map(|f| f.values.len()).filter(|n| *n > 0);
+    let values = values.map(|n| format!(" {}{n}", icons::PIN));
+    Some(cut(&format!("{icon} {name}{copy}{}", values.unwrap_or_default()), TITLE_LENGTH))
+}
+
 /// The short title of a table, image or value tab: its icon, its name (or
 /// the title the user gave it), ` · scope` while there are several scopes,
 /// ` 📌n` for the values it fixes, and ` (k)` for a duplicate with neither. At
@@ -393,7 +409,7 @@ impl PlexureApp {
     /// its own, or what an input overriding parameters takes in one of them.
     pub(crate) fn run_context_name(&self, context: RunContext, hidden: bool) -> String {
         let place = match context {
-            RunContext::Root => "the inputs".to_owned(),
+            RunContext::Root => "the parameters".to_owned(),
             RunContext::Other => "another context".to_owned(),
             RunContext::Own(id) => {
                 let scope = self.snapshot.scopes.iter().find(|s| s.context == id);
@@ -891,12 +907,12 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
             egui::WidgetInfo::selected(egui::Role::Button, true, editing, what)
         });
         let hint = "Fix parameter values for this tab: it then shows the node with them, \
-                    whatever the inputs say";
+                    whatever the parameters say";
         toggle = button.on_hover_text(hint).clicked();
         if values.is_empty() {
             ui.weak(match scope.filter(|_| app.several_scopes()) {
                 Some(scope) => format!("as in {}", app.scope_name(Some(scope))),
-                None => "as in the inputs".to_owned(),
+                None => "as in the parameters".to_owned(),
             });
         } else {
             let text = summary(&values, " · ");
@@ -916,7 +932,7 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
             if app.debug.contains(node) {
                 let note = ui.add_enabled(false, egui::Button::new(icons::DEBUG).small());
                 note.on_disabled_hover_text(
-                    "Debug display is of the values of the inputs only: what the node \
+                    "Debug display is of the values of the main scope only: what the node \
                      displays with the values of this tab is not kept",
                 );
             }
@@ -1020,7 +1036,7 @@ fn editors(
                     let what = format!("fix {label} in {name}");
                     egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, what)
                 });
-                let hint = "Fixed for this tab; else as in the inputs";
+                let hint = "Fixed for this tab; else as in the parameters";
                 if checkbox.on_hover_text(hint).changed() {
                     let text = on.then(|| current.state.text.clone());
                     changes.push((identity.clone(), text));
@@ -1048,7 +1064,7 @@ fn editors(
                     }
                     None => {
                         let text = current.state.text.as_deref().unwrap_or("unset");
-                        ui.weak(text).on_hover_text("As in the inputs");
+                        ui.weak(text).on_hover_text("As in the parameters");
                     }
                 }
                 ui.end_row();

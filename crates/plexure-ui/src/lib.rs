@@ -262,6 +262,8 @@ pub struct PlexureApp {
     drafts: HashMap<(tab_values::Dest, ParamKey), live_view::Draft>,
     /// Whether the output table leaves out the nodes defining parameters.
     hide_parameter_nodes: bool,
+    /// Which sections of the Control tab are open.
+    sections: live_view::Sections,
     /// The buttons and icons which rows of the output table have.
     row_items: BTreeSet<row_items::RowItem>,
     /// Whether images leave out the tooltip of the pixel under the pointer.
@@ -387,6 +389,7 @@ impl Default for PlexureApp {
             restored_view: None,
             pinned_edge: None,
             hide_parameter_nodes: false,
+            sections: live_view::Sections::default(),
             row_items: row_items::RowItem::defaults(),
             hide_pixel_tooltip: false,
             drafts: HashMap::new(),

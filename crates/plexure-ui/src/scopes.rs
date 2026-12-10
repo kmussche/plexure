@@ -20,8 +20,8 @@ use crate::dock::Tab;
 use crate::icons;
 use crate::tab_values::{Fixed, FixedValues};
 use crate::value_view::Target;
-use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton};
-use egui::{PopupCloseBehavior, RichText, Ui};
+use egui::containers::menu::SubMenuButton;
+use egui::{RichText, Ui};
 use plexure_core::{ContextId, ParamKey, ROOT_CONTEXT, ScopeSnapshot, UiAction};
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +65,7 @@ pub(crate) fn address(scope: &ScopeSnapshot) -> ContextId {
 pub(crate) enum Source {
     /// The scope sets it.
     Here,
-    /// A scope above it does, with this name.
+    /// A scope above it does, with this path.
     Above(String),
     /// None does: the default of the parameter, or what its node returned.
     Default,
@@ -156,7 +156,7 @@ impl PlexureApp {
             if here.values.iter().any(|(k, _)| *k == key) {
                 return match here.id == scope.id {
                     true => Source::Here,
-                    false => Source::Above(here.name.clone()),
+                    false => Source::Above(here.path.clone()),
                 };
             }
             at = here.parent.and_then(|id| self.scope(id));
@@ -240,7 +240,10 @@ impl PlexureApp {
     /// `scope N`.
     fn free_name(&self, parent: Option<ScopeId>) -> String {
         let mut n = self.snapshot.scopes.len() + 1;
-        while self.name_problem(parent, &format!("scope {n}"), None).is_some() {
+        while self
+            .name_problem(parent, &format!("scope {n}"), None)
+            .is_some()
+        {
             n += 1;
         }
         format!("scope {n}")
@@ -287,12 +290,13 @@ impl PlexureApp {
             .filter(|(_, open, ..)| !*open)
             .map(|(i, ..)| *i)
             .min();
-        let instance = open_here.or(closed).unwrap_or_else(|| {
-            match taken.iter().any(|(i, ..)| *i == 0) {
-                false => 0,
-                true => taken.iter().map(|(i, ..)| *i).max().unwrap_or(0) + 1,
-            }
-        });
+        let instance =
+            open_here
+                .or(closed)
+                .unwrap_or_else(|| match taken.iter().any(|(i, ..)| *i == 0) {
+                    false => 0,
+                    true => taken.iter().map(|(i, ..)| *i).max().unwrap_or(0) + 1,
+                });
         let tab = match tab {
             Tab::Table(target) => Tab::Table(Target { instance, ..target }),
             Tab::Image(target) => Tab::Image(Target { instance, ..target }),
@@ -304,230 +308,488 @@ impl PlexureApp {
     }
 }
 
-/// The menu of scopes in the heading of the inputs: which one they show, a new
-/// one below it, its name, moving it, deleting it.
-pub(crate) fn menu(app: &mut PlexureApp, ui: &mut Ui) {
-    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    let button = egui::Button::new(format!("{} Scopes", icons::SCOPE)).small();
-    let (response, open) = MenuButton::from_button(button)
-        .config(config)
-        .ui(ui, |ui| menu_entries(app, ui));
-    if open.is_none() {
-        // A name being entered goes with the menu.
-        ui.data_mut(|d| {
-            d.remove::<Naming>(naming_id());
-            d.remove::<String>(rename_id());
-        });
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "scopes"));
-    response.on_hover_text(
-        "Scopes: named sets of parameter values in a tree, each taking the values it does \
-         not set from the scope above it. Tabs are below the scope they were opened from",
+/// What is dragged in the tree: a scope, or a tab of this UI.
+#[derive(Clone, Debug)]
+enum Drag {
+    Scope(ScopeId),
+    Tab(Tab),
+}
+
+/// A name being entered in the tree.
+#[derive(Clone, Debug)]
+enum Editing {
+    /// A new scope below `parent` (`None`: at the top).
+    New {
+        parent: Option<ScopeId>,
+        name: String,
+        /// Whether the field is yet to take the focus.
+        focus: bool,
+    },
+    /// The new name of a scope.
+    Rename {
+        id: ScopeId,
+        name: String,
+        focus: bool,
+    },
+}
+
+fn editing_id() -> egui::Id {
+    egui::Id::unique("scope name being entered")
+}
+
+fn editing(ui: &Ui) -> Option<Editing> {
+    ui.data(|d| d.get_temp(editing_id()))
+}
+
+fn set_editing(ui: &Ui, editing: Option<Editing>) {
+    ui.data_mut(|d| match editing {
+        Some(editing) => {
+            d.insert_temp(editing_id(), editing);
+        }
+        None => d.remove::<Editing>(editing_id()),
+    });
+}
+
+/// Starts asking for the name of a scope below the one the inputs show; the
+/// tree shows the field.
+pub(crate) fn begin_new_scope(app: &mut PlexureApp, ui: &Ui) {
+    let parent = app.selected_scope().map(|s| s.id);
+    app.sections.scopes = true;
+    let name = String::new();
+    set_editing(
+        ui,
+        Some(Editing::New {
+            parent,
+            name,
+            focus: true,
+        }),
     );
 }
 
-/// The name of a scope to be made, while the menu asks for it.
-#[derive(Clone, Default)]
-struct Naming {
-    name: String,
-    /// Whether the field is yet to take the focus.
-    focus: bool,
-}
-
-fn naming_id() -> egui::Id {
-    egui::Id::unique("new scope name")
-}
-
-fn rename_id() -> egui::Id {
-    egui::Id::unique("scope name being changed")
-}
-
-fn menu_entries(app: &mut PlexureApp, ui: &mut Ui) {
-    let current = app.selected_scope().map(|s| s.id);
-    let mut switch = None;
-    let entries: Vec<(ScopeId, String, String, usize)> = (app.scope_tree().into_iter())
-        .map(|(s, depth)| (s.id, s.name.clone(), s.path.clone(), depth))
+/// The tabs of this UI that are leaves below `scope`, by title.
+fn leaves_of(app: &PlexureApp, scope: ScopeId) -> Vec<(Tab, String)> {
+    let mut tabs: Vec<Tab> = Vec::new();
+    let below = |fixed: &Fixed| fixed.scope == Some(scope);
+    for (target, view) in &app.tables {
+        if view.open && below(&view.fixed) {
+            tabs.push(Tab::Table(target.clone()));
+        }
+    }
+    for (target, view) in &app.images {
+        if view.open && below(&view.fixed) {
+            tabs.push(Tab::Image(target.clone()));
+        }
+    }
+    for (key, view) in &app.trees {
+        if view.open && below(&view.fixed) {
+            tabs.push(Tab::Value(key.clone()));
+        }
+    }
+    let mut leaves: Vec<(Tab, String)> = tabs
+        .into_iter()
+        .filter_map(|tab| {
+            let title = crate::tab_values::leaf_title(app, &tab)?;
+            Some((tab, title))
+        })
         .collect();
-    if entries.is_empty() {
+    leaves.sort_by(|a, b| a.1.cmp(&b.1));
+    leaves
+}
+
+/// The ids of the scopes below `parent`, by name.
+fn children_of(app: &PlexureApp, parent: Option<ScopeId>) -> Vec<ScopeId> {
+    let mut children: Vec<&ScopeSnapshot> = (app.snapshot.scopes.iter())
+        .filter(|s| s.parent == parent)
+        .collect();
+    children.sort_by(|a, b| a.name.cmp(&b.name));
+    children.into_iter().map(|s| s.id).collect()
+}
+
+/// Whether scope `id` may be moved below `parent` (`None`: to the top).
+fn can_move(app: &PlexureApp, id: ScopeId, parent: Option<ScopeId>) -> bool {
+    let Some(scope) = app.scope(id) else {
+        return false;
+    };
+    let inside = |p: &ScopeSnapshot| p.id == id || p.path.starts_with(&format!("{}/", scope.path));
+    let under = parent.and_then(|p| app.scope(p)).is_some_and(inside);
+    !under && scope.parent != parent && app.name_problem(parent, &scope.name, Some(id)).is_none()
+}
+
+/// The title of the Scopes section: it says which scope is selected, so that
+/// it is seen while the section is closed.
+pub(crate) fn section_title(app: &PlexureApp) -> String {
+    match app.selected_scope() {
+        Some(scope) => format!("{} Scopes · {}", icons::SCOPE, scope.path),
+        None => format!("{} Scopes", icons::SCOPE),
+    }
+}
+
+/// The body of the Scopes section: the tree of scopes with the tabs of this UI
+/// below them, and a button for a new scope at the top.
+pub(crate) fn tree(app: &mut PlexureApp, ui: &mut Ui) {
+    if app.snapshot.scopes.is_empty() {
         ui.weak("No scopes");
     }
-    for (id, name, path, depth) in entries {
-        ui.horizontal(|ui| {
-            ui.add_space(12.0 * depth as f32);
-            let on = current == Some(id);
-            let entry = ui.selectable_label(on, &name);
-            entry.widget_info(|| {
-                let what = format!("switch to {path}");
-                egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
-            });
-            if entry.clicked() {
-                switch = Some(id);
-            }
-        });
+    for id in children_of(app, None) {
+        scope_rows(app, ui, id, 0);
     }
-    ui.separator();
-    let naming: Option<Naming> = ui.data(|d| d.get_temp(naming_id()));
-    if let Some(naming) = naming {
-        if let Some(name) = new_scope_entry(app, ui, naming, current) {
-            app.create_scope(ui.ctx(), current, name);
-            ui.close();
-        }
-    } else {
-        let new = ui.button(format!(
-            "+ New scope below {}",
-            app.scope_name(current)
-        ));
-        new.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "new scope"));
-        let hint = "A scope below the one shown: it takes all values from there, until \
-                    you set some in it";
-        if new.on_hover_text(hint).clicked() {
-            let naming = Naming {
-                name: String::new(),
+    if let Some(Editing::New { parent: None, .. }) = editing(ui) {
+        name_row(app, ui, 0);
+    }
+    let new = ui.add(egui::Button::new("+ New scope").small());
+    new.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "new top-level scope"));
+    let hint = "A scope at the top: it takes the values from the defaults until you set some";
+    if new.on_hover_text(hint).clicked() {
+        let name = String::new();
+        set_editing(
+            ui,
+            Some(Editing::New {
+                parent: None,
+                name,
                 focus: true,
-            };
-            ui.data_mut(|d| d.insert_temp(naming_id(), naming));
-        }
-        if let Some(id) = current {
-            rename_entry(app, ui, id);
-            move_entry(app, ui, id);
-            let used = app.jobs_in(id);
-            let button = egui::Button::new(format!("{} Delete scope", icons::CLEAR));
-            let delete = ui.add_enabled(used.is_empty(), button);
-            delete.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, used.is_empty(), "delete scope")
-            });
-            let hint = if used.is_empty() {
-                "Delete this scope: the scopes below it, and tabs opened from it, \
-                 move to the scope above it"
-                    .to_owned()
-            } else {
-                format!(
-                    "Jobs use this scope: {}. Delete them or give them another scope first",
-                    used.join(", ")
-                )
-            };
-            if delete.on_hover_text(hint).clicked() {
-                app.delete_scope(ui.ctx(), id);
-                ui.close();
-            }
-        }
+            }),
+        );
     }
-    if let Some(id) = switch {
-        app.select_scope(id);
-        ui.data_mut(|d| d.remove::<Naming>(naming_id()));
-        ui.close();
+    // Dragging is over: nothing is left to be dropped on.
+    if !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+        return;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+}
+
+const INDENT: f32 = 14.0;
+
+/// The row of a scope, its scopes below it, then its tabs.
+fn scope_rows(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId, depth: usize) {
+    let Some(scope) = app.scope(id) else {
+        return;
+    };
+    let (name, path, main) = (scope.name.clone(), scope.path.clone(), scope.main);
+    let selected = app.selected_scope().map(|s| s.id) == Some(id);
+    let renaming = matches!(editing(ui), Some(Editing::Rename { id: r, .. }) if r == id);
+    ui.horizontal(|ui| {
+        ui.add_space(INDENT * depth as f32);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 4.0, color(id));
+        if renaming {
+            rename_field(app, ui, id);
+            return;
+        }
+        let text = match selected {
+            true => RichText::new(&name).strong(),
+            false => RichText::new(&name),
+        };
+        let button = egui::Button::selectable(selected, text).sense(egui::Sense::click_and_drag());
+        let row = ui.add(button);
+        row.widget_info(|| {
+            let what = format!("go to {name}");
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected, what)
+        });
+        let hint = if main {
+            format!("{path}: the scope which computes everything not on demand")
+        } else {
+            path.clone()
+        };
+        let row = row.on_hover_text(format!(
+            "{hint}\nClick to show its values; drag it onto another scope to move it"
+        ));
+        if row.clicked() {
+            app.select_scope(id);
+            ui.ctx().request_repaint();
+        }
+        row.dnd_set_drag_payload(Drag::Scope(id));
+        drop_on(app, ui, &row, id);
+        row.context_menu(|ui| scope_menu(app, ui, id));
+    });
+    for child in children_of(app, Some(id)) {
+        scope_rows(app, ui, child, depth + 1);
+    }
+    for (tab, title) in leaves_of(app, id) {
+        leaf_row(app, ui, &tab, &title, depth + 1);
+    }
+    if let Some(Editing::New {
+        parent: Some(parent),
+        ..
+    }) = editing(ui)
+        && parent == id
+    {
+        name_row(app, ui, depth + 1);
+    }
+}
+
+/// What dropping what is dragged on the row of scope `id` does; the row
+/// marks itself while it would.
+fn drop_on(app: &mut PlexureApp, ui: &Ui, row: &egui::Response, id: ScopeId) {
+    let allowed = |drag: &Drag, app: &PlexureApp| match drag {
+        Drag::Scope(moved) => can_move(app, *moved, Some(id)),
+        Drag::Tab(tab) => app.fixed(tab).is_some_and(|f| f.scope != Some(id)),
+    };
+    if let Some(drag) = row.dnd_hover_payload::<Drag>()
+        && allowed(&drag, app)
+    {
+        ui.painter().rect_stroke(
+            row.rect.expand(1.0),
+            2.0,
+            egui::Stroke::new(1.5, ui.visuals().selection.bg_fill),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if let Some(drag) = row.dnd_release_payload::<Drag>()
+        && allowed(&drag, app)
+    {
+        match &*drag {
+            Drag::Scope(moved) => {
+                let action = UiAction::MoveScope {
+                    id: *moved,
+                    parent: Some(id),
+                };
+                app.send_scope_action(ui.ctx(), action);
+            }
+            Drag::Tab(tab) => app.move_tab_to(tab, id),
+        }
         ui.ctx().request_repaint();
     }
 }
 
-/// The field with the name of scope `id`, which renames it when left.
-fn rename_entry(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
-    let Some(scope) = app.scope(id) else {
-        return;
-    };
-    let (parent, name) = (scope.parent, scope.name.clone());
-    let mut text: String = ui
-        .data(|d| d.get_temp(rename_id()))
-        .unwrap_or_else(|| name.clone());
-    let mut done = false;
+/// The row of a tab: a click brings it to the front, a drag moves it.
+fn leaf_row(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab, title: &str, depth: usize) {
+    let front = app.docking.visible(tab);
     ui.horizontal(|ui| {
-        ui.label("Name");
-        let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0));
-        field.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "name of scope")
+        ui.add_space(INDENT * depth as f32);
+        let text = match front {
+            true => RichText::new(title).strong(),
+            false => RichText::new(title),
+        };
+        let button = egui::Button::selectable(false, text).sense(egui::Sense::click_and_drag());
+        let row = ui.add(button);
+        row.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("go to tab {title}"))
         });
-        done = field.lost_focus();
-    });
-    let changed = text != name;
-    let problem = changed
-        .then(|| app.name_problem(parent, &text, Some(id)))
-        .flatten();
-    if let Some(problem) = &problem {
-        ui.weak(problem);
-    }
-    if done {
-        ui.data_mut(|d| d.remove::<String>(rename_id()));
-        if changed && problem.is_none() {
-            let name = text.trim().to_owned();
-            app.send_scope_action(ui.ctx(), UiAction::RenameScope { id, name });
+        let hint = "Click to bring the tab to the front; drag it onto a scope to show it with \
+                    the values of that scope";
+        let row = row.on_hover_text(hint);
+        if row.clicked() {
+            app.docking.focus(tab);
+            ui.ctx().request_repaint();
         }
-    } else if changed {
-        ui.data_mut(|d| d.insert_temp(rename_id(), text));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(rename_id()));
-    }
+        row.dnd_set_drag_payload(Drag::Tab(tab.clone()));
+        row.context_menu(|ui| {
+            let here = app.fixed(tab).and_then(|f| f.scope);
+            move_menu(
+                app,
+                ui,
+                "move tab",
+                |_, s| Some(s.id) != here,
+                None,
+                |app, scope| {
+                    if let Some(scope) = scope {
+                        app.move_tab_to(tab, scope);
+                    }
+                },
+            );
+            let close = ui.button("Close");
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "close tab"));
+            if close.clicked() {
+                app.close(tab);
+                app.sync_dock();
+                ui.close();
+            }
+        });
+    });
 }
 
-/// A submenu to move scope `id` below another scope or to the top.
-fn move_entry(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
-    let button = egui::Button::new(format!("{} Move scope…", icons::FORWARD))
+/// A submenu "Move to…" listing the scopes `allowed` says, indented as the tree
+/// is, and "Top level" if `top` is `Some(allowed)`; `done` gets the choice.
+fn move_menu(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    label: &str,
+    allowed: impl Fn(&PlexureApp, &ScopeSnapshot) -> bool,
+    top: Option<bool>,
+    done: impl FnOnce(&mut PlexureApp, Option<ScopeId>),
+) {
+    let button = egui::Button::new(format!("{} Move to…", icons::FORWARD))
         .right_text(SubMenuButton::arrow_atom(None));
     let (response, inner) = SubMenuButton::from_button(button).ui(ui, |ui| {
-        let current = app.scope(id).and_then(|s| s.parent);
-        let name = app.scope(id).map(|s| s.name.clone()).unwrap_or_default();
-        let mut parent = None;
-        let top = app.name_problem(None, &name, Some(id));
-        let entry = ui.add_enabled(current.is_some() && top.is_none(), egui::Button::new("Top level"));
-        entry.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "move scope to the top")
-        });
-        if entry.clicked() {
-            parent = Some(None);
-            ui.close();
+        let mut chosen = None;
+        if let Some(enabled) = top {
+            let entry = ui.add_enabled(enabled, egui::Button::new("Top level"));
+            entry.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    enabled,
+                    format!("{label} to the top"),
+                )
+            });
+            if entry.clicked() {
+                chosen = Some(None);
+                ui.close();
+            }
         }
-        for (s, depth) in app.scope_tree() {
-            // Not below itself, nor where it is, nor next to a scope named so.
-            let below = s.path.starts_with(&format!("{}/", app.scope(id).map_or("", |m| &m.path)))
-                || s.id == id;
-            let here = current == Some(s.id);
-            let clash = app.name_problem(Some(s.id), &name, Some(id));
-            let enabled = !below && !here && clash.is_none();
-            let path = s.path.clone();
+        for (scope, depth) in app.scope_tree() {
+            let enabled = allowed(app, scope);
+            let path = scope.path.clone();
             ui.horizontal(|ui| {
-                ui.add_space(12.0 * depth as f32);
-                let entry = ui.add_enabled(enabled, egui::Button::new(&s.name));
+                ui.add_space(INDENT * depth as f32);
+                let entry = ui.add_enabled(enabled, egui::Button::new(&scope.name));
                 entry.widget_info(|| {
-                    let what = format!("move scope below {path}");
+                    let what = format!("{label} to {path}");
                     egui::WidgetInfo::labeled(egui::Role::Button, enabled, what)
                 });
                 if entry.clicked() {
-                    parent = Some(Some(s.id));
+                    chosen = Some(Some(scope.id));
                     ui.close();
                 }
             });
         }
-        parent
+        chosen
     });
-    response
-        .on_hover_text("Move this scope, with what is below it, below another scope");
-    if let Some(Some(parent)) = inner.map(|i| i.inner) {
-        app.send_scope_action(ui.ctx(), UiAction::MoveScope { id, parent });
+    response.on_hover_text("Move it below another scope");
+    if let Some(Some(chosen)) = inner.map(|i| i.inner) {
+        done(app, chosen);
         ui.close();
     }
 }
 
-/// Asks for the name of a new scope below `parent`; returns it once the user
-/// chose "Create" or pressed Enter.
-fn new_scope_entry(
-    app: &mut PlexureApp,
-    ui: &mut Ui,
-    mut naming: Naming,
-    parent: Option<ScopeId>,
-) -> Option<String> {
-    ui.label(format!("New scope below {}", app.scope_name(parent)));
+/// The context menu of a scope.
+fn scope_menu(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
+    let Some(scope) = app.scope(id) else {
+        return;
+    };
+    let name = scope.name.clone();
+    let new = ui.button("New scope below");
+    new.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "new scope below"));
+    if new.clicked() {
+        let parent = Some(id);
+        set_editing(
+            ui,
+            Some(Editing::New {
+                parent,
+                name: String::new(),
+                focus: true,
+            }),
+        );
+        ui.close();
+    }
+    let rename = ui.button("Rename");
+    rename.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "rename scope"));
+    if rename.clicked() {
+        set_editing(
+            ui,
+            Some(Editing::Rename {
+                id,
+                name,
+                focus: true,
+            }),
+        );
+        ui.close();
+    }
+    let current = app.scope(id).and_then(|s| s.parent);
+    let top = current.is_some() && can_move(app, id, None);
+    let ctx = ui.ctx().clone();
+    move_menu(
+        app,
+        ui,
+        "move scope",
+        |app, s| can_move(app, id, Some(s.id)),
+        Some(top),
+        |app, parent| {
+            let action = UiAction::MoveScope { id, parent };
+            app.send_scope_action(&ctx, action);
+        },
+    );
+    let used = app.jobs_in(id);
+    let button = egui::Button::new(format!("{} Delete scope", icons::CLEAR));
+    let delete = ui.add_enabled(used.is_empty(), button);
+    delete.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, used.is_empty(), "delete scope")
+    });
+    let hint = if used.is_empty() {
+        "Delete this scope: the scopes below it, and tabs opened from it, \
+         move to the scope above it"
+            .to_owned()
+    } else {
+        format!(
+            "Jobs use this scope: {}. Delete them or give them another scope first",
+            used.join(", ")
+        )
+    };
+    if delete.on_hover_text(hint).clicked() {
+        app.delete_scope(ui.ctx(), id);
+        ui.close();
+    }
+}
+
+/// The field with the new name of scope `id`, which renames it on Enter and is
+/// left alone on Escape.
+fn rename_field(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId) {
+    let Some(Editing::Rename {
+        mut name,
+        mut focus,
+        ..
+    }) = editing(ui)
+    else {
+        return;
+    };
+    let parent = app.scope(id).and_then(|s| s.parent);
+    let old = app.scope(id).map(|s| s.name.clone()).unwrap_or_default();
+    let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "name of scope"));
+    if std::mem::take(&mut focus) {
+        field.request_focus();
+    }
+    let changed = name != old;
+    let problem = changed
+        .then(|| app.name_problem(parent, &name, Some(id)))
+        .flatten();
+    let (enter, escape) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    let left = field.lost_focus();
+    if left && !escape && problem.is_none() {
+        set_editing(ui, None);
+        if changed {
+            let name = name.trim().to_owned();
+            app.send_scope_action(ui.ctx(), UiAction::RenameScope { id, name });
+        }
+        return;
+    }
+    if escape || (left && problem.is_some() && !enter) {
+        set_editing(ui, None);
+        return;
+    }
+    if let Some(problem) = &problem {
+        ui.weak(problem);
+    }
+    set_editing(ui, Some(Editing::Rename { id, name, focus }));
+}
+
+/// The row asking for the name of a new scope, with "Create" and "Cancel".
+fn name_row(app: &mut PlexureApp, ui: &mut Ui, depth: usize) {
+    let Some(Editing::New {
+        parent,
+        mut name,
+        mut focus,
+    }) = editing(ui)
+    else {
+        return;
+    };
     let free = app.free_name(parent);
     let mut cancel = false;
     let mut create = false;
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        let edit = egui::TextEdit::singleline(&mut naming.name)
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(INDENT * depth as f32);
+        let edit = egui::TextEdit::singleline(&mut name)
             .hint_text(&free)
-            .desired_width(140.0);
+            .desired_width(120.0);
         let field = ui.add(edit);
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "name of new scope")
         });
-        if std::mem::take(&mut naming.focus) {
+        if std::mem::take(&mut focus) {
             field.request_focus();
         }
         if field.lost_focus() {
@@ -540,87 +802,46 @@ fn new_scope_entry(
             create = enter;
             cancel = escape;
         }
-    });
-    let name = match naming.name.trim() {
-        "" => free,
-        name => name.to_owned(),
-    };
-    let problem = app.name_problem(parent, &name, None);
-    ui.horizontal(|ui| {
+        let chosen = match name.trim() {
+            "" => free.clone(),
+            name => name.to_owned(),
+        };
+        let problem = app.name_problem(parent, &chosen, None);
         let ok = problem.is_none();
-        let button = ui.add_enabled(ok, egui::Button::new("Create"));
+        let button = ui.add_enabled(ok, egui::Button::new("Create").small());
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ok, "create scope"));
         let button = button.on_disabled_hover_text(problem.clone().unwrap_or_default());
         create |= button.clicked();
-        let button = ui.button("Cancel");
+        let button = ui.add(egui::Button::new("Cancel").small());
         button.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "cancel new scope")
         });
         cancel |= button.clicked();
+        if let Some(problem) = &problem {
+            ui.weak(problem);
+        }
     });
-    if let Some(problem) = &problem {
-        ui.weak(problem);
-    }
-    if cancel || (create && problem.is_none()) {
-        ui.data_mut(|d| d.remove::<Naming>(naming_id()));
-        return (!cancel).then_some(name);
+    let chosen = match name.trim() {
+        "" => free,
+        name => name.to_owned(),
+    };
+    if cancel || (create && app.name_problem(parent, &chosen, None).is_none()) {
+        set_editing(ui, None);
+        if !cancel {
+            app.create_scope(ui.ctx(), parent, chosen);
+        }
+        return;
     }
     // Enter with a name taken: on with the name.
-    naming.focus |= create;
-    ui.data_mut(|d| d.insert_temp(naming_id(), naming));
-    None
-}
-
-/// Above the parameters, while there are several scopes: the scope shown and
-/// those above it, `Default › tuning › fine`, each a button showing it.
-pub(crate) fn breadcrumb(app: &mut PlexureApp, ui: &mut Ui) {
-    if !app.several_scopes() {
-        return;
-    }
-    let Some(current) = app.selected_scope() else {
-        return;
-    };
-    // `/a/b` as the scopes `a` and `a/b`.
-    let mut path = Vec::new();
-    let mut at = Some(current);
-    while let Some(scope) = at {
-        if path.len() > app.snapshot.scopes.len() {
-            break;
-        }
-        path.push((scope.id, scope.name.clone()));
-        at = scope.parent.and_then(|id| app.scope(id));
-    }
-    path.reverse();
-    let current = current.id;
-    let mut switch = None;
-    ui.horizontal_wrapped(|ui| {
-        for (i, (id, name)) in path.into_iter().enumerate() {
-            if i > 0 {
-                ui.weak("›");
-            }
-            // The colour of the tabs of the scope.
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.0, color(id));
-            let on = id == current;
-            let text = if on {
-                RichText::new(&name).strong()
-            } else {
-                RichText::new(&name)
-            };
-            let button = ui.add(egui::Button::selectable(on, text).small());
-            button.widget_info(|| {
-                let what = format!("go to {name}");
-                egui::WidgetInfo::selected(egui::Role::Button, true, on, what)
-            });
-            if button.on_hover_text(format!("Show {name}")).clicked() {
-                switch = Some(id);
-            }
-        }
-    });
-    if let Some(id) = switch {
-        app.select_scope(id);
-        ui.ctx().request_repaint();
-    }
+    focus |= create;
+    set_editing(
+        ui,
+        Some(Editing::New {
+            parent,
+            name,
+            focus,
+        }),
+    );
 }
 
 /// In the menu of a result tab: a submenu to move it to another scope.
@@ -650,8 +871,7 @@ pub(crate) fn move_tab_entry(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
         }
         chosen
     });
-    response
-        .on_hover_text("Show this tab with the values of another scope");
+    response.on_hover_text("Show this tab with the values of another scope");
     if let Some(Some(scope)) = inner.map(|i| i.inner) {
         app.move_tab_to(tab, scope);
         ui.close();

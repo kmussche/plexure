@@ -93,7 +93,7 @@ impl Tab {
 /// The panels which the "View" menu shows and hides, besides the file browser.
 pub(crate) const PANELS: [(Tab, &str); 7] = [
     (Tab::Graph, "Graph"),
-    (Tab::Live, "Inputs & Outputs"),
+    (Tab::Live, "Control"),
     (Tab::Runs, "Runs"),
     (Tab::Statistics, "Statistics"),
     (Tab::Jobs, "Jobs"),
@@ -657,7 +657,7 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Graph => format!("{} Graph", icons::GRAPH).into(),
             Tab::Files => format!("{} Files", icons::FILES).into(),
-            Tab::Live => format!("{} Inputs & Outputs", icons::LIVE).into(),
+            Tab::Live => format!("{} Control", icons::LIVE).into(),
             Tab::Runs => format!("{} Runs", icons::RUNS).into(),
             Tab::Statistics => format!("{} Statistics", icons::STATISTICS).into(),
             Tab::Jobs => format!("{} Jobs", icons::JOB).into(),

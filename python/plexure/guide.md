@@ -437,7 +437,7 @@ def mean(n: int) -> float:
     return sum(range(n)) / n
 ```
 
-In Inputs & Outputs the pointer over the name of a parameter or node shows it, and in the
+In Control the pointer over the name of a parameter or node shows it, and in the
 file browser over a file the docstring of the module (read without importing the file).
 Of a long one the tooltip has the beginning, and "Read more…" opens a window with all of
 it. The graph shows the first line of a node's docstring. A returned `Parameter` can have
@@ -501,7 +501,7 @@ def shown(planes: list, picked: int | None) -> list:
   it `type | None` or give it a default, else binding fails. It is as an input of a
   `conditional` which chooses no source: the value is not part of the keys of `cache` and
   `persist` (the column is empty), and changing it computes nothing.
-- The parameter stays in the inputs panel, grayed out and not editable, with "not used"
+- The parameter stays in Parameters, grayed out and not editable, with "not used"
   in its tooltip; `plexure show` says so. The value entered is kept, also by `plexure set`,
   and used as soon as the node returns a `Parameter` again.
 - It cannot be the condition of a `conditional`.
@@ -857,8 +857,8 @@ command line, `plexure job` lists them, and `plexure job confirm ID [PATH…]` o
 
 For one picture, use the context menu of its tab: "Export…" writes it once and "Add
 exporter…" keeps an automatic job which rewrites it whenever it changes, both with the
-values the tab shows now (those fixed in the tab, or the inputs), which stay as they
-were if you change the inputs later. From the command line, `plexure job` lists the
+values the tab shows now (those fixed in the tab, or the parameters), which stay as they
+were if you change the parameters later. From the command line, `plexure job` lists the
 files written. Web clients who may not change the root write below the root only.
 
 ### query: what the database has of a node
@@ -1520,7 +1520,7 @@ and lists of those, plain values), as it is when `display` is called.
 - Turn it on per node with "Debug display" in the node's "…" menu (kept per file, like open
   tabs). Until then `display` does nothing. Turning it on runs the node again, and what
   depends on it.
-- Inputs & Outputs then has, under the row of such a node, a collapsible "🐞 displays"
+- Nodes (in Control) then has, under the row of such a node, a collapsible "🐞 displays"
   saying what it displayed. Its 🐞 button opens a tab with the values, named by their
   labels; data frames and images in it open in tabs of their own.
 - The tab is updated as the node runs, also if it fails or is cancelled, and again when it
@@ -1576,10 +1576,10 @@ def answer(question: float) -> float:
 
 ## User interface
 
-- Inputs & Outputs has the parameters (hover a name for its type, limits and documentation) and a row
-  per node. "↺ Reset" gives all parameters their defaults again, or unsets them. "Parameter
-  nodes" hides the rows of nodes returning a `Parameter`.
-  The ⚙ at the right of "Outputs" chooses what each row has besides the value: the button
+- Control has three sections: Scopes (see below), Parameters (hover a name for its type, limits
+  and documentation) and Nodes, a row per node. "↺ Reset" gives all parameters their defaults
+  again, or unsets them. "Parameter nodes" hides the rows of nodes returning a `Parameter`.
+  The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
   showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as
   buttons (those not chosen are in the row's "…" menu), and icons for whether the node is
   cached (⚡) or kept in the database (🗄), as it is in effect: not while debug display is on.
@@ -1587,7 +1587,7 @@ def answer(question: float) -> float:
 - Runs lists what waits for confirmation, what is running and what has run, each with the
   parameter values, the time it started and how long it took. Results found in the cache
   or database are no runs. Hover a node to see which worker a run was sent to and for what
-  (the inputs, a scope or a tab). A run marked "lost" was not known to the worker, though it had
+  (the parameters, a scope or a tab). A run marked "lost" was not known to the worker, though it had
   been sent to it: Plexure noticed and computed it again. It is not kept across restarts. The Statistics tab (📊, in the
   View menu) adds up the runs per node: how many were done, failed or cancelled, and the last,
   mean, median, minimum, maximum and total time of those which finished. It is a table like
@@ -1614,17 +1614,18 @@ def answer(question: float) -> float:
 
 Scopes are named sets of parameter values in a tree, like directories: each sets some
 parameters and takes the others from the scope above it, then the default of the
-parameter. `/Default` is made when a file is loaded and holds the values of the inputs
+parameter. `/Default` is made when a file is loaded and holds the values of the parameters
 until you make others. The scopes belong to the file's session, so the command line
 (`plexure scope`, `--scope PATH`) and every UI see the same ones, and they are kept with
 the file.
 
-- "📑 Scopes" beside "↺ Reset" shows a scope, makes a new scope below the one shown (named
-  first, then "Create"), renames it, moves it below another scope ("Move scope…") or
-  deletes it (what was below it moves up; refused while a job uses it). Above the
-  parameters, `Default › tuning › fine` says which scope is shown; click a part to show
-  it. Which scope a UI shows is its own.
-- In a scope, an inherited value is weak and says where it comes from ("from Default");
+- The Scopes section of Control (closed at first; its header names the scope shown) is the
+  tree of scopes, with your tabs as leaves below them. Click a scope to show it, a tab to
+  bring it to the front. Drag a scope or a tab onto another scope to move it. The context
+  menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
+  it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
+  the top. Which scope a UI shows is its own.
+- In a scope, an inherited value is weak and says where it comes from ("from /Default"), or "default";
   entering a value sets it in the scope, "↺" beside it inherits it again. The outputs show
   the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
   of `/Default` only.

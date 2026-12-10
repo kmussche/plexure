@@ -94,28 +94,125 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
         // Of what is in view, whatever the width of the inputs.
         let width = ui.available_width();
-        heading(ui, width, "Inputs", |ui| {
-            reset_button(app, ui);
-            crate::scopes::menu(app, ui);
+        let title = crate::scopes::section_title(app);
+        section(app, ui, Section::Scopes, &title, |_, _| {}, |app, ui| {
+            crate::scopes::tree(app, ui);
         });
-        crate::scopes::breadcrumb(app, ui);
-        inputs(app, ui, &highlight);
-        ui.separator();
-        heading(ui, width, "Outputs", |ui| {
-            configure_button(app, ui);
-            parameter_nodes_toggle(app, ui);
-        });
-        outputs(app, ui, &highlight, width);
+        section(
+            app,
+            ui,
+            Section::Parameters,
+            "Parameters",
+            |app, ui| {
+                reset_button(app, ui);
+                new_scope_button(app, ui);
+            },
+            |app, ui| {
+                if let Some(scope) = app.selected_scope().filter(|_| app.several_scopes()) {
+                    let text = format!("Values of {}", scope.path);
+                    ui.weak(text);
+                }
+                inputs(app, ui, &highlight);
+            },
+        );
+        section(
+            app,
+            ui,
+            Section::Nodes,
+            "Nodes",
+            |app, ui| {
+                configure_button(app, ui);
+                parameter_nodes_toggle(app, ui);
+            },
+            |app, ui| outputs(app, ui, &highlight, width),
+        );
     });
 }
 
-/// The title of a table, with `add` at the right end of the view.
-fn heading(ui: &mut Ui, width: f32, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_width(width);
-        ui.strong(title);
-        ui.with_layout(Layout::right_to_left(Align::Center), add);
+/// The sections of the Control tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Section {
+    Scopes,
+    Parameters,
+    Nodes,
+}
+
+/// Which sections of the Control tab are open (kept with the global state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Sections {
+    pub scopes: bool,
+    pub parameters: bool,
+    pub nodes: bool,
+}
+
+impl Default for Sections {
+    fn default() -> Self {
+        Self {
+            scopes: false,
+            parameters: true,
+            nodes: true,
+        }
+    }
+}
+
+impl Sections {
+    fn open_mut(&mut self, section: Section) -> &mut bool {
+        match section {
+            Section::Scopes => &mut self.scopes,
+            Section::Parameters => &mut self.parameters,
+            Section::Nodes => &mut self.nodes,
+        }
+    }
+}
+
+/// A collapsible section: its title with `buttons` at the right end of the
+/// header, and `body` while it is open.
+fn section(
+    app: &mut PlexureApp,
+    ui: &mut Ui,
+    which: Section,
+    title: &str,
+    buttons: impl FnOnce(&mut PlexureApp, &mut Ui),
+    body: impl FnOnce(&mut PlexureApp, &mut Ui),
+) {
+    let id = ui.make_persistent_id(("control section", which as u8));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        *app.sections.open_mut(which),
+    );
+    // What the app says (a button which makes the section open) wins.
+    state.set_open(*app.sections.open_mut(which));
+    let mut clicked = false;
+    let header = state.show_header(ui, |ui| {
+        let name = title.trim_start_matches(|c: char| !c.is_alphabetic());
+        let label = egui::Label::new(egui::RichText::new(title).strong())
+            .truncate()
+            .sense(egui::Sense::click());
+        let response = ui.add(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        clicked = response.clicked();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(app, ui));
     });
+    let mut header = header;
+    if clicked {
+        header.toggle();
+    }
+    *app.sections.open_mut(which) = header.is_open();
+    header.body_unindented(|ui| body(app, ui));
+}
+
+/// "+ Scope" in the header of Parameters: asks for the name of a scope below
+/// the one shown.
+fn new_scope_button(app: &mut PlexureApp, ui: &mut Ui) {
+    let button = egui::Button::new("+ Scope").small();
+    let button = ui.add_enabled(app.connected(), button);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "new scope"));
+    let hint = "A scope below the one shown: it takes all values from there, until you set some in it";
+    if button.on_hover_text(hint).clicked() {
+        crate::scopes::begin_new_scope(app, ui);
+    }
 }
 
 /// Gives all parameters their defaults again; in a scope other than the main
@@ -393,6 +490,11 @@ fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str) 
                     backend.send(ui.ctx(), UiAction::UnsetParameter { key, context });
                     ui.ctx().request_repaint();
                 }
+            }
+            Source::Default if app.several_scopes() => {
+                let note = ui.weak("default");
+                note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "default"));
+                note.on_hover_text("No scope sets it: entering a value sets it in this scope");
             }
             Source::Default => {}
         }
@@ -1811,12 +1913,12 @@ fn debug_button(app: &mut PlexureApp, ui: &mut Ui, id: NodeId, compact: bool) {
         let response = ui.add_enabled(false, button);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &label));
         response.on_disabled_hover_text(
-            "Debug display is of the values of the main scope only: switch the inputs to it",
+            "Debug display is of the values of the main scope only: select it in Control",
         );
         return;
     }
     let hint = "Keep what this node shows with plexure.display() and show it under \
-                the node in Outputs. The node runs again, and while this is on its results are \
+                the node in Nodes. The node runs again, and while this is on its results are \
                 neither cached nor stored";
     // Turning it off needs no session.
     if menu_entry(ui, on || app.can_compute(id), button, &label, hint) {

@@ -417,7 +417,7 @@ removed as by Python's `inspect.cleandoc`; a blank one counts as none.
   browser nodes, for what is declared on it: ⚡ `cache=True`, 🗄 `persist=True`, ✔ `confirm=True`.
   They are those of the rows of the outputs (none for ⚡ and 🗄 while debug display is on; 🗄 crossed
   out where persistence is off, with the reason on hover). Hovering a mark says what it means. The
-  values are those the Outputs show: those of the scope chosen in the inputs. A node with a
+  values are those Nodes shows: those of the scope shown in Control. A node with a
   result for them (state done, whatever its origin) has an eye 👁 at the left of its
   header (see "Previews of results in the graph" below); ⚡ is drawn in the accent colour when that result came from the cache and 🗄 when it came
   from the database, otherwise weak. A node nothing shows (lazy, idle) whose result for the values
@@ -432,14 +432,14 @@ which is not a button, and its place is not kept: closed and opened again (or af
 is next to its node again. Clicking the eye again, or the ✖ of the preview, closes it. Not a click on the box: that selects the node. Several can be open; they are
 drawn in the scene over the graph, so they move and zoom with it. They are of the session of the UI
 (by node name, not saved) and close when their node is gone after a reload. What they show is of
-the result the Outputs show (that of the scope chosen in the inputs):
+the result Nodes shows (that of the scope shown in Control):
 - an image: a thumbnail, at most 200 points on its longest side (the whole image, index 0, asked
   with an `ImageQuery` and shrunk in the UI);
 - a plot: its picture, asked for with a fixed small `PlotRender` (Agg, 320 × 240 pixels at the
   figure's own dpi) and drawn at most 200 points wide, so that the worker does not draw a full-size
   picture;
 - a data frame or array: its shape, `1 204 rows × 7 columns` (no query);
-- anything else: its text as in the Outputs, cut to a few lines.
+- anything else: its text as in Nodes, cut to a few lines.
 While the node is computed again, the previous preview stays under a spinner; without a result the
 preview says what the state is ("waiting for input", the failure). Nothing is asked of a run which
 is gone.
@@ -496,7 +496,7 @@ def select(t: float) -> int: ...   # receives the value entered
   - Inputs bound to such a node (also as a branch of a `conditional`) must take `None`: an
     annotation which allows it, or a default; else binding fails. It cannot be the
     condition of a `conditional`.
-  - The parameter stays in the inputs panel, grayed out as parameters not in use are, its
+  - The parameter stays in Parameters, grayed out as parameters not in use are, its
     field disabled, with "Not used with the current settings: `node` returned None" as
     tooltip; the graph view grays its box. The value entered is kept (`plexure set` is
     accepted and stored) and used again when the node returns a `Parameter`; `plexure
@@ -763,8 +763,9 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   "Layout of the graph"): an edge goes from a node to the parameter it defines, whose box is
   between the node and those bound to it. Box positions are editable. Browser nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
-- The **live output view** ("Inputs & Outputs") shows two tables: an input table (see
-  "Input table"), and below it an output table (see "Output table").
+- The **Control** tab shows three sections one below the other: **Scopes**, the tree of
+  scopes with the tabs of this UI as leaves (see "Scopes"), **Parameters**, an input table
+  (see "Input table"), and **Nodes**, an output table (see "Output table").
 - The **Runs** view lists what is waiting to be confirmed, what is running and what has
   run (see "Runs").
 - The **Statistics** view lists what the runs which ended took, per node (see
@@ -772,14 +773,14 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
 - The **Logging** view shows what Python logged (see "Logging").
 - The file browser (see "Choosing files").
 - A tab per opened data frame, image, plot or structured value (a "document"). Every
-  tab but the sidebars (Inputs & Outputs, the file browser) has a fullscreen button (⛶, shown while the pointer is over it; 🗕 ends it) in its
+  tab but the sidebars (Control, the file browser) has a fullscreen button (⛶, shown while the pointer is over it; 🗕 ends it) in its
   top right corner, and the F key does the same while the pointer is over it or it is the
   active tab of the group last clicked in, unless text is being edited. Escape ends it too.
   Fullscreen shows only that tab, over the whole window with no toolbar, and in the
   native app makes the window fullscreen. A browser cannot do that without a gesture on
   the page, so the web UI fills the page. It is not remembered, and ends when the tab closes. Tabs which scroll keep their scroll bars.
 
-The titles of the tabs of the file browser (📁), the graph (🔀), Inputs & Outputs (☰),
+The titles of the tabs of the file browser (📁), the graph (🔀), Control (☰),
 Runs (⏳), Statistics (📊) and Logging (📜) start with an icon. The tabs of data frames, plots, images, values and texts are
 titled with the icon of the button which opens them (see "Layout") and the name, such as
 "📋 frame".
@@ -880,7 +881,7 @@ toggle at the right of the title shows their rows. It is on by default and kept 
 restarts. While it is off, such a node still has a row if it failed, was cancelled or
 needs confirmation. The graph view always shows them.
 
-A ⚙ button at the right of the title "Outputs" opens a menu with a checkbox for each of the
+A ⚙ button at the right of the header "Nodes" opens a menu with a checkbox for each of the
 items a row can have to the right of the value, in this order: the icon of the cache state
 (⚡), the icon of the database state (🗄), the button which shows the result (or stops,
 confirms or runs the node), and the buttons "Recompute", "Show stored results", "Clear
@@ -963,7 +964,7 @@ primary only, and the views which follow the selection follow the primary.
 The selection with its primary is kept per file; boxes which are not in the graph any more are dropped.
 
 ### Layout
-By default the graph is in the **main** area, Inputs & Outputs in the **right** area,
+By default the graph is in the **main** area, Control in the **right** area,
 Runs and Logging in the **bottom** area below the graph (as two tabs, Runs in
 front; Statistics, when shown, is a third), and the file browser, when open, in the
 **left** area. The Database panel, when shown, is a tab of the main area.
@@ -978,7 +979,7 @@ context menu). Two tabs are limited:
   elsewhere has no effect.
 
 Every tab can be closed with its cross. The "View" menu shows and hides the file browser,
-Graph, Inputs & Outputs, Runs, Statistics, Logging, Jobs and Database (which return to where they are by default; the file
+Graph, Control, Runs, Statistics, Logging, Jobs and Database (which return to where they are by default; the file
 browser to the side and width it last had), and "Reset tab layout" restores the default
 layout, keeping what is open. Without the graph, the main area is where the data frames,
 images, plots, values and documentation are; if there are none, the other tabs take its
@@ -998,15 +999,15 @@ the scopes above, and sets only what the tab fixes, nothing at first. One node c
 seen with other values side by side (the same plot for two `method`s, say). Tabs of stored
 results and of what a node displayed have no values of their own.
 
-- The bar at the top of such a tab says what it fixes (or "as in the inputs" while there
+- The bar at the top of such a tab says what it fixes (or "as in the parameters" while there
   is one scope, else "as in NAME") and has "📌 Values", which lists the parameters the
   node's result may depend on (whichever branches are chosen) with a checkbox "fixed"
-  each. A fixed one has a field like that of the inputs (dropdown, checkboxes, text with
+  each. A fixed one has a field like that of the parameters (dropdown, checkboxes, text with
   arrows, path picker, recent values), with what it is fixed to; the others show the value
   of the scope. Ticking one fixes the value it has.
-- **Where a tab is.** It is made below the scope the inputs show when it is opened and
+- **Where a tab is.** It is made below the scope shown (selected in Control) when it is opened and
   stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
-  another scope (the tree view of the scopes will also do that by dragging). Opening the
+  another scope, and so does dragging it onto the scope in the tree of Control. Opening the
   same thing again from another scope is another tab. Nothing is below a tab. Deleting its
   scope moves it to the scope above (see "Scopes of the session").
 - **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the scope's
@@ -1046,21 +1047,34 @@ results and of what a node displayed have no values of their own.
   the scope shown.
 
 ### Scopes
-The scopes of the session (see "Scopes of the session") are shown and edited in the inputs
-panel. The UI keeps only which scope it **shows**, saved with the file; the tree is the
-session's, the same in every UI.
+The scopes of the session (see "Scopes of the session") are shown and edited in the Scopes
+section of the Control tab. The UI keeps only which scope it **shows**, saved with the file;
+the tree is the session's, the same in every UI.
 
-- "📑 Scopes", beside "↺ Reset", is a menu: the scopes as a tree, to show one; "+ New
-  scope below" the one shown, which asks for its name first (left empty, `scope N`; not one
-  a sibling has) and makes and shows it with "Create" or Enter, or nothing with "Cancel";
-  and for the one shown its name, to be changed, "Move scope…" (below another scope or to
-  the top, refused as the session refuses) and "Delete scope". Deleting is refused while a
-  job uses the scope, which the session says.
-- While there are several scopes, a path above the parameters says which is shown:
-  `Default › tuning › fine`, each part a button showing it.
+- The **Scopes** section is closed at first, and its header says which scope is shown
+  (`Scopes · /Default/tuning`), also while it is closed. Each of the three sections opens
+  and closes by its header (and its arrow); which are open is kept with the global state.
+  The buttons of Parameters ("+ Scope", "↺ Reset") and of Nodes (⚙, "Parameter nodes") are
+  at the right of their headers.
+- Open, it shows the scopes as a tree, each with a dot of its colour (the one its tabs are
+  tinted with), the one shown strong; a click shows a scope. Siblings are sorted by name.
+  Below each scope, after its scopes, are the tabs of this UI which are its leaves, with
+  their icons; a click brings a tab to the front. The tabs of other UIs are not shown.
+- A scope or a tab is moved by dragging it onto another scope (a scope onto one below it, onto
+  its parent or next to a scope of its name is refused: it is not marked as a target);
+  dropping between rows does nothing.
+- The context menu of a scope has "New scope below" (asks for its name in a row below the
+  scope: left empty, `scope N`; not one a sibling has; "Create" or Enter makes and shows it,
+  "Cancel" or Escape nothing), "Rename" (a field in its row), "Move to…" (below another
+  scope or "Top level") and "Delete scope" (refused while a job uses the scope: disabled,
+  with the jobs named). That of a tab has "Move to…" and "Close". "+ New scope" below the
+  tree makes one at the top, and "+ Scope" in the header of Parameters one below the scope
+  shown.
+- While there are several scopes, a line above the parameters says which is shown ("Values
+  of /Default/tuning").
 - In a scope, each parameter has its field with the value in effect there. One the scope
   sets is shown as usual, with "↺" to inherit it again; an inherited one is weak and says
-  where it comes from ("from tuning", "from Default"). Entering a value, also in the field
+  where it comes from, with the path of the scope ("from /Default/tuning"), or "default" when no scope sets it (while there are several scopes). Entering a value, also in the field
   of an inherited one, sets it in the scope; the others keep theirs. "↺ Reset" has the
   scope set nothing. Inherited is not grayed: gray means "not in use" (see "Conditional
   bindings").
@@ -1082,7 +1096,7 @@ off, and hovering shows all of them). First come the calls waiting to be confirm
 "Confirm" button), then the runs underway and then those which ended, each with the latest
 first. A run underway has a spinner, for some a progress bar and a "Cancel" button, and
 says if it is stale or "cancelling…". Hovering its node says where it is: which worker it
-was sent to, how long ago, and for which context: the inputs, a scope, a tab with values
+was sent to, how long ago, and for which context: the parameters, a scope, a tab with values
 of its own, a context of the command line or a job, or an override of one of those (so
 that a run which never ends can be traced to what asked for it). `plexure runs` and
 `plexure status` say the same in a parenthesis.
@@ -1307,7 +1321,7 @@ Kept per file (by its full path), also while another file is shown:
   tab of each group is in front;
 - which table, image, plot and value tabs are open, including those of what nodes displayed,
   and the scope it is below and the parameter values it fixes (see "Values per tab");
-- which scope the inputs show (see "Scopes"; the scopes themselves are the session's);
+- which scope Control shows (see "Scopes"; the scopes themselves are the session's);
 - for which nodes debug display is on;
 - how each plot is shown, as chosen in the bar of its tab;
 - what is viewed in them: sort order, hidden columns, widths, row numbers and first row of a table; index,
@@ -1391,7 +1405,7 @@ When more nodes are ready than there are places, those start first which contrib
 what the user looks at. A **tab in front** is a table, image, plot or value tab (also one
 with values of its own or of a scope, and a plugin's tab of a node) which is the active tab
 of its dock node, in the main window or in a floating window; not the rows of the output
-table, the marks of the graph or the scope shown in the inputs, which are demanded but not
+table, the marks of the graph or the scope shown in Control, which are demanded but not
 in front. With several UIs on one session, what is in front in any of them is. The order:
 1. what a tab in front needs: the node of the tab, its overlays and what is upstream;
 2. what other views have in view (tabs behind others, scopes, lazy nodes which were
@@ -1697,7 +1711,7 @@ by the Python worker. Results which are not primitive are mostly kept in files b
 So clones of a repository **share** a database, whatever branch they are on. Without an
 explicit file, each script has its own; an explicit one is shared by all scripts shown.
 Missing directories and files are created, only for files with `persist` nodes. Their path
-is shown in Inputs & Outputs.
+is shown in Control.
 
 **Versions.** `version` is for the user to change whenever the node would return something
 else for the same parameters: because its code changed, or a helper function, a library or
@@ -2006,7 +2020,7 @@ buttons disabled, and the server refuses their changes. `VACUUM` is not run: the
 keeps its size until SQLite reuses the space.
 
 ## Contexts
-The values of the inputs panel are those of the **main scope**, `/Default` (see "Scopes
+The values of Parameters are those of the **main scope**, `/Default` (see "Scopes
 of the session"): the engine's own root context has none and computes nothing. A session can
 also compute nodes under other values at the same time, without changing what the inputs
 panel shows: in **contexts** below a scope. `plexure show NODE --with NAME=VALUE`
@@ -2242,7 +2256,7 @@ the background and without changing the values of the inputs.
   its axes set. A `confirm` node which
   becomes reachable after a reload stops it, with a problem shown, until it is included.
 - **Scope**: a job has a scope (`Job::scope`, by the scope's id, saved with the job): the
-  UI makes it the scope shown in the inputs when the job is made and has a choice of the
+  UI makes it the scope shown in Control when the job is made and has a choice of the
   scopes there are; `plexure job --scope PATH` names it by its path (made if missing,
   after the job has been checked). Without one it is the main scope. Combinations set
   only the axes and take every other value from the scope. A job run once keeps the

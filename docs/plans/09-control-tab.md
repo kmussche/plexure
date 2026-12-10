@@ -78,3 +78,22 @@ where they come from. The existing tests renamed.
 ## Docs
 Spec (the panel, "Scopes", "Values per tab"), guide (texts naming the inputs and
 outputs), architecture where it names the panel.
+
+## Done
+As planned, with these details:
+
+- The sections are `live_view::section` (`CollapsingState::show_header`, the open state in
+  `PlexureApp::sections`, `Sections` in the global state with defaults when missing, so no
+  `SCHEMA_VERSION` bump). The Scopes header is `📑 Scopes · /path`.
+- The tree is `scopes::tree`; drag and drop uses `Response::dnd_set_drag_payload` and
+  `dnd_release_payload` on the rows (a `Drag` of a scope or a tab), not `dnd_drop_zone`
+  frames, so rows keep their size; a valid target is outlined while hovering. Leaves are
+  the open tabs of this UI whose `Fixed::scope` is the scope (`leaves_of`), with
+  `tab_values::leaf_title`.
+- "Rename" and "New scope below" show a field in the tree (`Editing`, kept in egui's
+  temporary data); "+ Scope" in the Parameters header does the latter for the scope shown
+  and opens the Scopes section. The old menu entries `menu`, `breadcrumb` and the labels
+  "scopes", "switch to" are gone; tests use `open_scopes`/`scope_menu` helpers.
+- "default" is shown beside a parameter no scope sets only while there are several scopes.
+- Decision record 0032. The e2e tests need no change (they read `data-inputs` and
+  `data-outputs`, which are unchanged); the whole of them was run.

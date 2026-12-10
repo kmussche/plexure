@@ -66,6 +66,8 @@ struct Global {
     highlighting: bool,
     highlight: HighlightSettings,
     hide_parameter_nodes: bool,
+    /// Which sections of the Control tab are open.
+    sections: crate::live_view::Sections,
     /// Whether dragging a box of the graph pans instead of moving it.
     graph_locked: bool,
     /// What the rows of the output table have; `None` is the default.
@@ -222,6 +224,7 @@ impl PlexureApp {
             self.highlighting = global.highlighting;
             self.highlight_settings = global.highlight;
             self.hide_parameter_nodes = global.hide_parameter_nodes;
+            self.sections = global.sections;
             self.graph_locked = global.graph_locked;
             if let Some(items) = global.row_items {
                 self.row_items = items;
@@ -342,6 +345,7 @@ impl PlexureApp {
             highlighting: self.highlighting,
             highlight: self.highlight_settings.clone(),
             hide_parameter_nodes: self.hide_parameter_nodes,
+            sections: self.sections,
             graph_locked: self.graph_locked,
             row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
