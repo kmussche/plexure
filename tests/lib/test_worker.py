@@ -1459,6 +1459,8 @@ def test_what_is_logged_is_told(tmp_path):
         ("WARNING", "library", "work"),
         ("ERROR", "model", "work"),
     ]
+    # A record of a node's run says which run, one outside any does not.
+    assert [r["run"] for r in records] == [None, 1, 1, 1, 1, 1]
     assert records[0]["message"] == "importing now"
     assert "ZeroDivisionError" in records[-1]["message"]
     # What the script's own handler prints is as without plexure: only warnings.

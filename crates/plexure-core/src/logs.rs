@@ -25,6 +25,9 @@ pub struct LogRecord {
     /// The node being computed, if one was.
     #[serde(default)]
     pub node: Option<String>,
+    /// The run of that node, if one was.
+    #[serde(default)]
+    pub run: Option<crate::protocol::RunId>,
 }
 
 /// A record of a session, numbered from 1 on. Also used for the runs, see

@@ -975,6 +975,7 @@ class FigureImage(PilImage):
         self.interaction = None
         # The node being computed, for what its callbacks log.
         self.node: str | None = getattr(_logging.node, "name", None)
+        self.run: int | None = getattr(_logging.node, "run", None)
         super().__init__(drawing)
         self.info["figure"] = True
 
@@ -992,6 +993,7 @@ class FigureImage(PilImage):
                     figure, own_layout=_is_plotnine(self.value)
                 )
             _logging.node.name = self.node
+            _logging.node.run = self.run
             try:
                 with (
                     _dark_geoms(self.value)
@@ -1001,6 +1003,7 @@ class FigureImage(PilImage):
                     return self.interaction.handle(query)
             finally:
                 _logging.node.name = None
+                _logging.node.run = None
 
     def render(self, plot: dict) -> dict:
         """What the UI shows when drawn as ``plot`` (a ``PlotRender``) says."""
@@ -1840,6 +1843,7 @@ class Worker:
 
     def load_object(self, run: int, node: int, stored: dict, data: str | None) -> None:
         _logging.node.name = self.names[node]
+        _logging.node.run = run
         try:
             about: Any = self.objects[node]
             result = _store.read(stored, about, data)
@@ -1859,6 +1863,7 @@ class Worker:
             return
         finally:
             _logging.node.name = None
+            _logging.node.run = None
         self.report(run, result, *shown)
 
     def encode(self, event: dict) -> str:
@@ -2069,6 +2074,7 @@ class Worker:
         lock = PLOT_LOCK if self.plots[node] else contextlib.nullcontext()
         # What is logged meanwhile is of this node.
         _logging.node.name = self.names[node]
+        _logging.node.run = run
         _display.current.displays = displays
         canceller = self.cancellers.get(run)
         try:
@@ -2098,6 +2104,7 @@ class Worker:
                     )
         finally:
             _logging.node.name = None
+            _logging.node.run = None
             _display.current.displays = None
             if displays is not None:
                 displays.close()

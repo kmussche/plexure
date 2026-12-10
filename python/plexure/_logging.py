@@ -17,7 +17,7 @@ from pathlib import Path
 # Longer messages are cut.
 MAX_MESSAGE = 10_000
 
-# The node a thread computes, as `name`.
+# The node a thread computes, as `name`, and the id of the run as `run`.
 node = threading.local()
 
 
@@ -117,6 +117,7 @@ class Capture:
                         "logger": name,
                         "message": message,
                         "node": getattr(node, "name", None),
+                        "run": getattr(node, "run", None),
                     },
                 }
             )

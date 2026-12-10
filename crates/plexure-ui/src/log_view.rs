@@ -5,9 +5,10 @@ use crate::PlexureApp;
 use crate::records::{Records, Update};
 use egui::{RichText, Ui};
 use plexure_core::UiAction;
-use plexure_core::{LogRecord, MAX_LOG_ENTRIES};
+use plexure_core::{LogRecord, MAX_LOG_ENTRIES, NodeState};
+type RunId = plexure_core::protocol::RunId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub type LogUpdate = Update<LogRecord>;
 
@@ -43,22 +44,101 @@ impl Level {
 }
 
 /// Which records are shown.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct LogFilter {
     hidden: BTreeSet<Level>,
     /// Part of the name of the loggers shown, whatever the case.
     logger: String,
+    /// Whether only the records of the node selected in the graph are shown.
+    follow: bool,
+    /// Also those of the nodes it depends on.
+    upstream: bool,
+    /// Only those of the runs the selected scope shows.
+    in_scope: bool,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self {
+            hidden: BTreeSet::new(),
+            logger: String::new(),
+            follow: true,
+            upstream: false,
+            in_scope: false,
+        }
+    }
+}
+
+/// What the node selected narrows the records down to, worked out once per frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Narrowed {
+    /// The selected node, and with "upstream" the nodes it depends on.
+    pub nodes: HashSet<String>,
+    /// With "this scope": the runs it shows of those nodes.
+    pub runs: Option<HashSet<RunId>>,
 }
 
 impl LogFilter {
-    fn shows(&self, record: &LogRecord) -> bool {
+    fn shows(&self, record: &LogRecord, narrowed: Option<&Narrowed>) -> bool {
         !self.hidden.contains(&Level::of(record.level))
             && (self.logger.is_empty()
                 || record
                     .logger
                     .to_lowercase()
                     .contains(&self.logger.trim().to_lowercase()))
+            && narrowed.is_none_or(|narrowed| {
+                // What is outside any node is of none of them.
+                let Some(node) = &record.node else {
+                    return false;
+                };
+                narrowed.nodes.contains(node)
+                    // A record which does not say its run cannot be told apart.
+                    && match (&narrowed.runs, record.run) {
+                        (Some(runs), Some(run)) => runs.contains(&run),
+                        _ => true,
+                    }
+            })
+    }
+}
+
+impl PlexureApp {
+    /// The node the log follows: the primary of the selection, if it is one.
+    fn followed_node(&self) -> Option<plexure_core::NodeId> {
+        match self.selection.primary() {
+            Some(crate::highlight::Selection::Node(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn followed_node_name(&self) -> Option<String> {
+        let id = self.followed_node()?;
+        Some(self.snapshot.graph.nodes().get(id.0)?.name.clone())
+    }
+
+    /// What the log is narrowed down to, `None` if to nothing.
+    pub(crate) fn narrowed_log(&self) -> Option<Narrowed> {
+        let filter = &self.log.filter;
+        let id = self.followed_node().filter(|_| filter.follow)?;
+        let graph = &self.snapshot.graph;
+        graph.nodes().get(id.0)?;
+        let mut ids = vec![id];
+        if filter.upstream {
+            ids.extend(graph.upstream_nodes(id));
+        }
+        let nodes = ids.iter().filter_map(|id| graph.nodes().get(id.0));
+        let nodes = nodes.map(|node| node.name.clone()).collect();
+        let runs = filter.in_scope.then(|| {
+            let context = self.panel_context();
+            let states = ids.iter().filter_map(|&id| self.state_in(id, context));
+            states
+                .filter_map(|state| match state {
+                    NodeState::Running { run } | NodeState::Done { run, .. } => Some(*run),
+                    _ => None,
+                })
+                .collect()
+        });
+        Some(Narrowed { nodes, runs })
     }
 }
 
@@ -70,16 +150,39 @@ pub(crate) struct Log {
 
 impl Log {
     /// The lines of the records the filter shows, with their record.
-    fn lines(&self) -> Vec<(&LogRecord, usize, &str)> {
+    fn lines(&self, narrowed: Option<&Narrowed>) -> Vec<(&LogRecord, usize, &str)> {
         self.records
             .iter()
-            .filter(|record| self.filter.shows(record))
+            .filter(|record| self.filter.shows(record, narrowed))
             .flat_map(|record| {
                 let lines = record.message.split('\n').enumerate();
                 lines.map(move |(i, line)| (record, i, line))
             })
             .collect()
     }
+}
+
+/// The chip of the node followed and the settings of how the log follows.
+fn node_filter(app: &mut PlexureApp, ui: &mut Ui) {
+    ui.checkbox(&mut app.log.filter.follow, "Follow selection")
+        .on_hover_text("Show only the records of the node selected in the graph");
+    let name = app.followed_node_name();
+    let wanted = app.narrowed_log().is_some();
+    let filter = &mut app.log.filter;
+    if let (Some(name), true) = (name, filter.follow) {
+        let chip = ui
+            .button(format!("node: {name} ×"))
+            .on_hover_text("Show the records of every node");
+        if chip.clicked() {
+            filter.follow = false;
+        }
+    }
+    ui.add_enabled_ui(wanted, |ui| {
+        ui.checkbox(&mut filter.upstream, "upstream")
+            .on_hover_text("Also the records of the nodes it depends on");
+        ui.checkbox(&mut filter.in_scope, "this scope")
+            .on_hover_text("Only the records of the runs the selected scope shows");
+    });
 }
 
 /// A line as shown: the first one of a record says when, how bad and from where.
@@ -129,9 +232,12 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         ui.add(filter).widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "filter by logger")
         });
+        ui.separator();
+        node_filter(app, ui);
     });
     ui.separator();
-    let lines = app.log.lines();
+    let narrowed = app.narrowed_log();
+    let lines = app.log.lines(narrowed.as_ref());
     if lines.is_empty() {
         let hidden = app.log.records.iter().next().is_some();
         ui.weak(if hidden {
@@ -194,7 +300,7 @@ mod tests {
     }
 
     fn messages(log: &Log) -> Vec<&str> {
-        log.lines().iter().map(|l| l.2).collect()
+        log.lines(None).iter().map(|l| l.2).collect()
     }
 
     #[test]
@@ -232,5 +338,46 @@ mod tests {
         log.filter.hidden.clear();
         log.filter.logger = "model".into();
         assert_eq!(messages(&log), ["debug", "second line", "notice"]);
+    }
+
+    fn of_node(node: Option<&str>, run: Option<RunId>, message: &str) -> LogRecord {
+        LogRecord {
+            node: node.map(str::to_owned),
+            run,
+            ..record(20, "a", message)
+        }
+    }
+
+    fn narrowed(nodes: &[&str], runs: Option<&[RunId]>) -> Narrowed {
+        Narrowed {
+            nodes: nodes.iter().map(|&n| n.to_owned()).collect(),
+            runs: runs.map(|r| r.iter().copied().collect()),
+        }
+    }
+
+    #[test]
+    fn a_node_narrows_the_records_down() {
+        let mut log = Log::default();
+        let records = vec![
+            of_node(None, None, "import"),
+            of_node(Some("load"), Some(1), "load 1"),
+            of_node(Some("solve"), Some(2), "solve 2"),
+            of_node(Some("solve"), Some(3), "solve 3"),
+        ];
+        log.records.receive(browser(records, false));
+        let all = ["import", "load 1", "solve 2", "solve 3"];
+        let lines = |n: Option<&Narrowed>| -> Vec<&str> {
+            log.lines(n).iter().map(|l| l.2).collect()
+        };
+        // Without a node, everything.
+        assert_eq!(lines(None), all);
+        // The node, and what is outside every node goes.
+        assert_eq!(lines(Some(&narrowed(&["solve"], None))), ["solve 2", "solve 3"]);
+        // With upstream the nodes it depends on.
+        let both = narrowed(&["solve", "load"], None);
+        assert_eq!(lines(Some(&both)), ["load 1", "solve 2", "solve 3"]);
+        // With the scope the runs it shows.
+        let scoped = narrowed(&["solve", "load"], Some(&[1, 3]));
+        assert_eq!(lines(Some(&scoped)), ["load 1", "solve 3"]);
     }
 }

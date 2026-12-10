@@ -3352,6 +3352,7 @@ fn session_record(level: u32, level_name: &str, message: &str, node: Option<Stri
         logger: "plexure".into(),
         message: message.into(),
         node,
+        run: None,
     }
 }
 

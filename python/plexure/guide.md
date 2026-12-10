@@ -1659,9 +1659,10 @@ See `examples/display.py`.
 - A result not matching the return annotation gets a warning: the "…" of its row is shown
   in the warning color, and its menu says why.
 - `print` goes to the terminal Plexure was started from.
-- `logging` records are shown in the Logging tab, filtered there by level and logger:
-  all from `DEBUG` up of your own code (the script and the modules in its directory),
-  and of libraries what Python logs anyway. No set-up is needed, and your handlers are
+- `logging` records are shown in the Logging tab, filtered there by level and logger
+  (and by the node selected in the graph, with "upstream" also the nodes it depends on and
+  "this scope" for the runs the selected scope shows): all from `DEBUG` up of your own
+  code (the script and the modules in its directory), and of libraries what Python logs anyway. No set-up is needed, and your handlers are
   left alone.
 
 ```python

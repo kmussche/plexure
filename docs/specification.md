@@ -1201,6 +1201,17 @@ what is printed.
 - "filter by logger" shows only loggers whose name contains the text, whatever the case.
   A logger named after the script (`getLogger(__name__)`) has the file's name without
   `.py`.
+- **Follow selection** (on at first): while the primary of the selection in the graph is a
+  node, only its records are shown, and the bar has a chip `node: solve ×`. Records outside
+  any node (import, the worker itself) are not shown then. A selected parameter or table
+  filters nothing, nor does an empty selection. The × (or unticking the box) turns following
+  off, so that everything is shown whatever is clicked, until it is ticked again.
+  - "upstream" also shows the records of the nodes it depends on (data dependencies).
+  - "this scope" shows only the records of the runs the selected scope shows now for those
+    nodes, so that a run two scopes share counts for both. Records of a run which failed or
+    which the scope does not show (no result yet) are not shown then. Records which do not say
+    their run are shown anyway.
+  Both are available while a node is followed.
 
 The filters are kept (see "Keeping state"). The log is kept across reloads, but not
 across restarts. At most 5000 records are kept, and messages are cut after 10000

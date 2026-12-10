@@ -60,3 +60,14 @@ too, then "this scope" to keep only the runs whose results `tuning` shows.
 
 ## Docs
 Spec (Logging panel), guide where logging is described.
+
+## Done
+As planned, with these details:
+- The run is a thread-local `_logging.node.run` next to `name`, set and cleared at the same
+  three places (`call`, `load_object`, interactive plot callbacks); `LogRecord::run`.
+- `LogFilter` has `follow` (on at first), `upstream`, `in_scope`; the app works out a
+  `Narrowed` (node names, run ids of the selected scope's states) once per frame
+  (`PlexureApp::narrowed_log`). The two checkboxes are grayed while no node is followed.
+- Records without a run (those of the session, browsers) are kept by "this scope"; a run
+  which failed has no run id in its state, so its records go while "this scope" is on.
+- `SCHEMA_VERSION` is 48. Example `examples/logging_nodes.py`.

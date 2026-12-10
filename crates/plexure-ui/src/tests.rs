@@ -997,6 +997,7 @@ fn the_log_is_shown_filtered_and_cleared() {
             logger: name.into(),
             message: message.into(),
             node: Some("compute".into()),
+            run: None,
         },
     };
     mock.update(|s| {
@@ -1033,6 +1034,60 @@ fn the_log_is_shown_filtered_and_cleared() {
     steps(&mut harness);
     harness.get_by_label("nothing logged");
     assert_eq!(mock.calls(), ["clear logs"]);
+}
+
+#[test]
+fn the_log_follows_the_selected_node_and_its_settings_survive_a_restart() {
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    click_tab(&mut harness, "Logging");
+    let entry = |seq, node: &str, message: &str| plexure_core::LogEntry {
+        seq,
+        record: plexure_core::LogRecord {
+            time: "12:00:00.000".into(),
+            level: 20,
+            level_name: "INFO".into(),
+            logger: "model".into(),
+            message: message.into(),
+            node: Some(node.into()),
+            run: None,
+        },
+    };
+    mock.update(|s| {
+        s.logs.push(LogUpdate::Server(plexure_core::LogBatch {
+            source: 1,
+            first: 0,
+            entries: vec![entry(1, "compute", "from compute"), entry(2, "answer", "from answer")],
+        }));
+    });
+    steps(&mut harness);
+    harness.get_by_label_contains("from compute");
+    harness.get_by_label_contains("from answer");
+
+    // Selecting a node narrows the log down to it.
+    let compute = harness.state().layout().nodes[0].center();
+    click_graph(&mut harness, compute, egui::Modifiers::NONE);
+    harness.get_by_label("node: compute ×");
+    harness.get_by_label_contains("from compute");
+    assert!(harness.query_by_label_contains("from answer").is_none());
+
+    // The chip turns following off, so that everything is shown again.
+    harness.get_by_label("node: compute ×").click();
+    steps(&mut harness);
+    harness.get_by_label_contains("from answer");
+    assert!(harness.query_by_label("node: compute ×").is_none());
+
+    harness.get_by_label("Follow selection").click();
+    steps(&mut harness);
+    harness.get_by_label("upstream").click();
+    steps(&mut harness);
+    let filter = harness.state().log.filter.clone();
+    harness.state_mut().save();
+    drop(harness);
+
+    let harness = started(&mock, &memory);
+    assert_eq!(harness.state().log.filter, filter);
 }
 
 #[test]
