@@ -35,6 +35,8 @@ pub(crate) struct FileBrowser {
     request: u64,
     /// Which directories were opened or closed.
     pub dirs_open: BTreeMap<String, bool>,
+    /// Which directory groups of the modules were opened or closed (`""` for the root).
+    pub modules_open: BTreeMap<String, bool>,
     /// The directories asked for, by path; `None` while there is no answer.
     dirs: HashMap<String, Option<Result<Vec<Entry>, String>>>,
     /// The docstrings known, by path; `None` for files without one.
@@ -83,10 +85,15 @@ impl FileBrowser {
 
     /// Forgets what was listed, for another root with these directories opened or
     /// closed.
-    pub(crate) fn reset(&mut self, dirs_open: BTreeMap<String, bool>) {
+    pub(crate) fn reset(
+        &mut self,
+        dirs_open: BTreeMap<String, bool>,
+        modules_open: BTreeMap<String, bool>,
+    ) {
         self.refresh();
         self.filter.clear();
         self.dirs_open = dirs_open;
+        self.modules_open = modules_open;
     }
 
     pub(crate) fn rows(&self) -> &[(String, Rect)] {
@@ -479,22 +486,67 @@ fn file_list(
     {
         actions.file = Some(best.path.to_owned());
     }
-    // Without a filter all, which are few if they define nodes.
-    let shown = if filter.is_empty() {
-        matches.len()
+    if filter.is_empty() {
+        // Without a filter all, which are few if they define nodes.
+        by_directory(browser, ui, current, sessions, &matches, actions);
     } else {
-        matches.len().min(MAX_MATCHES)
-    };
-    for found in &matches[..shown] {
-        let text = path_text(ui, found).into();
-        let path = found.path.to_owned();
-        file_row(browser, ui, path, text, current, sessions, actions);
-    }
-    if shown < matches.len() {
-        ui.weak(format!("{} more match", matches.len() - shown));
+        let shown = matches.len().min(MAX_MATCHES);
+        for found in &matches[..shown] {
+            let text = path_text(ui, found).into();
+            let path = found.path.to_owned();
+            file_row(browser, ui, path, text, current, sessions, actions);
+        }
+        if shown < matches.len() {
+            ui.weak(format!("{} more match", matches.len() - shown));
+        }
     }
     if found.incomplete {
         ui.weak("Incomplete: there is too much in this folder to search all of it.");
+    }
+}
+
+/// The files without a filter, under a heading per directory: the directories sorted by
+/// path (the root's own files first), the files by name in each. A heading opens and
+/// closes as those of the tree do, and keeps its state like them.
+fn by_directory(
+    browser: &mut FileBrowser,
+    ui: &mut Ui,
+    current: Option<&str>,
+    sessions: &Sessions,
+    matches: &[fuzzy::Match],
+    actions: &mut Actions,
+) {
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for found in matches {
+        let dir = found.path.rfind('/').map_or("", |i| &found.path[..i]);
+        groups.entry(dir).or_default().push(found.path);
+    }
+    for (dir, mut files) in groups {
+        files.sort_unstable();
+        let default_open = browser.modules_open.get(dir).copied().unwrap_or(true);
+        let heading = if dir.is_empty() {
+            "./".to_owned()
+        } else {
+            format!("{dir}/")
+        };
+        let header = CollapsingHeader::new(&heading)
+            .id_salt(("modules", dir))
+            .default_open(default_open)
+            .show(ui, |ui| {
+                for path in files {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let text = name.into();
+                    file_row(browser, ui, path.to_owned(), text, current, sessions, actions);
+                }
+            });
+        if header.header_response.clicked()
+            && let Some(state) = CollapsingState::load(ui.ctx(), header.header_response.id)
+        {
+            browser
+                .modules_open
+                .insert(dir.to_owned(), state.is_open());
+        }
+        browser.rows.push((heading, header.header_response.rect));
     }
 }
 

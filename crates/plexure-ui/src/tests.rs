@@ -3131,6 +3131,54 @@ fn only_the_files_with_nodes_can_be_listed() {
 }
 
 #[test]
+fn modules_are_grouped_by_directory_and_collapse_as_the_tree_does() {
+    let memory = Memory::default();
+    let (mock, _) = browsing();
+    mock.update(|s| {
+        s.node_files = vec!["sub/inner.py".into(), "top.py".into(), "sub/a.py".into()];
+    });
+    let mut harness = started(&mock, &memory);
+    harness.get_by_label("Modules").click();
+    steps(&mut harness);
+    // The headings in the order they are drawn: the root's own files first, then the
+    // directories sorted by path, the files by name below each.
+    let shown = |harness: &Harness<'static, PlexureApp>| {
+        let mut rows = harness.state().file_rows().to_vec();
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        rows.into_iter().map(|(path, _)| path).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(&harness),
+        ["./", "top.py", "sub/", "sub/a.py", "sub/inner.py"]
+    );
+    // Collapsing a directory hides its files, and that survives a restart.
+    harness.get_by_label("sub/").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(!has(&harness, "open sub/a.py"));
+    assert!(has(&harness, "open top.py"));
+    drop(harness);
+
+    let mut harness = started(&mock, &memory);
+    steps(&mut harness);
+    assert!(has(&harness, "open top.py"));
+    assert!(!has(&harness, "open sub/a.py"));
+    harness.get_by_label("sub/").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    harness.get_by_label("open sub/a.py");
+
+    // With a filter the list is flat and ranked, without headings.
+    harness.get_by_label("Filter files").focus();
+    harness.run_steps(1);
+    harness.get_by_label("Filter files").type_text("inner");
+    steps(&mut harness);
+    harness.get_by_label("open sub/inner.py");
+    assert!(harness.query_by_label("sub/").is_none());
+    assert!(!has(&harness, "open top.py"));
+}
+
+#[test]
 fn files_can_be_filtered_by_name() {
     let (mock, mut harness) = browsing();
     mock.update(|s| {

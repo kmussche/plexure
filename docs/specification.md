@@ -25,9 +25,11 @@ file. Hovering a file, in the tree or a list, shows its module docstring if it h
 
 "Files" and "Modules" at its top choose what it shows: the tree, or the **modules**, the
 Python files below the root which define nodes, for projects where those are few among
-many. Modules are a flat list ordered by file name, each followed by its directory. Files
-are chosen, marked and shut down as in the tree; files with a session below the root are
-listed even if they define no nodes.
+many. Modules are grouped by directory: a heading per directory, sorted by path (the
+root's own files first, under "./"), and the files below it sorted by name. Each heading
+opens and closes as the directories of the tree do, and that is kept across restarts.
+Files are chosen, marked and shut down as in the tree; files with a session below the
+root are listed even if they define no nodes.
 
 - A file defines nodes if it imports `plexure` or `node` from it, under any name, and
   uses that as a decorator (`@plexure.node()`, `@px.node`, `@node()`). Files are read, not
@@ -43,7 +45,7 @@ listed even if they define no nodes.
 The field "Filter by name" below filters both. While it has text, the browser shows a
 flat list of the files whose path below the root matches, the best first, with what
 matched marked: of all Python files under "Files" (also in directories not opened), of the
-modules under "Modules". Matching is fuzzy, as in fzf: each word separated by spaces has
+modules under "Modules", as a flat list without the groups by directory. Matching is fuzzy, as in fzf: each word separated by spaces has
 to match as a subsequence; `'word` as written, `^word` at the start, `word$` at the end
 and `!word` not at all. Case matters only for words with capitals.
 

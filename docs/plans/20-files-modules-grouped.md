@@ -33,3 +33,9 @@ flat and ranked.
 
 ## Docs
 Spec, where the Files panel describes Modules.
+
+## Done
+As planned. The open state is `modules_open` in `Root` (saved with `dirs`; `Root` is
+`serde(default)`, so `SCHEMA_VERSION` is unchanged). The root's own files are under a
+heading `./`. Headings are drawn after their rows in the `rows()` list used by the tests.
+The test is `modules_are_grouped_by_directory_and_collapse_as_the_tree_does`.
