@@ -888,9 +888,6 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
         return;
     };
     let keys = parameters(graph, id, &fixed.values);
-    if keys.is_empty() {
-        return;
-    }
     let context = fixed.context();
     let scope = fixed.scope;
     let editing = fixed.editing;
@@ -899,6 +896,13 @@ pub(crate) fn bar(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab) {
     let name = tab_name(tab);
     let mut toggle = false;
     let mut duplicate = false;
+    if keys.is_empty() {
+        // Nothing to fix, but what acts on the node is still there.
+        if let Some(context) = context {
+            ui.horizontal(|ui| actions(app, ui, id, context, &name));
+        }
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         let text = format!("{} Values", icons::PIN);
         let button = ui.add(egui::Button::new(text).selected(editing));

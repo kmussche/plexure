@@ -1032,7 +1032,8 @@ results and of what a node displayed have no values of their own.
 - What does not depend on the values a tab fixes is shared with the scope, not computed
   again. A value its context refuses (see "Limits, choices and defaults") leaves the
   parameter without a value there, said in its field.
-- What is done in the tab acts in its context: the bar has Recompute, Confirm when the
+- What is done in the tab acts in its context: the bar of every result tab, also of one
+  with no parameters to fix, has Recompute, Confirm when the
   node waits for that there, and Run when it was cancelled there; selecting a row (see
   "Selecting from results") sets what the row selects in the tab, which so fixes those
   values; what callbacks of an interactive plot set (`setter`) is set in the scope the tab

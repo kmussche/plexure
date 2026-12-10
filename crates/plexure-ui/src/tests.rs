@@ -5317,6 +5317,32 @@ fn long_runs_show_progress_and_can_be_cancelled() {
 }
 
 #[test]
+fn a_tab_without_values_has_recompute_and_confirm() {
+    let mut g = GraphBuilder::new();
+    let costly = g.add_node("costly", None, vec![], "dict").unwrap();
+    g.nodes[costly.0].displayable = true;
+    g.nodes[costly.0].confirm = true;
+    let (mock, mut harness) = connected(g.build().unwrap());
+    harness.get_by_label("confirm running costly").click();
+    steps(&mut harness);
+    let run = mock.run_of(0);
+    finish(&mock, run, true);
+    steps(&mut harness);
+    harness.get_by_label("show value of costly").click();
+    steps(&mut harness);
+    steps(&mut harness);
+    // Computed again: blocked, so the tab has Confirm.
+    mock.update(|s| s.engine.recompute(NodeId(0)));
+    steps(&mut harness);
+    harness.get_by_label("confirm in costly").click();
+    steps(&mut harness);
+    mock.run_of(0);
+    harness.get_by_label("recompute in costly").click();
+    steps(&mut harness);
+    assert_eq!(mock.calls().last().unwrap(), "recompute 0");
+}
+
+#[test]
 fn calls_are_confirmed_in_the_runs_panel_or_the_row() {
     let mut g = GraphBuilder::new();
     let costly = g.add_node("costly", None, vec![], "dict").unwrap();

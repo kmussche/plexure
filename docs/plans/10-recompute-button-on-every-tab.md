@@ -44,3 +44,9 @@ next to it goes with plan 14.
 
 ## Docs
 Spec, the part on tabs: the bar's buttons on every result tab.
+
+## Done
+Mostly already true after plan 08: the condition on `fixed.context()` was always met.
+What was left: `tab_values::bar` returned early for nodes with no parameters, so their
+tabs had no bar. It now draws the actions alone there (no Values button). Test
+`a_tab_without_values_has_recompute_and_confirm`; spec sentence updated.
