@@ -2573,7 +2573,11 @@ menu), which opens (or closes) a tab with the table. Several can be open at once
   original order again. Nulls come last. One column at a time.
 - The "Columns" menu hides and unhides columns, one by one or all at once. It also has
   "Fit columns" and a checkbox "Hide row numbers" (the column of row numbers on the left;
-  rows are still selected by a click anywhere on them).
+  rows are still selected by a click anywhere on them). Its checkbox "Show column types"
+  (also "Column types in tables" in the View menu) is one setting for every table of
+  data frames, results and stored results, saved with the global state: unticked, the
+  header is one line, the type is in the hover text of the name, and fitted widths and
+  default widths do not count it. Statistics and the Database panel show no types.
 - Dragging the right edge of a column header resizes the column (between 30 and 1000
   points); a double click on that edge, or "Fit columns" for every column shown, fits it to
   the header, the type and the cells of the rows loaded (not all rows). Widths are by column

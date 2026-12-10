@@ -407,7 +407,7 @@ impl Table<'_> {
                 let info = &rows.columns()[i];
                 match settings.widths.get(&info.name) {
                     None if fit_unset => fit_width(ui, rows, settings, i, range.clone(), dtypes),
-                    _ => settings.width_of(&info.name, &info.dtype),
+                    _ => settings.width_of(&info.name, if dtypes { &info.dtype } else { "" }),
                 }
             })
             .collect();
@@ -548,6 +548,12 @@ impl Table<'_> {
                         } else {
                             button
                         };
+                        let button = if dtypes {
+                            button
+                        } else {
+                            // The type is not drawn, so the hover has it.
+                            button.on_hover_text(&info.dtype)
+                        };
                         if button.clicked() {
                             clicked_header = Some(info.name.clone());
                         }
@@ -642,8 +648,9 @@ pub(crate) fn menus(
     rows: &dyn Rows,
     range: Range<u64>,
     look: Look,
+    types_hidden: Option<&mut bool>,
 ) {
-    columns_menu(ui, settings, rows, range, look);
+    columns_menu(ui, settings, rows, range, look, types_hidden);
     let columns = rows.columns();
     if columns.iter().any(|c| c.is_float()) {
         float_menu(ui, &mut settings.float_format);
@@ -788,6 +795,7 @@ fn columns_menu(
     rows: &dyn Rows,
     range: Range<u64>,
     look: Look,
+    types_hidden: Option<&mut bool>,
 ) {
     let dtypes = look.dtypes;
     let columns = rows.columns();
@@ -824,6 +832,19 @@ fn columns_menu(
                             "hide row numbers",
                         )
                     });
+            }
+            if let Some(hidden) = types_hidden {
+                let mut shown = !*hidden;
+                ui.checkbox(&mut shown, "Show column types")
+                    .widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::CheckBox,
+                            true,
+                            shown,
+                            "show column types",
+                        )
+                    });
+                *hidden = !shown;
             }
             ui.horizontal(|ui| {
                 if ui.button("Show all").clicked() {

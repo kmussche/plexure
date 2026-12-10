@@ -262,6 +262,7 @@ fn contents(
     current: Option<(u64, TableInfo)>,
 ) {
     let node = target.label.as_str();
+    let look = look(!app.hide_column_types);
     // The new result once rows of it are there, else the one before, if that has
     // anything to show.
     let before = view.page.as_ref().filter(|(info, page)| {
@@ -311,7 +312,14 @@ fn contents(
         let count = view.shown.as_ref().map_or(100, |s| s.rows.len() as u64);
         let shown = first..(first + count).min(info.rows);
         let mut settings = std::mem::take(&mut view.settings);
-        table_widget::menus(ui, &mut settings, &drawn.rows(view), shown, LOOK);
+        table_widget::menus(
+            ui,
+            &mut settings,
+            &drawn.rows(view),
+            shown,
+            look,
+            Some(&mut app.hide_column_types),
+        );
         view.settings = settings;
         if selectable {
             let enabled = mark.is_some() && connected;
@@ -345,7 +353,7 @@ fn contents(
         return;
     }
 
-    let area = table_widget::allocate(ui, node, &mut view.top, info.rows, LOOK.dtypes, None);
+    let area = table_widget::allocate(ui, node, &mut view.top, info.rows, look.dtypes, None);
     let (first, end) = (area.first, area.end);
     if let Some((run, info)) = &current
         && fetches
@@ -372,7 +380,7 @@ fn contents(
             .layout(Layout::top_down(Align::Min)),
     );
     child.shrink_clip_rect(area.body);
-    grid(&mut child, view, &drawn, &columns, first..end);
+    grid(&mut child, view, &drawn, &columns, first..end, look);
     if let Some(shown) = &mut view.shown {
         shown.unselect = unselect;
     }
@@ -381,12 +389,15 @@ fn contents(
     }
 }
 
-/// Data frames have row numbers and show the types of their columns.
-const LOOK: Look = Look {
-    dtypes: true,
+/// Data frames have row numbers and show the types of their columns, unless the
+/// user hides them.
+fn look(dtypes: bool) -> Look {
+    Look {
+    dtypes,
     row_numbers: true,
     fit_unset: false,
-};
+    }
+}
 
 /// Which rows of which data frame are drawn.
 struct Drawn<'a> {
@@ -498,6 +509,7 @@ fn grid(
     drawn: &Drawn<'_>,
     columns: &[usize],
     range: std::ops::Range<u64>,
+    look: Look,
 ) {
     // Taken out for the time of the drawing: the rows borrow the view.
     let mut settings = std::mem::take(&mut view.settings);
@@ -509,7 +521,7 @@ fn grid(
         rows: &rows,
         columns,
         range,
-        look: LOOK,
+        look,
     }
     .show(ui);
     view.settings = settings;

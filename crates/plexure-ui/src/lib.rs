@@ -264,6 +264,8 @@ pub struct PlexureApp {
     row_items: BTreeSet<row_items::RowItem>,
     /// Whether images leave out the tooltip of the pixel under the pointer.
     hide_pixel_tooltip: bool,
+    /// Whether tables of data frames leave out the types of their columns.
+    hide_column_types: bool,
     /// The boxes selected; the views follow the primary one.
     selection: GraphSelection,
     /// Whether boxes cannot be moved by dragging them (a drag pans instead).
@@ -386,6 +388,7 @@ impl Default for PlexureApp {
             sections: live_view::Sections::default(),
             row_items: row_items::RowItem::defaults(),
             hide_pixel_tooltip: false,
+            hide_column_types: false,
             drafts: HashMap::new(),
             selection: GraphSelection::default(),
             graph_locked: false,
@@ -1633,6 +1636,11 @@ impl PlexureApp {
                         self.docking.remove(&tab);
                     }
                 }
+            }
+            ui.separator();
+            let mut shown = !self.hide_column_types;
+            if ui.checkbox(&mut shown, "Column types in tables").changed() {
+                self.hide_column_types = !shown;
             }
             ui.separator();
             if ui.button("Reset tab layout").clicked() {

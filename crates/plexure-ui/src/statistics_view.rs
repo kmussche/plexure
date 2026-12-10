@@ -311,7 +311,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             .map_or(30, |s| s.rows.len() as u64);
         let first = app.statistics.top.round() as u64;
         let shown = first..(first + in_view).min(rows.len());
-        table_widget::menus(ui, &mut settings, &rows, shown, LOOK);
+        table_widget::menus(ui, &mut settings, &rows, shown, LOOK, None);
     });
     if reset {
         app.statistics.settings = settings;

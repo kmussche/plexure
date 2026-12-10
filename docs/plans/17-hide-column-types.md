@@ -34,3 +34,10 @@ result table and in Statistics and survives a restart.
 ## Docs
 Spec "Data frames" (the header), and where Statistics and the Database panel describe
 their tables.
+
+## Done
+As planned, with these differences: the flag is `PlexureApp::hide_column_types`
+(`Global::hide_column_types`, defaulted, so `SCHEMA_VERSION` is unchanged: older saved
+state reads as "types shown"). Statistics never drew types and has no checkbox; the
+Database panel has no table with types. The checkbox is in the "Columns" menu of data frame
+tabs (`table_widget::menus` takes it as an option) and the View menu.

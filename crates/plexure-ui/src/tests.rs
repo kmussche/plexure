@@ -1399,6 +1399,36 @@ fn dates_and_times_are_written_in_the_format_chosen_for_the_tab() {
 }
 
 #[test]
+fn column_types_can_be_hidden_for_every_table_and_stay_so() {
+    let long = "Datetime(time_unit='ms', time_zone='UTC')";
+    let (_, mut harness) = with_columns_of(false, [long, "Int64"], None);
+    harness.get_by_label("Int64");
+    let width = |harness: &Harness<'static, PlexureApp>| harness.state().shown_tables()[0].widths[0].1;
+    let wide = width(&harness);
+    harness.get_by_label("Columns").click();
+    steps(&mut harness);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "show column types")
+        .click();
+    steps(&mut harness);
+    steps(&mut harness);
+    assert!(harness.state().hide_column_types);
+    assert!(harness.query_by_label("Int64").is_none());
+    assert!(width(&harness) < wide);
+
+    // It is saved with the other global settings, and the View menu has it too.
+    let memory = Memory::default();
+    let mock = of_file(sample());
+    let mut harness = started(&mock, &memory);
+    toggle_view(&mut harness, "Column types in tables");
+    assert!(harness.state().hide_column_types);
+    steps(&mut harness);
+    drop(harness);
+    let harness = started(&mock, &memory);
+    assert!(harness.state().hide_column_types);
+}
+
+#[test]
 fn the_columns_of_arrays_cannot_be_sorted() {
     let (mock, mut harness) = with_table_of(true);
     harness.get_by_label("c0 r0");

@@ -73,6 +73,7 @@ struct Global {
     /// What the rows of the output table have; `None` is the default.
     row_items: Option<BTreeSet<RowItem>>,
     hide_pixel_tooltip: bool,
+    hide_column_types: bool,
     /// What the log panel shows.
     log: LogFilter,
     /// How the Statistics tab is viewed.
@@ -227,6 +228,7 @@ impl PlexureApp {
                 self.row_items = items;
             }
             self.hide_pixel_tooltip = global.hide_pixel_tooltip;
+            self.hide_column_types = global.hide_column_types;
             self.log.filter = global.log;
             self.statistics.settings = global.statistics;
             self.recent_places = global.recent_places;
@@ -345,6 +347,7 @@ impl PlexureApp {
             graph_locked: self.graph_locked,
             row_items: Some(self.row_items.clone()),
             hide_pixel_tooltip: self.hide_pixel_tooltip,
+            hide_column_types: self.hide_column_types,
             log: self.log.filter.clone(),
             statistics: self.statistics.settings.clone(),
             recent_places: self.recent_places.clone(),

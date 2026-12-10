@@ -1237,7 +1237,7 @@ above, these are shown:
 - `polars.DataFrame`: "Show table" (📋), sortable, with hideable columns and a menu for the
   number format of float columns (decimals or scientific); columns are resized by dragging
   the edge of their header (double click: fit to the contents; "Columns" has "Fit columns"
-  and hides the row numbers);
+  hides the row numbers and the column types);
 - numpy, torch and jax arrays of one or two axes: "Show table" too, a column of values or
   a grid (see "Arrays as tables");
 - `PIL.Image.Image`, `plexure.Image`, and arrays with `@image`: "Show image" (🖼), with
