@@ -166,7 +166,7 @@ impl Log {
 
 /// The sentence in the bar saying which records are shown: `node` is the one
 /// followed, if one narrows the records down.
-fn summary(filter: &LogFilter, node: Option<&str>) -> String {
+fn summary(filter: &LogFilter, node: Option<&str>, scope: Option<&str>) -> String {
     let shown: Vec<&str> = (Level::ALL.iter())
         .filter(|(level, _)| !filter.hidden.contains(level))
         .map(|&(_, name)| name)
@@ -189,7 +189,10 @@ fn summary(filter: &LogFilter, node: Option<&str>) -> String {
                 text += " and upstream";
             }
             if filter.in_scope {
-                text += " in this scope";
+                match scope {
+                    Some(scope) => text += &format!(" in the {scope} scope"),
+                    None => text += " in this scope",
+                }
             }
         }
         None => text += "all nodes",
@@ -274,7 +277,8 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         }
         settings_button(app, ui);
         let node = app.narrowed_log().and_then(|_| app.followed_node_name());
-        let text = summary(&app.log.filter, node.as_deref());
+        let scope = app.selected_scope().map(|s| s.path.as_str());
+        let text = summary(&app.log.filter, node.as_deref(), scope);
         // Cut off in a narrow tab, with all of it on hover.
         ui.add(egui::Label::new(text).truncate());
     });
@@ -427,23 +431,23 @@ mod tests {
     #[test]
     fn the_sentence_says_what_is_shown() {
         let mut filter = LogFilter::default();
-        assert_eq!(summary(&filter, None), "Showing all levels from all nodes");
+        assert_eq!(summary(&filter, None, Some("Default/Sub")), "Showing all levels from all nodes");
         filter.hidden = [Level::Debug, Level::Info].into();
         filter.logger = " model ".into();
         assert_eq!(
-            summary(&filter, None),
+            summary(&filter, None, Some("Default/Sub")),
             "Showing Warning and above from all nodes, loggers with “model”"
         );
         filter.logger.clear();
         (filter.upstream, filter.in_scope) = (true, true);
         filter.hidden = [Level::Info, Level::Warning, Level::Critical].into();
         assert_eq!(
-            summary(&filter, Some("solve")),
-            "Showing Debug and Error from solve and upstream in this scope"
+            summary(&filter, Some("solve"), Some("Default/Sub")),
+            "Showing Debug and Error from solve and upstream in the Default/Sub scope"
         );
         filter.hidden = Level::ALL.iter().map(|l| l.0).filter(|&l| l != Level::Error).collect();
-        assert_eq!(summary(&filter, None), "Showing Error only from all nodes");
+        assert_eq!(summary(&filter, None, Some("Default/Sub")), "Showing Error only from all nodes");
         filter.hidden = Level::ALL.iter().map(|l| l.0).collect();
-        assert_eq!(summary(&filter, None), "Showing no levels from all nodes");
+        assert_eq!(summary(&filter, None, Some("Default/Sub")), "Showing no levels from all nodes");
     }
 }

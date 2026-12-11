@@ -42,7 +42,7 @@ pub enum Command {
     /// How things are now.
     Status,
     /// Give parameters values, all at once, in the scope `scope` (a path, made
-    /// if missing), else in the main scope, `/Default`.
+    /// if missing), else in the main scope, `Default`.
     Set {
         changes: Vec<Assignment>,
         wait: f64,
@@ -99,8 +99,8 @@ pub enum Command {
     Stop,
 }
 
-/// What `plexure scope` does; scopes are named by their paths, `/parent/child`
-/// (`parent/child` is the same).
+/// What `plexure scope` does; scopes are named by their paths, `parent/child`
+/// (a leading `/` is ignored).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum ScopeAction {
@@ -122,7 +122,7 @@ pub enum ScopeAction {
 pub struct ScopeReport {
     pub id: ScopeId,
     pub path: String,
-    /// Whether it is the main scope, `/Default` when the file was loaded: the
+    /// Whether it is the main scope, `Default` when the file was loaded: the
     /// one which computes everything not on demand.
     pub main: bool,
     /// The values it sets itself, by the label of the parameter; `None` is no
@@ -134,7 +134,7 @@ pub struct ScopeReport {
 pub fn render_scopes(scopes: &[ScopeReport]) -> String {
     let mut out = String::new();
     for scope in scopes {
-        let depth = scope.path.matches('/').count().saturating_sub(1);
+        let depth = scope.path.matches('/').count();
         let name = scope.path.rsplit('/').next().unwrap_or_default();
         let main = if scope.main { " (main)" } else { "" };
         let values: Vec<String> = scope

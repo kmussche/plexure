@@ -327,18 +327,18 @@ fn show_with_other_values_leaves_those_of_the_session() {
 fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
     let project = Project::new();
     project.ok(&["start", "model.py"]);
-    // Without a scope, values go into `/Default`.
+    // Without a scope, values go into `Default`.
     project.ok(&["set", "scale=1"]);
     // Elsewhere nothing computes unless asked for, and the report is of it.
     // None is made if a name is wrong.
-    let (code, _, stderr) = project.run(&["set", "--scope", "/Sweep/a", "scale=3", "nothing=1"]);
+    let (code, _, stderr) = project.run(&["set", "--scope", "Sweep/a", "scale=3", "nothing=1"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("no parameter `nothing`"), "{stderr}");
     assert_eq!(project.ok(&["scope"]), "Default (main)  scale=1\n");
-    let said = project.ok(&["set", "--scope", "/Sweep", "scale=3"]);
+    let said = project.ok(&["set", "--scope", "Sweep", "scale=3"]);
     assert!(said.contains("scale: float = 3"), "{said}");
     assert_eq!(project.ok(&["show", "total"]), "3.0\n");
-    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep"]), "9.0\n");
+    assert_eq!(project.ok(&["show", "total", "--scope", "Sweep"]), "9.0\n");
     // `--with` is below the scope, for that command only.
     let with = ["show", "total", "--scope", "Sweep", "--with", "values.count=5"];
     assert_eq!(project.ok(&with), "30.0\n");
@@ -351,28 +351,28 @@ fn scopes_are_made_given_values_and_computed_in_from_the_command_line() {
     assert_eq!(project.ok(&["scope"]), listed);
 
     // A scope takes what it does not set from the one above it.
-    project.ok(&["scope", "create", "/Sweep/fine"]);
-    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep/fine"]), "9.0\n");
-    project.ok(&["set", "--scope", "/Sweep/fine", "values.count=4"]);
-    assert_eq!(project.ok(&["show", "total", "--scope", "/Sweep/fine"]), "18.0\n");
+    project.ok(&["scope", "create", "Sweep/fine"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "Sweep/fine"]), "9.0\n");
+    project.ok(&["set", "--scope", "Sweep/fine", "values.count=4"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "Sweep/fine"]), "18.0\n");
     // Moving it, it takes the values of its new parent.
-    project.ok(&["scope", "move", "/Sweep/fine", "/Default"]);
-    assert_eq!(project.ok(&["show", "total", "--scope", "/Default/fine"]), "6.0\n");
-    let (code, _, stderr) = project.run(&["scope", "move", "/Default", "/Default/fine"]);
+    project.ok(&["scope", "move", "Sweep/fine", "Default"]);
+    assert_eq!(project.ok(&["show", "total", "--scope", "Default/fine"]), "6.0\n");
+    let (code, _, stderr) = project.run(&["scope", "move", "Default", "Default/fine"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("below itself"), "{stderr}");
-    let (code, _, stderr) = project.run(&["scope", "create", "/Sweep"]);
+    let (code, _, stderr) = project.run(&["scope", "create", "Sweep"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("already"), "{stderr}");
-    project.ok(&["scope", "rename", "/Default/fine", "finer"]);
-    project.ok(&["scope", "delete", "/Sweep"]);
+    project.ok(&["scope", "rename", "Default/fine", "finer"]);
+    project.ok(&["scope", "delete", "Sweep"]);
     assert_eq!(
         project.ok(&["scope"]),
         "Default (main)  scale=1\n  finer  values.count=4\n"
     );
     let json = project.ok(&["scope", "--json"]);
-    assert!(json.contains("\"/Default/finer\""), "{json}");
-    // The session's results were those of `/Default` all along.
+    assert!(json.contains("\"Default/finer\""), "{json}");
+    // The session's results were those of `Default` all along.
     assert_eq!(project.ok(&["show", "total"]), "3.0\n");
 }
 
@@ -1113,12 +1113,12 @@ fn jobs_are_started_listed_and_cancelled_from_the_command_line() {
     let (code, _, stderr) = project.run(&["job", "nothing", "--scope", "/Never"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(!project.ok(&["scope"]).contains("/Never"));
-    let saved = project.ok(&["job", "total", "total.count=1,2", "--scope", "/Sweep", "--save"]);
-    assert!(saved.contains("in /Sweep"), "{saved}");
+    let saved = project.ok(&["job", "total", "total.count=1,2", "--scope", "Sweep", "--save"]);
+    assert!(saved.contains("in Sweep"), "{saved}");
     assert!(project.ok(&["scope"]).contains("Sweep"));
-    let (code, _, stderr) = project.run(&["scope", "delete", "/Sweep"]);
+    let (code, _, stderr) = project.run(&["scope", "delete", "Sweep"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("used by the jobs `total`"), "{stderr}");
     project.ok(&["job", "--cancel", "1"]);
-    assert!(!project.ok(&["scope", "delete", "/Sweep"]).contains("Sweep"));
+    assert!(!project.ok(&["scope", "delete", "Sweep"]).contains("Sweep"));
 }

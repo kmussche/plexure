@@ -12,7 +12,7 @@
 //! selected later, until the user moves it ("Move to scope…" in its menu).
 //!
 //! A scope is addressed as the session has the client name it: the main scope
-//! (`/Default` unless the user changed that) is [`ROOT_CONTEXT`], as it is of
+//! (`Default` unless the user changed that) is [`ROOT_CONTEXT`], as it is of
 //! everything which says "the inputs"; any other by the id of its context.
 
 use crate::PlexureApp;
@@ -74,7 +74,7 @@ pub(crate) enum Source {
 impl PlexureApp {
     /// The scopes there are, each after its parent, with how deep they are.
     pub(crate) fn scope_tree(&self) -> Vec<(&ScopeSnapshot, usize)> {
-        let depth = |s: &ScopeSnapshot| s.path.matches('/').count().saturating_sub(1);
+        let depth = |s: &ScopeSnapshot| s.path.matches('/').count();
         self.snapshot.scopes.iter().map(|s| (s, depth(s))).collect()
     }
 

@@ -864,7 +864,7 @@ impl Engine {
     /// Makes `context` the main context: the one which computes every node
     /// not on demand, as the root does at first, and in which the methods
     /// without `_in` act (those which read, in the root while it is not
-    /// there). A session names its scope `/Default`, so that the root has no
+    /// there). A session names its scope `Default`, so that the root has no
     /// values of its own: it then cannot be given any, and computes only
     /// what is demanded in it, as any other context. The context need not be
     /// there yet: it is the main one once it is made (see

@@ -298,7 +298,7 @@ impl ScopeTree {
             .expect("a free name")
     }
 
-    /// The path of scope `id`, as `/parent/child`.
+    /// The path of scope `id`, as `parent/child`.
     pub fn path(&self, id: ScopeId) -> Option<String> {
         let mut names = Vec::new();
         let mut at = Some(id);
@@ -308,11 +308,11 @@ impl ScopeTree {
             at = scope.parent;
         }
         names.reverse();
-        Some(format!("/{}", names.join("/")))
+        Some(names.join("/"))
     }
 
-    /// The scope a path names: `/parent/child`, or `parent/child`, which is
-    /// the same (paths start at the top).
+    /// The scope a path names: `parent/child` (paths start at the top, and a
+    /// leading `/` is ignored).
     pub fn resolve(&self, path: &str) -> Option<ScopeId> {
         let mut at = None;
         for name in segments(path) {
@@ -673,7 +673,7 @@ mod tests {
         Some(text.into())
     }
 
-    /// `/Default/tuning` and `/Sweep`.
+    /// `Default/tuning` and `Sweep`.
     fn tree() -> (ScopeTree, ScopeId, ScopeId, ScopeId) {
         let mut tree = ScopeTree::default();
         let default = tree.ensure_default();
@@ -709,17 +709,17 @@ mod tests {
     #[test]
     fn paths_start_at_the_top() {
         let (mut tree, default, tuning, sweep) = tree();
-        assert_eq!(tree.path(tuning).as_deref(), Some("/Default/tuning"));
-        assert_eq!(tree.path(sweep).as_deref(), Some("/Sweep"));
-        assert_eq!(tree.resolve("/Default/tuning"), Some(tuning));
+        assert_eq!(tree.path(tuning).as_deref(), Some("Default/tuning"));
+        assert_eq!(tree.path(sweep).as_deref(), Some("Sweep"));
         assert_eq!(tree.resolve("Default/tuning"), Some(tuning));
-        assert_eq!(tree.resolve("/Default/"), Some(default));
-        assert_eq!(tree.resolve("/tuning"), None);
+        assert_eq!(tree.resolve("/Default/tuning"), Some(tuning));
+        assert_eq!(tree.resolve("Default/"), Some(default));
+        assert_eq!(tree.resolve("tuning"), None);
         assert_eq!(tree.resolve("/"), None);
         // Made where missing.
         let deep = tree.ensure("Sweep/fine/finer").unwrap();
-        assert_eq!(tree.path(deep).as_deref(), Some("/Sweep/fine/finer"));
-        assert_eq!(tree.ensure("/Sweep"), Ok(sweep));
+        assert_eq!(tree.path(deep).as_deref(), Some("Sweep/fine/finer"));
+        assert_eq!(tree.ensure("Sweep"), Ok(sweep));
         assert!(tree.ensure("/").is_err());
         let order: Vec<String> = tree
             .scopes()
@@ -729,11 +729,11 @@ mod tests {
         assert_eq!(
             order,
             [
-                "/Default",
-                "/Default/tuning",
-                "/Sweep",
-                "/Sweep/fine",
-                "/Sweep/fine/finer"
+                "Default",
+                "Default/tuning",
+                "Sweep",
+                "Sweep/fine",
+                "Sweep/fine/finer"
             ]
         );
     }
@@ -750,14 +750,14 @@ mod tests {
         assert!(tree.move_to(fine, Some(default)).is_err());
         assert!(tree.rename(sweep, "Default").is_err());
         tree.rename(fine, "fine").unwrap();
-        assert_eq!(tree.path(fine).as_deref(), Some("/Sweep/fine"));
+        assert_eq!(tree.path(fine).as_deref(), Some("Sweep/fine"));
         // Below itself.
         assert!(tree.move_to(sweep, Some(fine)).is_err());
         assert!(tree.move_to(sweep, Some(sweep)).is_err());
         tree.move_to(fine, Some(tuning)).unwrap();
-        assert_eq!(tree.path(fine).as_deref(), Some("/Default/tuning/fine"));
+        assert_eq!(tree.path(fine).as_deref(), Some("Default/tuning/fine"));
         tree.move_to(tuning, None).unwrap();
-        assert_eq!(tree.path(fine).as_deref(), Some("/tuning/fine"));
+        assert_eq!(tree.path(fine).as_deref(), Some("tuning/fine"));
         // Its own name is no clash.
         tree.rename(tuning, "tuning").unwrap();
     }
@@ -773,10 +773,10 @@ mod tests {
         assert!(tree.get(tuning).is_none());
         assert_eq!(tree.get(fine).unwrap().parent, Some(default));
         // Its name was taken there.
-        assert_eq!(tree.path(fine).as_deref(), Some("/Default/fine (2)"));
-        assert_eq!(tree.path(other).as_deref(), Some("/Default/fine"));
+        assert_eq!(tree.path(fine).as_deref(), Some("Default/fine (2)"));
+        assert_eq!(tree.path(other).as_deref(), Some("Default/fine"));
         tree.delete(default, &[]).unwrap();
-        assert_eq!(tree.path(fine).as_deref(), Some("/fine (2)"));
+        assert_eq!(tree.path(fine).as_deref(), Some("fine (2)"));
         assert!(tree.delete(default, &[]).is_err());
     }
 
@@ -786,7 +786,7 @@ mod tests {
         assert_eq!(tree.default_scope(), None);
         let default = tree.ensure_default();
         assert_eq!(tree.ensure_default(), default);
-        assert_eq!(tree.path(default).as_deref(), Some("/Default"));
+        assert_eq!(tree.path(default).as_deref(), Some("Default"));
         // Below another one it is not the default.
         tree.rename(default, "Old").unwrap();
         let other = tree.create(Some(default), DEFAULT_SCOPE).unwrap();
@@ -834,7 +834,7 @@ mod tests {
         tree.delete(again, &[]).unwrap();
         let fresh = tree.ensure_main();
         assert!(fresh != again);
-        assert_eq!(tree.path(fresh).as_deref(), Some("/Default"));
+        assert_eq!(tree.path(fresh).as_deref(), Some("Default"));
     }
 
     #[test]
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(engine.context_values(context(sweep)).unwrap().len(), 1);
         assert_eq!(tree.scope_of(context(sweep)), Some(sweep));
         assert_eq!(tree.scope_of(ROOT), None);
-        // `/Default` computes `f`; `g` waits for `q`.
+        // `Default` computes `f`; `g` waits for `q`.
         let ran = runs(&mut engine);
         assert_eq!(ran.iter().map(|&(_, n)| n).collect::<Vec<_>>(), [0]);
         engine.done(ran[0].0, Output::default());

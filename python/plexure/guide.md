@@ -76,7 +76,7 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `set NAME=VALUE...` names parameters as `status` lists them, or as `node.input`. It
   sets all at once, or nothing if a name or value is wrong. `--unset NAME` takes a
   value away. It waits for what is computed and prints the status. The values go into
-  the scope `/Default` (see `scope` below), or `--scope PATH`, made if it is missing,
+  the scope `Default` (see `scope` below), or `--scope PATH`, made if it is missing,
   where nothing is computed until something shows it.
 - Values are typed as in the UI: `true`/`false`, the names of enum members and choices,
   flags separated by `|`.
@@ -89,7 +89,7 @@ Do not use `plexure ui` or `plexure web` to compute: they run until closed.
 - `show NODE --scope PATH` computes it with the values of that scope, which has to be
   there, and `--with` values are put below it.
 - `scope` lists the scopes of the file: named sets of values in a tree, like
-  directories (`/Default`, `/Default/tuning`, `/Sweep`). A scope sets some parameters and
+  directories (`Default`, `Default/tuning`, `Sweep`). A scope sets some parameters and
   takes the others from the one above it, then from the default of the parameter.
   `scope create PATH`, `scope rename PATH NAME`, `scope move PATH TO` (`/` is the top;
   it then takes the values of its new parent) and `scope delete PATH` change the tree.
@@ -833,13 +833,13 @@ From the command line, `plexure job NODE[,NODE] NAME=VALUES...` runs one once, w
 values separated by commas, `START:STOP:STEP`, or `*` for every choice (`--parallel N`,
 `--confirm NODE` for each node to be confirmed, after asking the user; `--yes` for more
 than 1000 combinations; `--scope PATH`, made if missing, for the scope the values come from,
-else `/Default`). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
+else `Default`). `plexure job` lists the jobs, `--cancel ID` ends one, and `--save` keeps the job
 with the file as an automatic one. `plexure job run ID` runs a listed job again from its first
 combination, `plexure job pause ID` and `plexure job resume ID` pause and resume it.
 
 ```sh
 plexure job fit threshold=0.1,0.2,0.5 size=8:32:8
-plexure job fit --scope /Sweep threshold=0.1,0.2   # the other values are those of /Sweep
+plexure job fit --scope Sweep threshold=0.1,0.2   # the other values are those of Sweep
 ```
 
 #### Exporting images and plots
@@ -951,7 +951,7 @@ The arguments are the fields of a job:
   (the "Start" button, `plexure job run ID`). `parallel` is how many combinations are
   computed at a time.
 
-A job of the code takes the values it does not set from `/Default`, the scope the session
+A job of the code takes the values it does not set from `Default`, the scope the session
 computes in. It is told apart by its name: after a reload the job of that name goes on
 where it was if its definition did not change, and starts over if it did; one the file no
 longer has goes. If something is wrong with a job (a target which is not a node, a name
@@ -1642,7 +1642,7 @@ and lists of those, plain values), as it is when `display` is called.
 - Turn it on per node with "Debug display" in the node's "…" menu, in the scope Control
   shows: it holds in that scope and in the scopes and tabs below it (kept with the file),
   and not in the others, which keep using their cache. Where a scope above has it on, the
-  entry is on and disabled ("on in /Default/tuning"): turn it off there. Until it is on,
+  entry is on and disabled ("on in Default/tuning"): turn it off there. Until it is on,
   `display` does nothing. Turning it on runs the node again where it is on, and what
   depends on it. Jobs never keep displays.
 - Nodes (in Control) then has, under the row of such a node, "🐞 displays" and a row for
@@ -1742,7 +1742,7 @@ def answer(question: float) -> float:
 
 Scopes are named sets of parameter values in a tree, like directories: each sets some
 parameters and takes the others from the scope above it, then the default of the
-parameter. `/Default` is made when a file is loaded and holds the values of the parameters
+parameter. `Default` is made when a file is loaded and holds the values of the parameters
 until you make others. The scopes belong to the file's session, so the command line
 (`plexure scope`, `--scope PATH`) and every UI see the same ones, and they are kept with
 the file.
@@ -1752,7 +1752,7 @@ the file.
   menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
   it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
   the top. Which scope a UI shows is its own.
-- In a scope, an inherited value is weak and says where it comes from ("from /Default"), or "default";
+- In a scope, an inherited value is weak and says where it comes from ("from Default"), or "default";
   entering a value sets it in the scope, "↺" beside it inherits it again. The outputs show
   the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
   turned on in a scope and holds below it.

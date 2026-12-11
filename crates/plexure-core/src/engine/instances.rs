@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 pub type ContextId = u32;
 
 /// The top of the tree of contexts. It is the main context unless another one
-/// is named (see `Engine::set_main`): a session names its scope `/Default`,
+/// is named (see `Engine::set_main`): a session names its scope `Default`,
 /// and nothing sets values in the root then, which so has the defaults.
 pub const ROOT: ContextId = 0;
 

@@ -6,7 +6,7 @@ Run `python examples/display.py` to open it in the native UI, or
 1. Open the "…" menu of `relax` and choose "Debug display". The node runs again, and
    Nodes (in Control) has a row for each value it displayed under it. Debug display is
    turned on in the scope Control shows and holds in it and below it: make a scope
-   "tuning" below /Default, select it and turn it on there, and /Default keeps using its
+   "tuning" below Default, select it and turn it on there, and Default keeps using its
    cache.
 2. Press 🐞 in the "🐞 displays" row: the tab lists what `relax` displayed, by label.
    `error` shows how the loop developed (a label which is used again replaces the value of

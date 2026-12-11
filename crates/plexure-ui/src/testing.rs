@@ -85,7 +85,7 @@ pub struct Mock(pub Rc<RefCell<MockState>>);
 
 impl MockState {
     /// Gives the engine another graph, as the session does: the scopes (those
-    /// there were, else `/Default`) and the contexts of the app are made again
+    /// there were, else `Default`) and the contexts of the app are made again
     /// for it.
     pub fn set_graph(&mut self, graph: Graph) {
         self.scopes.ensure_default();
@@ -125,7 +125,7 @@ pub struct MockState {
     pub engine: Engine,
     /// The contexts the app made, as a session keeps those of a client.
     pub contexts: plexure_core::ClientContexts,
-    /// The scopes, as a session keeps them: `/Default` and what the app made.
+    /// The scopes, as a session keeps them: `Default` and what the app made.
     pub scopes: ScopeTree,
     /// The jobs, as a session keeps them.
     pub jobs: plexure_core::Jobs,

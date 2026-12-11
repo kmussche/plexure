@@ -8,7 +8,7 @@
 //! [`crate::SavedValue`]).
 //!
 //! What a client calls the root ([`ROOT`]) is the main context of the engine
-//! (see [`Engine::set_main`]), which a session makes its main scope, `/Default`
+//! (see [`Engine::set_main`]), which a session makes its main scope, `Default`
 //! (see [`crate::scopes`]). A client names any scope by the id of its context
 //! ([`crate::ScopeTree::context`], from [`FIRST_SCOPE_CONTEXT`] on): the
 //! contexts of clients are below a scope, or below other contexts of theirs.

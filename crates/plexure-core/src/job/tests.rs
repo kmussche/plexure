@@ -537,7 +537,7 @@ fn identity(label: &str, ty: &str) -> Identity {
     (label.into(), ty.into())
 }
 
-/// `/Default` with `q` 1 and `/Default/tuning` with `p` 4, in the engine of
+/// `Default` with `q` 1 and `Default/tuning` with `p` 4, in the engine of
 /// [`graph`] (`p` and `q` as above, `mode` false in the main scope).
 fn scoped() -> (Engine, ScopeTree, ScopeId, ScopeId) {
     let mut tree = ScopeTree::default();

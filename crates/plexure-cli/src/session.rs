@@ -88,7 +88,7 @@ struct Computed {
     database: Option<PathBuf>,
     /// Its data storage, if results go into files.
     data_storage: Option<PathBuf>,
-    /// Its scopes, each a context of the engine; the main one (`/Default`
+    /// Its scopes, each a context of the engine; the main one (`Default`
     /// when the file was loaded) is the root of every client, and the root of
     /// the engine has no values.
     scopes: ScopeTree,
@@ -128,7 +128,7 @@ impl Computed {
 
     /// Gives the engine another graph of the same file: the scopes, the
     /// contexts of the clients and the jobs are made again for its parameters,
-    /// and the rows selected in `/Default` selected again.
+    /// and the rows selected in `Default` selected again.
     fn set_graph(&mut self, graph: Graph) {
         let Computed {
             driver,

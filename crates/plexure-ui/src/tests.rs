@@ -6609,7 +6609,7 @@ fn a_job_is_in_the_scope_shown_when_it_is_made_and_the_scope_can_be_changed() {
     assert!(has(&harness, "scope of the job"));
     harness.get_by_label("scope of the job").click();
     steps(&mut harness);
-    harness.get_by_label("job in scope /Default").click();
+    harness.get_by_label("job in scope Default").click();
     steps(&mut harness);
     harness.get_by_label("vary p").click();
     steps(&mut harness);
@@ -6812,7 +6812,7 @@ fn the_control_tab_has_scopes_parameters_and_nodes() {
     let shown = harness.query_all_by_label("sample a").count();
     assert!(shown > 1);
     harness.get_by_label("show table of curves");
-    harness.get_by_label_contains("Scopes · /Default");
+    harness.get_by_label_contains("Scopes · Default");
     assert!(harness.query_by_label("go to Default").is_none());
     // Opening it shows the tree.
     harness.get_by_label_contains("Scopes").click();
@@ -6840,14 +6840,14 @@ fn the_tree_has_all_scopes() {
     harness.get_by_label("go to scope 3");
     harness.get_by_label("go to scope 4");
     // The header names the selected scope while the section is closed.
-    harness.get_by_label_contains("Scopes · /Default/scope 4");
+    harness.get_by_label_contains("Scopes · Default/scope 4");
     harness.get_by_label("go to scope 3").click();
     steps(&mut harness);
-    harness.get_by_label_contains("Scopes · /Default/scope 2/scope 3");
+    harness.get_by_label_contains("Scopes · Default/scope 2/scope 3");
     harness.get_by_label_contains("Scopes").click();
     steps(&mut harness);
     assert!(harness.query_by_label("go to scope 3").is_none());
-    harness.get_by_label_contains("Scopes · /Default/scope 2/scope 3");
+    harness.get_by_label_contains("Scopes · Default/scope 2/scope 3");
 }
 
 #[test]
@@ -6901,7 +6901,7 @@ fn a_tab_is_moved_and_closed_from_its_row_in_the_tabs_section() {
     steps(&mut harness);
     harness.get_by_label_contains("Move to scope…").click();
     steps(&mut harness);
-    harness.get_by_label("move tab to /Default/scope 2").click();
+    harness.get_by_label("move tab to Default/scope 2").click();
     steps(&mut harness);
     assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
     harness
@@ -6938,12 +6938,12 @@ fn a_scope_is_dragged_onto_another_in_the_tree() {
 fn inherited_values_say_where_they_come_from() {
     let (_mock, mut harness) = tab_values_graph();
     new_scope(&mut harness);
-    harness.get_by_label("from /Default");
-    harness.get_by_label("Values of /Default/scope 2");
+    harness.get_by_label("from Default");
+    harness.get_by_label("Values of Default/scope 2");
     type_into(&mut harness, "frequency", "2");
     harness.get_by_label("inherit frequency");
     new_scope(&mut harness);
-    harness.get_by_label("from /Default/scope 2");
+    harness.get_by_label("from Default/scope 2");
 }
 
 // --- Values per tab ------------------------------------------------------------
@@ -7425,11 +7425,11 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     // With one scope, the inputs are as they were.
     assert_eq!(scope_names(&harness), [("Default".to_owned(), 0)]);
     assert!(!has(&harness, "go to Default"));
-    assert!(!has(&harness, "from /Default"));
+    assert!(!has(&harness, "from Default"));
     new_scope(&mut harness);
     harness.get_by_label("go to scope 2");
     // The value comes from the scope above it.
-    assert_eq!(harness.query_all_by_label("from /Default").count(), 1);
+    assert_eq!(harness.query_all_by_label("from Default").count(), 1);
     assert_eq!(
         calls_starting(&mock, "create"),
         ["create scope scope 2 below Some(0)"]
@@ -7442,7 +7442,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
 
     type_into(&mut harness, "frequency", "2");
     assert_eq!(scope_values(&harness, "scope 2"), [(FREQUENCY, Some("12".into()))]);
-    assert_eq!(harness.query_all_by_label("from /Default").count(), 0);
+    assert_eq!(harness.query_all_by_label("from Default").count(), 0);
     harness.get_by_label("inherit frequency");
     // The scope above is as it was.
     assert_eq!(scope_values(&harness, "Default"), [(FREQUENCY, Some("1".into()))]);
@@ -7451,7 +7451,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
 
     // A scope below it takes the value from there.
     new_scope(&mut harness);
-    harness.get_by_label("from /Default/scope 2");
+    harness.get_by_label("from Default/scope 2");
     harness.get_by_label("go to scope 3");
     assert_eq!(
         scope_names(&harness),
@@ -7554,7 +7554,7 @@ fn a_scope_is_renamed_moved_and_deleted_through_the_menu() {
     scope_menu(&mut harness);
     harness.get_by_label_contains("Move to…").click();
     steps(&mut harness);
-    harness.get_by_label("move scope to /Default").click();
+    harness.get_by_label("move scope to Default").click();
     steps(&mut harness);
     assert_eq!(calls_starting(&mock, "move"), ["move scope 2 below Some(0)"]);
     assert_eq!(
@@ -7626,7 +7626,7 @@ fn a_tab_is_moved_to_another_scope_from_its_menu() {
     tab_menu(&mut harness, "📋 curves · Default");
     harness.get_by_label_contains("Move to scope…").click();
     steps(&mut harness);
-    harness.get_by_label("move tab to /Default/scope 2").click();
+    harness.get_by_label("move tab to Default/scope 2").click();
     steps(&mut harness);
     assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
     assert!(has_tab(&harness, "📋 curves · scope 2"));
@@ -7743,7 +7743,7 @@ fn a_tab_has_a_short_title_and_its_details_on_hover() {
         .get_by_role_and_label(Role::Tab, "📋 curves · scope 2 📌1")
         .hover();
     harness.run_steps(8);
-    harness.get_by_label_contains("Scope: /Default/scope 2");
+    harness.get_by_label_contains("Scope: Default/scope 2");
     harness.get_by_label_contains("Fixed values: frequency=");
     harness.get_by_label_contains("Duplicate 2 of this result");
 

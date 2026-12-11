@@ -149,7 +149,7 @@ so that a session started again has them.
 | Command | Does |
 | --- | --- |
 | `start FILE` | Starts a session, unless there is one of the file, and prints its status once the nodes settled. `--database`, `--data-storage`, `--max-runs N` (how many nodes are computed at once, see "Computation"), `--idle-timeout MINUTES` (default 240, 0 never). |
-| `set NAME=VALUE... [--unset NAME] [--scope PATH]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. The values go into the scope `PATH` (made if it is missing, see "Scopes of the session"), else into the main scope, `/Default`. For a scope other than the main one nothing is waited for, as nothing is computed there unless something has it in view: the status is that of the scope. |
+| `set NAME=VALUE... [--unset NAME] [--scope PATH]` | Gives parameters values at once, so that dependents are computed once, then waits and prints the status. The values go into the scope `PATH` (made if it is missing, see "Scopes of the session"), else into the main scope, `Default`. For a scope other than the main one nothing is waited for, as nothing is computed there unless something has it in view: the status is that of the scope. |
 | `show NODE [--full]` | Waits for the node and what is upstream of it and prints its result. Counts as showing it, so a lazy node is computed, and stays wanted. |
 | `show NODE --with NAME=VALUE...` | The same for other values: computes the node in a context of its own below the main scope (see "Contexts"), with the values given (checked as `set` checks them; nothing is computed if one is wrong), prints what `show` prints, and drops the context. The session's values do not change, and what does not depend on the values given is not computed again. |
 | `show NODE --scope PATH [--with ...]` | The same with the values of the scope `PATH` (which has to be there; `show` makes none): in a context below it, which goes once the node is shown. |
@@ -1049,7 +1049,7 @@ results and of what a node displayed have no values of their own.
   own name, while there are several scopes), ` 📌n` (the number of values it fixes) if it
   fixes any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut
   at 40 characters with "…". Hovering the tab shows everything: the node and what it is
-  (table, plot, image, value), `Scope: /Default/tuning` (the path), `Fixed values:
+  (table, plot, image, value), `Scope: Default/tuning` (the path), `Fixed values:
   frequency=2, method=fft`, and `Duplicate 2 of this result`. The context menu of the tab
   has a field "Title" (Enter applies) and "Reset title": a title the user gave replaces
   the name of the node, and the marks stay, so that tabs of other values are still told
@@ -1086,7 +1086,7 @@ section of the Control tab. The UI keeps only which scope it **shows**, saved wi
 the tree is the session's, the same in every UI.
 
 - The **Scopes** section is closed at first, and its header says which scope is shown
-  (`Scopes · /Default/tuning`), also while it is closed. Each of the four sections opens
+  (`Scopes · Default/tuning`), also while it is closed. Each of the four sections opens
   and closes by its header (and its arrow); which are open is kept with the global state.
   The buttons of Parameters ("+ Scope", "↺ Reset") and of Nodes (⚙, "Parameter nodes") are
   at the right of their headers.
@@ -1110,10 +1110,10 @@ the tree is the session's, the same in every UI.
   dragging it onto a scope of the tree moves it there, and its context menu has "Move to
   scope…" and "Close". Without such tabs it says so.
 - While there are several scopes, a line above the parameters says which is shown ("Values
-  of /Default/tuning").
+  of Default/tuning").
 - In a scope, each parameter has its field with the value in effect there. One the scope
   sets is shown as usual, with "↺" to inherit it again; an inherited one is weak and says
-  where it comes from, with the path of the scope ("from /Default/tuning"), or "default" when no scope sets it (while there are several scopes). Entering a value, also in the field
+  where it comes from, with the path of the scope ("from Default/tuning"), or "default" when no scope sets it (while there are several scopes). Entering a value, also in the field
   of an inherited one, sets it in the scope; the others keep theirs. "↺ Reset" has the
   scope set nothing. Inherited is not grayed: gray means "not in use" (see "Conditional
   bindings").
@@ -1208,7 +1208,7 @@ terminal does not change. Records of processes the script starts are not shown, 
 what is printed.
 
 The bar has "🗑 Clear", a ⚙ button and a sentence saying which records are shown, such as
-"Showing Warning and above from solve and upstream in this scope" (cut off in a narrow tab,
+"Showing Warning and above from solve and upstream in the Default/tuning scope" (cut off in a narrow tab,
 with all of it on hover).
 
 - "🗑 Clear" empties the log, for all browser tabs.
@@ -1641,10 +1641,10 @@ outside Plexure). Nothing is kept for runs of nodes which are not shown by the s
 it on or off for that node, in the scope shown in Control. It then holds in that scope and in
 every scope and tab below it, like a value inherited down the tree (see "Scopes"): the node
 is computed with a place for what it displays wherever it is, and in a scope which is not
-below, such as `/Default` when it was turned on in `/Default/tuning`, it is not debugged and
+below, such as `Default` when it was turned on in `Default/tuning`, it is not debugged and
 keeps using its cache. A node is debugged by name, also one which displays nothing itself
 (what it takes its inputs from may). Where a scope above has it on, the entry is pressed and
-disabled, and says on hover where ("on in /Default/tuning"): it is turned off where it was
+disabled, and says on hover where ("on in Default/tuning"): it is turned off where it was
 turned on. Tabs have no entry of their own: a tab shows what a node computed with the values
 of its context, and the run is a debug run when the node is debugged in the scope the tab
 is below. It is kept with the scope, by the name of the node, in the database of the file
@@ -2105,7 +2105,7 @@ buttons disabled, and the server refuses their changes. `VACUUM` is not run: the
 keeps its size until SQLite reuses the space.
 
 ## Contexts
-The values of Parameters are those of the **main scope**, `/Default` (see "Scopes
+The values of Parameters are those of the **main scope**, `Default` (see "Scopes
 of the session"): the engine's own root context has none and computes nothing. A session can
 also compute nodes under other values at the same time, without changing what the inputs
 panel shows: in **contexts** below a scope. `plexure show NODE --with NAME=VALUE`
@@ -2183,14 +2183,14 @@ engine's root, which sets nothing and computes nothing.
   upward until a scope sets it; past the top it is the parameter's own default (or what
   a defining node returned), and without one the parameter has no value, and what needs
   it waits. "Set to no value" and "not set here" are different things.
-- A scope is named by a **path**, `/parent/child` (`parent/child` is the same: paths
-  start at the top). Names are not empty, have no `/`, and are unique among siblings.
-- When a file is loaded, `/Default` is made if there is no top-level scope of that name.
+- A scope is named by a **path**, `parent/child` (paths start at the top; a leading `/` is
+  ignored). Names are not empty, have no `/`, and are unique among siblings.
+- When a file is loaded, `Default` is made if there is no top-level scope of that name.
   Otherwise it is nothing special, but it is the **main scope**: the one that computes
   every node not on demand, whose values the commands without a scope
   set, below which `--with` contexts and jobs without a scope go, and which the browser
   nodes are of. It stays the main scope when renamed or moved. When
-  it is deleted nothing is, until `/Default` is made again by a command without a scope or
+  it is deleted nothing is, until `Default` is made again by a command without a scope or
   by loading the file again.
 - **Moving** a scope puts it, with what is below it, below another scope or at the top;
   everything below then inherits from its new parent. It is refused below itself and
@@ -2203,7 +2203,7 @@ engine's root, which sets nothing and computes nothing.
 - The values, and the nodes debug display is on for (by name), are kept per file in the
   database of results (`plexure_scopes`, one
   document per script, like the jobs; nothing is written while the file has only the
-  `/Default` the session made), by label and type of the parameter, so a value outlives
+  `Default` the session made), by label and type of the parameter, so a value outlives
   reloads and parameters which are gone for a while. A `.git` clone shares them like it
   shares results. What the user enters, a row selected or a plot's callback sets is
   taken into the tree whenever the session publishes. The values a UI used to keep
