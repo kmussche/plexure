@@ -71,3 +71,20 @@ As planned, with these details:
 - Records without a run (those of the session, browsers) are kept by "this scope"; a run
   which failed has no run id in its state, so its records go while "this scope" is on.
 - `SCHEMA_VERSION` is 48. Example `examples/logging_nodes.py`.
+
+## Follow-up: the controls in a popup
+From the maintainer's testing (2026-12-11): in a narrow tab not all controls of the
+bar are to be seen.
+
+Decisions:
+- The bar has only "🗑 Clear", a gear button and a **sentence saying what is shown**
+  (maintainer's), as "All levels from solve and upstream, this scope".
+- The gear opens a popup with all that chooses records: the levels, the logger filter,
+  "Follow selection", "upstream" and "this scope". It stays open while they are used and
+  closes on a click outside it.
+- The chip `node: solve ×` goes: the sentence names the node, and "Follow selection" in
+  the popup turns following off.
+- The sentence is cut off in a narrow tab, with all of it on hover.
+
+Tests: the popup's controls filter as before; the sentence for each choice. Docs: spec
+and guide where the Logging controls are described.

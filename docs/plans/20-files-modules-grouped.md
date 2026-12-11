@@ -39,3 +39,16 @@ As planned. The open state is `modules_open` in `Root` (saved with `dirs`; `Root
 `serde(default)`, so `SCHEMA_VERSION` is unchanged). The root's own files are under a
 heading `./`. Headings are drawn after their rows in the `rows()` list used by the tests.
 The test is `modules_are_grouped_by_directory_and_collapse_as_the_tree_does`.
+
+## Follow-up: plain section headings
+From the maintainer's testing (2026-12-11): the groups look like a tree, with an odd
+`./` node at the top. This replaces the collapsible headings above.
+
+Decisions (maintainer's):
+- Directories are **plain headings** over their files, not tree nodes: nothing to open
+  or close. Filtering finds a file, and a change of root limits what is listed.
+- The root's own files come first, under no heading.
+- With a filter the flat, ranked list stays as it is.
+
+Consequences: `modules_open` goes from `FileBrowser` and the saved state (an old entry
+is ignored, so `SCHEMA_VERSION` is unchanged).

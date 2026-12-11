@@ -97,3 +97,13 @@ As planned, with these details:
 - "default" is shown beside a parameter no scope sets only while there are several scopes.
 - Decision record 0032. The e2e tests need no change (they read `data-inputs` and
   `data-outputs`, which are unchanged); the whole of them was run.
+
+## Follow-up: only scopes in the Scopes tree
+From the maintainer's testing (2026-12-11): the Scopes section is too busy.
+
+Decisions (maintainer's):
+- The tree has **scopes only**, no tabs. This replaces the tab leaves above.
+- Scopes are few, so the whole tree is always shown while the section is open; single
+  scopes cannot be collapsed.
+- Where the tabs (or all values) are listed instead is plan 22, still to be decided.
+  Until then a tab is moved with "Move to scope…" in its own menu.
