@@ -1080,7 +1080,21 @@ pub fn steps(harness: &mut Harness<'static, PlexureApp>) {
     harness.run_steps(4);
 }
 
+/// Ticks the box which has the scope set a parameter, if it is not ticked; a
+/// field cannot be used without. Does nothing where there is no box.
+pub fn tick(harness: &mut Harness<'static, PlexureApp>, label: &str) {
+    use egui_kittest::kittest::NodeT as _;
+    let name = format!("set {label}");
+    let unticked = (harness.query_by_label(&name))
+        .is_some_and(|b| b.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True));
+    if unticked {
+        harness.get_by_label(&name).click();
+        steps(harness);
+    }
+}
+
 pub fn type_into(harness: &mut Harness<'static, PlexureApp>, label: &str, text: &str) {
+    tick(harness, label);
     harness.get_by_label(&format!("value of {label}")).focus();
     steps(harness);
     harness

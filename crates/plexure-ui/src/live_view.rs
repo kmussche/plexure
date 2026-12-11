@@ -375,7 +375,7 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         return;
     }
     egui::Grid::new("inputs")
-        .num_columns(2)
+        .num_columns(3)
         .striped(true)
         .show(ui, |ui| {
             for param in params {
@@ -394,14 +394,6 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                 // What only branches which are not chosen use is grayed.
                 let in_use = app.snapshot.graph.parameter_in_use(key);
                 ui.set_opacity(if in_use { 1.0 } else { 0.45 });
-                let named = name(
-                    app,
-                    ui,
-                    &label,
-                    relation,
-                    supported.is_none(),
-                    Selection::Parameter(key),
-                );
                 // Not used as the node defining it returned None: nothing to enter.
                 let unused_by = app
                     .snapshot
@@ -414,6 +406,28 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                             node.name
                         )
                     });
+                // The node saying what can be entered has not said.
+                let waiting = app
+                    .snapshot
+                    .graph
+                    .parameter_source(key)
+                    .filter(|_| param.pending)
+                    .and_then(|source| app.snapshot.graph.node(source))
+                    .map(|node| format!("waiting for the node `{}`", node.name));
+                let available = waiting.is_none() && unused_by.is_none();
+                if supported.is_some() {
+                    set_box(app, ui, &param, &label, available);
+                } else {
+                    ui.label("");
+                }
+                let named = name(
+                    app,
+                    ui,
+                    &label,
+                    relation,
+                    supported.is_none(),
+                    Selection::Parameter(key),
+                );
                 let unused = match &unused_by {
                     Some(why) => Some(why.clone()),
                     None => (!in_use).then(|| "Not used with the choices made".to_owned()),
@@ -428,15 +442,8 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
                         named.on_hover_text(hint);
                     }
                 }
-                // The node saying what can be entered has not said.
-                let waiting = app
-                    .snapshot
-                    .graph
-                    .parameter_source(key)
-                    .filter(|_| param.pending)
-                    .and_then(|source| app.snapshot.graph.node(source))
-                    .map(|node| format!("waiting for the node `{}`", node.name));
-                let enabled = waiting.is_none() && unused_by.is_none() && !app.offline;
+                // Only what the scope sets can be changed.
+                let enabled = available && !app.offline && app.is_set(&param);
                 let response = ui.add_enabled_ui(enabled, |ui| {
                     scoped_editor(app, ui, &param, &label);
                 });
@@ -449,62 +456,55 @@ fn inputs(app: &mut PlexureApp, ui: &mut Ui, highlight: &Highlight) {
         });
 }
 
-/// The field of a parameter in the scope the inputs show: set there, with a
-/// button to take the value from above again, or inherited from a scope above,
-/// weak and saying which, to be set there by entering a value; or the default.
+/// The box saying whether the scope the inputs show sets a parameter. Ticking
+/// it sets the value in effect there, unticking takes it from above again.
+/// Without `available` there is nothing to set, but what is set can be undone.
+fn set_box(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str, available: bool) {
+    let set = app.is_set(param);
+    let mut on = set;
+    let enabled = (set || available) && !app.offline && app.connected();
+    let response = ui.add_enabled(enabled, egui::Checkbox::without_text(&mut on));
+    let name = format!("set {label}");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, &name));
+    if !set {
+        // For browser tests, which tick it before they type.
+        app.input_rects.push((name, response.rect));
+    }
+    let hint = match (set, app.several_scopes()) {
+        (true, true) => "Set in this scope. Untick to take it from above.",
+        (true, false) => "Set. Untick for the default.",
+        (false, true) => "Not set in this scope. Tick to set it here.",
+        (false, false) => "Not set. Tick to set it.",
+    };
+    if response.on_hover_text(hint).changed() {
+        let key = param.key;
+        if on {
+            app.enter(ui.ctx(), &Dest::Root, key, param.state.text.clone());
+        } else {
+            app.unset_parameter(ui.ctx(), key);
+        }
+    }
+}
+
+/// The field of a parameter in the scope the inputs show, with where the value
+/// comes from if the scope does not set it.
 fn scoped_editor(app: &mut PlexureApp, ui: &mut Ui, param: &Param, label: &str) {
     let source = (app.selected_scope()).map_or(Source::Default, |s| app.source_of(s, param.key));
-    let context = app.panel_address();
-    let dest = Dest::Root;
     ui.horizontal(|ui| {
-        match &source {
-            Source::Above(_) => {
-                ui.scope(|ui| {
-                    let weak = ui.visuals().weak_text_color();
-                    ui.visuals_mut().override_text_color = Some(weak);
-                    if let Some(rect) = editor(app, ui, &dest, param, label) {
-                        app.input_rects.push((label.to_owned(), rect));
-                    }
-                });
-            }
-            Source::Here | Source::Default => {
-                if let Some(rect) = editor(app, ui, &dest, param, label) {
-                    app.input_rects.push((label.to_owned(), rect));
-                }
-            }
+        if let Some(rect) = editor(app, ui, &Dest::Root, param, label) {
+            app.input_rects.push((label.to_owned(), rect));
         }
-        match source {
-            Source::Above(from) => {
-                let text = format!("from {from}");
-                let note = ui.weak(&text);
-                note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-                note.on_hover_text(format!(
-                    "Inherited from {from}: entering a value sets it in this scope"
-                ));
+        let (text, hint) = match source {
+            Source::Above(from) => (format!("from {from}"), format!("Inherited from {from}")),
+            Source::Default if app.several_scopes() && !app.is_set(param) => {
+                ("default".to_owned(), "No scope sets it".to_owned())
             }
-            Source::Here => {
-                let inherit = ui.add(egui::Button::new(icons::RESET_VIEW).small());
-                inherit.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("inherit {label}"))
-                });
-                if inherit
-                    .on_hover_text("Set in this scope: take it from the scope above again")
-                    .clicked()
-                    && let Some(backend) = &mut app.backend
-                {
-                    app.drafts.remove(&(dest.clone(), param.key));
-                    let key = param.key;
-                    backend.send(ui.ctx(), UiAction::UnsetParameter { key, context });
-                    ui.ctx().request_repaint();
-                }
-            }
-            Source::Default if app.several_scopes() => {
-                let note = ui.weak("default");
-                note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "default"));
-                note.on_hover_text("No scope sets it: entering a value sets it in this scope");
-            }
-            Source::Default => {}
-        }
+            Source::Here | Source::Default => return,
+        };
+        // Readable also beside a disabled field.
+        let note = ui.weak(&text);
+        note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        note.on_hover_text(hint);
     });
 }
 
@@ -927,7 +927,7 @@ fn text_input(
         unset.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("unset {label}"))
         });
-        if unset.on_hover_text("Unset").clicked() {
+        if unset.on_hover_text("No value").clicked() {
             app.drafts.remove(&draft_key);
             app.enter(ui.ctx(), dest, key, None);
         }

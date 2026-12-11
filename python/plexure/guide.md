@@ -1752,8 +1752,9 @@ the file.
   menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
   it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
   the top. Which scope a UI shows is its own.
-- In a scope, an inherited value is weak and says where it comes from ("from Default"), or "default";
-  entering a value sets it in the scope, "↺" beside it inherits it again. The outputs show
+- The box before a parameter says whether the scope shown sets it. Unticked, the value in
+  effect is grayed, with where it comes from ("from Default", or "default"); tick it to set
+  it there and change it, untick it to take it from above again. The outputs show
   the nodes with the scope's values; Recompute, Confirm and Run act there. Debug display is
   turned on in a scope and holds below it.
 - Only what a scope shown or with open tabs needs is computed; results which do not depend

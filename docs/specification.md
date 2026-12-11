@@ -1111,12 +1111,16 @@ the tree is the session's, the same in every UI.
   scope…" and "Close". Without such tabs it says so.
 - While there are several scopes, a line above the parameters says which is shown ("Values
   of Default/tuning").
-- In a scope, each parameter has its field with the value in effect there. One the scope
-  sets is shown as usual, with "↺" to inherit it again; an inherited one is weak and says
-  where it comes from, with the path of the scope ("from Default/tuning"), or "default" when no scope sets it (while there are several scopes). Entering a value, also in the field
-  of an inherited one, sets it in the scope; the others keep theirs. "↺ Reset" has the
-  scope set nothing. Inherited is not grayed: gray means "not in use" (see "Conditional
-  bindings").
+- Before the name of each parameter is a **box saying whether the scope shown sets it**,
+  also while there is only one scope. Unticked, the field shows the value in effect, grayed:
+  it cannot be changed there. Ticking sets that value in the scope (no value, where there
+  was none) and enables the field; unticking drops what the scope set, so that the value
+  comes from above again. A value from a scope above says so, with its path ("from
+  Default/tuning"), and while there are several scopes one which no scope sets says
+  "default". The others keep theirs. "↺ Reset" unticks all. A parameter which is not in use
+  (see "Conditional bindings") has its whole row dimmed, name and box too. The box of a
+  parameter a node has not said anything about yet, or returned `None` for, can only be
+  unticked. A value which is set otherwise, as by selecting a row, ticks the box.
 - The outputs show the nodes as computed with the scope's values, and what is done there
   (Recompute, Confirm, Run, opening a tab) is done in the scope. A tab opened from a scope
   is below it (see "Values per tab").

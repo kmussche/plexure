@@ -230,9 +230,22 @@ def expect_output(canvas, node: str, text: str, timeout: float | None = None):
     )
 
 
+def tick(page: Page, canvas, parameter: str):
+    """Ticks the box of a parameter, if it is not: its field is disabled without."""
+    field = re.compile(re.escape(f'"{parameter}"'))
+    expect(canvas).to_have_attribute("data-inputs", field)
+    box = f"set {parameter}"
+    # Mirrored only while it is not ticked.
+    if box in json.loads(canvas.get_attribute("data-inputs")):
+        click_at(page, canvas, "data-inputs", box)
+        unticked = re.compile(re.escape(f'"{box}"'))
+        expect(canvas).not_to_have_attribute("data-inputs", unticked)
+        page.wait_for_timeout(200)  # the field is enabled on the next frame
+
+
 def enter(page: Page, canvas, parameter: str, text: str):
     """Types into a parameter field, found through `data-inputs`, and presses Enter."""
-    expect(canvas).to_have_attribute("data-inputs", re.compile(re.escape(parameter)))
+    tick(page, canvas, parameter)
     x, y = json.loads(canvas.get_attribute("data-inputs"))[parameter]
     canvas.click(position={"x": x, "y": y})
     page.wait_for_timeout(200)  # egui focuses the field on the next frame
@@ -453,8 +466,10 @@ def test_choices_are_made_in_dropdowns(page: Page, serve_script):
     errors = open_app(page, url)
     canvas = page.locator("canvas#plexure_canvas")
 
+    tick(page, canvas, "pick.case")
     click_at(page, canvas, "data-inputs", "pick.case")
     click_at(page, canvas, "data-choices", "pick.case: upper")
+    tick(page, canvas, "pick.mode")
     click_at(page, canvas, "data-inputs", "pick.mode")
     click_at(page, canvas, "data-choices", "pick.mode: WRITE")
     expect(canvas).to_have_attribute("data-outputs", re.compile('"upper 2"'))

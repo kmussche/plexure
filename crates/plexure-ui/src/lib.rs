@@ -61,7 +61,7 @@ pub use log_view::LogUpdate;
 use persist::Persistence;
 pub use persist::{Store, Window};
 use plexure_core::PyodideMode;
-use plexure_core::{Graph, NodeId, NodeState, ParamKey, Snapshot, file_key, is_browser_run};
+use plexure_core::{Graph, NodeId, NodeState, Param, ParamKey, Snapshot, file_key, is_browser_run};
 use plexure_core::{MAX_RUN_ENTRIES, MetadataId, RunRecord, Vertex};
 use plexure_core::{ROOT_CONTEXT, UiAction, UiQuery, UiReply};
 pub use plot_view::ShownPlot;
@@ -1010,6 +1010,32 @@ impl PlexureApp {
         }
         if let Some(backend) = &mut self.backend {
             backend.send(ctx, UiAction::SetParameter { key, text, context });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Whether the scope the inputs show sets a parameter itself.
+    fn is_set(&self, param: &Param) -> bool {
+        match self.selected_scope() {
+            Some(scope) => scope.values.iter().any(|(key, _)| *key == param.key),
+            None => param.state.entered,
+        }
+    }
+
+    /// Has the scope the inputs show take a parameter from above again.
+    fn unset_parameter(&mut self, ctx: &Context, key: ParamKey) {
+        if self.offline {
+            return;
+        }
+        let context = self.panel_address();
+        self.drafts.remove(&(tab_values::Dest::Root, key));
+        // Shown right away, like a value which is set.
+        let scope = self.selected_scope().map(|s| s.id);
+        if let Some(scope) = self.snapshot.scopes.iter_mut().find(|s| Some(s.id) == scope) {
+            scope.values.retain(|(k, _)| *k != key);
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.send(ctx, UiAction::UnsetParameter { key, context });
         }
         ctx.request_repaint();
     }

@@ -222,7 +222,7 @@ fn values_are_committed_on_enter_and_computations_are_shown() {
     harness.get_by_label("compute: running");
 
     type_into(&mut harness, "scale", "2.5");
-    assert_eq!(mock.calls(), ["set scale Some(\"2.5\")"]);
+    assert_eq!(mock.calls(), ["set scale None", "set scale Some(\"2.5\")"]);
 
     mock.update(|s| {
         s.engine.done(
@@ -248,21 +248,24 @@ fn values_are_committed_on_enter_and_computations_are_shown() {
 #[test]
 fn leaving_a_field_untouched_sets_nothing_but_enter_gives_the_empty_string() {
     let (mock, mut harness) = connected(sample());
+    tick(&mut harness, "bar.y");
+    tick(&mut harness, "scale");
     harness.get_by_label("value of bar.y").focus();
     steps(&mut harness);
     harness.get_by_label("value of scale").focus();
     steps(&mut harness);
-    assert!(mock.calls().is_empty());
+    let ticked = ["set bar.y None", "set scale None"];
+    assert_eq!(mock.calls(), ticked);
 
     harness.get_by_label("value of bar.y").focus();
     steps(&mut harness);
     harness.key_press(egui::Key::Enter);
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set bar.y Some(\"\")"]);
+    assert_eq!(mock.calls()[2..], ["set bar.y Some(\"\")"]);
 
     harness.get_by_label("unset bar.y").click();
     steps(&mut harness);
-    assert_eq!(mock.calls()[1], "set bar.y None");
+    assert_eq!(mock.calls()[3], "set bar.y None");
 }
 
 #[test]
@@ -281,6 +284,7 @@ fn reset_gives_all_parameters_their_defaults_again() {
         button.accesskit_node().is_disabled()
     };
     assert!(disabled(&harness));
+    tick(&mut harness, "k");
     harness.get_by_label("increase k").click();
     steps(&mut harness);
     assert!(!disabled(&harness));
@@ -402,6 +406,29 @@ fn an_input_choosing_its_branch_is_a_parameter_and_what_is_not_in_use_is_known()
 }
 
 #[test]
+fn ticking_a_parameter_sets_the_value_it_had_and_unticking_takes_it_back() {
+    let (mock, mut harness) = connected(limited());
+    let disabled = |harness: &Harness<'static, PlexureApp>| {
+        let field = harness.get_by_label("value of k");
+        field.accesskit_node().is_disabled()
+    };
+    // The default is shown, and cannot be changed.
+    assert!(disabled(&harness));
+    let field = harness.get_by_label("value of k");
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("3"));
+
+    harness.get_by_label("set k").click();
+    steps(&mut harness);
+    assert!(!disabled(&harness));
+    assert_eq!(mock.calls(), ["set k Some(\"3\")"]);
+
+    harness.get_by_label("set k").click();
+    steps(&mut harness);
+    assert!(disabled(&harness));
+    assert_eq!(mock.calls()[1], "unset k in 0");
+}
+
+#[test]
 fn bool_parameters_have_an_unset_state() {
     let mut g = GraphBuilder::new();
     g.add_node(
@@ -412,13 +439,18 @@ fn bool_parameters_have_an_unset_state() {
     )
     .unwrap();
     let (mock, mut harness) = connected(g.build().unwrap());
+    tick(&mut harness, "n.flag");
     harness.get_by_label("true").click();
     steps(&mut harness);
     harness.get_by_label("unset").click();
     steps(&mut harness);
     assert_eq!(
         mock.calls(),
-        ["set n.flag Some(\"true\")", "set n.flag None"]
+        [
+            "set n.flag None",
+            "set n.flag Some(\"true\")",
+            "set n.flag None"
+        ]
     );
 }
 
@@ -3440,11 +3472,12 @@ fn choosing() -> (Mock, Harness<'static, PlexureApp>) {
 fn choices_are_made_in_a_dropdown() {
     let (mock, mut harness) = choosing();
     assert!(!has(&harness, "unsupported"));
+    tick(&mut harness, "n.colour");
     harness.get_by_label("value of n.colour").click();
     steps(&mut harness);
     harness.get_by_label("n.colour: GREEN").click();
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set n.colour Some(\"GREEN\")"]);
+    assert_eq!(mock.calls(), ["set n.colour None", "set n.colour Some(\"GREEN\")"]);
     // Choosing closed the dropdown.
     assert!(!has(&harness, "n.colour: RED"));
     assert!(harness.state().choice_rects().is_empty());
@@ -3453,12 +3486,13 @@ fn choices_are_made_in_a_dropdown() {
     steps(&mut harness);
     harness.get_by_label("n.colour: unset").click();
     steps(&mut harness);
-    assert_eq!(mock.calls()[1], "set n.colour None");
+    assert_eq!(mock.calls()[2], "set n.colour None");
 }
 
 #[test]
 fn any_number_of_flags_can_be_ticked() {
     let (mock, mut harness) = choosing();
+    tick(&mut harness, "n.mode");
     harness.get_by_label("value of n.mode").click();
     steps(&mut harness);
     // The dropdown stays open while ticking.
@@ -3469,6 +3503,7 @@ fn any_number_of_flags_can_be_ticked() {
     assert_eq!(
         mock.calls(),
         [
+            "set n.mode None",
             "set n.mode Some(\"WRITE\")",
             "set n.mode Some(\"READ|WRITE\")",
             "set n.mode Some(\"READ\")",
@@ -3478,7 +3513,7 @@ fn any_number_of_flags_can_be_ticked() {
     );
     harness.get_by_label("n.mode: unset").click();
     steps(&mut harness);
-    assert_eq!(mock.calls()[4], "set n.mode None");
+    assert_eq!(mock.calls()[5], "set n.mode None");
 }
 
 #[test]
@@ -5193,6 +5228,7 @@ fn value_of(mock: &Mock, label: &str) -> Option<String> {
 fn a_step_has_arrows_as_buttons_and_keys() {
     let (mock, mut harness) = connected(limited());
     assert_eq!(value_of(&mock, "k").as_deref(), Some("3"));
+    tick(&mut harness, "k");
     harness.get_by_label("increase k").click();
     steps(&mut harness);
     assert_eq!(value_of(&mock, "k").as_deref(), Some("5"));
@@ -5220,6 +5256,7 @@ fn a_step_has_arrows_as_buttons_and_keys() {
 #[test]
 fn what_is_not_a_multiple_of_the_step_can_be_typed() {
     let (mock, mut harness) = connected(limited());
+    tick(&mut harness, "k");
     harness.get_by_label("value of k").focus();
     steps(&mut harness);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -5234,11 +5271,12 @@ fn what_is_not_a_multiple_of_the_step_can_be_typed() {
 #[test]
 fn value_choices_are_made_in_a_dropdown_by_their_labels() {
     let (mock, mut harness) = connected(limited());
+    tick(&mut harness, "mode");
     harness.get_by_label("value of mode").click();
     steps(&mut harness);
     harness.get_by_label("mode: Exact").click();
     steps(&mut harness);
-    assert_eq!(mock.calls(), ["set mode Some(\"Exact\")"]);
+    assert_eq!(mock.calls(), ["set mode None", "set mode Some(\"Exact\")"]);
 }
 
 #[test]
@@ -5249,6 +5287,7 @@ fn a_defined_parameter_waits_for_its_node() {
         field.accesskit_node().is_disabled()
     };
     assert!(disabled(&harness));
+    tick(&mut harness, "mode");
     harness.get_by_label("value of mode").click();
     steps(&mut harness);
     harness.get_by_label("mode: Fast").click();
@@ -5268,6 +5307,7 @@ fn a_defined_parameter_waits_for_its_node() {
         s.engine.done(run, output);
     });
     steps(&mut harness);
+    tick(&mut harness, "bounds");
     assert!(!disabled(&harness));
     assert!(!has(&harness, "invalid"));
     type_into(&mut harness, "bounds", "long");
@@ -5318,6 +5358,7 @@ fn a_parameter_its_node_returned_none_for_is_grayed_and_cannot_be_entered() {
         s.engine.done(run, output);
     });
     steps(&mut harness);
+    tick(&mut harness, "channels");
     assert!(!disabled(&harness) && in_use(&mock));
 }
 
@@ -5592,7 +5633,8 @@ fn what_needs_the_server_is_disabled_while_it_is_offline() {
     let (mock, mut harness) = connected(sample());
     steps(&mut harness);
     assert!(!has(&harness, "OFFLINE"));
-    let needing = ["Reload", "value of scale"];
+    tick(&mut harness, "scale");
+    let needing = ["Reload", "value of scale", "set scale"];
     for label in needing {
         assert!(!disabled(&harness, label), "{label}");
     }
@@ -5685,6 +5727,7 @@ fn picking() -> Graph {
 #[test]
 fn a_path_is_picked_among_the_files_it_may_be() {
     let (mock, mut harness) = connected(picking());
+    tick(&mut harness, "data");
     harness.get_by_label("pick data").click();
     steps(&mut harness);
     assert!(has(&harness, "pick b.csv"));
@@ -5923,6 +5966,7 @@ fn recent_values_are_searched_picked_and_forgotten() {
 #[test]
 fn choices_are_searched() {
     let (mock, mut harness) = connected(picking());
+    tick(&mut harness, "size");
     harness.get_by_label("value of size").click();
     steps(&mut harness);
     harness.get_by_label("search size").type_text("md");
@@ -6941,7 +6985,7 @@ fn inherited_values_say_where_they_come_from() {
     harness.get_by_label("from Default");
     harness.get_by_label("Values of Default/scope 2");
     type_into(&mut harness, "frequency", "2");
-    harness.get_by_label("inherit frequency");
+    harness.get_by_label("set frequency");
     new_scope(&mut harness);
     harness.get_by_label("from Default/scope 2");
 }
@@ -7443,7 +7487,7 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     type_into(&mut harness, "frequency", "2");
     assert_eq!(scope_values(&harness, "scope 2"), [(FREQUENCY, Some("12".into()))]);
     assert_eq!(harness.query_all_by_label("from Default").count(), 0);
-    harness.get_by_label("inherit frequency");
+    harness.get_by_label("set frequency");
     // The scope above is as it was.
     assert_eq!(scope_values(&harness, "Default"), [(FREQUENCY, Some("1".into()))]);
     // The outputs are those of the scope: computing, while the one above is done.
@@ -7463,8 +7507,8 @@ fn a_scope_sets_values_of_its_own_and_takes_the_others_from_above() {
     let below = snapshot.scopes.iter().find(|s| s.name == "scope 3").unwrap();
     assert_eq!(below.params[0].state.text.as_deref(), Some("12"));
 
-    // "↺" takes it from above again.
-    harness.get_by_label("inherit sample a").click();
+    // Unticking takes it from above again.
+    harness.get_by_label("set sample a").click();
     steps(&mut harness);
     assert!(scope_values(&harness, "scope 3").is_empty());
     assert!(calls_starting(&mock, "unset").len() == 1);
@@ -8850,6 +8894,7 @@ fn escape_unselects_and_ctrl_a_selects_every_box_but_not_while_typing() {
     assert!(harness.state().selection.is_empty());
 
     // Not while a field has the keyboard.
+    tick(&mut harness, "scale");
     harness.get_by_label("value of scale").focus();
     steps(&mut harness);
     harness.hover_at(over);
