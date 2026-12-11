@@ -271,22 +271,6 @@ fn icon_and_name(app: &PlexureApp, tab: &Tab) -> Option<(String, String)> {
     }
 }
 
-/// What a tab is called as a leaf of the tree of scopes: its icon, its name
-/// (or the title the user gave it), ` (k)` for a duplicate and ` 📌n` for the
-/// values it fixes.
-pub(crate) fn leaf_title(app: &PlexureApp, tab: &Tab) -> Option<String> {
-    let (icon, name) = icon_and_name(app, tab)?;
-    let fixed = app.fixed(tab);
-    let name = fixed.and_then(|f| f.title.as_deref()).unwrap_or(&name);
-    let copy = match instance(tab) {
-        0 => String::new(),
-        n => format!(" ({})", n + 1),
-    };
-    let values = fixed.map(|f| f.values.len()).filter(|n| *n > 0);
-    let values = values.map(|n| format!(" {}{n}", icons::PIN));
-    Some(cut(&format!("{icon} {name}{copy}{}", values.unwrap_or_default()), TITLE_LENGTH))
-}
-
 /// The short title of a table, image or value tab: its icon, its name (or
 /// the title the user gave it), ` · scope` while there are several scopes,
 /// ` 📌n` for the values it fixes, and ` (k)` for a duplicate with neither. At

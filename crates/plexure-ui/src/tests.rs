@@ -6826,20 +6826,20 @@ fn the_control_tab_has_scopes_parameters_and_nodes() {
 }
 
 #[test]
-fn the_tree_has_scopes_and_the_tabs_of_this_ui_as_leaves() {
+fn the_tree_has_all_scopes_and_no_tabs() {
     let (_mock, mut harness) = tab_values_graph();
     harness.get_by_label("show table of curves").click();
     steps(&mut harness);
     new_scope(&mut harness);
     new_scope(&mut harness);
-    // scope 3 is below scope 2; a tab is below Default, the first scope.
+    // scope 3 is below scope 2; the tab is below Default, the first scope.
     harness.get_by_label("go to Default").click();
     steps(&mut harness);
     new_scope(&mut harness);
     harness.get_by_label("go to scope 2");
     harness.get_by_label("go to scope 3");
     harness.get_by_label("go to scope 4");
-    harness.get_by_label("go to tab 📋 curves");
+    assert!(harness.query_by_label_contains("go to tab").is_none());
     // The header names the selected scope while the section is closed.
     harness.get_by_label_contains("Scopes · /Default/scope 4");
     harness.get_by_label("go to scope 3").click();
@@ -6869,26 +6869,6 @@ fn the_sections_are_as_they_were_after_a_restart() {
 }
 
 #[test]
-fn a_tab_is_dragged_to_another_scope_in_the_tree() {
-    let (mock, mut harness) = tab_values_graph();
-    harness.get_by_label("show table of curves").click();
-    steps(&mut harness);
-    new_scope(&mut harness);
-    let tab = Tab::Table(Target::result("curves"));
-    assert_eq!(scope_of_tab(&harness, &tab), "Default");
-    drag_onto(&mut harness, "go to tab 📋 curves", "go to scope 2");
-    assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
-    assert_eq!(
-        calls_starting(&mock, "set context").last().unwrap(),
-        "set context 1 below 1073741825"
-    );
-    // A drop on the scope it is in changes nothing.
-    let before = calls_starting(&mock, "set context").len();
-    drag_onto(&mut harness, "go to tab 📋 curves", "go to scope 2");
-    assert_eq!(calls_starting(&mock, "set context").len(), before);
-}
-
-#[test]
 fn a_scope_is_dragged_onto_another_in_the_tree() {
     let (mock, mut harness) = tab_values_graph();
     new_scope(&mut harness);
@@ -6906,32 +6886,6 @@ fn a_scope_is_dragged_onto_another_in_the_tree() {
     // Not onto itself or one of its own: nothing is sent.
     drag_onto(&mut harness, "go to scope 2", "go to other");
     assert_eq!(calls_starting(&mock, "move").len(), 1);
-}
-
-#[test]
-fn a_tab_is_closed_and_moved_from_its_row_in_the_tree() {
-    let (_mock, mut harness) = tab_values_graph();
-    harness.get_by_label("show table of curves").click();
-    steps(&mut harness);
-    new_scope(&mut harness);
-    let tab = Tab::Table(Target::result("curves"));
-    harness
-        .get_by_label("go to tab 📋 curves")
-        .click_secondary();
-    steps(&mut harness);
-    harness.get_by_label_contains("Move to…").click();
-    steps(&mut harness);
-    harness.get_by_label("move tab to /Default/scope 2").click();
-    steps(&mut harness);
-    assert_eq!(scope_of_tab(&harness, &tab), "scope 2");
-    harness
-        .get_by_label("go to tab 📋 curves")
-        .click_secondary();
-    steps(&mut harness);
-    harness.get_by_label("close tab").click();
-    steps(&mut harness);
-    assert!(harness.query_by_label("go to tab 📋 curves").is_none());
-    assert!(!has_tab(&harness, "📋 curves · scope 2"));
 }
 
 #[test]

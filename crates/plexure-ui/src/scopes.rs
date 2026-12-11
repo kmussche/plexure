@@ -1,5 +1,5 @@
 //! Scopes in the UI: the tree of the session, the scope the inputs show, and
-//! tabs as leaves below a scope.
+//! the tabs below a scope.
 //!
 //! The scopes are the session's (see "Scopes" in the specification): every UI of
 //! it sees the same ones, in [`plexure_core::Snapshot::scopes`], and what is done
@@ -384,12 +384,9 @@ impl PlexureApp {
     }
 }
 
-/// What is dragged in the tree: a scope, or a tab of this UI.
-#[derive(Clone, Debug)]
-enum Drag {
-    Scope(ScopeId),
-    Tab(Tab),
-}
+/// A scope dragged in the tree.
+#[derive(Clone, Copy, Debug)]
+struct Drag(ScopeId);
 
 /// A name being entered in the tree.
 #[derive(Clone, Debug)]
@@ -442,36 +439,6 @@ pub(crate) fn begin_new_scope(app: &mut PlexureApp, ui: &Ui) {
     );
 }
 
-/// The tabs of this UI that are leaves below `scope`, by title.
-fn leaves_of(app: &PlexureApp, scope: ScopeId) -> Vec<(Tab, String)> {
-    let mut tabs: Vec<Tab> = Vec::new();
-    let below = |fixed: &Fixed| fixed.scope == Some(scope);
-    for (target, view) in &app.tables {
-        if view.open && below(&view.fixed) {
-            tabs.push(Tab::Table(target.clone()));
-        }
-    }
-    for (target, view) in &app.images {
-        if view.open && below(&view.fixed) {
-            tabs.push(Tab::Image(target.clone()));
-        }
-    }
-    for (key, view) in &app.trees {
-        if view.open && below(&view.fixed) {
-            tabs.push(Tab::Value(key.clone()));
-        }
-    }
-    let mut leaves: Vec<(Tab, String)> = tabs
-        .into_iter()
-        .filter_map(|tab| {
-            let title = crate::tab_values::leaf_title(app, &tab)?;
-            Some((tab, title))
-        })
-        .collect();
-    leaves.sort_by(|a, b| a.1.cmp(&b.1));
-    leaves
-}
-
 /// The ids of the scopes below `parent`, by name.
 fn children_of(app: &PlexureApp, parent: Option<ScopeId>) -> Vec<ScopeId> {
     let mut children: Vec<&ScopeSnapshot> = (app.snapshot.scopes.iter())
@@ -500,8 +467,8 @@ pub(crate) fn section_title(app: &PlexureApp) -> String {
     }
 }
 
-/// The body of the Scopes section: the tree of scopes with the tabs of this UI
-/// below them, and a button for a new scope at the top.
+/// The body of the Scopes section: the whole tree of scopes, and a button for a
+/// new one at the top.
 pub(crate) fn tree(app: &mut PlexureApp, ui: &mut Ui) {
     if app.snapshot.scopes.is_empty() {
         ui.weak("No scopes");
@@ -535,7 +502,7 @@ pub(crate) fn tree(app: &mut PlexureApp, ui: &mut Ui) {
 
 const INDENT: f32 = 14.0;
 
-/// The row of a scope, its scopes below it, then its tabs.
+/// The row of a scope, then those of the scopes below it.
 fn scope_rows(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId, depth: usize) {
     let Some(scope) = app.scope(id) else {
         return;
@@ -573,15 +540,12 @@ fn scope_rows(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId, depth: usize) {
             app.select_scope(id);
             ui.ctx().request_repaint();
         }
-        row.dnd_set_drag_payload(Drag::Scope(id));
+        row.dnd_set_drag_payload(Drag(id));
         drop_on(app, ui, &row, id);
         row.context_menu(|ui| scope_menu(app, ui, id));
     });
     for child in children_of(app, Some(id)) {
         scope_rows(app, ui, child, depth + 1);
-    }
-    for (tab, title) in leaves_of(app, id) {
-        leaf_row(app, ui, &tab, &title, depth + 1);
     }
     if let Some(Editing::New {
         parent: Some(parent),
@@ -593,15 +557,11 @@ fn scope_rows(app: &mut PlexureApp, ui: &mut Ui, id: ScopeId, depth: usize) {
     }
 }
 
-/// What dropping what is dragged on the row of scope `id` does; the row
-/// marks itself while it would.
+/// What dropping a scope on the row of scope `id` does; the row marks itself
+/// while it would.
 fn drop_on(app: &mut PlexureApp, ui: &Ui, row: &egui::Response, id: ScopeId) {
-    let allowed = |drag: &Drag, app: &PlexureApp| match drag {
-        Drag::Scope(moved) => can_move(app, *moved, Some(id)),
-        Drag::Tab(tab) => app.fixed(tab).is_some_and(|f| f.scope != Some(id)),
-    };
     if let Some(drag) = row.dnd_hover_payload::<Drag>()
-        && allowed(&drag, app)
+        && can_move(app, drag.0, Some(id))
     {
         ui.painter().rect_stroke(
             row.rect.expand(1.0),
@@ -611,67 +571,15 @@ fn drop_on(app: &mut PlexureApp, ui: &Ui, row: &egui::Response, id: ScopeId) {
         );
     }
     if let Some(drag) = row.dnd_release_payload::<Drag>()
-        && allowed(&drag, app)
+        && can_move(app, drag.0, Some(id))
     {
-        match &*drag {
-            Drag::Scope(moved) => {
-                let action = UiAction::MoveScope {
-                    id: *moved,
-                    parent: Some(id),
-                };
-                app.send_scope_action(ui.ctx(), action);
-            }
-            Drag::Tab(tab) => app.move_tab_to(tab, id),
-        }
+        let action = UiAction::MoveScope {
+            id: drag.0,
+            parent: Some(id),
+        };
+        app.send_scope_action(ui.ctx(), action);
         ui.ctx().request_repaint();
     }
-}
-
-/// The row of a tab: a click brings it to the front, a drag moves it.
-fn leaf_row(app: &mut PlexureApp, ui: &mut Ui, tab: &Tab, title: &str, depth: usize) {
-    let front = app.docking.visible(tab);
-    ui.horizontal(|ui| {
-        ui.add_space(INDENT * depth as f32);
-        let text = match front {
-            true => RichText::new(title).strong(),
-            false => RichText::new(title),
-        };
-        let button = egui::Button::selectable(false, text).sense(egui::Sense::click_and_drag());
-        let row = ui.add(button);
-        row.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("go to tab {title}"))
-        });
-        let hint = "Click to bring the tab to the front; drag it onto a scope to show it with \
-                    the values of that scope";
-        let row = row.on_hover_text(hint);
-        if row.clicked() {
-            app.docking.focus(tab);
-            ui.ctx().request_repaint();
-        }
-        row.dnd_set_drag_payload(Drag::Tab(tab.clone()));
-        row.context_menu(|ui| {
-            let here = app.fixed(tab).and_then(|f| f.scope);
-            move_menu(
-                app,
-                ui,
-                "move tab",
-                |_, s| Some(s.id) != here,
-                None,
-                |app, scope| {
-                    if let Some(scope) = scope {
-                        app.move_tab_to(tab, scope);
-                    }
-                },
-            );
-            let close = ui.button("Close");
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "close tab"));
-            if close.clicked() {
-                app.close(tab);
-                app.sync_dock();
-                ui.close();
-            }
-        });
-    });
 }
 
 /// A submenu "Move to…" listing the scopes `allowed` says, indented as the tree

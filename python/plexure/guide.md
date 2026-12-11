@@ -1747,8 +1747,7 @@ until you make others. The scopes belong to the file's session, so the command l
 the file.
 
 - The Scopes section of Control (closed at first; its header names the scope shown) is the
-  tree of scopes, with your tabs as leaves below them. Click a scope to show it, a tab to
-  bring it to the front. Drag a scope or a tab onto another scope to move it. The context
+  tree of scopes. Click a scope to show it, drag it onto another scope to move it. The context
   menu of a scope makes a new scope below it, renames it, moves it ("Move to…") or deletes
   it (what was below it moves up; refused while a job uses it); "+ New scope" makes one at
   the top. Which scope a UI shows is its own.

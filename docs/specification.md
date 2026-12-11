@@ -790,7 +790,7 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   between the node and those bound to it. Box positions are editable. Browser nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
 - The **Control** tab shows three sections one below the other: **Scopes**, the tree of
-  scopes with the tabs of this UI as leaves (see "Scopes"), **Parameters**, an input table
+  scopes (see "Scopes"), **Parameters**, an input table
   (see "Input table"), and **Nodes**, an output table (see "Output table").
 - The **Runs** view lists what is waiting to be confirmed, what is running and what has
   run (see "Runs").
@@ -1041,9 +1041,8 @@ results and of what a node displayed have no values of their own.
   of the scope. Ticking one fixes the value it has.
 - **Where a tab is.** It is made below the scope shown (selected in Control) when it is opened and
   stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
-  another scope, and so does dragging it onto the scope in the tree of Control. Opening the
-  same thing again from another scope is another tab. Nothing is below a tab. Deleting its
-  scope moves it to the scope above (see "Scopes of the session").
+  another scope. Opening the same thing again from another scope is another tab. Nothing is
+  below a tab. Deleting its scope moves it to the scope above (see "Scopes of the session").
 - **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the scope's
   own name, while there are several scopes), ` 📌n` (the number of values it fixes) if it
   fixes any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut
@@ -1089,18 +1088,17 @@ the tree is the session's, the same in every UI.
   and closes by its header (and its arrow); which are open is kept with the global state.
   The buttons of Parameters ("+ Scope", "↺ Reset") and of Nodes (⚙, "Parameter nodes") are
   at the right of their headers.
-- Open, it shows the scopes as a tree, each with a dot of its colour (the one its tabs are
-  tinted with), the one shown strong; a click shows a scope. Siblings are sorted by name.
-  Below each scope, after its scopes, are the tabs of this UI which are its leaves, with
-  their icons; a click brings a tab to the front. The tabs of other UIs are not shown.
-- A scope or a tab is moved by dragging it onto another scope (a scope onto one below it, onto
-  its parent or next to a scope of its name is refused: it is not marked as a target);
-  dropping between rows does nothing.
+- Open, it shows the whole tree of scopes (single scopes do not collapse), each with a dot
+  of its colour (the one its tabs are tinted with), the one shown strong; a click shows a
+  scope. Siblings are sorted by name. Tabs are not in the tree.
+- A scope is moved by dragging it onto another scope (onto one below it, onto its parent or
+  next to a scope of its name is refused: it is not marked as a target); dropping between
+  rows does nothing.
 - The context menu of a scope has "New scope below" (asks for its name in a row below the
   scope: left empty, `scope N`; not one a sibling has; "Create" or Enter makes and shows it,
   "Cancel" or Escape nothing), "Rename" (a field in its row), "Move to…" (below another
   scope or "Top level") and "Delete scope" (refused while a job uses the scope: disabled,
-  with the jobs named). That of a tab has "Move to…" and "Close". "+ New scope" below the
+  with the jobs named). "+ New scope" below the
   tree makes one at the top, and "+ Scope" in the header of Parameters one below the scope
   shown.
 - While there are several scopes, a line above the parameters says which is shown ("Values
