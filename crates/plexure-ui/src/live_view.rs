@@ -95,12 +95,13 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         // Of what is in view, whatever the width of the inputs.
         let width = ui.available_width();
         let title = crate::scopes::section_title(app);
-        section(app, ui, Section::Scopes, &title, |_, _| {}, |app, ui| {
+        section(app, ui, width, Section::Scopes, &title, |_, _| {}, |app, ui| {
             crate::scopes::tree(app, ui);
         });
         section(
             app,
             ui,
+            width,
             Section::Parameters,
             "Parameters",
             |app, ui| {
@@ -118,6 +119,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
         section(
             app,
             ui,
+            width,
             Section::Nodes,
             "Nodes",
             |app, ui| {
@@ -126,7 +128,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             },
             |app, ui| outputs(app, ui, &highlight, width),
         );
-        section(app, ui, Section::Tabs, "Tabs", |_, _| {}, |app, ui| {
+        section(app, ui, width, Section::Tabs, "Tabs", |_, _| {}, |app, ui| {
             crate::scopes::tabs(app, ui);
         });
     });
@@ -174,10 +176,12 @@ impl Sections {
 }
 
 /// A collapsible section: its title with `buttons` at the right end of the
-/// header, and `body` while it is open.
+/// header, and `body` while it is open. The header is as wide as the view,
+/// `width`, even where a body above it is wider, so that the buttons are seen.
 fn section(
     app: &mut PlexureApp,
     ui: &mut Ui,
+    width: f32,
     which: Section,
     title: &str,
     buttons: impl FnOnce(&mut PlexureApp, &mut Ui),
@@ -192,7 +196,9 @@ fn section(
     // What the app says (a button which makes the section open) wins.
     state.set_open(*app.sections.open_mut(which));
     let mut clicked = false;
+    let right = ui.cursor().left() + width;
     let header = state.show_header(ui, |ui| {
+        ui.set_max_width(right - ui.cursor().left());
         let name = title.trim_start_matches(|c: char| !c.is_alphabetic());
         let label = egui::Label::new(egui::RichText::new(title).strong())
             .truncate()

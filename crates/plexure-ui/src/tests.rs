@@ -6990,6 +6990,21 @@ fn inherited_values_say_where_they_come_from() {
     harness.get_by_label("from Default/scope 2");
 }
 
+#[test]
+fn the_gear_of_the_nodes_stays_in_view_beside_wide_parameter_rows() {
+    let (_mock, mut harness) = tab_values_graph();
+    // Rows below Default end in where their value is from, which is long this
+    // deep: wider than the panel.
+    for _ in 0..6 {
+        new_scope(&mut harness);
+    }
+    harness.set_size(egui::vec2(700.0, 700.0));
+    steps(&mut harness);
+    let right = |label| harness.get_by_label(label).rect().right();
+    // The header of Parameters is above the rows, so its buttons are in view.
+    assert_eq!(right("configure the rows of outputs"), right("Reset parameters"));
+}
+
 // --- Values per tab ------------------------------------------------------------
 
 /// `frequency: int` and `curves(f=frequency) -> polars.DataFrame`, whose rows set
