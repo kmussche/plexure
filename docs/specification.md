@@ -789,9 +789,10 @@ Below a toolbar, the graphical user interface consists of dockable tabs (see "La
   "Layout of the graph"): an edge goes from a node to the parameter it defines, whose box is
   between the node and those bound to it. Box positions are editable. Browser nodes (see "Nodes in the browser") are
   marked with part of the Pyodide logo at the left of their header, with a tooltip.
-- The **Control** tab shows three sections one below the other: **Scopes**, the tree of
+- The **Control** tab shows four sections one below the other: **Scopes**, the tree of
   scopes (see "Scopes"), **Parameters**, an input table
-  (see "Input table"), and **Nodes**, an output table (see "Output table").
+  (see "Input table"), **Nodes**, an output table (see "Output table"), and **Tabs**, the
+  result tabs (see "Scopes").
 - The **Runs** view lists what is waiting to be confirmed, what is running and what has
   run (see "Runs").
 - The **Statistics** view lists what the runs which ended took, per node (see
@@ -1041,8 +1042,9 @@ results and of what a node displayed have no values of their own.
   of the scope. Ticking one fixes the value it has.
 - **Where a tab is.** It is made below the scope shown (selected in Control) when it is opened and
   stays there, whatever is shown later. "Move to scope…" in its context menu puts it below
-  another scope. Opening the same thing again from another scope is another tab. Nothing is
-  below a tab. Deleting its scope moves it to the scope above (see "Scopes of the session").
+  another scope, and so does dragging it from the Tabs section of Control onto a scope of the
+  tree. Opening the same thing again from another scope is another tab. Nothing is below a
+  tab. Deleting its scope moves it to the scope above (see "Scopes of the session").
 - **Titles.** A result tab has a short title: its icon, the node, ` · scope` (the scope's
   own name, while there are several scopes), ` 📌n` (the number of values it fixes) if it
   fixes any, and ` (k)` for a duplicate with neither: `📈 spectrum · tuning 📌3`. It is cut
@@ -1084,13 +1086,13 @@ section of the Control tab. The UI keeps only which scope it **shows**, saved wi
 the tree is the session's, the same in every UI.
 
 - The **Scopes** section is closed at first, and its header says which scope is shown
-  (`Scopes · /Default/tuning`), also while it is closed. Each of the three sections opens
+  (`Scopes · /Default/tuning`), also while it is closed. Each of the four sections opens
   and closes by its header (and its arrow); which are open is kept with the global state.
   The buttons of Parameters ("+ Scope", "↺ Reset") and of Nodes (⚙, "Parameter nodes") are
   at the right of their headers.
 - Open, it shows the whole tree of scopes (single scopes do not collapse), each with a dot
   of its colour (the one its tabs are tinted with), the one shown strong; a click shows a
-  scope. Siblings are sorted by name. Tabs are not in the tree.
+  scope. Siblings are sorted by name. Tabs are not in the tree (see "Tabs" below).
 - A scope is moved by dragging it onto another scope (onto one below it, onto its parent or
   next to a scope of its name is refused: it is not marked as a target); dropping between
   rows does nothing.
@@ -1101,6 +1103,12 @@ the tree is the session's, the same in every UI.
   with the jobs named). "+ New scope" below the
   tree makes one at the top, and "+ Scope" in the header of Parameters one below the scope
   shown.
+- The **Tabs** section (open at first) lists the table, image, plot and value tabs of this
+  UI, each with a dot of its scope's colour and its title (see "Values per tab"), in the
+  order of the tree and by title within a scope; the scope's path on hover, and the tab in
+  view strong. The tabs of other UIs are not shown. A click brings a tab to the front,
+  dragging it onto a scope of the tree moves it there, and its context menu has "Move to
+  scope…" and "Close". Without such tabs it says so.
 - While there are several scopes, a line above the parameters says which is shown ("Values
   of /Default/tuning").
 - In a scope, each parameter has its field with the value in effect there. One the scope

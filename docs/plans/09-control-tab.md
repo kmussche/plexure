@@ -105,5 +105,4 @@ Decisions (maintainer's):
 - The tree has **scopes only**, no tabs. This replaces the tab leaves above.
 - Scopes are few, so the whole tree is always shown while the section is open; single
   scopes cannot be collapsed.
-- Where the tabs (or all values) are listed instead is plan 22, still to be decided.
-  Until then a tab is moved with "Move to scope…" in its own menu.
+- The tabs are listed in a section of their own instead (plan 22).

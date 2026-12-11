@@ -126,6 +126,9 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
             },
             |app, ui| outputs(app, ui, &highlight, width),
         );
+        section(app, ui, Section::Tabs, "Tabs", |_, _| {}, |app, ui| {
+            crate::scopes::tabs(app, ui);
+        });
     });
 }
 
@@ -135,6 +138,7 @@ pub(crate) enum Section {
     Scopes,
     Parameters,
     Nodes,
+    Tabs,
 }
 
 /// Which sections of the Control tab are open (kept with the global state).
@@ -144,6 +148,7 @@ pub(crate) struct Sections {
     pub scopes: bool,
     pub parameters: bool,
     pub nodes: bool,
+    pub tabs: bool,
 }
 
 impl Default for Sections {
@@ -152,6 +157,7 @@ impl Default for Sections {
             scopes: false,
             parameters: true,
             nodes: true,
+            tabs: true,
         }
     }
 }
@@ -162,6 +168,7 @@ impl Sections {
             Section::Scopes => &mut self.scopes,
             Section::Parameters => &mut self.parameters,
             Section::Nodes => &mut self.nodes,
+            Section::Tabs => &mut self.tabs,
         }
     }
 }

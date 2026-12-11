@@ -1703,8 +1703,9 @@ def answer(question: float) -> float:
 
 ## User interface
 
-- Control has three sections: Scopes (see below), Parameters (hover a name for its type, limits
-  and documentation) and Nodes, a row per node. "↺ Reset" gives all parameters their defaults
+- Control has four sections: Scopes (see below), Parameters (hover a name for its type, limits
+  and documentation), Nodes, a row per node, and Tabs, the result tabs in the colour of their
+  scope (click to bring one to the front, drag it onto a scope to move it). "↺ Reset" gives all parameters their defaults
   again, or unsets them. "Parameter nodes" hides the rows of nodes returning a `Parameter`.
   The ⚙ at the right of "Nodes" chooses what each row has besides the value: the button
   showing the result, "Recompute", "Show/Clear stored results" and "Debug display" as

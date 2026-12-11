@@ -64,7 +64,7 @@ tabs as leaves): plan 08 has it, and 09, 10, 11, 13, 14 and 15 follow it.
 | 19 | [Files: the shutdown button in front of each file](19-files-off-button.md) | S | – | done |
 | 20 | [Files: modules sorted and grouped](20-files-modules-grouped.md) | S | – | done |
 | 21 | [Choice dict: default by key](21-choice-dictionary-default-by-key.md) | S | – | done |
-| 22 | [A section of Control for tabs or values](22-tabs-or-values-section.md) | M | 09 | hold |
+| 22 | [A Tabs section in Control](22-tabs-section.md) | S | 09 | done |
 
 Status is one of `ready`, `done`, `hold` (do not start). The set is built on one branch,
 `feat/plans-NAME`, with one pull request; its number goes here when it is opened. The
