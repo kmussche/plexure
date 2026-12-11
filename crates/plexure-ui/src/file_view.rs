@@ -243,6 +243,7 @@ pub(crate) fn show(app: &mut PlexureApp, ui: &mut Ui) {
                 ui.weak("Running outside this folder");
             }
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let button = ui.add_enabled_ui(!offline, |ui| shutdown_button(ui, file, memory));
                 if button.inner.clicked() {
                     actions.shutdown = Some(file.clone());
@@ -347,8 +348,7 @@ fn directory(
                 });
             // The name of a folder starts where those of the files do: after the slot of
             // their button and the padding inside it. Their contents are indented as well.
-            let padding = ui.spacing().button_padding.x;
-            let indent = slot_width(ui) + 2.0 * padding;
+            let indent = slot_width(ui) + ui.spacing().button_padding.x;
             let header = ui.scope(|ui| {
                 ui.spacing_mut().indent = indent;
                 CollapsingHeader::new(format!("{}/", entry.name))
@@ -578,6 +578,8 @@ fn file_row(
     let selected = current == Some(path.as_str());
     let response = ui
         .horizontal(|ui| {
+            // The margin around the power symbol and the padding of the name suffice.
+            ui.spacing_mut().item_spacing.x = 0.0;
             // In front of the name, or an empty slot of its width, so that names line up.
             if let Some(memory) = sessions.get(&path) {
                 let button =
