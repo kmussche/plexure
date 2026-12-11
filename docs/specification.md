@@ -25,9 +25,9 @@ file. Hovering a file, in the tree or a list, shows its module docstring if it h
 
 "Files" and "Modules" at its top choose what it shows: the tree, or the **modules**, the
 Python files below the root which define nodes, for projects where those are few among
-many. Modules are grouped by directory: a heading per directory, sorted by path (the
-root's own files first, under "./"), and the files below it sorted by name. Each heading
-opens and closes as the directories of the tree do, and that is kept across restarts.
+many. Modules are grouped by directory: the root's own files first, then a heading per
+directory, sorted by path, and the files below it sorted by name. The headings are not a
+tree and do not close: to find a file, filter; to list fewer, change the root.
 Files are chosen, marked and shut down as in the tree; files with a session below the
 root are listed even if they define no nodes.
 
